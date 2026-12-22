@@ -1,0 +1,216 @@
+import {
+  AccountsStateSchema,
+  type AccountOnboardingSession,
+  type AccountOnboardingStatus,
+  type AccountsState,
+  type ProviderAccount,
+  type ProviderAccountPolicy,
+  type ProviderId,
+  type UpdateProviderAccountPatch,
+} from "@gomsoon/protocol";
+
+export type AccountBadgeKind =
+  | "active"
+  | "ready"
+  | "cooldown"
+  | "reauth_required"
+  | "authenticating"
+  | "disabled";
+
+export function createEmptyAccountsState(): AccountsState {
+  return AccountsStateSchema.parse({});
+}
+
+function isCoolingDown(account: ProviderAccount, nowMs: number): boolean {
+  if (account.status !== "cooldown") return false;
+  // Like the turn router, treats a cooldown without an end time as already over.
+  return account.cooldownUntil !== null && Date.parse(account.cooldownUntil) > nowMs;
+}
+
+/** Enabled and usable now. An elapsed cooldown counts: the daemon restores it on the next turn. */
+export function isAccountUsable(account: ProviderAccount, nowMs: number): boolean {
+  if (!account.enabled) return false;
+  return (
+    account.status === "ready" ||
+    (account.status === "cooldown" && !isCoolingDown(account, nowMs))
+  );
+}
+
+/**
+ * The account the daemon would run next. Mirrors the turn router: with auto-fallback off, only the
+ * highest-priority enabled account is eligible, so no lower account becomes active in its place.
+ */
+export function deriveActiveAccountId(
+  accounts: readonly ProviderAccount[],
+  nowMs: number,
+  autoFallbackEnabled = true,
+): string | null {
+  const enabled = accounts.filter((account) => account.enabled);
+  const eligible = autoFallbackEnabled ? enabled : enabled.slice(0, 1);
+  return eligible.find((account) => isAccountUsable(account, nowMs))?.id ?? null;
+}
+
+export function deriveAccountBadge(
+  account: ProviderAccount,
+  activeAccountId: string | null,
+  nowMs: number,
+): AccountBadgeKind {
+  if (!account.enabled) return "disabled";
+  if (account.status === "authenticating") return "authenticating";
+  if (account.status === "reauth_required") return "reauth_required";
+  if (isCoolingDown(account, nowMs)) return "cooldown";
+  return account.id === activeAccountId ? "active" : "ready";
+}
+
+export function formatRemainingCooldown(cooldownUntil: string, nowMs: number): string {
+  const totalSec = Math.ceil((Date.parse(cooldownUntil) - nowMs) / 1000);
+  if (totalSec <= 0) return "ready";
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m`;
+  if (mins > 0) return `${mins}m ${String(secs).padStart(2, "0")}s`;
+  return `${secs}s`;
+}
+
+/** Ignores out-of-order snapshots. `force` is for `hello`, which is authoritative after a reconnect. */
+export function applyIncomingAccountsState(
+  current: AccountsState,
+  incoming: AccountsState,
+  options: { force?: boolean } = {},
+): AccountsState {
+  return options.force || incoming.version > current.version ? incoming : current;
+}
+
+function withAccounts(
+  state: AccountsState,
+  provider: ProviderId,
+  update: (accounts: ProviderAccount[]) => ProviderAccount[],
+): AccountsState {
+  const pool = state.providers[provider];
+  return {
+    ...state,
+    providers: {
+      ...state.providers,
+      [provider]: { ...pool, accounts: update(pool.accounts) },
+    },
+  };
+}
+
+/** Requested order first, limited to accounts that still exist, then any the request did not know. */
+export function mergeAccountOrder(
+  currentIds: readonly string[],
+  requestedIds: readonly string[],
+): string[] {
+  const requested = requestedIds.filter((id) => currentIds.includes(id));
+  return [...requested, ...currentIds.filter((id) => !requested.includes(id))];
+}
+
+export function reorderAccounts(
+  state: AccountsState,
+  provider: ProviderId,
+  orderedIds: readonly string[],
+): AccountsState {
+  return withAccounts(state, provider, (accounts) => {
+    const byId = new Map(accounts.map((account) => [account.id, account]));
+    return mergeAccountOrder([...byId.keys()], orderedIds).map((id) => byId.get(id)!);
+  });
+}
+
+export function applyPolicyPatch(
+  state: AccountsState,
+  provider: ProviderId,
+  patch: Partial<ProviderAccountPolicy>,
+): AccountsState {
+  const pool = state.providers[provider];
+  return {
+    ...state,
+    providers: {
+      ...state.providers,
+      [provider]: { ...pool, policy: { ...pool.policy, ...patch } },
+    },
+  };
+}
+
+export function applyAccountPatch(
+  state: AccountsState,
+  provider: ProviderId,
+  accountId: string,
+  patch: UpdateProviderAccountPatch,
+): AccountsState {
+  return withAccounts(state, provider, (accounts) =>
+    accounts.map((account) => (account.id === accountId ? { ...account, ...patch } : account)),
+  );
+}
+
+/** Applies a single-account HTTP response unless a newer broadcast already replaced it. */
+export function applyAccountUpdate(state: AccountsState, updated: ProviderAccount): AccountsState {
+  return withAccounts(state, updated.provider, (accounts) =>
+    accounts.map((account) =>
+      account.id === updated.id && Date.parse(updated.updatedAt) >= Date.parse(account.updatedAt)
+        ? updated
+        : account,
+    ),
+  );
+}
+
+export function removeAccount(
+  state: AccountsState,
+  provider: ProviderId,
+  accountId: string,
+): AccountsState {
+  return withAccounts(state, provider, (accounts) =>
+    accounts.filter((account) => account.id !== accountId),
+  );
+}
+
+const SESSION_PROGRESS: Record<AccountOnboardingStatus, number> = {
+  pending: 0,
+  awaiting_user: 1,
+  verifying: 2,
+  succeeded: 3,
+  failed: 3,
+  cancelled: 3,
+  timed_out: 3,
+};
+
+/** HTTP responses and WebSocket events race, so an older or less advanced copy never wins. */
+export function upsertOnboardingSession(
+  sessions: readonly AccountOnboardingSession[],
+  incoming: AccountOnboardingSession,
+): AccountOnboardingSession[] {
+  const existing = sessions.find((session) => session.sessionId === incoming.sessionId);
+  if (!existing) return [...sessions, incoming];
+  const ageDiff = Date.parse(incoming.updatedAt) - Date.parse(existing.updatedAt);
+  const isStale =
+    ageDiff < 0 ||
+    (ageDiff === 0 && SESSION_PROGRESS[incoming.status] < SESSION_PROGRESS[existing.status]);
+  if (isStale) return [...sessions];
+  return sessions.map((session) =>
+    session.sessionId === incoming.sessionId ? incoming : session,
+  );
+}
+
+export function listActiveOnboardingSessions(
+  sessions: readonly AccountOnboardingSession[],
+  provider: ProviderId,
+): AccountOnboardingSession[] {
+  return sessions.filter(
+    (session) => session.provider === provider && SESSION_PROGRESS[session.status] < 3,
+  );
+}
+
+/** The provider's most recent sign-in, when it ended in failure. A later attempt supersedes it. */
+export function getFailedOnboardingSession(
+  sessions: readonly AccountOnboardingSession[],
+  provider: ProviderId,
+): AccountOnboardingSession | null {
+  const latest = sessions
+    .filter((session) => session.provider === provider)
+    .reduce<AccountOnboardingSession | null>(
+      (best, session) =>
+        !best || Date.parse(session.startedAt) >= Date.parse(best.startedAt) ? session : best,
+      null,
+    );
+  return latest && (latest.status === "failed" || latest.status === "timed_out") ? latest : null;
+}

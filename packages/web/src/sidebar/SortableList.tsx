@@ -6,6 +6,7 @@ import {
   closestCenter,
   useSensor,
   useSensors,
+  type Announcements,
   type DragEndEvent,
   type Modifier,
 } from "@dnd-kit/core";
@@ -124,6 +125,7 @@ function SortableItemWrapper({
 export function SortableList<T>({
   items,
   getKey,
+  getLabel,
   enabled,
   onReorder,
   className,
@@ -131,6 +133,8 @@ export function SortableList<T>({
 }: {
   items: readonly T[];
   getKey: (item: T) => string;
+  /** Names items in screen reader announcements, which otherwise read out raw keys. */
+  getLabel?: (item: T) => string;
   enabled: boolean;
   onReorder: (reorderedKeys: string[]) => void;
   className?: string;
@@ -143,6 +147,25 @@ export function SortableList<T>({
   );
 
   const ids = useMemo(() => items.map(getKey), [getKey, items]);
+
+  const accessibility = useMemo(() => {
+    if (!getLabel) return undefined;
+    const labels = new Map(items.map((item) => [getKey(item), getLabel(item)]));
+    const label = (id: string | number) => labels.get(String(id)) ?? "Item";
+    const position = (id: string | number) =>
+      `position ${ids.indexOf(String(id)) + 1} of ${ids.length}`;
+    const announcements: Announcements = {
+      onDragStart: ({ active }) => `Picked up ${label(active.id)}, ${position(active.id)}.`,
+      onDragOver: ({ active, over }) =>
+        over ? `${label(active.id)} moved to ${position(over.id)}.` : undefined,
+      onDragEnd: ({ active, over }) =>
+        over
+          ? `${label(active.id)} dropped at ${position(over.id)}.`
+          : `${label(active.id)} was not moved.`,
+      onDragCancel: ({ active }) => `Reordering cancelled. ${label(active.id)} was not moved.`,
+    };
+    return { announcements };
+  }, [getKey, getLabel, ids, items]);
 
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
@@ -172,6 +195,7 @@ export function SortableList<T>({
       sensors={sensors}
       collisionDetection={closestCenter}
       modifiers={MODIFIERS}
+      accessibility={accessibility}
       onDragEnd={handleDragEnd}
     >
       <SortableContext items={ids} strategy={verticalListSortingStrategy}>

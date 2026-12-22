@@ -49,6 +49,26 @@ describe("settings search engine", () => {
     expect(daemonPages.some((i) => i.controlId === null && i.section === "daemon")).toBe(true);
   });
 
+  it("indexes Providers & Accounts controls including priority, auto-fallback, wait-resume, and vendor tabs", () => {
+    const fallbackHits = searchSettings(items, "auto-fallback");
+    expect(fallbackHits[0]?.controlId).toBe("ctrl-providers-auto-fallback");
+
+    const waitHits = searchSettings(items, "wait-resume");
+    expect(waitHits[0]?.controlId).toBe("ctrl-providers-wait-resume");
+
+    const priorityHits = searchSettings(items, "account priority");
+    expect(priorityHits.map((i) => i.controlId)).toContain("ctrl-providers-account-priority");
+
+    const codexHits = searchSettings(items, "codex accounts");
+    expect(codexHits[0]).toMatchObject({
+      controlId: "ctrl-providers-tab-codex",
+      providerId: "codex",
+    });
+
+    const gptHits = searchSettings(items, "gpt");
+    expect(gptHits.some((i) => i.providerId === "codex")).toBe(true);
+  });
+
   it("supports extensible catalog entries (for #12 multi-account integration)", () => {
     const extended = buildSettingsSearchItems([
       {

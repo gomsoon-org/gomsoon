@@ -1,4 +1,7 @@
 import type {
+  AccountOnboardingSession,
+  AccountsSnapshotResponse,
+  AccountsState,
   AgentProfile,
   ChatSessionProvider,
   ChatSessionState,
@@ -11,9 +14,11 @@ import type {
   PermissionDecision,
   PermissionMode,
   PermissionRequest,
+  ProviderAccount,
   ProviderCatalogSnapshot,
   ProviderId,
   RedactedDaemonConfig,
+  RemoveProviderAccountResponse,
   SessionTranscript,
   SidebarState,
   SidebarStatePatch,
@@ -22,6 +27,7 @@ import type {
   WorkspaceRecord,
   WsClientMessage,
 } from "@gomsoon/protocol";
+import type { AccountsApi } from "./accounts/accounts-store";
 import type { ChatWsEvent } from "./workspace-state";
 
 function getDaemonWsUrl(): string {
@@ -311,6 +317,86 @@ export async function patchSidebarState(patch: SidebarStatePatch): Promise<Sideb
   });
 }
 
+function accountPath(provider: ProviderId, accountId: string): string {
+  return `/api/accounts/${provider}/${encodeURIComponent(accountId)}`;
+}
+
+function onboardingPath(sessionId: string, action: "input" | "cancel"): string {
+  return `/api/accounts/onboarding/${encodeURIComponent(sessionId)}/${action}`;
+}
+
+export const accountsApi: AccountsApi = {
+  fetchAccounts: () => requestJson<AccountsSnapshotResponse>("/api/accounts"),
+  async discoverDefaultAccounts(provider) {
+    const res = await requestJson<{ accounts: AccountsState }>("/api/accounts/discover", {
+      method: "POST",
+      // The user asked for this scan, so it may bring back a default login they unlinked before.
+      body: JSON.stringify({ providers: [provider], forceRelink: true }),
+    });
+    return res.accounts;
+  },
+  async updatePolicy(provider, patch) {
+    const res = await requestJson<{ accounts: AccountsState }>(
+      `/api/accounts/${provider}/policy`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    );
+    return res.accounts;
+  },
+  async reorderAccounts(provider, accountIds) {
+    const res = await requestJson<{ accounts: AccountsState }>(`/api/accounts/${provider}/order`, {
+      method: "PUT",
+      body: JSON.stringify({ accountIds }),
+    });
+    return res.accounts;
+  },
+  async updateAccount(provider, accountId, patch) {
+    const res = await requestJson<{ account: ProviderAccount }>(accountPath(provider, accountId), {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    return res.account;
+  },
+  async resetCooldown(provider, accountId) {
+    const res = await requestJson<{ account: ProviderAccount }>(
+      `${accountPath(provider, accountId)}/reset-cooldown`,
+      { method: "POST" },
+    );
+    return res.account;
+  },
+  removeAccount: (provider, accountId) =>
+    requestJson<RemoveProviderAccountResponse>(accountPath(provider, accountId), {
+      method: "DELETE",
+    }),
+  async startOnboarding(input) {
+    const res = await requestJson<{ session: AccountOnboardingSession }>(
+      "/api/accounts/onboarding",
+      { method: "POST", body: JSON.stringify(input) },
+    );
+    return res.session;
+  },
+  async startReauth(provider, accountId) {
+    const res = await requestJson<{ session: AccountOnboardingSession }>(
+      `${accountPath(provider, accountId)}/reauth`,
+      { method: "POST", body: "{}" },
+    );
+    return res.session;
+  },
+  async submitOnboardingInput(sessionId, input) {
+    const res = await requestJson<{ session: AccountOnboardingSession }>(
+      onboardingPath(sessionId, "input"),
+      { method: "POST", body: JSON.stringify({ input }) },
+    );
+    return res.session;
+  },
+  async cancelOnboarding(sessionId) {
+    const res = await requestJson<{ session: AccountOnboardingSession }>(
+      onboardingPath(sessionId, "cancel"),
+      { method: "POST" },
+    );
+    return res.session;
+  },
+};
+
 export interface DaemonWsCallbacks {
   onStatusChange: (connected: boolean) => void;
   onSessionsSnapshot: (snapshot: {
@@ -326,6 +412,9 @@ export interface DaemonWsCallbacks {
   onTerminalEvent?: (event: TerminalWsEvent) => void;
   onSidebarState?: (sidebarState: SidebarState) => void;
   onConfigUpdated?: (config: RedactedDaemonConfig) => void;
+  onAccountsHello?: (hello: AccountsSnapshotResponse) => void;
+  onAccountsUpdated?: (accounts: AccountsState) => void;
+  onAccountAuthUpdated?: (session: AccountOnboardingSession) => void;
 }
 
 export interface DaemonWsClient {
@@ -366,6 +455,22 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
         }
         if (type === "config_updated" && msg["config"] && typeof msg["config"] === "object") {
           callbacks.onConfigUpdated?.(msg["config"] as RedactedDaemonConfig);
+        }
+        if (
+          type === "hello" &&
+          msg["accounts"] &&
+          typeof msg["accounts"] === "object" &&
+          Array.isArray(msg["onboardingSessions"])
+        ) {
+          callbacks.onAccountsHello?.(msg as unknown as AccountsSnapshotResponse);
+        }
+        if (type === "accounts_updated" && msg["accounts"] && typeof msg["accounts"] === "object") {
+          callbacks.onAccountsUpdated?.(msg["accounts"] as AccountsState);
+          return;
+        }
+        if (type === "account_auth_updated" && msg["session"] && typeof msg["session"] === "object") {
+          callbacks.onAccountAuthUpdated?.(msg["session"] as AccountOnboardingSession);
+          return;
         }
         if (
           (type === "hello" || type === "sessions_updated") &&

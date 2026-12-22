@@ -320,6 +320,10 @@ textarea {
   min-width: 0;
 }
 
+.gm-settings-detail.wide {
+  max-width: 980px;
+}
+
 .gm-search-field-input::-webkit-search-cancel-button,
 .gm-cmdk-input::-webkit-search-cancel-button {
   -webkit-appearance: none;
@@ -357,16 +361,6 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-.gm-setting-group-heading {
-  margin: 20px 0 6px;
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--gm-ink);
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .gm-setting-row {

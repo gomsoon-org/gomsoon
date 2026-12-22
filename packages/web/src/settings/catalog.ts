@@ -26,9 +26,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   {
     id: "providers",
     group: "Host & Agents",
-    label: "Providers",
-    description: "CLI binaries, model discovery, command overrides, and environment variables.",
-    keywords: ["providers", "claude", "codex", "gemini", "models", "cli", "env"],
+    label: "Providers & Accounts",
+    description: "Subscription accounts, priority order, quota fallback, and CLI settings per provider.",
+    keywords: ["providers", "accounts", "claude", "codex", "gemini", "models", "cli", "env"],
   },
   {
     id: "profiles",
@@ -60,7 +60,7 @@ export interface SettingsCatalogEntry {
   description: string;
   /** Unique DOM data-control-id for scroll-and-highlight jump. Null for a section page itself. */
   controlId: string | null;
-  /** Optional provider focus hint (extensible for #12 multi-account tabs). */
+  /** Provider tab to open before jumping to the control. */
   providerId?: ProviderId;
   /** English-only hidden keywords (synonyms, option values, CLI names). Never contains secret env values. */
   keywords: readonly string[];
@@ -101,7 +101,58 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     keywords: ["sync", "order", "pins", "pinned", "version", "websocket"],
   },
 
-  // Providers
+  // Providers & Accounts
+  {
+    id: "providers.accounts.claude",
+    section: "providers",
+    title: "Claude Code accounts",
+    description: "Add, rename, disable, re-authenticate, or remove Claude subscription accounts.",
+    controlId: "ctrl-providers-tab-claude",
+    providerId: "claude",
+    keywords: ["claude", "anthropic", "login", "sign in", "oauth", "subscription", "cooldown"],
+  },
+  {
+    id: "providers.accounts.codex",
+    section: "providers",
+    title: "Codex / GPT accounts",
+    description: "Add, rename, disable, re-authenticate, or remove ChatGPT subscription accounts.",
+    controlId: "ctrl-providers-tab-codex",
+    providerId: "codex",
+    keywords: ["codex", "openai", "chatgpt", "login", "sign in", "oauth", "device code", "cooldown"],
+  },
+  {
+    id: "providers.accounts.gemini",
+    section: "providers",
+    title: "Gemini CLI accounts",
+    description: "Add, rename, disable, re-authenticate, or remove Google accounts for Gemini CLI.",
+    controlId: "ctrl-providers-tab-gemini",
+    providerId: "gemini",
+    keywords: ["gemini", "google", "login", "sign in", "oauth", "subscription", "cooldown"],
+  },
+  {
+    id: "providers.accounts.priority",
+    section: "providers",
+    title: "Account priority order",
+    description: "Drag accounts to choose which one runs first and where fallback goes next.",
+    controlId: "ctrl-providers-account-priority",
+    keywords: ["account", "priority", "reorder", "queue", "active", "order"],
+  },
+  {
+    id: "providers.accounts.autoFallback",
+    section: "providers",
+    title: "Auto-fallback on quota limit",
+    description: "Switch mid-turn to the next ready account when quota runs out or sign-in expires.",
+    controlId: "ctrl-providers-auto-fallback",
+    keywords: ["quota", "rate limit", "failover", "switch", "exhausted"],
+  },
+  {
+    id: "providers.accounts.waitResume",
+    section: "providers",
+    title: "Wait & auto-resume when all exhausted",
+    description: "Pause the turn until the earliest quota reset, then continue instead of failing.",
+    controlId: "ctrl-providers-wait-resume",
+    keywords: ["wait-resume", "quota", "reset", "countdown", "retry"],
+  },
   {
     id: "providers.models",
     section: "providers",

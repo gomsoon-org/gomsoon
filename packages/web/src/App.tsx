@@ -14,7 +14,9 @@ import {
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createAccountsStore } from "./accounts/accounts-store";
 import {
+  accountsApi,
   archiveSession,
   cancelChatTurn,
   connectDaemonWs,
@@ -118,6 +120,7 @@ export function App() {
   const [settingsJumpTarget, setSettingsJumpTarget] = useState<SettingsJumpTarget | null>(null);
   const [commandCenterOpen, setCommandCenterOpen] = useState(false);
   const [liveConfig, setLiveConfig] = useState<RedactedDaemonConfig | null>(null);
+  const [accountsStore] = useState(() => createAccountsStore(accountsApi));
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
@@ -365,13 +368,16 @@ export function App() {
       },
       onSidebarState: sidebarController.applyExternalSidebarState,
       onConfigUpdated: setLiveConfig,
+      onAccountsHello: accountsStore.receiveHello,
+      onAccountsUpdated: accountsStore.receiveAccounts,
+      onAccountAuthUpdated: accountsStore.receiveSession,
     });
     wsClientRef.current = client;
     return () => {
       client.close();
       wsClientRef.current = null;
     };
-  }, [loadStateFromHttp, sidebarController.applyExternalSidebarState]);
+  }, [accountsStore, loadStateFromHttp, sidebarController.applyExternalSidebarState]);
 
   // Global keyboard shortcuts: Cmd/Ctrl+K (Command Center), Cmd/Ctrl+, (Settings), Cmd+B (Sidebar), Esc (exit Settings)
   useEffect(() => {
@@ -400,6 +406,8 @@ export function App() {
         setActiveView("settings");
         return;
       }
+      // A handled Escape, such as cancelling a keyboard drag, must not also leave Settings.
+      if (event.defaultPrevented) return;
       if (event.key === "Escape" && activeView === "settings" && !commandCenterOpen) {
         const target = event.target as HTMLElement | null;
         if (
@@ -730,6 +738,7 @@ export function App() {
           settingsItems={settingsItems}
           sidebarState={sidebarController.sidebarState}
           liveConfig={liveConfig}
+          accountsStore={accountsStore}
           jumpTarget={settingsJumpTarget}
           onSidebarStateChange={sidebarController.applyExternalSidebarState}
           onConfigSynced={setLiveConfig}

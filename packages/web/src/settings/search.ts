@@ -1,3 +1,4 @@
+import type { ProviderId } from "@gomsoon/protocol";
 import {
   SETTINGS_CATALOG,
   SETTINGS_SECTIONS,
@@ -34,6 +35,8 @@ export interface SettingsSearchItem {
   sectionLabel: string | null;
   description: string;
   controlId: string | null;
+  /** Provider tab that contains the control, when it belongs to one. */
+  providerId?: ProviderId;
   keywords: readonly string[];
 }
 
@@ -179,6 +182,7 @@ export function buildSettingsSearchItems(
         sectionLabel: sectionLabelById.get(entry.section) ?? section.label,
         description: entry.description,
         controlId: entry.controlId,
+        providerId: entry.providerId,
         keywords: entry.keywords,
       }));
     return [pageItem, ...controlItems];

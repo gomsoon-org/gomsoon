@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   PROVIDER_IDS,
   isSensitiveEnvEntry,
@@ -22,6 +29,9 @@ import {
   revealProviderEnv,
   upsertAgentProfile,
 } from "../api";
+import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
+import type { AccountsStore } from "../accounts/accounts-store";
+import { ToggleSwitch } from "./ToggleSwitch";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./catalog";
 import { ArrowLeftIcon, PlusIcon, RefreshIcon, SearchIcon, SectionIcon } from "./icons";
 import { scrollIntoViewAsync } from "./reveal";
@@ -50,6 +60,7 @@ interface SettingsScreenProps {
   settingsItems: readonly SettingsSearchItem[];
   sidebarState: SidebarState;
   liveConfig: RedactedDaemonConfig | null;
+  accountsStore: AccountsStore;
   jumpTarget: SettingsJumpTarget | null;
   onSidebarStateChange: (next: SidebarState) => void;
   onConfigSynced: (next: RedactedDaemonConfig) => void;
@@ -63,6 +74,11 @@ const PROVIDER_META: Record<ProviderId, { label: string; accent: string }> = {
   gemini: { label: "Gemini CLI", accent: "#7ea8f8" },
 };
 
+/** CLI controls sit inside a disclosure that must be open before a search jump can reach them. */
+function isCliControl(controlId: string): boolean {
+  return controlId === "ctrl-providers-refresh" || controlId.startsWith("ctrl-provider-");
+}
+
 const DEFAULT_SIDEBAR: SidebarState = {
   version: 0,
   projectOrder: [],
@@ -75,34 +91,6 @@ const DEFAULT_SIDEBAR: SidebarState = {
     compactMode: false,
   },
 };
-
-function ToggleSwitch({
-  id,
-  checked,
-  disabled,
-  label,
-  onChange,
-}: {
-  id?: string;
-  checked: boolean;
-  disabled?: boolean;
-  label: string;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <label className="gm-switch" aria-label={label}>
-      <input
-        id={id}
-        type="checkbox"
-        role="switch"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-      <span className="gm-switch-track" />
-    </label>
-  );
-}
 
 interface ProfileEditorDraft {
   isNew: boolean;
@@ -134,6 +122,7 @@ export function SettingsScreen({
   settingsItems,
   sidebarState,
   liveConfig,
+  accountsStore,
   jumpTarget,
   onSidebarStateChange,
   onConfigSynced,
@@ -144,6 +133,12 @@ export function SettingsScreen({
   const [mobilePane, setMobilePane] = useState<"list" | "detail">(
     jumpTarget ? "detail" : "list",
   );
+  const [activeProvider, setActiveProvider] = useState<ProviderId>("claude");
+  const [cliOpen, setCliOpen] = useState(false);
+  const accountsSettled = useSyncExternalStore(accountsStore.subscribe, () => {
+    const { hydrated, error } = accountsStore.getSnapshot();
+    return hydrated || error !== null;
+  });
   const [query, setQuery] = useState("");
   const [selectedSearchIdx, setSelectedSearchIdx] = useState(0);
   const [highlightedControlId, setHighlightedControlId] = useState<string | null>(null);
@@ -189,7 +184,6 @@ export function SettingsScreen({
   const [pendingReveal, setPendingReveal] = useState<{
     controlId: string;
     label?: string;
-    nonce: number;
   } | null>(null);
   const [loadingProviders, setLoadingProviders] = useState(false);
   const [newEnvDraft, setNewEnvDraft] = useState<
@@ -232,7 +226,6 @@ export function SettingsScreen({
   const scrollSeqRef = useRef(0);
   const highlightTimerRef = useRef<number | null>(null);
   const claimedJumpNonceRef = useRef<number | null>(null);
-  const localRevealNonceRef = useRef(0);
 
   const parsedUnsetEnv = useMemo<Record<ProviderId, string[]>>(
     () => ({
@@ -341,8 +334,7 @@ export function SettingsScreen({
     };
   }, []);
 
-  const revealControl = useCallback((controlId: string | null, labelForAnnouncement?: string) => {
-    if (!controlId) return;
+  const revealControl = useCallback((controlId: string, labelForAnnouncement?: string) => {
     const seq = ++scrollSeqRef.current;
     if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
 
@@ -367,16 +359,32 @@ export function SettingsScreen({
     });
   }, []);
 
+  const openControl = useCallback(
+    (target: {
+      section: SettingsSectionId;
+      controlId: string | null;
+      providerId?: ProviderId;
+      title?: string;
+    }) => {
+      setSection(target.section);
+      setMobilePane("detail");
+      if (target.providerId) setActiveProvider(target.providerId);
+      if (!target.controlId) return;
+      if (isCliControl(target.controlId)) setCliOpen(true);
+      // Revealed by an effect, once the section, tab, and disclosure above are in the DOM.
+      setPendingReveal({ controlId: target.controlId, label: target.title });
+    },
+    [],
+  );
+
   useEffect(() => {
-    if (!jumpTarget) return;
-    setSection(jumpTarget.section);
-    setMobilePane("detail");
-    if (loading || !jumpTarget.controlId) return;
-    if (claimedJumpNonceRef.current === jumpTarget.nonce) return;
+    if (!jumpTarget || claimedJumpNonceRef.current === jumpTarget.nonce) return;
     claimedJumpNonceRef.current = jumpTarget.nonce;
-    const matched = settingsItems.find((item) => item.controlId === jumpTarget.controlId);
-    revealControl(jumpTarget.controlId, matched?.title);
-  }, [jumpTarget, loading, revealControl, settingsItems]);
+    const matched = settingsItems.find(
+      (item) => item.controlId !== null && item.controlId === jumpTarget.controlId,
+    );
+    openControl({ ...jumpTarget, providerId: matched?.providerId, title: matched?.title });
+  }, [jumpTarget, openControl, settingsItems]);
 
   // '/' focuses settings search when not typing in an input
   useEffect(() => {
@@ -405,27 +413,11 @@ export function SettingsScreen({
 
   useEffect(() => {
     if (!pendingReveal || loading) return;
+    // Account controls render only once the accounts have loaded.
+    if (section === "providers" && !accountsSettled) return;
     setPendingReveal(null);
     revealControl(pendingReveal.controlId, pendingReveal.label);
-  }, [loading, pendingReveal, revealControl]);
-
-  const openSearchResult = useCallback(
-    (item: SettingsSearchItem) => {
-      setSection(item.section);
-      setMobilePane("detail");
-      if (!item.controlId) return;
-      if (loading) {
-        setPendingReveal({
-          controlId: item.controlId,
-          label: item.title,
-          nonce: ++localRevealNonceRef.current,
-        });
-        return;
-      }
-      revealControl(item.controlId, item.title);
-    },
-    [loading, revealControl],
-  );
+  }, [accountsSettled, loading, pendingReveal, revealControl, section]);
 
   const pendingPatch = useMemo(() => {
     if (!configBaseline) return {};
@@ -736,6 +728,286 @@ export function SettingsScreen({
     );
   }, [profileDraft, providersCatalog]);
 
+  const renderCliBadge = (pid: ProviderId) => {
+    const snapshot = providersCatalog.find((p) => p.provider === pid);
+    if (!snapshot) return null;
+    return (
+      <span className={`gm-pill gm-tabular ${snapshot.available ? "ok" : "err"}`}>
+        {snapshot.available
+          ? `${snapshot.models.length} models`
+          : snapshot.enabled
+            ? "Unavailable"
+            : "Disabled"}
+      </span>
+    );
+  };
+
+  const renderCliSettings = (pid: ProviderId) => {
+    const meta = PROVIDER_META[pid];
+    const snapshot = providersCatalog.find((p) => p.provider === pid);
+    const baseEnv = configBaseline?.providers[pid]?.env ?? [];
+    const delta = providerEnvChanges[pid];
+
+    // Merge baseline redacted env + pending edits (sensitive pending keys stay masked)
+    const envMap = new Map<
+      string,
+      { key: string; value: string | null; sensitive: boolean; pending?: boolean }
+    >();
+    for (const entry of baseEnv) {
+      envMap.set(entry.key, {
+        key: entry.key,
+        value: entry.value,
+        sensitive: entry.sensitive,
+      });
+    }
+    for (const [k, v] of Object.entries(delta)) {
+      if (v === null) {
+        envMap.delete(k);
+      } else {
+        envMap.set(k, {
+          key: k,
+          value: v,
+          sensitive: isSensitiveEnvEntry(k, v),
+          pending: true,
+        });
+      }
+    }
+    const envRows = [...envMap.values()].sort((a, b) => a.key.localeCompare(b.key));
+    const addDraft = newEnvDraft[pid];
+    const isDraftValueSensitive = isSensitiveEnvEntry(addDraft.key, addDraft.value);
+
+    return (
+      <div className="gm-setting-stack">
+        <div
+          className={rowClass("ctrl-providers-refresh", { stackMobile: true })}
+          data-control-id="ctrl-providers-refresh"
+          tabIndex={-1}
+        >
+          <div>
+            <div className="gm-setting-label">
+              <span>CLI model discovery</span>
+              {loadingProviders && <span className="gm-pill">Scanning…</span>}
+            </div>
+            <div className="gm-setting-desc">
+              Probe installed Claude Code, Codex, and Gemini CLI binaries for available models.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="gm-ghost-btn"
+            disabled={refreshingProviders}
+            onClick={() => void handleRefreshProviders()}
+          >
+            <RefreshIcon size={14} />
+            <span>{refreshingProviders ? "Refreshing…" : "Refresh models"}</span>
+          </button>
+        </div>
+
+        <div
+          className={rowClass(`ctrl-provider-${pid}-enabled`)}
+          data-control-id={`ctrl-provider-${pid}-enabled`}
+          tabIndex={-1}
+        >
+          <div>
+            <div className="gm-setting-label">{meta.label} enabled</div>
+            <div className="gm-setting-desc gm-mono">
+              {snapshot?.binaryPath ??
+                snapshot?.error?.message ??
+                `Uses '${pid}' from PATH`}
+            </div>
+            {snapshot && snapshot.models.length > 0 && (
+              <div className="gm-model-chips">
+                {snapshot.models.slice(0, 6).map((m) => (
+                  <span key={m.id} className="gm-pill gm-mono">
+                    {m.id}
+                  </span>
+                ))}
+                {snapshot.models.length > 6 && (
+                  <span className="gm-pill">
+                    +{snapshot.models.length - 6} more
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          <ToggleSwitch
+            checked={providerEnabled[pid]}
+            label={`Enable ${meta.label}`}
+            onChange={(next) =>
+              setProviderEnabled((prev) => ({ ...prev, [pid]: next }))
+            }
+          />
+        </div>
+
+        <div
+          className={rowClass(`ctrl-provider-${pid}-command`, { col: true })}
+          data-control-id={`ctrl-provider-${pid}-command`}
+          tabIndex={-1}
+        >
+          <div>
+            <label className="gm-setting-label" htmlFor={`cmd-${pid}`}>
+              {meta.label} CLI command override
+            </label>
+            <div className="gm-setting-desc">
+              Leave blank to resolve <code className="gm-mono">{pid}</code> from PATH.
+              Quote paths with spaces to pass arguments.
+            </div>
+          </div>
+          <input
+            id={`cmd-${pid}`}
+            type="text"
+            className="gm-input gm-mono"
+            placeholder={`/opt/homebrew/bin/${pid}`}
+            value={providerCommand[pid]}
+            onChange={(e) =>
+              setProviderCommand((prev) => ({ ...prev, [pid]: e.target.value }))
+            }
+          />
+        </div>
+
+        <div
+          className={rowClass(`ctrl-provider-${pid}-env`, { col: true })}
+          data-control-id={`ctrl-provider-${pid}-env`}
+          tabIndex={-1}
+        >
+          <div>
+            <div className="gm-setting-label">{meta.label} environment variables</div>
+            <div className="gm-setting-desc">
+              Sensitive keys and URLs with embedded credentials stay masked until
+              revealed. Environment values are never indexed in settings search.
+            </div>
+          </div>
+
+          {envRows.length === 0 ? (
+            <div className="gm-empty-well">
+              No custom environment variables configured for {meta.label}.
+            </div>
+          ) : (
+            <div className="gm-env-table">
+              {envRows.map((row) => {
+                const revealId = `${pid}:${row.key}`;
+                const revealed = Object.prototype.hasOwnProperty.call(
+                  revealedSecrets,
+                  revealId,
+                );
+                const displayVal = row.sensitive
+                  ? revealed
+                    ? revealedSecrets[revealId]
+                    : "••••••••••••"
+                  : (row.value ?? "");
+                return (
+                  <div key={row.key} className="gm-env-item gm-mono">
+                    <span>
+                      {row.key}
+                      {row.pending && (
+                        <span className="gm-pill accent" style={{ marginLeft: 8 }}>
+                          Unsaved
+                        </span>
+                      )}
+                    </span>
+                    <div className="gm-env-actions">
+                      <span style={{ color: "var(--gm-muted)", wordBreak: "break-all" }}>
+                        {displayVal}
+                      </span>
+                      {row.sensitive && (
+                        <button
+                          type="button"
+                          className="gm-ghost-btn gm-small-btn"
+                          disabled={revealingKey === revealId}
+                          onClick={() =>
+                            void handleRevealEnv(
+                              pid,
+                              row.key,
+                              row.pending ? row.value : undefined,
+                            )
+                          }
+                        >
+                          {revealingKey === revealId
+                            ? "…"
+                            : revealed
+                              ? "Hide"
+                              : "Reveal"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="gm-ghost-btn gm-small-btn"
+                        onClick={() => handleRemoveEnv(pid, row.key)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="gm-add-inline">
+            <input
+              type="text"
+              className="gm-input gm-mono"
+              aria-label={`${meta.label} new environment variable name`}
+              placeholder="ENV_KEY_NAME"
+              value={addDraft.key}
+              onChange={(e) =>
+                setNewEnvDraft((prev) => ({
+                  ...prev,
+                  [pid]: { ...prev[pid], key: e.target.value, error: undefined },
+                }))
+              }
+            />
+            <input
+              type={isDraftValueSensitive ? "password" : "text"}
+              className="gm-input gm-mono"
+              aria-label={`${meta.label} new environment variable value`}
+              placeholder="Value (replaces existing key)"
+              value={addDraft.value}
+              onChange={(e) =>
+                setNewEnvDraft((prev) => ({
+                  ...prev,
+                  [pid]: { ...prev[pid], value: e.target.value },
+                }))
+              }
+            />
+            <button
+              type="button"
+              className="gm-ghost-btn"
+              onClick={() => handleAddEnv(pid)}
+            >
+              <PlusIcon size={13} />
+              <span>Set</span>
+            </button>
+          </div>
+          {addDraft.error && <div className="gm-field-error">{addDraft.error}</div>}
+
+          <div>
+            <label
+              className="gm-setting-desc"
+              htmlFor={`unset-${pid}`}
+              style={{ display: "block", marginBottom: 4 }}
+            >
+              Unset inherited env keys (comma-separated)
+            </label>
+            <input
+              id={`unset-${pid}`}
+              type="text"
+              className="gm-input gm-mono"
+              placeholder="CLAUDECODE, HTTP_PROXY"
+              value={providerUnsetEnvText[pid]}
+              onChange={(e) =>
+                setProviderUnsetEnvText((prev) => ({
+                  ...prev,
+                  [pid]: e.target.value,
+                }))
+              }
+            />
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="gm-settings-shell" data-mobile-pane={mobilePane}>
       <nav className="gm-settings-rail" aria-label="Settings navigation">
@@ -788,7 +1060,7 @@ export function SettingsScreen({
               } else if (e.key === "Enter") {
                 e.preventDefault();
                 const picked = searchResults[selectedSearchIdx] ?? searchResults[0];
-                if (picked) openSearchResult(picked);
+                if (picked) openControl(picked);
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 setQuery("");
@@ -833,7 +1105,7 @@ export function SettingsScreen({
                   aria-selected={idx === selectedSearchIdx}
                   className={`gm-rail-result-btn${idx === selectedSearchIdx ? " selected" : ""}`}
                   onMouseEnter={() => setSelectedSearchIdx(idx)}
-                  onClick={() => openSearchResult(item)}
+                  onClick={() => openControl(item)}
                 >
                   <SectionIcon id={item.section} size={15} />
                   <span style={{ minWidth: 0 }}>
@@ -903,7 +1175,10 @@ export function SettingsScreen({
         </div>
       </nav>
 
-      <main className="gm-settings-detail" ref={detailRef}>
+      <main
+        className={`gm-settings-detail${section === "providers" ? " wide" : ""}`}
+        ref={detailRef}
+      >
         <button
           type="button"
           className="gm-ghost-btn gm-settings-mobile-back"
@@ -1026,293 +1301,18 @@ export function SettingsScreen({
               </div>
             )}
 
-            {/* ===================== PROVIDERS ===================== */}
+            {/* ===================== PROVIDERS & ACCOUNTS ===================== */}
             {section === "providers" && (
-              <div className="gm-setting-stack">
-                <div
-                  className={rowClass("ctrl-providers-refresh", { stackMobile: true })}
-                  data-control-id="ctrl-providers-refresh"
-                  tabIndex={-1}
-                >
-                  <div>
-                    <div className="gm-setting-label">
-                      <span>CLI model discovery</span>
-                      {loadingProviders && <span className="gm-pill">Scanning…</span>}
-                    </div>
-                    <div className="gm-setting-desc">
-                      Probe installed Claude Code, Codex, and Gemini CLI binaries for available models.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="gm-ghost-btn"
-                    disabled={refreshingProviders}
-                    onClick={() => void handleRefreshProviders()}
-                  >
-                    <RefreshIcon size={14} />
-                    <span>{refreshingProviders ? "Refreshing…" : "Refresh models"}</span>
-                  </button>
-                </div>
-
-                {PROVIDER_IDS.map((pid) => {
-                  const meta = PROVIDER_META[pid];
-                  const snapshot = providersCatalog.find((p) => p.provider === pid);
-                  const baseEnv = configBaseline?.providers[pid]?.env ?? [];
-                  const delta = providerEnvChanges[pid];
-
-                  // Merge baseline redacted env + pending edits (sensitive pending keys stay masked)
-                  const envMap = new Map<
-                    string,
-                    { key: string; value: string | null; sensitive: boolean; pending?: boolean }
-                  >();
-                  for (const entry of baseEnv) {
-                    envMap.set(entry.key, {
-                      key: entry.key,
-                      value: entry.value,
-                      sensitive: entry.sensitive,
-                    });
-                  }
-                  for (const [k, v] of Object.entries(delta)) {
-                    if (v === null) {
-                      envMap.delete(k);
-                    } else {
-                      envMap.set(k, {
-                        key: k,
-                        value: v,
-                        sensitive: isSensitiveEnvEntry(k, v),
-                        pending: true,
-                      });
-                    }
-                  }
-                  const envRows = [...envMap.values()].sort((a, b) => a.key.localeCompare(b.key));
-                  const addDraft = newEnvDraft[pid];
-                  const isDraftValueSensitive = isSensitiveEnvEntry(addDraft.key, addDraft.value);
-
-                  return (
-                    <div key={pid} className="gm-setting-stack">
-                      <h2 className="gm-setting-group-heading">
-                        <span
-                          className="gm-provider-dot"
-                          style={{ backgroundColor: meta.accent }}
-                          aria-hidden="true"
-                        />
-                        <span>{meta.label}</span>
-                        {snapshot && (
-                          <span className={`gm-pill gm-tabular ${snapshot.available ? "ok" : "err"}`}>
-                            {snapshot.available
-                              ? `${snapshot.models.length} models`
-                              : snapshot.enabled
-                                ? "Unavailable"
-                                : "Disabled"}
-                          </span>
-                        )}
-                      </h2>
-
-                      <div
-                        className={rowClass(`ctrl-provider-${pid}-enabled`)}
-                        data-control-id={`ctrl-provider-${pid}-enabled`}
-                        tabIndex={-1}
-                      >
-                        <div>
-                          <div className="gm-setting-label">{meta.label} enabled</div>
-                          <div className="gm-setting-desc gm-mono">
-                            {snapshot?.binaryPath ??
-                              snapshot?.error?.message ??
-                              `Uses '${pid}' from PATH`}
-                          </div>
-                          {snapshot && snapshot.models.length > 0 && (
-                            <div className="gm-model-chips">
-                              {snapshot.models.slice(0, 6).map((m) => (
-                                <span key={m.id} className="gm-pill gm-mono">
-                                  {m.id}
-                                </span>
-                              ))}
-                              {snapshot.models.length > 6 && (
-                                <span className="gm-pill">
-                                  +{snapshot.models.length - 6} more
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                        <ToggleSwitch
-                          checked={providerEnabled[pid]}
-                          label={`Enable ${meta.label}`}
-                          onChange={(next) =>
-                            setProviderEnabled((prev) => ({ ...prev, [pid]: next }))
-                          }
-                        />
-                      </div>
-
-                      <div
-                        className={rowClass(`ctrl-provider-${pid}-command`, { col: true })}
-                        data-control-id={`ctrl-provider-${pid}-command`}
-                        tabIndex={-1}
-                      >
-                        <div>
-                          <label className="gm-setting-label" htmlFor={`cmd-${pid}`}>
-                            {meta.label} CLI command override
-                          </label>
-                          <div className="gm-setting-desc">
-                            Leave blank to resolve <code className="gm-mono">{pid}</code> from PATH.
-                            Quote paths with spaces to pass arguments.
-                          </div>
-                        </div>
-                        <input
-                          id={`cmd-${pid}`}
-                          type="text"
-                          className="gm-input gm-mono"
-                          placeholder={`/opt/homebrew/bin/${pid}`}
-                          value={providerCommand[pid]}
-                          onChange={(e) =>
-                            setProviderCommand((prev) => ({ ...prev, [pid]: e.target.value }))
-                          }
-                        />
-                      </div>
-
-                      <div
-                        className={rowClass(`ctrl-provider-${pid}-env`, { col: true })}
-                        data-control-id={`ctrl-provider-${pid}-env`}
-                        tabIndex={-1}
-                      >
-                        <div>
-                          <div className="gm-setting-label">{meta.label} environment variables</div>
-                          <div className="gm-setting-desc">
-                            Sensitive keys and URLs with embedded credentials stay masked until
-                            revealed. Environment values are never indexed in settings search.
-                          </div>
-                        </div>
-
-                        {envRows.length === 0 ? (
-                          <div className="gm-empty-well">
-                            No custom environment variables configured for {meta.label}.
-                          </div>
-                        ) : (
-                          <div className="gm-env-table">
-                            {envRows.map((row) => {
-                              const revealId = `${pid}:${row.key}`;
-                              const revealed = Object.prototype.hasOwnProperty.call(
-                                revealedSecrets,
-                                revealId,
-                              );
-                              const displayVal = row.sensitive
-                                ? revealed
-                                  ? revealedSecrets[revealId]
-                                  : "••••••••••••"
-                                : (row.value ?? "");
-                              return (
-                                <div key={row.key} className="gm-env-item gm-mono">
-                                  <span>
-                                    {row.key}
-                                    {row.pending && (
-                                      <span className="gm-pill accent" style={{ marginLeft: 8 }}>
-                                        Unsaved
-                                      </span>
-                                    )}
-                                  </span>
-                                  <div className="gm-env-actions">
-                                    <span style={{ color: "var(--gm-muted)", wordBreak: "break-all" }}>
-                                      {displayVal}
-                                    </span>
-                                    {row.sensitive && (
-                                      <button
-                                        type="button"
-                                        className="gm-ghost-btn gm-small-btn"
-                                        disabled={revealingKey === revealId}
-                                        onClick={() =>
-                                          void handleRevealEnv(
-                                            pid,
-                                            row.key,
-                                            row.pending ? row.value : undefined,
-                                          )
-                                        }
-                                      >
-                                        {revealingKey === revealId
-                                          ? "…"
-                                          : revealed
-                                            ? "Hide"
-                                            : "Reveal"}
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      className="gm-ghost-btn gm-small-btn"
-                                      onClick={() => handleRemoveEnv(pid, row.key)}
-                                    >
-                                      Remove
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        <div className="gm-add-inline">
-                          <input
-                            type="text"
-                            className="gm-input gm-mono"
-                            aria-label={`${meta.label} new environment variable name`}
-                            placeholder="ENV_KEY_NAME"
-                            value={addDraft.key}
-                            onChange={(e) =>
-                              setNewEnvDraft((prev) => ({
-                                ...prev,
-                                [pid]: { ...prev[pid], key: e.target.value, error: undefined },
-                              }))
-                            }
-                          />
-                          <input
-                            type={isDraftValueSensitive ? "password" : "text"}
-                            className="gm-input gm-mono"
-                            aria-label={`${meta.label} new environment variable value`}
-                            placeholder="Value (replaces existing key)"
-                            value={addDraft.value}
-                            onChange={(e) =>
-                              setNewEnvDraft((prev) => ({
-                                ...prev,
-                                [pid]: { ...prev[pid], value: e.target.value },
-                              }))
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="gm-ghost-btn"
-                            onClick={() => handleAddEnv(pid)}
-                          >
-                            <PlusIcon size={13} />
-                            <span>Set</span>
-                          </button>
-                        </div>
-                        {addDraft.error && <div className="gm-field-error">{addDraft.error}</div>}
-
-                        <div>
-                          <label
-                            className="gm-setting-desc"
-                            htmlFor={`unset-${pid}`}
-                            style={{ display: "block", marginBottom: 4 }}
-                          >
-                            Unset inherited env keys (comma-separated)
-                          </label>
-                          <input
-                            id={`unset-${pid}`}
-                            type="text"
-                            className="gm-input gm-mono"
-                            placeholder="CLAUDECODE, HTTP_PROXY"
-                            value={providerUnsetEnvText[pid]}
-                            onChange={(e) =>
-                              setProviderUnsetEnvText((prev) => ({
-                                ...prev,
-                                [pid]: e.target.value,
-                              }))
-                            }
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+              <ProvidersAccounts
+                store={accountsStore}
+                activeProvider={activeProvider}
+                onSelectProvider={setActiveProvider}
+                highlightedControlId={highlightedControlId}
+                cliSettingsNode={renderCliSettings(activeProvider)}
+                cliSummaryBadge={renderCliBadge(activeProvider)}
+                cliOpen={cliOpen}
+                onCliOpenChange={setCliOpen}
+              />
             )}
 
             {/* ===================== AGENT PROFILES ===================== */}
