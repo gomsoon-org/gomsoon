@@ -84,6 +84,11 @@ describe("@gomsoon/web sessions view-model", () => {
     const filtered = groupSessionsByWorkspace(workspaces, sessions, "minor");
     expect(filtered).toHaveLength(1);
     expect(filtered[0]?.sessions.map((s) => s.id)).toEqual(["s-3"]);
+
+    const withArchived = groupSessionsByWorkspace(workspaces, sessions, "", {
+      includeArchived: true,
+    });
+    expect(withArchived[0]?.sessions.map((s) => s.id)).toEqual(["s-1", "s-2"]);
   });
 
   it("sums pending active sessions and formats bulk import summary and relative time", () => {

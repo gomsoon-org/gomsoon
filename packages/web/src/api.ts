@@ -1,9 +1,16 @@
 import type {
+  AgentProfile,
+  DaemonConfigPatch,
   ImportAllActiveSessionsResponse,
   ImportedSessionRecord,
   NativeSessionProvider,
   NativeSessionsListResponse,
+  ProviderCatalogSnapshot,
+  ProviderId,
+  RedactedDaemonConfig,
   SessionTranscript,
+  SidebarState,
+  SidebarStatePatch,
   WorkspaceRecord,
 } from "@gomsoon/protocol";
 
@@ -91,12 +98,89 @@ export async function unarchiveSession(sessionId: string): Promise<ImportedSessi
   return res.session;
 }
 
+export async function fetchDaemonConfig(): Promise<RedactedDaemonConfig> {
+  const res = await requestJson<{ config: RedactedDaemonConfig }>("/api/config");
+  return res.config;
+}
+
+export async function patchDaemonConfig(
+  patch: DaemonConfigPatch,
+): Promise<RedactedDaemonConfig> {
+  const res = await requestJson<{ config: RedactedDaemonConfig }>("/api/config", {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+  return res.config;
+}
+
+export async function revealProviderEnv(
+  provider: ProviderId,
+  key: string,
+): Promise<string> {
+  const res = await requestJson<{ value: string }>("/api/config/reveal-env", {
+    method: "POST",
+    body: JSON.stringify({ provider, key }),
+  });
+  return res.value;
+}
+
+export async function fetchProviders(refresh = false): Promise<ProviderCatalogSnapshot[]> {
+  const res = await requestJson<{ providers: ProviderCatalogSnapshot[] }>(
+    `/api/providers${refresh ? "?refresh=1" : ""}`,
+  );
+  return res.providers;
+}
+
+export async function refreshProviders(): Promise<ProviderCatalogSnapshot[]> {
+  const res = await requestJson<{ providers: ProviderCatalogSnapshot[] }>(
+    "/api/providers/refresh",
+    { method: "POST" },
+  );
+  return res.providers;
+}
+
+export async function fetchAgentProfiles(): Promise<AgentProfile[]> {
+  const res = await requestJson<{ profiles: AgentProfile[] }>("/api/profiles");
+  return res.profiles;
+}
+
+export async function upsertAgentProfile(profile: AgentProfile): Promise<AgentProfile> {
+  const res = await requestJson<{ profile: AgentProfile }>(
+    `/api/profiles/${encodeURIComponent(profile.id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(profile),
+    },
+  );
+  return res.profile;
+}
+
+export async function deleteAgentProfile(profileId: string): Promise<void> {
+  await requestJson<{ deleted: boolean }>(
+    `/api/profiles/${encodeURIComponent(profileId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function fetchSidebarState(): Promise<SidebarState> {
+  return requestJson<SidebarState>("/api/sidebar");
+}
+
+export async function patchSidebarState(patch: SidebarStatePatch): Promise<SidebarState> {
+  return requestJson<SidebarState>("/api/sidebar", {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
 export interface DaemonWsCallbacks {
   onStatusChange: (connected: boolean) => void;
   onSessionsSnapshot: (snapshot: {
     workspaces: WorkspaceRecord[];
     importedSessions: ImportedSessionRecord[];
   }) => void;
+  onSidebarState?: (sidebarState: SidebarState) => void;
+  onConfigUpdated?: (config: RedactedDaemonConfig) => void;
 }
 
 export function connectDaemonWs(callbacks: DaemonWsCallbacks): () => void {
@@ -126,6 +210,8 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): () => void {
           type?: string;
           workspaces?: WorkspaceRecord[];
           importedSessions?: ImportedSessionRecord[];
+          sidebarState?: SidebarState;
+          config?: RedactedDaemonConfig;
         };
         if (
           (msg.type === "hello" || msg.type === "sessions_updated") &&
@@ -136,6 +222,15 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): () => void {
             workspaces: msg.workspaces,
             importedSessions: msg.importedSessions,
           });
+        }
+        if (
+          (msg.type === "hello" || msg.type === "sidebar_state_updated") &&
+          msg.sidebarState
+        ) {
+          callbacks.onSidebarState?.(msg.sidebarState);
+        }
+        if (msg.type === "config_updated" && msg.config) {
+          callbacks.onConfigUpdated?.(msg.config);
         }
       } catch {
         // Ignore malformed WS payloads

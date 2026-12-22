@@ -1,14 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { filterSettings } from "./App";
+import { INITIAL_SETTINGS_INDEX, filterSettings } from "./App";
 
 describe("@gomsoon/web settings search", () => {
-  it("filters settings by label, section, and description", () => {
+  it("filters settings across all five domains via the canonical search engine", () => {
     const relayHits = filterSettings("relay");
-    expect(relayHits.map((i) => i.id)).toEqual(["remote.relay"]);
+    expect(relayHits[0]?.id).toBe("remote.relayUrl");
 
-    const cliHits = filterSettings("claude");
-    expect(cliHits.map((i) => i.id)).toEqual(["providers.models", "providers.import"]);
+    const claudeHits = filterSettings("claude");
+    expect(claudeHits.map((i) => i.id)).toContain("providers.claude.enabled");
+    expect(claudeHits.map((i) => i.id)).toContain("providers.claude.env");
 
-    expect(filterSettings("")).toHaveLength(4);
+    const sidebarHits = filterSettings("compact");
+    expect(sidebarHits[0]?.id).toBe("sidebar.compactMode");
+
+    const daemonHits = filterSettings("port");
+    expect(daemonHits[0]?.id).toBe("daemon.port");
+
+    const profileHits = filterSettings("agent profile");
+    expect(profileHits.map((i) => i.id)).toContain("profiles.list");
+
+    expect(filterSettings("")).toHaveLength(INITIAL_SETTINGS_INDEX.length);
   });
 });

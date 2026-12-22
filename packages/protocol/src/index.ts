@@ -263,4 +263,95 @@ export const DaemonConfigSchema = z.object({
 });
 export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;
 
+export const SENSITIVE_ENV_KEY_PATTERN =
+  /^(?!SSH_AUTH_SOCK$).*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL)/i;
+
+// Matches URL userinfo (user:pass@, :pass@, token@), Bearer/Basic headers, and common secret token prefixes.
+const SENSITIVE_ENV_VALUE_PATTERNS: readonly RegExp[] = [
+  /:\/\/[^/\s@]+@/,
+  /\b(?:Bearer|Basic)\s+\S+/i,
+  /\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})/,
+];
+
+export function isSensitiveEnvKey(key: string): boolean {
+  return SENSITIVE_ENV_KEY_PATTERN.test(key);
+}
+
+export function isSensitiveEnvEntry(key: string, value?: string | null): boolean {
+  if (isSensitiveEnvKey(key)) return true;
+  if (typeof value === "string" && SENSITIVE_ENV_VALUE_PATTERNS.some((re) => re.test(value))) {
+    return true;
+  }
+  return false;
+}
+
+export const RedactedProviderEnvEntrySchema = z.object({
+  key: z.string().min(1),
+  value: z.string().nullable(),
+  sensitive: z.boolean(),
+  masked: z.boolean(),
+});
+export type RedactedProviderEnvEntry = z.infer<typeof RedactedProviderEnvEntrySchema>;
+
+export const RedactedProviderConfigSchema = z.object({
+  command: ProviderCommandOverrideSchema.optional(),
+  env: z.array(RedactedProviderEnvEntrySchema).default([]),
+  unsetEnv: z.array(z.string().min(1)).default([]),
+  enabled: z.boolean().default(true),
+  models: z.array(ProviderProfileModelSchema).optional(),
+  additionalModels: z.array(ProviderProfileModelSchema).default([]),
+});
+export type RedactedProviderConfig = z.infer<typeof RedactedProviderConfigSchema>;
+
+export const RedactedDaemonConfigSchema = z.object({
+  port: z.number().int().min(0).max(65535),
+  host: z.string().min(1),
+  appendSystemPrompt: z.string(),
+  relayUrl: z.string().url().optional(),
+  providers: z.record(ProviderIdSchema, RedactedProviderConfigSchema).default({}),
+  agentProfiles: z.array(AgentProfileSchema).default([]),
+  catalogRefreshTimeoutMs: z.number().int().positive(),
+});
+export type RedactedDaemonConfig = z.infer<typeof RedactedDaemonConfigSchema>;
+
+export const ProviderConfigPatchSchema = z.object({
+  command: ProviderCommandOverrideSchema.nullable().optional(),
+  env: z.record(z.string().min(1), z.string().nullable()).optional(),
+  unsetEnv: z.array(z.string().min(1)).optional(),
+  enabled: z.boolean().optional(),
+  additionalModels: z.array(ProviderProfileModelSchema).optional(),
+});
+export type ProviderConfigPatch = z.infer<typeof ProviderConfigPatchSchema>;
+
+export const DaemonConfigPatchSchema = z.object({
+  port: z.number().int().min(0).max(65535).optional(),
+  host: z.string().trim().min(1).optional(),
+  appendSystemPrompt: z.string().optional(),
+  relayUrl: z.string().url().nullable().optional(),
+  catalogRefreshTimeoutMs: z.number().int().positive().optional(),
+  providers: z.record(ProviderIdSchema, ProviderConfigPatchSchema).optional(),
+});
+export type DaemonConfigPatch = z.infer<typeof DaemonConfigPatchSchema>;
+
+export const RevealEnvRequestSchema = z.object({
+  provider: ProviderIdSchema,
+  key: z.string().min(1),
+});
+export type RevealEnvRequest = z.infer<typeof RevealEnvRequestSchema>;
+
+export const SidebarVisibilityPatchSchema = z.object({
+  showArchived: z.boolean().optional(),
+  showEmptyProjects: z.boolean().optional(),
+  compactMode: z.boolean().optional(),
+});
+export type SidebarVisibilityPatch = z.infer<typeof SidebarVisibilityPatchSchema>;
+
+export const SidebarStatePatchSchema = z.object({
+  projectOrder: z.array(z.string()).optional(),
+  workspaceOrderByProject: z.record(z.string(), z.array(z.string())).optional(),
+  pinnedWorkspaceIds: z.array(z.string()).optional(),
+  visibility: SidebarVisibilityPatchSchema.optional(),
+});
+export type SidebarStatePatch = z.infer<typeof SidebarStatePatchSchema>;
+
 export const PROTOCOL_VERSION = 1 as const;

@@ -398,4 +398,260 @@ describe("@gomsoon/daemon", () => {
     };
     expect(afterUnarch.sessions).toHaveLength(2);
   });
+
+  it("reads redacted config, reveals sensitive env on explicit request, patches config & sidebar atomically, and rejects invalid payloads", async () => {
+    tempHome = await mkdtemp(join(tmpdir(), "gomsoon-daemon-config-api-"));
+    const secret = "sk-ant-top-secret-value-42";
+    daemon = await startDaemon({
+      homeDir: tempHome,
+      config: {
+        host: "127.0.0.1",
+        port: 0,
+        appendSystemPrompt: "Initial prompt",
+        providers: {
+          claude: {
+            enabled: true,
+            env: {
+              ANTHROPIC_API_KEY: secret,
+              HTTP_PROXY: "http://127.0.0.1:8888",
+            },
+            unsetEnv: ["CLAUDECODE"],
+            additionalModels: [],
+          },
+        },
+      },
+    });
+
+    const baseUrl = `http://${daemon.host}:${daemon.port}`;
+    const wsMessages: Array<{ type: string; config?: unknown; sidebarState?: unknown }> = [];
+    const ws = new WebSocket(`ws://${daemon.host}:${daemon.port}/ws`);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      ws.on("message", (data) => {
+        wsMessages.push(JSON.parse(data.toString("utf8")) as { type: string });
+      });
+
+      // GET /api/config masks sensitive env values by default
+      const getRes = await fetch(`${baseUrl}/api/config`);
+      expect(getRes.status).toBe(200);
+      const getRaw = await getRes.text();
+      expect(getRaw).not.toContain(secret);
+      const getJson = JSON.parse(getRaw) as {
+        config: {
+          host: string;
+          port: number;
+          appendSystemPrompt: string;
+          providers: Record<
+            string,
+            {
+              enabled: boolean;
+              env: Array<{ key: string; value: string | null; sensitive: boolean; masked: boolean }>;
+            }
+          >;
+        };
+      };
+      const claudeEnv = getJson.config.providers["claude"]?.env ?? [];
+      expect(claudeEnv.find((e) => e.key === "ANTHROPIC_API_KEY")).toEqual({
+        key: "ANTHROPIC_API_KEY",
+        value: null,
+        sensitive: true,
+        masked: true,
+      });
+      expect(claudeEnv.find((e) => e.key === "HTTP_PROXY")).toEqual({
+        key: "HTTP_PROXY",
+        value: "http://127.0.0.1:8888",
+        sensitive: false,
+        masked: false,
+      });
+
+      // POST /api/config/reveal-env returns explicit secret value and 404 on unknown key
+      const revealRes = await fetch(`${baseUrl}/api/config/reveal-env`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ provider: "claude", key: "ANTHROPIC_API_KEY" }),
+      });
+      expect(revealRes.status).toBe(200);
+      expect(await revealRes.json()).toEqual({
+        provider: "claude",
+        key: "ANTHROPIC_API_KEY",
+        value: secret,
+      });
+
+      const missingReveal = await fetch(`${baseUrl}/api/config/reveal-env`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ provider: "claude", key: "NO_SUCH_KEY" }),
+      });
+      expect(missingReveal.status).toBe(404);
+
+      // PATCH /api/config preserves untouched secrets, merges non-secret changes, writes 0600, broadcasts redacted WS event
+      const patchRes = await fetch(`${baseUrl}/api/config`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          appendSystemPrompt: "Updated global prompt",
+          relayUrl: "https://relay.gomsoon.dev",
+          catalogRefreshTimeoutMs: 22_000,
+          providers: {
+            claude: {
+              enabled: false,
+              command: "/usr/local/bin/claude-custom",
+              env: { HTTP_PROXY: null, EXTRA_FLAG: "1" },
+            },
+          },
+        }),
+      });
+      expect(patchRes.status).toBe(200);
+      const patchRaw = await patchRes.text();
+      expect(patchRaw).not.toContain(secret);
+
+      // Untouched secret MUST still exist on disk and in reveal endpoint
+      const revealAfterPatch = await fetch(`${baseUrl}/api/config/reveal-env`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ provider: "claude", key: "ANTHROPIC_API_KEY" }),
+      });
+      expect(revealAfterPatch.status).toBe(200);
+      expect(((await revealAfterPatch.json()) as { value: string }).value).toBe(secret);
+
+      // Config persisted with 0600 permissions
+      const cfgPath = join(tempHome, "config.json");
+      const cfgStat = await stat(cfgPath);
+      expect(cfgStat.mode & 0o777).toBe(0o600);
+      const onDisk = JSON.parse(await readFile(cfgPath, "utf8")) as {
+        appendSystemPrompt: string;
+        relayUrl?: string;
+        providers?: { claude?: { enabled?: boolean; command?: string; env?: Record<string, string> } };
+      };
+      expect(onDisk.appendSystemPrompt).toBe("Updated global prompt");
+      expect(onDisk.relayUrl).toBe("https://relay.gomsoon.dev");
+      expect(onDisk.providers?.claude?.enabled).toBe(false);
+      expect(onDisk.providers?.claude?.env?.["ANTHROPIC_API_KEY"]).toBe(secret);
+      expect(onDisk.providers?.claude?.env?.["HTTP_PROXY"]).toBeUndefined();
+      expect(onDisk.providers?.claude?.env?.["EXTRA_FLAG"]).toBe("1");
+
+      // Invalid PATCH /api/config rejected with 400
+      const badPatch = await fetch(`${baseUrl}/api/config`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ port: 99999 }),
+      });
+      expect(badPatch.status).toBe(400);
+
+      // PATCH /api/sidebar updates visibility toggles, persists, and broadcasts
+      const sidebarPatchRes = await fetch(`${baseUrl}/api/sidebar`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          visibility: { showArchived: true, compactMode: true },
+        }),
+      });
+      expect(sidebarPatchRes.status).toBe(200);
+      const sidebarUpdated = (await sidebarPatchRes.json()) as {
+        version: number;
+        visibility: { showArchived: boolean; showEmptyProjects: boolean; compactMode: boolean };
+      };
+      expect(sidebarUpdated.version).toBe(1);
+      expect(sidebarUpdated.visibility).toEqual({
+        showArchived: true,
+        showEmptyProjects: true,
+        compactMode: true,
+      });
+
+      const badSidebarPatch = await fetch(`${baseUrl}/api/sidebar`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ visibility: { compactMode: "yes" } }),
+      });
+      expect(badSidebarPatch.status).toBe(400);
+
+      // Security checks on reveal-env & URL-credential redaction & 0644 -> 0600 tightening
+      const proxyCreds = "http://alice:secretpass@proxy.internal:8080";
+      const cfgPathForPermTest = join(tempHome, "config.json");
+      await chmod(cfgPathForPermTest, 0o644);
+      const credPatchRes = await fetch(`${baseUrl}/api/config`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          port: 7425,
+          providers: { claude: { env: { HTTP_PROXY: proxyCreds } } },
+        }),
+      });
+      expect(credPatchRes.status).toBe(200);
+      const credPatchRaw = await credPatchRes.text();
+      expect(credPatchRaw).not.toContain("secretpass");
+      const tightenedStat = await stat(cfgPathForPermTest);
+      expect(tightenedStat.mode & 0o777).toBe(0o600);
+
+      // Subsequent profile save does NOT revert persisted port back to initial startDaemon override
+      const profPut = await fetch(`${baseUrl}/api/profiles/keep-port`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: "keep-port", name: "Keep Port", provider: "claude" }),
+      });
+      expect(profPut.status).toBe(200);
+      const afterProfCfg = (await (await fetch(`${baseUrl}/api/config`)).json()) as {
+        config: { port: number };
+      };
+      expect(afterProfCfg.config.port).toBe(7425);
+
+      // Foreign Origin on PATCH /api/config is rejected with 403 (prevents RCE via provider command override)
+      const badOriginPatch = await fetch(`${baseUrl}/api/config`, {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example.com",
+        },
+        body: JSON.stringify({ providers: { claude: { command: "/bin/sh" } } }),
+      });
+      expect(badOriginPatch.status).toBe(403);
+
+      // Foreign Origin on reveal-env is rejected with 403
+      const badOriginReveal = await fetch(`${baseUrl}/api/config/reveal-env`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example.com",
+        },
+        body: JSON.stringify({ provider: "claude", key: "ANTHROPIC_API_KEY" }),
+      });
+      expect(badOriginReveal.status).toBe(403);
+
+      // DNS-rebinding Host header on reveal-env is rejected with 403
+      const badHostReveal = await new Promise<number>((resolve, reject) => {
+        import("node:http").then(({ request }) => {
+          const r = request(
+            {
+              hostname: daemon!.host,
+              port: daemon!.port,
+              path: "/api/config/reveal-env",
+              method: "POST",
+              headers: {
+                host: "evil.example.com",
+                "content-type": "application/json",
+              },
+            },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            },
+          );
+          r.on("error", reject);
+          r.end(JSON.stringify({ provider: "claude", key: "ANTHROPIC_API_KEY" }));
+        }, reject);
+      });
+      expect(badHostReveal).toBe(403);
+
+      await new Promise((r) => setTimeout(r, 50));
+      const configWs = wsMessages.find((m) => m.type === "config_updated");
+      expect(configWs).toBeDefined();
+      expect(JSON.stringify(configWs)).not.toContain(secret);
+      expect(wsMessages.some((m) => m.type === "sidebar_state_updated")).toBe(true);
+    } finally {
+      ws.close();
+    }
+  });
 });

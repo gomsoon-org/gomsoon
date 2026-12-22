@@ -194,6 +194,14 @@ export class ProviderRegistry {
     });
   }
 
+  invalidateCache(provider?: ProviderId): void {
+    if (provider) {
+      this.cache.delete(provider);
+      return;
+    }
+    this.cache.clear();
+  }
+
   listProfiles(): AgentProfile[] {
     return [...this.getConfig().agentProfiles];
   }

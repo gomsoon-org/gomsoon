@@ -32,13 +32,23 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
 .gm-mono {
   font-family: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
 }
 
 button:focus-visible,
 input:focus-visible,
-summary:focus-visible {
+textarea:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+.gm-setting-row:focus-visible {
   outline: 2px solid var(--gm-accent);
   outline-offset: 2px;
 }
@@ -81,14 +91,14 @@ dialog.gm-dialog[open] {
 .gm-sidebar {
   border-right: 1px solid var(--gm-border);
   background: var(--gm-panel);
-  padding: 16px 14px 24px;
+  padding: 16px 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-height: 100vh;
+  height: 100dvh;
   position: sticky;
   top: 0;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .gm-brand-row {
@@ -205,6 +215,12 @@ dialog.gm-dialog[open] {
   background: #0e1116;
   color: var(--gm-ink);
   font-size: 13px;
+}
+
+.gm-input::placeholder,
+.gm-textarea::placeholder {
+  color: var(--gm-muted);
+  opacity: 1;
 }
 
 .gm-section-label {
@@ -527,7 +543,9 @@ dialog.gm-dialog[open] {
 
   .gm-sidebar {
     position: static;
+    height: auto;
     max-height: none;
+    overflow: visible;
     border-right: none;
     border-bottom: 1px solid var(--gm-border);
   }

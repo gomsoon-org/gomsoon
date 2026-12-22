@@ -1,0 +1,272 @@
+import type { ProviderId } from "@gomsoon/protocol";
+
+export type SettingsSectionId =
+  | "sidebar"
+  | "providers"
+  | "profiles"
+  | "daemon"
+  | "remote";
+
+export interface SettingsSectionMeta {
+  id: SettingsSectionId;
+  group: "Workspace" | "Host & Agents";
+  label: string;
+  description: string;
+  keywords: readonly string[];
+}
+
+export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
+  {
+    id: "sidebar",
+    group: "Workspace",
+    label: "Sidebar preferences",
+    description: "Visibility toggles and synced layout summary shared across desktop and mobile.",
+    keywords: ["sidebar", "navigation", "rail", "layout", "order", "pins"],
+  },
+  {
+    id: "providers",
+    group: "Host & Agents",
+    label: "Providers",
+    description: "CLI binaries, model discovery, command overrides, and environment variables.",
+    keywords: ["providers", "claude", "codex", "gemini", "models", "cli", "env"],
+  },
+  {
+    id: "profiles",
+    group: "Host & Agents",
+    label: "Agent profiles",
+    description: "Reusable launch presets for provider, model, reasoning effort, and system prompts.",
+    keywords: ["profiles", "agents", "presets", "templates"],
+  },
+  {
+    id: "daemon",
+    group: "Host & Agents",
+    label: "Daemon config",
+    description: "Local HTTP/WebSocket bind settings, global system prompt, and discovery timeout.",
+    keywords: ["daemon", "server", "host", "port", "config"],
+  },
+  {
+    id: "remote",
+    group: "Host & Agents",
+    label: "Remote access",
+    description: "Relay server URL, direct HTTPS/WSS connection profiles, and encrypted pairing.",
+    keywords: ["remote", "relay", "mobile", "qr", "direct", "wss"],
+  },
+];
+
+export interface SettingsCatalogEntry {
+  id: string;
+  section: SettingsSectionId;
+  title: string;
+  description: string;
+  /** Unique DOM data-control-id for scroll-and-highlight jump. Null for a section page itself. */
+  controlId: string | null;
+  /** Optional provider focus hint (extensible for #12 multi-account tabs). */
+  providerId?: ProviderId;
+  /** English-only hidden keywords (synonyms, option values, CLI names). Never contains secret env values. */
+  keywords: readonly string[];
+}
+
+export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
+  // Sidebar preferences
+  {
+    id: "sidebar.showArchived",
+    section: "sidebar",
+    title: "Show archived sessions",
+    description: "Include archived sessions and workspaces in the synced sidebar.",
+    controlId: "ctrl-sidebar-archived",
+    keywords: ["archived", "hidden", "visibility", "sidebar", "sessions", "toggle"],
+  },
+  {
+    id: "sidebar.showEmptyProjects",
+    section: "sidebar",
+    title: "Show empty projects",
+    description: "Keep projects visible even when they have no active sessions.",
+    controlId: "ctrl-sidebar-empty",
+    keywords: ["empty", "projects", "visibility", "sidebar", "folders"],
+  },
+  {
+    id: "sidebar.compactMode",
+    section: "sidebar",
+    title: "Compact sidebar mode",
+    description: "Tighten vertical spacing so more workspaces and sessions fit on screen.",
+    controlId: "ctrl-sidebar-compact",
+    keywords: ["compact", "dense", "density", "sidebar", "spacing"],
+  },
+  {
+    id: "sidebar.syncOrder",
+    section: "sidebar",
+    title: "Synced sidebar order",
+    description: "Project order, workspace order, and pinned workspaces stored on the daemon.",
+    controlId: "ctrl-sidebar-sync",
+    keywords: ["sync", "order", "pins", "pinned", "version", "websocket"],
+  },
+
+  // Providers
+  {
+    id: "providers.models",
+    section: "providers",
+    title: "CLI model discovery",
+    description: "Refresh available models from installed Claude Code, Codex, and Gemini CLIs.",
+    controlId: "ctrl-providers-refresh",
+    keywords: ["models", "catalog", "discover", "refresh", "claude", "codex", "gemini", "cli"],
+  },
+  {
+    id: "providers.claude.enabled",
+    section: "providers",
+    title: "Claude Code enabled",
+    description: "Allow the daemon to discover models and run Claude Code sessions.",
+    controlId: "ctrl-provider-claude-enabled",
+    providerId: "claude",
+    keywords: ["claude", "anthropic", "provider", "enable", "disable", "toggle"],
+  },
+  {
+    id: "providers.claude.command",
+    section: "providers",
+    title: "Claude CLI command override",
+    description: "Custom binary path or command arguments for launching Claude Code.",
+    controlId: "ctrl-provider-claude-command",
+    providerId: "claude",
+    keywords: ["claude", "binary", "path", "executable", "command", "override"],
+  },
+  {
+    id: "providers.claude.env",
+    section: "providers",
+    title: "Claude environment variables",
+    description: "Extra env vars and unset variables for Claude Code (sensitive keys masked).",
+    controlId: "ctrl-provider-claude-env",
+    providerId: "claude",
+    keywords: ["claude", "env", "environment", "api key", "token", "secret", "unsetEnv", "proxy"],
+  },
+  {
+    id: "providers.codex.enabled",
+    section: "providers",
+    title: "Codex enabled",
+    description: "Allow the daemon to discover models and run OpenAI Codex sessions.",
+    controlId: "ctrl-provider-codex-enabled",
+    providerId: "codex",
+    keywords: ["codex", "openai", "gpt", "provider", "enable", "disable", "toggle"],
+  },
+  {
+    id: "providers.codex.command",
+    section: "providers",
+    title: "Codex CLI command override",
+    description: "Custom binary path or prefix flags for launching Codex.",
+    controlId: "ctrl-provider-codex-command",
+    providerId: "codex",
+    keywords: ["codex", "binary", "path", "executable", "command", "override"],
+  },
+  {
+    id: "providers.codex.env",
+    section: "providers",
+    title: "Codex environment variables",
+    description: "Extra env vars and unset variables for Codex (sensitive keys masked).",
+    controlId: "ctrl-provider-codex-env",
+    providerId: "codex",
+    keywords: ["codex", "env", "environment", "api key", "token", "secret", "unsetEnv"],
+  },
+  {
+    id: "providers.gemini.enabled",
+    section: "providers",
+    title: "Gemini CLI enabled",
+    description: "Allow the daemon to discover models and run Gemini CLI sessions.",
+    controlId: "ctrl-provider-gemini-enabled",
+    providerId: "gemini",
+    keywords: ["gemini", "google", "provider", "enable", "disable", "toggle"],
+  },
+  {
+    id: "providers.gemini.command",
+    section: "providers",
+    title: "Gemini CLI command override",
+    description: "Custom binary path or flags for launching Gemini CLI over ACP.",
+    controlId: "ctrl-provider-gemini-command",
+    providerId: "gemini",
+    keywords: ["gemini", "acp", "binary", "path", "executable", "command", "override"],
+  },
+  {
+    id: "providers.gemini.env",
+    section: "providers",
+    title: "Gemini environment variables",
+    description: "Extra env vars and unset variables for Gemini CLI (sensitive keys masked).",
+    controlId: "ctrl-provider-gemini-env",
+    providerId: "gemini",
+    keywords: ["gemini", "env", "environment", "api key", "token", "secret", "unsetEnv"],
+  },
+
+  // Agent profiles
+  {
+    id: "profiles.list",
+    section: "profiles",
+    title: "Saved agent profiles",
+    description: "Create, edit, or delete reusable agent profiles persisted in daemon config.",
+    controlId: "ctrl-profiles-list",
+    keywords: ["agent", "profile", "preset", "create", "delete", "model", "reasoning", "effort", "mode"],
+  },
+  {
+    id: "profiles.appendSystemPrompt",
+    section: "profiles",
+    title: "Profile appendSystemPrompt",
+    description: "Per-profile instructions appended to the agent system prompt.",
+    controlId: "ctrl-profiles-prompt",
+    keywords: ["system prompt", "appendSystemPrompt", "instructions", "profile", "notes"],
+  },
+
+  // Daemon config
+  {
+    id: "daemon.host",
+    section: "daemon",
+    title: "Daemon bind host",
+    description: "Network interface the local daemon binds to (default 127.0.0.1).",
+    controlId: "ctrl-daemon-host",
+    keywords: ["host", "bind", "loopback", "127.0.0.1", "lan", "network", "listen"],
+  },
+  {
+    id: "daemon.port",
+    section: "daemon",
+    title: "Daemon port",
+    description: "TCP port for the daemon HTTP and WebSocket API (default 7420).",
+    controlId: "ctrl-daemon-port",
+    keywords: ["port", "7420", "http", "websocket", "server", "tcp"],
+  },
+  {
+    id: "daemon.appendSystemPrompt",
+    section: "daemon",
+    title: "Global appendSystemPrompt",
+    description: "Instructions appended to every agent launched by this daemon.",
+    controlId: "ctrl-daemon-prompt",
+    keywords: ["system prompt", "appendSystemPrompt", "global", "instructions", "rules"],
+  },
+  {
+    id: "daemon.catalogRefreshTimeoutMs",
+    section: "daemon",
+    title: "Catalog refresh timeout",
+    description: "Maximum wait time in milliseconds when probing each provider CLI.",
+    controlId: "ctrl-daemon-timeout",
+    keywords: ["timeout", "ms", "15000", "refresh", "probe", "catalog", "milliseconds"],
+  },
+
+  // Remote access
+  {
+    id: "remote.relayUrl",
+    section: "remote",
+    title: "Relay server URL",
+    description: "Outbound WebSocket relay endpoint for encrypted remote access.",
+    controlId: "ctrl-remote-relay",
+    keywords: ["relay", "wss", "https", "remote", "url", "tunnel"],
+  },
+  {
+    id: "remote.connections",
+    section: "remote",
+    title: "Connection profiles & direct URL",
+    description: "Manage local, relay, and direct HTTPS/WSS daemon connection endpoints.",
+    controlId: "ctrl-remote-connections",
+    keywords: ["direct", "local", "wifi", "connection", "profile", "endpoint", "url", "https", "wss"],
+  },
+  {
+    id: "remote.qrPairing",
+    section: "remote",
+    title: "QR code device pairing",
+    description: "End-to-end encrypted X25519 + ChaCha20-Poly1305 phone pairing.",
+    controlId: "ctrl-remote-qr",
+    keywords: ["qr", "pair", "pairing", "mobile", "phone", "android", "e2e", "x25519", "chacha20"],
+  },
+];

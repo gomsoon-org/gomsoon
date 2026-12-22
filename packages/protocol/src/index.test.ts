@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AgentProfileSchema,
+  DaemonConfigPatchSchema,
   DaemonConfigSchema,
   ImportAllActiveSessionsResponseSchema,
   ImportedSessionRecordSchema,
@@ -10,9 +11,13 @@ import {
   NativeSessionsListResponseSchema,
   ProviderCatalogSnapshotSchema,
   ProviderConfigSchema,
+  RedactedDaemonConfigSchema,
   SessionTranscriptSchema,
+  SidebarStatePatchSchema,
   SidebarStateSchema,
   WorkspaceRecordSchema,
+  isSensitiveEnvEntry,
+  isSensitiveEnvKey,
 } from "./index.js";
 
 describe("@gomsoon/protocol schemas", () => {
@@ -197,5 +202,66 @@ describe("@gomsoon/protocol schemas", () => {
       providerErrors: [],
     });
     expect(bulk.importedCount).toBe(1);
+  });
+
+  it("classifies sensitive env keys consistently and validates config/sidebar patches", () => {
+    expect(isSensitiveEnvKey("ANTHROPIC_API_KEY")).toBe(true);
+    expect(isSensitiveEnvKey("OPENAI_TOKEN")).toBe(true);
+    expect(isSensitiveEnvKey("MY_SECRET_VAL")).toBe(true);
+    expect(isSensitiveEnvKey("SSH_AUTH_SOCK")).toBe(false);
+    expect(isSensitiveEnvKey("HTTP_PROXY")).toBe(false);
+    expect(isSensitiveEnvEntry("HTTP_PROXY", "http://alice:hunter2@proxy.local:8080")).toBe(true);
+    expect(isSensitiveEnvEntry("REDIS_URL", "redis://:secretpass@127.0.0.1:6379")).toBe(true);
+    expect(isSensitiveEnvEntry("GIT_REMOTE", "https://ghp_1234567890@github.com/org/repo")).toBe(true);
+    expect(isSensitiveEnvEntry("ANTHROPIC_CUSTOM_HEADERS", "Authorization: Bearer tok_abc")).toBe(true);
+    expect(isSensitiveEnvEntry("HTTP_PROXY", "http://127.0.0.1:8080")).toBe(false);
+    expect(isSensitiveEnvEntry("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")).toBe(false);
+
+    const patch = DaemonConfigPatchSchema.parse({
+      host: "0.0.0.0",
+      port: 7421,
+      appendSystemPrompt: "Be concise.",
+      relayUrl: null,
+      catalogRefreshTimeoutMs: 20_000,
+      providers: {
+        claude: {
+          enabled: false,
+          command: null,
+          env: { HTTP_PROXY: "http://localhost:8080", OLD_KEY: null },
+          unsetEnv: ["CLAUDECODE"],
+        },
+      },
+    });
+    expect(patch.relayUrl).toBeNull();
+    expect(patch.providers?.claude?.command).toBeNull();
+
+    expect(() => DaemonConfigPatchSchema.parse({ port: 70000 })).toThrow();
+    expect(() => DaemonConfigPatchSchema.parse({ catalogRefreshTimeoutMs: 0 })).toThrow();
+    expect(() => DaemonConfigPatchSchema.parse({ relayUrl: "not-a-url" })).toThrow();
+
+    const redacted = RedactedDaemonConfigSchema.parse({
+      host: "127.0.0.1",
+      port: 7420,
+      appendSystemPrompt: "",
+      catalogRefreshTimeoutMs: 15_000,
+      providers: {
+        claude: {
+          enabled: true,
+          env: [
+            { key: "ANTHROPIC_API_KEY", value: null, sensitive: true, masked: true },
+            { key: "HTTP_PROXY", value: "http://localhost:8080", sensitive: false, masked: false },
+          ],
+          unsetEnv: [],
+          additionalModels: [],
+        },
+      },
+      agentProfiles: [],
+    });
+    expect(redacted.providers.claude?.env[0]?.masked).toBe(true);
+
+    const sidebarPatch = SidebarStatePatchSchema.parse({
+      visibility: { compactMode: true },
+    });
+    expect(sidebarPatch.visibility?.compactMode).toBe(true);
   });
 });

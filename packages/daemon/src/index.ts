@@ -4,15 +4,23 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   AgentProfileSchema,
+  DaemonConfigPatchSchema,
   DaemonConfigSchema,
   ImportAllActiveSessionsRequestSchema,
   ImportSessionRequestSchema,
   NativeSessionProviderSchema,
+  PROVIDER_IDS,
   PROTOCOL_VERSION,
+  ProviderConfigSchema,
   ProviderIdSchema,
+  RedactedDaemonConfigSchema,
+  RevealEnvRequestSchema,
+  SidebarStatePatchSchema,
   SidebarStateSchema,
+  isSensitiveEnvEntry,
   type AgentProfile,
   type DaemonConfig,
+  type DaemonConfigPatch,
   type ImportAllActiveSessionsRequest,
   type ImportAllActiveSessionsResponse,
   type ImportSessionRequest,
@@ -21,8 +29,11 @@ import {
   type NativeSessionsListResponse,
   type ProviderCatalogSnapshot,
   type ProviderId,
+  type RedactedDaemonConfig,
+  type RedactedProviderConfig,
   type SessionTranscript,
   type SidebarState,
+  type SidebarStatePatch,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import { WebSocketServer } from "ws";
@@ -62,8 +73,11 @@ export interface RunningDaemon {
   port: number;
   homeDir: string;
   getConfig(): DaemonConfig;
+  getRedactedConfig(): RedactedDaemonConfig;
+  updateConfig(patch: DaemonConfigPatch): Promise<RedactedDaemonConfig>;
+  revealProviderEnv(provider: ProviderId, key: string): string | null;
   getSidebarState(): SidebarState;
-  updateSidebarState(next: Partial<SidebarState>): Promise<SidebarState>;
+  updateSidebarState(next: SidebarStatePatch): Promise<SidebarState>;
   listProviders(options?: DiscoverProviderOptions): Promise<ProviderCatalogSnapshot[]>;
   getProviderCatalog(
     provider: ProviderId,
@@ -128,13 +142,16 @@ async function writeJsonAtomic(
   filePath: string,
   data: unknown,
   defaultMode?: number,
+  options: { enforceMode?: boolean } = {},
 ): Promise<void> {
   let targetMode = defaultMode;
-  try {
-    const existing = await stat(filePath);
-    targetMode = existing.mode & 0o777;
-  } catch {
-    // File does not exist yet; use defaultMode if supplied.
+  if (!options.enforceMode) {
+    try {
+      const existing = await stat(filePath);
+      targetMode = existing.mode & 0o777;
+    } catch {
+      // File does not exist yet; use defaultMode if supplied.
+    }
   }
 
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
@@ -147,6 +164,35 @@ async function writeJsonAtomic(
     await chmod(tempPath, targetMode);
   }
   await rename(tempPath, filePath);
+}
+
+const LOOPBACK_HOST_HEADER_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
+const ALLOWED_LOCAL_ORIGIN_RE =
+  /^(?:https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?|capacitor:\/\/localhost)$/i;
+
+function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
+}
+
+function isHostAndOriginLocal(req: IncomingMessage): boolean {
+  const hostHeader = req.headers.host;
+  if (typeof hostHeader !== "string" || !LOOPBACK_HOST_HEADER_RE.test(hostHeader.trim())) {
+    return false;
+  }
+  const originHeader = req.headers.origin;
+  if (
+    typeof originHeader === "string" &&
+    originHeader.trim().length > 0 &&
+    !ALLOWED_LOCAL_ORIGIN_RE.test(originHeader.trim())
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isLocalLoopbackAuthorized(req: IncomingMessage): boolean {
+  return isLoopbackAddress(req.socket.remoteAddress) && isHostAndOriginLocal(req);
 }
 
 class HttpRequestError extends Error {
@@ -231,13 +277,66 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const configPath = join(homeDir, "config.json");
   const sidebarPath = join(homeDir, "sidebar-state.json");
 
-  const { agentProfiles: _initialProfiles, ...runtimeConfigOverrides } =
+  const { agentProfiles: _initialProfiles, ...initialRuntimeOverrides } =
     options.config ?? {};
+  const runtimeConfigOverrides: Partial<DaemonConfig> = { ...initialRuntimeOverrides };
   const initialStoredConfig = await readConfigObjectStrict(configPath);
   let config = DaemonConfigSchema.parse({
     ...initialStoredConfig,
     ...options.config,
   });
+
+  const buildRedactedConfig = (source: DaemonConfig): RedactedDaemonConfig => {
+    const providers: Partial<Record<ProviderId, RedactedProviderConfig>> = {};
+    for (const providerId of PROVIDER_IDS) {
+      const providerCfg = source.providers?.[providerId];
+      const legacyEnv = source.providerEnv?.[providerId] ?? {};
+      const mergedEnv: Record<string, string> = {
+        ...legacyEnv,
+        ...(providerCfg?.env ?? {}),
+      };
+      const envEntries = Object.entries(mergedEnv)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, value]) => {
+          const sensitive = isSensitiveEnvEntry(key, value);
+          return {
+            key,
+            value: sensitive ? null : value,
+            sensitive,
+            masked: sensitive,
+          };
+        });
+      providers[providerId] = {
+        command: providerCfg?.command,
+        env: envEntries,
+        unsetEnv: providerCfg?.unsetEnv ?? [],
+        enabled: providerCfg?.enabled ?? true,
+        models: providerCfg?.models,
+        additionalModels: providerCfg?.additionalModels ?? [],
+      };
+    }
+    return RedactedDaemonConfigSchema.parse({
+      port: source.port,
+      host: source.host,
+      appendSystemPrompt: source.appendSystemPrompt,
+      relayUrl: source.relayUrl,
+      providers,
+      agentProfiles: source.agentProfiles,
+      catalogRefreshTimeoutMs: source.catalogRefreshTimeoutMs,
+    });
+  };
+
+  const revealProviderEnv = (provider: ProviderId, key: string): string | null => {
+    const providerEnv = config.providers?.[provider]?.env;
+    if (providerEnv && Object.prototype.hasOwnProperty.call(providerEnv, key)) {
+      return providerEnv[key] ?? null;
+    }
+    const legacyEnv = config.providerEnv?.[provider];
+    if (legacyEnv && Object.prototype.hasOwnProperty.call(legacyEnv, key)) {
+      return legacyEnv[key] ?? null;
+    }
+    return null;
+  };
 
   let sidebarState = SidebarStateSchema.parse(
     await readJsonOrDefault<Record<string, unknown>>(sidebarPath, {}),
@@ -273,6 +372,154 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     },
   });
 
+  let broadcastConfigRef: ((redacted: RedactedDaemonConfig) => void) | undefined;
+  let broadcastSidebarRef: (() => void) | undefined;
+
+  let sidebarWriteQueue: Promise<void> = Promise.resolve();
+  const enqueueSidebarWrite = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = sidebarWriteQueue.then(work, work);
+    sidebarWriteQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
+  const updateSidebarState = (next: SidebarStatePatch): Promise<SidebarState> =>
+    enqueueSidebarWrite(async () => {
+      const parsedPatch = SidebarStatePatchSchema.parse(next);
+      sidebarState = SidebarStateSchema.parse({
+        ...sidebarState,
+        ...parsedPatch,
+        visibility: {
+          ...sidebarState.visibility,
+          ...(parsedPatch.visibility ?? {}),
+        },
+        version: sidebarState.version + 1,
+        updatedAt: new Date().toISOString(),
+      });
+      await writeJsonAtomic(sidebarPath, sidebarState);
+      broadcastSidebarRef?.();
+      return sidebarState;
+    });
+
+  const updateConfig = (patchInput: DaemonConfigPatch): Promise<RedactedDaemonConfig> =>
+    enqueueConfigWrite(async () => {
+      const patch = DaemonConfigPatchSchema.parse(patchInput);
+      const currentDiskConfig = await readConfigObjectStrict(configPath);
+      const baseConfig = DaemonConfigSchema.parse({
+        ...config,
+        ...currentDiskConfig,
+      });
+
+      const nextDiskConfig: Record<string, unknown> = { ...currentDiskConfig };
+      if (patch.host !== undefined) nextDiskConfig["host"] = patch.host;
+      if (patch.port !== undefined) nextDiskConfig["port"] = patch.port;
+      if (patch.appendSystemPrompt !== undefined) {
+        nextDiskConfig["appendSystemPrompt"] = patch.appendSystemPrompt;
+      }
+      if (patch.catalogRefreshTimeoutMs !== undefined) {
+        nextDiskConfig["catalogRefreshTimeoutMs"] = patch.catalogRefreshTimeoutMs;
+      }
+      if (patch.relayUrl === null) {
+        delete nextDiskConfig["relayUrl"];
+      } else if (patch.relayUrl !== undefined) {
+        nextDiskConfig["relayUrl"] = patch.relayUrl;
+      }
+
+      const nextProviders: Record<string, unknown> = { ...baseConfig.providers };
+      const nextLegacyEnv: Record<string, Record<string, string>> = { ...baseConfig.providerEnv };
+      let providersChanged = false;
+
+      if (patch.providers) {
+        for (const providerId of PROVIDER_IDS) {
+          const providerPatch = patch.providers[providerId];
+          if (!providerPatch) continue;
+          providersChanged = true;
+
+          const existingProvider = ProviderConfigSchema.parse(
+            baseConfig.providers?.[providerId] ?? {},
+          );
+          const mergedEnv: Record<string, string> = {
+            ...(baseConfig.providerEnv?.[providerId] ?? {}),
+            ...existingProvider.env,
+          };
+          const legacyProviderEnv: Record<string, string> = {
+            ...(baseConfig.providerEnv?.[providerId] ?? {}),
+          };
+
+          if (providerPatch.env) {
+            for (const [envKey, envVal] of Object.entries(providerPatch.env)) {
+              if (envVal === null) {
+                delete mergedEnv[envKey];
+                delete legacyProviderEnv[envKey];
+              } else {
+                mergedEnv[envKey] = envVal;
+                delete legacyProviderEnv[envKey];
+              }
+            }
+          }
+
+          const nextProviderConfig = ProviderConfigSchema.parse({
+            ...existingProvider,
+            enabled: providerPatch.enabled ?? existingProvider.enabled,
+            command:
+              providerPatch.command === null
+                ? undefined
+                : (providerPatch.command ?? existingProvider.command),
+            env: mergedEnv,
+            unsetEnv: providerPatch.unsetEnv ?? existingProvider.unsetEnv,
+            additionalModels:
+              providerPatch.additionalModels ?? existingProvider.additionalModels,
+          });
+          nextProviders[providerId] = nextProviderConfig;
+          if (Object.keys(legacyProviderEnv).length > 0) {
+            nextLegacyEnv[providerId] = legacyProviderEnv;
+          } else {
+            delete nextLegacyEnv[providerId];
+          }
+        }
+        nextDiskConfig["providers"] = nextProviders;
+        if (Object.keys(nextLegacyEnv).length > 0) {
+          nextDiskConfig["providerEnv"] = nextLegacyEnv;
+        } else {
+          delete nextDiskConfig["providerEnv"];
+        }
+      }
+
+      if (patch.host !== undefined) delete runtimeConfigOverrides.host;
+      if (patch.port !== undefined) delete runtimeConfigOverrides.port;
+      if (patch.appendSystemPrompt !== undefined) {
+        delete runtimeConfigOverrides.appendSystemPrompt;
+      }
+      if (patch.relayUrl !== undefined) delete runtimeConfigOverrides.relayUrl;
+      if (patch.catalogRefreshTimeoutMs !== undefined) {
+        delete runtimeConfigOverrides.catalogRefreshTimeoutMs;
+      }
+      if (providersChanged) {
+        delete runtimeConfigOverrides.providers;
+        delete runtimeConfigOverrides.providerEnv;
+      }
+
+      const parsedNextConfig = DaemonConfigSchema.parse({
+        ...baseConfig,
+        ...nextDiskConfig,
+        ...runtimeConfigOverrides,
+        ...(patch.relayUrl === null ? { relayUrl: undefined } : {}),
+      });
+
+      await writeJsonAtomic(configPath, nextDiskConfig, 0o600, { enforceMode: true });
+      config = parsedNextConfig;
+
+      if (providersChanged || patch.catalogRefreshTimeoutMs !== undefined) {
+        providerRegistry.invalidateCache();
+      }
+
+      const redacted = buildRedactedConfig(config);
+      broadcastConfigRef?.(redacted);
+      return redacted;
+    });
+
   const upsertAgentProfile = (profileInput: AgentProfile): Promise<AgentProfile> =>
     enqueueConfigWrite(async () => {
       const profile = AgentProfileSchema.parse(profileInput);
@@ -294,7 +541,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         ...currentDiskConfig,
         agentProfiles: nextProfiles,
       };
-      await writeJsonAtomic(configPath, nextDiskConfig, 0o600);
+      await writeJsonAtomic(configPath, nextDiskConfig, 0o600, { enforceMode: true });
       config = DaemonConfigSchema.parse({
         ...nextDiskConfig,
         ...runtimeConfigOverrides,
@@ -320,7 +567,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         ...currentDiskConfig,
         agentProfiles: nextProfiles,
       };
-      await writeJsonAtomic(configPath, nextDiskConfig, 0o600);
+      await writeJsonAtomic(configPath, nextDiskConfig, 0o600, { enforceMode: true });
       config = DaemonConfigSchema.parse({
         ...nextDiskConfig,
         ...runtimeConfigOverrides,
@@ -337,6 +584,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
     const pathname = url.pathname;
 
+    if (pathname.startsWith("/api/") && !isHostAndOriginLocal(req)) {
+      sendJson(res, 403, {
+        error: "forbidden",
+        message: "Rejected non-local Host or Origin header",
+      });
+      return;
+    }
+
     if (method === "GET" && pathname === "/healthz") {
       sendJson(res, 200, {
         ok: true,
@@ -348,6 +603,85 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
     if (method === "GET" && pathname === "/api/sidebar") {
       sendJson(res, 200, sidebarState);
+      return;
+    }
+
+    if (method === "PATCH" && pathname === "/api/sidebar") {
+      const body = await readJsonBody(req);
+      const parsed = SidebarStatePatchSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(res, 400, {
+          error: "invalid_sidebar_patch",
+          message: parsed.error.issues[0]?.message ?? "Invalid sidebar state patch",
+        });
+        return;
+      }
+      const updated = await updateSidebarState(parsed.data);
+      sendJson(res, 200, updated);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/config") {
+      if (!isLocalLoopbackAuthorized(req)) {
+        sendJson(res, 403, {
+          error: "forbidden",
+          message: "Reading daemon configuration is restricted to local loopback clients",
+        });
+        return;
+      }
+      sendJson(res, 200, { config: buildRedactedConfig(config) });
+      return;
+    }
+
+    if (method === "PATCH" && pathname === "/api/config") {
+      if (!isLocalLoopbackAuthorized(req)) {
+        sendJson(res, 403, {
+          error: "forbidden",
+          message: "Modifying daemon configuration is restricted to local loopback clients",
+        });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const parsed = DaemonConfigPatchSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(res, 400, {
+          error: "invalid_config_patch",
+          message: parsed.error.issues[0]?.message ?? "Invalid daemon config patch",
+        });
+        return;
+      }
+      const updated = await updateConfig(parsed.data);
+      sendJson(res, 200, { config: updated });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/config/reveal-env") {
+      if (!isLocalLoopbackAuthorized(req)) {
+        sendJson(res, 403, {
+          error: "forbidden",
+          message: "Revealing sensitive environment variables is restricted to local loopback clients",
+        });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const parsed = RevealEnvRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(res, 400, {
+          error: "invalid_reveal_request",
+          message: parsed.error.issues[0]?.message ?? "Invalid reveal env request",
+        });
+        return;
+      }
+      const value = revealProviderEnv(parsed.data.provider, parsed.data.key);
+      if (value === null) {
+        sendJson(res, 404, { error: "env_key_not_found" });
+        return;
+      }
+      sendJson(res, 200, {
+        provider: parsed.data.provider,
+        key: parsed.data.key,
+        value,
+      });
       return;
     }
 
@@ -555,7 +889,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     });
   });
 
-  const wss = new WebSocketServer({ server, path: "/ws" });
+  const wss = new WebSocketServer({
+    server,
+    path: "/ws",
+    verifyClient: ({ req }: { req: IncomingMessage }) => isHostAndOriginLocal(req),
+  });
   wss.on("connection", (socket) => {
     socket.send(
       JSON.stringify({
@@ -568,11 +906,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     );
   });
 
-  const broadcastSidebarState = () => {
-    const payload = JSON.stringify({
-      type: "sidebar_state_updated",
-      sidebarState,
-    });
+  const broadcastWs = (message: Record<string, unknown>) => {
+    const payload = JSON.stringify(message);
     for (const client of wss.clients) {
       if (client.readyState === client.OPEN) {
         client.send(payload);
@@ -580,17 +915,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     }
   };
 
+  broadcastSidebarRef = () => {
+    broadcastWs({ type: "sidebar_state_updated", sidebarState });
+  };
+
+  broadcastConfigRef = (redacted) => {
+    broadcastWs({ type: "config_updated", config: redacted });
+  };
+
   broadcastSessionsRef = (snapshot) => {
-    const payload = JSON.stringify({
+    broadcastWs({
       type: "sessions_updated",
       workspaces: snapshot.workspaces,
       importedSessions: snapshot.importedSessions,
     });
-    for (const client of wss.clients) {
-      if (client.readyState === client.OPEN) {
-        client.send(payload);
-      }
-    }
   };
 
   await new Promise<void>((resolve, reject) => {
@@ -609,18 +947,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     port: actualPort,
     homeDir,
     getConfig: () => config,
+    getRedactedConfig: () => buildRedactedConfig(config),
+    updateConfig,
+    revealProviderEnv,
     getSidebarState: () => sidebarState,
-    async updateSidebarState(next: Partial<SidebarState>) {
-      sidebarState = SidebarStateSchema.parse({
-        ...sidebarState,
-        ...next,
-        version: sidebarState.version + 1,
-        updatedAt: new Date().toISOString(),
-      });
-      await writeJsonAtomic(sidebarPath, sidebarState);
-      broadcastSidebarState();
-      return sidebarState;
-    },
+    updateSidebarState,
     listProviders: (discoverOptions) => providerRegistry.discoverAll(discoverOptions),
     getProviderCatalog: (provider, discoverOptions) =>
       providerRegistry.discoverProvider(provider, discoverOptions),

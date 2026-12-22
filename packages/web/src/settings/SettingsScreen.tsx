@@ -1,0 +1,1948 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  PROVIDER_IDS,
+  isSensitiveEnvEntry,
+  type AgentProfile,
+  type ConnectionMode,
+  type ConnectionProfile,
+  type ProviderCatalogSnapshot,
+  type ProviderId,
+  type RedactedDaemonConfig,
+  type SidebarState,
+} from "@gomsoon/protocol";
+import {
+  deleteAgentProfile,
+  fetchAgentProfiles,
+  fetchDaemonConfig,
+  fetchProviders,
+  fetchSidebarState,
+  patchDaemonConfig,
+  patchSidebarState,
+  refreshProviders,
+  revealProviderEnv,
+  upsertAgentProfile,
+} from "../api";
+import { SETTINGS_SECTIONS, type SettingsSectionId } from "./catalog";
+import { ArrowLeftIcon, PlusIcon, RefreshIcon, SearchIcon, SectionIcon } from "./icons";
+import { scrollIntoViewAsync } from "./reveal";
+import { searchSettings, type SettingsSearchItem } from "./search";
+import {
+  CONNECTION_PROFILES_STORAGE_KEY,
+  buildConfigDiffPatch,
+  formatCommandOverride,
+  normalizeProfileId,
+  parseConnectionProfilesJson,
+  validateAgentProfileDraft,
+  validateConnectionProfileDraft,
+  validateDaemonDraft,
+  validateEnvKey,
+  type DaemonDraftErrors,
+} from "./validation";
+import "./settings.css";
+
+export interface SettingsJumpTarget {
+  section: SettingsSectionId;
+  controlId: string | null;
+  nonce: number;
+}
+
+interface SettingsScreenProps {
+  settingsItems: readonly SettingsSearchItem[];
+  sidebarState: SidebarState;
+  liveConfig: RedactedDaemonConfig | null;
+  jumpTarget: SettingsJumpTarget | null;
+  onSidebarStateChange: (next: SidebarState) => void;
+  onConfigSynced: (next: RedactedDaemonConfig) => void;
+  onBackToWorkspace: () => void;
+  onOpenCommandCenter: () => void;
+}
+
+const PROVIDER_META: Record<ProviderId, { label: string; accent: string }> = {
+  claude: { label: "Claude Code", accent: "#e59a4b" },
+  codex: { label: "Codex", accent: "#58b795" },
+  gemini: { label: "Gemini CLI", accent: "#7ea8f8" },
+};
+
+const DEFAULT_SIDEBAR: SidebarState = {
+  version: 0,
+  projectOrder: [],
+  workspaceOrderByProject: {},
+  pinnedWorkspaceIds: [],
+  visibility: {
+    showArchived: false,
+    showEmptyProjects: true,
+    compactMode: false,
+  },
+};
+
+function ToggleSwitch({
+  id,
+  checked,
+  disabled,
+  label,
+  onChange,
+}: {
+  id?: string;
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <label className="gm-switch" aria-label={label}>
+      <input
+        id={id}
+        type="checkbox"
+        role="switch"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span className="gm-switch-track" />
+    </label>
+  );
+}
+
+interface ProfileEditorDraft {
+  isNew: boolean;
+  id: string;
+  name: string;
+  provider: ProviderId;
+  model: string;
+  modeId: string;
+  reasoningEffort: string;
+  appendSystemPrompt: string;
+  notes: string;
+}
+
+function profileToDraft(profile: AgentProfile): ProfileEditorDraft {
+  return {
+    isNew: false,
+    id: profile.id,
+    name: profile.name,
+    provider: profile.provider,
+    model: profile.model ?? "",
+    modeId: profile.modeId ?? "",
+    reasoningEffort: profile.reasoningEffort ?? "",
+    appendSystemPrompt: profile.appendSystemPrompt ?? "",
+    notes: profile.notes ?? "",
+  };
+}
+
+export function SettingsScreen({
+  settingsItems,
+  sidebarState,
+  liveConfig,
+  jumpTarget,
+  onSidebarStateChange,
+  onConfigSynced,
+  onBackToWorkspace,
+  onOpenCommandCenter,
+}: SettingsScreenProps) {
+  const [section, setSection] = useState<SettingsSectionId>(jumpTarget?.section ?? "providers");
+  const [mobilePane, setMobilePane] = useState<"list" | "detail">(
+    jumpTarget ? "detail" : "list",
+  );
+  const [query, setQuery] = useState("");
+  const [selectedSearchIdx, setSelectedSearchIdx] = useState(0);
+  const [highlightedControlId, setHighlightedControlId] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{
+    kind: "success" | "error" | "info";
+    text: string;
+  } | null>(null);
+
+  const [configBaseline, setConfigBaseline] = useState<RedactedDaemonConfig | null>(liveConfig);
+  const [providersCatalog, setProvidersCatalog] = useState<ProviderCatalogSnapshot[]>([]);
+  const [refreshingProviders, setRefreshingProviders] = useState(false);
+
+  // Editable Daemon + Provider + Relay form state
+  const [host, setHost] = useState("127.0.0.1");
+  const [port, setPort] = useState("7420");
+  const [appendSystemPrompt, setAppendSystemPrompt] = useState("");
+  const [catalogRefreshTimeoutMs, setCatalogRefreshTimeoutMs] = useState("15000");
+  const [relayUrl, setRelayUrl] = useState("");
+  const [providerEnabled, setProviderEnabled] = useState<Record<ProviderId, boolean>>({
+    claude: true,
+    codex: true,
+    gemini: true,
+  });
+  const [providerCommand, setProviderCommand] = useState<Record<ProviderId, string>>({
+    claude: "",
+    codex: "",
+    gemini: "",
+  });
+  const [providerEnvChanges, setProviderEnvChanges] = useState<
+    Record<ProviderId, Record<string, string | null>>
+  >({ claude: {}, codex: {}, gemini: {} });
+  const [providerUnsetEnvText, setProviderUnsetEnvText] = useState<Record<ProviderId, string>>({
+    claude: "",
+    codex: "",
+    gemini: "",
+  });
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
+  const [revealingKey, setRevealingKey] = useState<string | null>(null);
+  const [pendingReveal, setPendingReveal] = useState<{
+    controlId: string;
+    label?: string;
+    nonce: number;
+  } | null>(null);
+  const [loadingProviders, setLoadingProviders] = useState(false);
+  const [newEnvDraft, setNewEnvDraft] = useState<
+    Record<ProviderId, { key: string; value: string; error?: string }>
+  >({
+    claude: { key: "", value: "" },
+    codex: { key: "", value: "" },
+    gemini: { key: "", value: "" },
+  });
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<DaemonDraftErrors>({});
+
+  // Agent profiles CRUD state
+  const [profiles, setProfiles] = useState<AgentProfile[]>([]);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [profileDraft, setProfileDraft] = useState<ProfileEditorDraft | null>(null);
+  const [profileErrors, setProfileErrors] = useState<{ id?: string; name?: string }>({});
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Sidebar preferences busy state
+  const [savingSidebarKey, setSavingSidebarKey] = useState<string | null>(null);
+
+  // Remote connection profiles (client localStorage until #6 daemon relay store)
+  const [connections, setConnections] = useState<ConnectionProfile[]>(() => {
+    if (typeof window === "undefined") return [];
+    return parseConnectionProfilesJson(
+      window.localStorage.getItem(CONNECTION_PROFILES_STORAGE_KEY),
+    );
+  });
+  const [newConn, setNewConn] = useState<{ name: string; mode: ConnectionMode; url: string }>({
+    name: "",
+    mode: "direct",
+    url: "",
+  });
+  const [connErrors, setConnErrors] = useState<{ name?: string; url?: string }>({});
+
+  const detailRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const scrollSeqRef = useRef(0);
+  const highlightTimerRef = useRef<number | null>(null);
+  const claimedJumpNonceRef = useRef<number | null>(null);
+  const localRevealNonceRef = useRef(0);
+
+  const parsedUnsetEnv = useMemo<Record<ProviderId, string[]>>(
+    () => ({
+      claude: providerUnsetEnvText.claude
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      codex: providerUnsetEnvText.codex
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      gemini: providerUnsetEnvText.gemini
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    }),
+    [providerUnsetEnvText],
+  );
+
+  const applyConfigToForm = useCallback((cfg: RedactedDaemonConfig) => {
+    setConfigBaseline(cfg);
+    setHost(cfg.host);
+    setPort(String(cfg.port));
+    setAppendSystemPrompt(cfg.appendSystemPrompt);
+    setCatalogRefreshTimeoutMs(String(cfg.catalogRefreshTimeoutMs));
+    setRelayUrl(cfg.relayUrl ?? "");
+    setProviderEnabled({
+      claude: cfg.providers.claude?.enabled ?? true,
+      codex: cfg.providers.codex?.enabled ?? true,
+      gemini: cfg.providers.gemini?.enabled ?? true,
+    });
+    setProviderCommand({
+      claude: formatCommandOverride(cfg.providers.claude?.command),
+      codex: formatCommandOverride(cfg.providers.codex?.command),
+      gemini: formatCommandOverride(cfg.providers.gemini?.command),
+    });
+    setProviderUnsetEnvText({
+      claude: (cfg.providers.claude?.unsetEnv ?? []).join(", "),
+      codex: (cfg.providers.codex?.unsetEnv ?? []).join(", "),
+      gemini: (cfg.providers.gemini?.unsetEnv ?? []).join(", "),
+    });
+    setProviderEnvChanges({ claude: {}, codex: {}, gemini: {} });
+    setRevealedSecrets({});
+    setFieldErrors({});
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [cfg, profs, sb] = await Promise.all([
+        fetchDaemonConfig(),
+        fetchAgentProfiles(),
+        fetchSidebarState().catch(() => sidebarState ?? DEFAULT_SIDEBAR),
+      ]);
+      applyConfigToForm(cfg);
+      onConfigSynced(cfg);
+      setProfiles(profs);
+      onSidebarStateChange(sb);
+      setSelectedProfileId((prev) => {
+        if (prev && profs.some((p) => p.id === prev)) return prev;
+        return profs[0]?.id ?? null;
+      });
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+
+    // Load CLI provider discovery asynchronously so slow probes never block Settings controls
+    setLoadingProviders(true);
+    fetchProviders(false)
+      .then((catalogs) => setProvidersCatalog(catalogs))
+      .catch(() => {
+        // Non-fatal: catalog refresh button allows retrying discovery
+      })
+      .finally(() => setLoadingProviders(false));
+  }, [applyConfigToForm, onConfigSynced, onSidebarStateChange, sidebarState]);
+
+  useEffect(() => {
+    void loadAll();
+  }, []); // initial hydrate on entering Settings
+
+  useEffect(() => {
+    if (liveConfig && configBaseline === null) {
+      applyConfigToForm(liveConfig);
+    }
+  }, [applyConfigToForm, configBaseline, liveConfig]);
+
+  useEffect(() => {
+    if (!selectedProfileId) {
+      setProfileDraft((prev) => (prev?.isNew ? prev : null));
+      return;
+    }
+    const found = profiles.find((p) => p.id === selectedProfileId);
+    if (found) {
+      setProfileDraft(profileToDraft(found));
+      setProfileErrors({});
+      setConfirmDeleteId(null);
+    }
+  }, [profiles, selectedProfileId]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  const revealControl = useCallback((controlId: string | null, labelForAnnouncement?: string) => {
+    if (!controlId) return;
+    const seq = ++scrollSeqRef.current;
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+
+    requestAnimationFrame(() => {
+      const target = detailRef.current?.querySelector<HTMLElement>(
+        `[data-control-id="${controlId}"]`,
+      );
+      if (!target) return;
+      void scrollIntoViewAsync(target, { behavior: "smooth", block: "center" }).then(() => {
+        if (seq !== scrollSeqRef.current) return;
+        target.focus({ preventScroll: true });
+        setHighlightedControlId(controlId);
+        if (labelForAnnouncement) {
+          setAnnouncement(`Jumped to ${labelForAnnouncement}`);
+        }
+        highlightTimerRef.current = window.setTimeout(() => {
+          if (seq === scrollSeqRef.current) {
+            setHighlightedControlId(null);
+          }
+        }, 2000);
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!jumpTarget) return;
+    setSection(jumpTarget.section);
+    setMobilePane("detail");
+    if (loading || !jumpTarget.controlId) return;
+    if (claimedJumpNonceRef.current === jumpTarget.nonce) return;
+    claimedJumpNonceRef.current = jumpTarget.nonce;
+    const matched = settingsItems.find((item) => item.controlId === jumpTarget.controlId);
+    revealControl(jumpTarget.controlId, matched?.title);
+  }, [jumpTarget, loading, revealControl, settingsItems]);
+
+  // '/' focuses settings search when not typing in an input
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const inField =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (event.key === "/" && !inField && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const searchResults = useMemo(
+    () => searchSettings(settingsItems, query),
+    [settingsItems, query],
+  );
+  const hasQuery = query.trim().length > 0;
+
+  useEffect(() => {
+    if (!pendingReveal || loading) return;
+    setPendingReveal(null);
+    revealControl(pendingReveal.controlId, pendingReveal.label);
+  }, [loading, pendingReveal, revealControl]);
+
+  const openSearchResult = useCallback(
+    (item: SettingsSearchItem) => {
+      setSection(item.section);
+      setMobilePane("detail");
+      if (!item.controlId) return;
+      if (loading) {
+        setPendingReveal({
+          controlId: item.controlId,
+          label: item.title,
+          nonce: ++localRevealNonceRef.current,
+        });
+        return;
+      }
+      revealControl(item.controlId, item.title);
+    },
+    [loading, revealControl],
+  );
+
+  const pendingPatch = useMemo(() => {
+    if (!configBaseline) return {};
+    const portNum = Number(port);
+    const timeoutNum = Number(catalogRefreshTimeoutMs);
+    return buildConfigDiffPatch({
+      host,
+      port: Number.isInteger(portNum) ? portNum : configBaseline.port,
+      appendSystemPrompt,
+      catalogRefreshTimeoutMs:
+        Number.isInteger(timeoutNum) && timeoutNum > 0
+          ? timeoutNum
+          : configBaseline.catalogRefreshTimeoutMs,
+      relayUrl,
+      providerEnabled,
+      providerCommand,
+      providerEnvChanges,
+      providerUnsetEnv: parsedUnsetEnv,
+      baseline: configBaseline,
+    });
+  }, [
+    appendSystemPrompt,
+    catalogRefreshTimeoutMs,
+    configBaseline,
+    host,
+    parsedUnsetEnv,
+    port,
+    providerCommand,
+    providerEnabled,
+    providerEnvChanges,
+    relayUrl,
+  ]);
+
+  const hasUnsavedConfig = Object.keys(pendingPatch).length > 0;
+
+  const handleSaveConfig = async () => {
+    const errors = validateDaemonDraft({
+      host,
+      port,
+      catalogRefreshTimeoutMs,
+      relayUrl,
+    });
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      setStatusBanner({
+        kind: "error",
+        text: "Fix highlighted validation errors before saving.",
+      });
+      return;
+    }
+    if (!configBaseline) return;
+
+    const patch = buildConfigDiffPatch({
+      host,
+      port: Number(port),
+      appendSystemPrompt,
+      catalogRefreshTimeoutMs: Number(catalogRefreshTimeoutMs),
+      relayUrl,
+      providerEnabled,
+      providerCommand,
+      providerEnvChanges,
+      providerUnsetEnv: parsedUnsetEnv,
+      baseline: configBaseline,
+    });
+    if (Object.keys(patch).length === 0) return;
+
+    setSavingConfig(true);
+    setStatusBanner(null);
+    try {
+      const updated = await patchDaemonConfig(patch);
+      applyConfigToForm(updated);
+      onConfigSynced(updated);
+      setStatusBanner({
+        kind: "success",
+        text:
+          patch.host !== undefined || patch.port !== undefined
+            ? "Settings saved to ~/.gomsoon/config.json. Restart the daemon for host/port changes to take effect."
+            : "Settings saved to ~/.gomsoon/config.json.",
+      });
+      if (patch.providers) {
+        const refreshed = await fetchProviders(false).catch(() => providersCatalog);
+        setProvidersCatalog(refreshed);
+      }
+    } catch (err) {
+      setStatusBanner({
+        kind: "error",
+        text: `Save failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleRefreshProviders = async () => {
+    setRefreshingProviders(true);
+    setStatusBanner(null);
+    try {
+      const updated = await refreshProviders();
+      setProvidersCatalog(updated);
+      setStatusBanner({ kind: "success", text: "Provider model catalogs refreshed." });
+    } catch (err) {
+      setStatusBanner({
+        kind: "error",
+        text: `Catalog refresh failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setRefreshingProviders(false);
+    }
+  };
+
+  const handleRevealEnv = async (
+    providerId: ProviderId,
+    key: string,
+    pendingValue?: string | null,
+  ) => {
+    const cacheKey = `${providerId}:${key}`;
+    if (Object.prototype.hasOwnProperty.call(revealedSecrets, cacheKey)) {
+      setRevealedSecrets((prev) => {
+        const next = { ...prev };
+        delete next[cacheKey];
+        return next;
+      });
+      return;
+    }
+    if (typeof pendingValue === "string") {
+      setRevealedSecrets((prev) => ({ ...prev, [cacheKey]: pendingValue }));
+      return;
+    }
+    setRevealingKey(cacheKey);
+    try {
+      const value = await revealProviderEnv(providerId, key);
+      setRevealedSecrets((prev) => ({ ...prev, [cacheKey]: value }));
+    } catch (err) {
+      setStatusBanner({
+        kind: "error",
+        text: `Could not reveal ${key}: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setRevealingKey(null);
+    }
+  };
+
+  const handleAddEnv = (providerId: ProviderId) => {
+    const draft = newEnvDraft[providerId];
+    const key = draft.key.trim();
+    const keyErr = validateEnvKey(key);
+    if (keyErr) {
+      setNewEnvDraft((prev) => ({ ...prev, [providerId]: { ...draft, error: keyErr } }));
+      return;
+    }
+    setProviderEnvChanges((prev) => ({
+      ...prev,
+      [providerId]: { ...prev[providerId], [key]: draft.value },
+    }));
+    setNewEnvDraft((prev) => ({ ...prev, [providerId]: { key: "", value: "" } }));
+  };
+
+  const handleRemoveEnv = (providerId: ProviderId, key: string) => {
+    setProviderEnvChanges((prev) => {
+      const baselineHas = Boolean(
+        configBaseline?.providers[providerId]?.env.some((e) => e.key === key),
+      );
+      const nextMap = { ...prev[providerId] };
+      if (baselineHas) {
+        nextMap[key] = null;
+      } else {
+        delete nextMap[key];
+      }
+      return { ...prev, [providerId]: nextMap };
+    });
+  };
+
+  const handleToggleSidebar = async (
+    key: "showArchived" | "showEmptyProjects" | "compactMode",
+    nextVal: boolean,
+  ) => {
+    setSavingSidebarKey(key);
+    setStatusBanner(null);
+    const prev = sidebarState;
+    const optimistic: SidebarState = {
+      ...prev,
+      visibility: { ...prev.visibility, [key]: nextVal },
+    };
+    onSidebarStateChange(optimistic);
+    try {
+      const updated = await patchSidebarState({ visibility: { [key]: nextVal } });
+      onSidebarStateChange(updated);
+    } catch (err) {
+      onSidebarStateChange(prev);
+      setStatusBanner({
+        kind: "error",
+        text: `Failed to update sidebar preference: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setSavingSidebarKey(null);
+    }
+  };
+
+  const handleSaveProfile = async () => {
+    if (!profileDraft) return;
+    const errors = validateAgentProfileDraft({
+      id: profileDraft.id,
+      name: profileDraft.name,
+      provider: profileDraft.provider,
+    });
+    setProfileErrors(errors);
+    if (Object.keys(errors).length > 0) return;
+
+    setSavingProfile(true);
+    setStatusBanner(null);
+    try {
+      const payload: AgentProfile = {
+        id: profileDraft.id.trim(),
+        name: profileDraft.name.trim(),
+        provider: profileDraft.provider,
+        ...(profileDraft.model.trim() ? { model: profileDraft.model.trim() } : {}),
+        ...(profileDraft.modeId.trim() ? { modeId: profileDraft.modeId.trim() } : {}),
+        ...(profileDraft.reasoningEffort.trim()
+          ? { reasoningEffort: profileDraft.reasoningEffort.trim() }
+          : {}),
+        ...(profileDraft.appendSystemPrompt.trim()
+          ? { appendSystemPrompt: profileDraft.appendSystemPrompt }
+          : {}),
+        ...(profileDraft.notes.trim() ? { notes: profileDraft.notes.trim() } : {}),
+      };
+      const saved = await upsertAgentProfile(payload);
+      const updatedList = await fetchAgentProfiles();
+      setProfiles(updatedList);
+      setSelectedProfileId(saved.id);
+      setProfileDraft(profileToDraft(saved));
+      setStatusBanner({ kind: "success", text: `Saved profile "${saved.name}".` });
+    } catch (err) {
+      setStatusBanner({
+        kind: "error",
+        text: `Profile save failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleDeleteProfile = async (profileId: string) => {
+    setSavingProfile(true);
+    setStatusBanner(null);
+    try {
+      await deleteAgentProfile(profileId);
+      const updatedList = await fetchAgentProfiles();
+      setProfiles(updatedList);
+      setSelectedProfileId(updatedList[0]?.id ?? null);
+      setConfirmDeleteId(null);
+      setStatusBanner({ kind: "info", text: `Deleted profile "${profileId}".` });
+    } catch (err) {
+      setStatusBanner({
+        kind: "error",
+        text: `Delete failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const persistConnections = (next: ConnectionProfile[]) => {
+    setConnections(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(CONNECTION_PROFILES_STORAGE_KEY, JSON.stringify(next));
+    }
+  };
+
+  const handleAddConnection = () => {
+    const errors = validateConnectionProfileDraft(newConn);
+    setConnErrors(errors);
+    if (Object.keys(errors).length > 0) return;
+
+    const created: ConnectionProfile = {
+      id: `conn-${Date.now()}`,
+      name: newConn.name.trim(),
+      mode: newConn.mode,
+      url: newConn.url.trim(),
+    };
+    persistConnections([...connections, created]);
+    setNewConn({ name: "", mode: "direct", url: "" });
+    setConnErrors({});
+    setStatusBanner({ kind: "success", text: `Added connection profile "${created.name}".` });
+  };
+
+  const handleRemoveConnection = (id: string) => {
+    persistConnections(connections.filter((c) => c.id !== id));
+  };
+
+  const activeSectionMeta = SETTINGS_SECTIONS.find((s) => s.id === section)!;
+  const workspaceSections = SETTINGS_SECTIONS.filter((s) => s.group === "Workspace");
+  const hostSections = SETTINGS_SECTIONS.filter((s) => s.group === "Host & Agents");
+
+  const rowClass = (controlId: string, opts?: { col?: boolean; stackMobile?: boolean }) =>
+    `gm-setting-row${opts?.col ? " col" : ""}${opts?.stackMobile ? " stack-mobile" : ""}${
+      highlightedControlId === controlId ? " highlighted" : ""
+    }`;
+
+  const activeRailResultId =
+    hasQuery && searchResults[selectedSearchIdx]
+      ? `gm-rail-result-${selectedSearchIdx}`
+      : undefined;
+
+  const modelsForSelectedProvider = useMemo(() => {
+    if (!profileDraft) return [];
+    return (
+      providersCatalog.find((p) => p.provider === profileDraft.provider)?.models ?? []
+    );
+  }, [profileDraft, providersCatalog]);
+
+  return (
+    <div className="gm-settings-shell" data-mobile-pane={mobilePane}>
+      <nav className="gm-settings-rail" aria-label="Settings navigation">
+        <button
+          type="button"
+          className="gm-settings-back-btn"
+          onClick={onBackToWorkspace}
+        >
+          <span className="gm-settings-back-left">
+            <ArrowLeftIcon size={15} />
+            <span>Back to workspace</span>
+          </span>
+          <span className="gm-kbd">Esc</span>
+        </button>
+
+        <div className="gm-search-field">
+          <span className="gm-search-field-icon">
+            <SearchIcon size={14} />
+          </span>
+          <input
+            ref={searchInputRef}
+            type="search"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={hasQuery}
+            aria-controls="gm-settings-search-listbox"
+            aria-activedescendant={activeRailResultId}
+            className="gm-search-field-input"
+            aria-label="Search settings"
+            placeholder="Search settings…"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedSearchIdx(0);
+            }}
+            onKeyDown={(e) => {
+              if (!hasQuery) return;
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                if (searchResults.length > 0) {
+                  setSelectedSearchIdx((i) => (i + 1) % searchResults.length);
+                }
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                if (searchResults.length > 0) {
+                  setSelectedSearchIdx(
+                    (i) => (i - 1 + searchResults.length) % searchResults.length,
+                  );
+                }
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                const picked = searchResults[selectedSearchIdx] ?? searchResults[0];
+                if (picked) openSearchResult(picked);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setQuery("");
+              }
+            }}
+          />
+          {hasQuery ? (
+            <button
+              type="button"
+              className="gm-search-field-clear"
+              aria-label="Clear settings search"
+              onClick={() => setQuery("")}
+            >
+              ×
+            </button>
+          ) : (
+            <span className="gm-kbd gm-search-kbd" aria-hidden="true">
+              /
+            </span>
+          )}
+        </div>
+
+        {hasQuery ? (
+          <div
+            id="gm-settings-search-listbox"
+            className="gm-rail-results"
+            role="listbox"
+            aria-label="Settings search results"
+          >
+            {searchResults.length === 0 ? (
+              <div className="gm-rail-empty">
+                No settings match &ldquo;{query.trim()}&rdquo;. Try &ldquo;relay&rdquo;, &ldquo;port&rdquo;,
+                &ldquo;claude&rdquo;, or &ldquo;compact&rdquo;.
+              </div>
+            ) : (
+              searchResults.map((item, idx) => (
+                <button
+                  key={item.id}
+                  id={`gm-rail-result-${idx}`}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === selectedSearchIdx}
+                  className={`gm-rail-result-btn${idx === selectedSearchIdx ? " selected" : ""}`}
+                  onMouseEnter={() => setSelectedSearchIdx(idx)}
+                  onClick={() => openSearchResult(item)}
+                >
+                  <SectionIcon id={item.section} size={15} />
+                  <span style={{ minWidth: 0 }}>
+                    <span className="gm-rail-result-title" style={{ display: "block" }}>
+                      {item.title}
+                    </span>
+                    {item.sectionLabel && (
+                      <span className="gm-rail-result-sub" style={{ display: "block" }}>
+                        {item.sectionLabel}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        ) : (
+          <div>
+            <div className="gm-rail-group-label">Workspace</div>
+            {workspaceSections.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className={`gm-rail-nav-btn${section === s.id ? " active" : ""}`}
+                onClick={() => {
+                  setSection(s.id);
+                  setMobilePane("detail");
+                }}
+              >
+                <SectionIcon id={s.id} size={15} />
+                <span>{s.label}</span>
+              </button>
+            ))}
+
+            <div className="gm-rail-group-label" style={{ marginTop: 8 }}>
+              Host &amp; Agents
+            </div>
+            {hostSections.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className={`gm-rail-nav-btn${section === s.id ? " active" : ""}`}
+                onClick={() => {
+                  setSection(s.id);
+                  setMobilePane("detail");
+                }}
+              >
+                <SectionIcon id={s.id} size={15} />
+                <span>{s.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="gm-sidebar-footer">
+          <button
+            type="button"
+            className="gm-cmdk-trigger"
+            onClick={onOpenCommandCenter}
+          >
+            <span className="gm-cmdk-trigger-left">
+              <SearchIcon size={14} />
+              <span>Command Center</span>
+            </span>
+            <span className="gm-kbd">⌘K</span>
+          </button>
+        </div>
+      </nav>
+
+      <main className="gm-settings-detail" ref={detailRef}>
+        <button
+          type="button"
+          className="gm-ghost-btn gm-settings-mobile-back"
+          onClick={() => setMobilePane("list")}
+        >
+          <ArrowLeftIcon size={14} />
+          <span>Settings</span>
+        </button>
+
+        <header className="gm-settings-head">
+          <h1 className="gm-settings-title">{activeSectionMeta.label}</h1>
+          <p className="gm-settings-sub">{activeSectionMeta.description}</p>
+        </header>
+
+        {loadError && (
+          <div className="gm-banner error" role="alert">
+            <span>Could not reach daemon settings API: {loadError}</span>
+            <button type="button" className="gm-ghost-btn" onClick={() => void loadAll()}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {statusBanner && (
+          <div className={`gm-banner ${statusBanner.kind}`} role="status">
+            <span>{statusBanner.text}</span>
+            <button
+              type="button"
+              className="gm-ghost-btn gm-small-btn"
+              onClick={() => setStatusBanner(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="gm-setting-stack" aria-busy="true" aria-label="Loading settings">
+            <div className="gm-skeleton-row" />
+            <div className="gm-skeleton-row" />
+            <div className="gm-skeleton-row" />
+          </div>
+        ) : (
+          <>
+            {/* ===================== SIDEBAR PREFERENCES ===================== */}
+            {section === "sidebar" && (
+              <div className="gm-setting-stack">
+                <div
+                  className={rowClass("ctrl-sidebar-archived")}
+                  data-control-id="ctrl-sidebar-archived"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <div className="gm-setting-label">Show archived sessions</div>
+                    <div className="gm-setting-desc">
+                      Include archived sessions in the workspace list across desktop and mobile.
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={sidebarState.visibility.showArchived}
+                    disabled={savingSidebarKey === "showArchived"}
+                    label="Show archived sessions"
+                    onChange={(next) => void handleToggleSidebar("showArchived", next)}
+                  />
+                </div>
+
+                <div
+                  className={rowClass("ctrl-sidebar-empty")}
+                  data-control-id="ctrl-sidebar-empty"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <div className="gm-setting-label">Show empty projects</div>
+                    <div className="gm-setting-desc">
+                      Keep project groups visible even when they have no active sessions.
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={sidebarState.visibility.showEmptyProjects}
+                    disabled={savingSidebarKey === "showEmptyProjects"}
+                    label="Show empty projects"
+                    onChange={(next) => void handleToggleSidebar("showEmptyProjects", next)}
+                  />
+                </div>
+
+                <div
+                  className={rowClass("ctrl-sidebar-compact")}
+                  data-control-id="ctrl-sidebar-compact"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <div className="gm-setting-label">Compact sidebar mode</div>
+                    <div className="gm-setting-desc">
+                      Tighter vertical spacing so more workspaces and sessions stay visible.
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={sidebarState.visibility.compactMode}
+                    disabled={savingSidebarKey === "compactMode"}
+                    label="Compact sidebar mode"
+                    onChange={(next) => void handleToggleSidebar("compactMode", next)}
+                  />
+                </div>
+
+                <div
+                  className={rowClass("ctrl-sidebar-sync")}
+                  data-control-id="ctrl-sidebar-sync"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <div className="gm-setting-label">Synced sidebar order</div>
+                    <div className="gm-setting-desc gm-tabular">
+                      {sidebarState.projectOrder.length} ordered projects ·{" "}
+                      {sidebarState.pinnedWorkspaceIds.length} pinned workspaces · state v
+                      {sidebarState.version}
+                    </div>
+                  </div>
+                  <span className="gm-pill ok">Daemon synced</span>
+                </div>
+              </div>
+            )}
+
+            {/* ===================== PROVIDERS ===================== */}
+            {section === "providers" && (
+              <div className="gm-setting-stack">
+                <div
+                  className={rowClass("ctrl-providers-refresh", { stackMobile: true })}
+                  data-control-id="ctrl-providers-refresh"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <div className="gm-setting-label">
+                      <span>CLI model discovery</span>
+                      {loadingProviders && <span className="gm-pill">Scanning…</span>}
+                    </div>
+                    <div className="gm-setting-desc">
+                      Probe installed Claude Code, Codex, and Gemini CLI binaries for available models.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="gm-ghost-btn"
+                    disabled={refreshingProviders}
+                    onClick={() => void handleRefreshProviders()}
+                  >
+                    <RefreshIcon size={14} />
+                    <span>{refreshingProviders ? "Refreshing…" : "Refresh models"}</span>
+                  </button>
+                </div>
+
+                {PROVIDER_IDS.map((pid) => {
+                  const meta = PROVIDER_META[pid];
+                  const snapshot = providersCatalog.find((p) => p.provider === pid);
+                  const baseEnv = configBaseline?.providers[pid]?.env ?? [];
+                  const delta = providerEnvChanges[pid];
+
+                  // Merge baseline redacted env + pending edits (sensitive pending keys stay masked)
+                  const envMap = new Map<
+                    string,
+                    { key: string; value: string | null; sensitive: boolean; pending?: boolean }
+                  >();
+                  for (const entry of baseEnv) {
+                    envMap.set(entry.key, {
+                      key: entry.key,
+                      value: entry.value,
+                      sensitive: entry.sensitive,
+                    });
+                  }
+                  for (const [k, v] of Object.entries(delta)) {
+                    if (v === null) {
+                      envMap.delete(k);
+                    } else {
+                      envMap.set(k, {
+                        key: k,
+                        value: v,
+                        sensitive: isSensitiveEnvEntry(k, v),
+                        pending: true,
+                      });
+                    }
+                  }
+                  const envRows = [...envMap.values()].sort((a, b) => a.key.localeCompare(b.key));
+                  const addDraft = newEnvDraft[pid];
+                  const isDraftValueSensitive = isSensitiveEnvEntry(addDraft.key, addDraft.value);
+
+                  return (
+                    <div key={pid} className="gm-setting-stack">
+                      <h2 className="gm-setting-group-heading">
+                        <span
+                          className="gm-provider-dot"
+                          style={{ backgroundColor: meta.accent }}
+                          aria-hidden="true"
+                        />
+                        <span>{meta.label}</span>
+                        {snapshot && (
+                          <span className={`gm-pill gm-tabular ${snapshot.available ? "ok" : "err"}`}>
+                            {snapshot.available
+                              ? `${snapshot.models.length} models`
+                              : snapshot.enabled
+                                ? "Unavailable"
+                                : "Disabled"}
+                          </span>
+                        )}
+                      </h2>
+
+                      <div
+                        className={rowClass(`ctrl-provider-${pid}-enabled`)}
+                        data-control-id={`ctrl-provider-${pid}-enabled`}
+                        tabIndex={-1}
+                      >
+                        <div>
+                          <div className="gm-setting-label">{meta.label} enabled</div>
+                          <div className="gm-setting-desc gm-mono">
+                            {snapshot?.binaryPath ??
+                              snapshot?.error?.message ??
+                              `Uses '${pid}' from PATH`}
+                          </div>
+                          {snapshot && snapshot.models.length > 0 && (
+                            <div className="gm-model-chips">
+                              {snapshot.models.slice(0, 6).map((m) => (
+                                <span key={m.id} className="gm-pill gm-mono">
+                                  {m.id}
+                                </span>
+                              ))}
+                              {snapshot.models.length > 6 && (
+                                <span className="gm-pill">
+                                  +{snapshot.models.length - 6} more
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <ToggleSwitch
+                          checked={providerEnabled[pid]}
+                          label={`Enable ${meta.label}`}
+                          onChange={(next) =>
+                            setProviderEnabled((prev) => ({ ...prev, [pid]: next }))
+                          }
+                        />
+                      </div>
+
+                      <div
+                        className={rowClass(`ctrl-provider-${pid}-command`, { col: true })}
+                        data-control-id={`ctrl-provider-${pid}-command`}
+                        tabIndex={-1}
+                      >
+                        <div>
+                          <label className="gm-setting-label" htmlFor={`cmd-${pid}`}>
+                            {meta.label} CLI command override
+                          </label>
+                          <div className="gm-setting-desc">
+                            Leave blank to resolve <code className="gm-mono">{pid}</code> from PATH.
+                            Quote paths with spaces to pass arguments.
+                          </div>
+                        </div>
+                        <input
+                          id={`cmd-${pid}`}
+                          type="text"
+                          className="gm-input gm-mono"
+                          placeholder={`/opt/homebrew/bin/${pid}`}
+                          value={providerCommand[pid]}
+                          onChange={(e) =>
+                            setProviderCommand((prev) => ({ ...prev, [pid]: e.target.value }))
+                          }
+                        />
+                      </div>
+
+                      <div
+                        className={rowClass(`ctrl-provider-${pid}-env`, { col: true })}
+                        data-control-id={`ctrl-provider-${pid}-env`}
+                        tabIndex={-1}
+                      >
+                        <div>
+                          <div className="gm-setting-label">{meta.label} environment variables</div>
+                          <div className="gm-setting-desc">
+                            Sensitive keys and URLs with embedded credentials stay masked until
+                            revealed. Environment values are never indexed in settings search.
+                          </div>
+                        </div>
+
+                        {envRows.length === 0 ? (
+                          <div className="gm-empty-well">
+                            No custom environment variables configured for {meta.label}.
+                          </div>
+                        ) : (
+                          <div className="gm-env-table">
+                            {envRows.map((row) => {
+                              const revealId = `${pid}:${row.key}`;
+                              const revealed = Object.prototype.hasOwnProperty.call(
+                                revealedSecrets,
+                                revealId,
+                              );
+                              const displayVal = row.sensitive
+                                ? revealed
+                                  ? revealedSecrets[revealId]
+                                  : "••••••••••••"
+                                : (row.value ?? "");
+                              return (
+                                <div key={row.key} className="gm-env-item gm-mono">
+                                  <span>
+                                    {row.key}
+                                    {row.pending && (
+                                      <span className="gm-pill accent" style={{ marginLeft: 8 }}>
+                                        Unsaved
+                                      </span>
+                                    )}
+                                  </span>
+                                  <div className="gm-env-actions">
+                                    <span style={{ color: "var(--gm-muted)", wordBreak: "break-all" }}>
+                                      {displayVal}
+                                    </span>
+                                    {row.sensitive && (
+                                      <button
+                                        type="button"
+                                        className="gm-ghost-btn gm-small-btn"
+                                        disabled={revealingKey === revealId}
+                                        onClick={() =>
+                                          void handleRevealEnv(
+                                            pid,
+                                            row.key,
+                                            row.pending ? row.value : undefined,
+                                          )
+                                        }
+                                      >
+                                        {revealingKey === revealId
+                                          ? "…"
+                                          : revealed
+                                            ? "Hide"
+                                            : "Reveal"}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="gm-ghost-btn gm-small-btn"
+                                      onClick={() => handleRemoveEnv(pid, row.key)}
+                                    >
+                                      Remove
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div className="gm-add-inline">
+                          <input
+                            type="text"
+                            className="gm-input gm-mono"
+                            aria-label={`${meta.label} new environment variable name`}
+                            placeholder="ENV_KEY_NAME"
+                            value={addDraft.key}
+                            onChange={(e) =>
+                              setNewEnvDraft((prev) => ({
+                                ...prev,
+                                [pid]: { ...prev[pid], key: e.target.value, error: undefined },
+                              }))
+                            }
+                          />
+                          <input
+                            type={isDraftValueSensitive ? "password" : "text"}
+                            className="gm-input gm-mono"
+                            aria-label={`${meta.label} new environment variable value`}
+                            placeholder="Value (replaces existing key)"
+                            value={addDraft.value}
+                            onChange={(e) =>
+                              setNewEnvDraft((prev) => ({
+                                ...prev,
+                                [pid]: { ...prev[pid], value: e.target.value },
+                              }))
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="gm-ghost-btn"
+                            onClick={() => handleAddEnv(pid)}
+                          >
+                            <PlusIcon size={13} />
+                            <span>Set</span>
+                          </button>
+                        </div>
+                        {addDraft.error && <div className="gm-field-error">{addDraft.error}</div>}
+
+                        <div>
+                          <label
+                            className="gm-setting-desc"
+                            htmlFor={`unset-${pid}`}
+                            style={{ display: "block", marginBottom: 4 }}
+                          >
+                            Unset inherited env keys (comma-separated)
+                          </label>
+                          <input
+                            id={`unset-${pid}`}
+                            type="text"
+                            className="gm-input gm-mono"
+                            placeholder="CLAUDECODE, HTTP_PROXY"
+                            value={providerUnsetEnvText[pid]}
+                            onChange={(e) =>
+                              setProviderUnsetEnvText((prev) => ({
+                                ...prev,
+                                [pid]: e.target.value,
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* ===================== AGENT PROFILES ===================== */}
+            {section === "profiles" && (
+              <div className="gm-setting-stack">
+                <div
+                  className={rowClass("ctrl-profiles-list", { col: true })}
+                  data-control-id="ctrl-profiles-list"
+                  tabIndex={-1}
+                >
+                  <div className="gm-setting-row-head">
+                    <div>
+                      <div className="gm-setting-label">
+                        Saved agent profiles ({profiles.length})
+                      </div>
+                      <div className="gm-setting-desc">
+                        Reusable presets saved in <code className="gm-mono">~/.gomsoon/config.json</code>.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="gm-primary-btn"
+                      style={{ padding: "7px 12px", fontSize: 12.5 }}
+                      onClick={() => {
+                        setSelectedProfileId(null);
+                        setConfirmDeleteId(null);
+                        setProfileErrors({});
+                        setProfileDraft({
+                          isNew: true,
+                          id: "",
+                          name: "",
+                          provider: "claude",
+                          model: "",
+                          modeId: "",
+                          reasoningEffort: "",
+                          appendSystemPrompt: "",
+                          notes: "",
+                        });
+                      }}
+                    >
+                      <PlusIcon size={13} />
+                      <span>New profile</span>
+                    </button>
+                  </div>
+
+                  {profiles.length === 0 ? (
+                    <div className="gm-empty-well">
+                      No saved agent profiles yet. Create a profile to pair a provider, model,
+                      reasoning effort, and system prompt.
+                    </div>
+                  ) : (
+                    <div className="gm-env-table">
+                      {profiles.map((prof) => (
+                        <button
+                          key={prof.id}
+                          type="button"
+                          className={`gm-session-item${
+                            selectedProfileId === prof.id && !profileDraft?.isNew ? " active" : ""
+                          }`}
+                          onClick={() => setSelectedProfileId(prof.id)}
+                        >
+                          <span className="gm-session-title">{prof.name}</span>
+                          <span className="gm-session-meta">
+                            <span>{PROVIDER_META[prof.provider].label}</span>
+                            {prof.model && (
+                              <>
+                                <span>·</span>
+                                <span className="gm-mono">{prof.model}</span>
+                              </>
+                            )}
+                            {prof.reasoningEffort && (
+                              <>
+                                <span>·</span>
+                                <span>{prof.reasoningEffort}</span>
+                              </>
+                            )}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {profileDraft ? (
+                  <div
+                    className={rowClass("ctrl-profiles-prompt", { col: true })}
+                    data-control-id="ctrl-profiles-prompt"
+                    tabIndex={-1}
+                  >
+                    <div className="gm-setting-row-head">
+                      <div className="gm-setting-label">
+                        {profileDraft.isNew ? "Create agent profile" : `Edit: ${profileDraft.name}`}
+                      </div>
+                      {!profileDraft.isNew &&
+                        (confirmDeleteId === profileDraft.id ? (
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <button
+                              type="button"
+                              className="gm-danger-btn gm-small-btn"
+                              disabled={savingProfile}
+                              onClick={() => void handleDeleteProfile(profileDraft.id)}
+                            >
+                              Confirm delete
+                            </button>
+                            <button
+                              type="button"
+                              className="gm-ghost-btn gm-small-btn"
+                              onClick={() => setConfirmDeleteId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="gm-danger-btn gm-small-btn"
+                            onClick={() => setConfirmDeleteId(profileDraft.id)}
+                          >
+                            Delete profile
+                          </button>
+                        ))}
+                    </div>
+
+                    <div className="gm-field-grid">
+                      <div>
+                        <label className="gm-setting-desc" htmlFor="prof-name">
+                          Name
+                        </label>
+                        <input
+                          id="prof-name"
+                          type="text"
+                          className="gm-input"
+                          placeholder="e.g. Claude Reviewer"
+                          value={profileDraft.name}
+                          onChange={(e) => {
+                            const nextName = e.target.value;
+                            setProfileDraft((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    name: nextName,
+                                    id: prev.isNew ? normalizeProfileId(nextName) : prev.id,
+                                  }
+                                : null,
+                            );
+                          }}
+                        />
+                        {profileErrors.name && (
+                          <div className="gm-field-error">{profileErrors.name}</div>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="gm-setting-desc" htmlFor="prof-id">
+                          Profile ID
+                        </label>
+                        <input
+                          id="prof-id"
+                          type="text"
+                          className="gm-input gm-mono"
+                          disabled={!profileDraft.isNew}
+                          placeholder="claude-reviewer"
+                          value={profileDraft.id}
+                          onChange={(e) =>
+                            setProfileDraft((prev) =>
+                              prev ? { ...prev, id: e.target.value } : null,
+                            )
+                          }
+                        />
+                        {profileErrors.id && (
+                          <div className="gm-field-error">{profileErrors.id}</div>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="gm-setting-desc" htmlFor="prof-provider">
+                          Provider
+                        </label>
+                        <select
+                          id="prof-provider"
+                          className="gm-select"
+                          value={profileDraft.provider}
+                          onChange={(e) =>
+                            setProfileDraft((prev) =>
+                              prev ? { ...prev, provider: e.target.value as ProviderId } : null,
+                            )
+                          }
+                        >
+                          {PROVIDER_IDS.map((pid) => (
+                            <option key={pid} value={pid}>
+                              {PROVIDER_META[pid].label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="gm-setting-desc" htmlFor="prof-model">
+                          Model
+                        </label>
+                        <input
+                          id="prof-model"
+                          type="text"
+                          list="gm-provider-models-list"
+                          className="gm-input gm-mono"
+                          placeholder="Provider default"
+                          value={profileDraft.model}
+                          onChange={(e) =>
+                            setProfileDraft((prev) =>
+                              prev ? { ...prev, model: e.target.value } : null,
+                            )
+                          }
+                        />
+                        <datalist id="gm-provider-models-list">
+                          {modelsForSelectedProvider.map((m) => (
+                            <option key={m.id} value={m.id} />
+                          ))}
+                        </datalist>
+                      </div>
+
+                      <div>
+                        <label className="gm-setting-desc" htmlFor="prof-effort">
+                          Reasoning effort
+                        </label>
+                        <input
+                          id="prof-effort"
+                          type="text"
+                          className="gm-input gm-mono"
+                          placeholder="low / medium / high"
+                          value={profileDraft.reasoningEffort}
+                          onChange={(e) =>
+                            setProfileDraft((prev) =>
+                              prev ? { ...prev, reasoningEffort: e.target.value } : null,
+                            )
+                          }
+                        />
+                      </div>
+
+                      <div>
+                        <label className="gm-setting-desc" htmlFor="prof-mode">
+                          Mode ID
+                        </label>
+                        <input
+                          id="prof-mode"
+                          type="text"
+                          className="gm-input gm-mono"
+                          placeholder="auto / plan"
+                          value={profileDraft.modeId}
+                          onChange={(e) =>
+                            setProfileDraft((prev) =>
+                              prev ? { ...prev, modeId: e.target.value } : null,
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="gm-setting-desc" htmlFor="prof-prompt">
+                        Profile appendSystemPrompt
+                      </label>
+                      <textarea
+                        id="prof-prompt"
+                        className="gm-textarea"
+                        placeholder="Optional instructions appended when launching this profile…"
+                        value={profileDraft.appendSystemPrompt}
+                        onChange={(e) =>
+                          setProfileDraft((prev) =>
+                            prev ? { ...prev, appendSystemPrompt: e.target.value } : null,
+                          )
+                        }
+                      />
+                    </div>
+
+                    <div>
+                      <label className="gm-setting-desc" htmlFor="prof-notes">
+                        Notes
+                      </label>
+                      <input
+                        id="prof-notes"
+                        type="text"
+                        className="gm-input"
+                        placeholder="Short description of when to use this profile"
+                        value={profileDraft.notes}
+                        onChange={(e) =>
+                          setProfileDraft((prev) =>
+                            prev ? { ...prev, notes: e.target.value } : null,
+                          )
+                        }
+                      />
+                    </div>
+
+                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                      <button
+                        type="button"
+                        className="gm-ghost-btn"
+                        onClick={() => {
+                          if (selectedProfileId) {
+                            const orig = profiles.find((p) => p.id === selectedProfileId);
+                            setProfileDraft(orig ? profileToDraft(orig) : null);
+                          } else {
+                            setProfileDraft(null);
+                          }
+                          setProfileErrors({});
+                        }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="gm-primary-btn"
+                        disabled={savingProfile}
+                        onClick={() => void handleSaveProfile()}
+                      >
+                        {savingProfile ? "Saving…" : "Save profile"}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    className={rowClass("ctrl-profiles-prompt", { stackMobile: true })}
+                    data-control-id="ctrl-profiles-prompt"
+                    tabIndex={-1}
+                  >
+                    <div>
+                      <div className="gm-setting-label">Profile appendSystemPrompt</div>
+                      <div className="gm-setting-desc">
+                        Select a profile above or create a new profile to configure per-profile
+                        instructions.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="gm-ghost-btn"
+                      onClick={() => {
+                        setSelectedProfileId(null);
+                        setConfirmDeleteId(null);
+                        setProfileErrors({});
+                        setProfileDraft({
+                          isNew: true,
+                          id: "",
+                          name: "",
+                          provider: "claude",
+                          model: "",
+                          modeId: "",
+                          reasoningEffort: "",
+                          appendSystemPrompt: "",
+                          notes: "",
+                        });
+                      }}
+                    >
+                      <PlusIcon size={13} />
+                      <span>Create profile</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ===================== DAEMON CONFIG ===================== */}
+            {section === "daemon" && (
+              <div className="gm-setting-stack">
+                <div className="gm-field-grid-host">
+                  <div
+                    className={rowClass("ctrl-daemon-host", { col: true })}
+                    data-control-id="ctrl-daemon-host"
+                    tabIndex={-1}
+                  >
+                    <div>
+                      <label className="gm-setting-label" htmlFor="daemon-host">
+                        Daemon bind host
+                      </label>
+                      <div className="gm-setting-desc">
+                        Interface address the daemon listens on (restart required to apply).
+                      </div>
+                    </div>
+                    <input
+                      id="daemon-host"
+                      type="text"
+                      className="gm-input gm-mono"
+                      value={host}
+                      onChange={(e) => setHost(e.target.value)}
+                    />
+                    {fieldErrors.host && <div className="gm-field-error">{fieldErrors.host}</div>}
+                  </div>
+
+                  <div
+                    className={rowClass("ctrl-daemon-port", { col: true })}
+                    data-control-id="ctrl-daemon-port"
+                    tabIndex={-1}
+                  >
+                    <div>
+                      <label className="gm-setting-label" htmlFor="daemon-port">
+                        Daemon port
+                      </label>
+                      <div className="gm-setting-desc">TCP port (0–65535).</div>
+                    </div>
+                    <input
+                      id="daemon-port"
+                      type="number"
+                      min={0}
+                      max={65535}
+                      className="gm-input gm-mono gm-tabular"
+                      value={port}
+                      onChange={(e) => setPort(e.target.value)}
+                    />
+                    {fieldErrors.port && <div className="gm-field-error">{fieldErrors.port}</div>}
+                  </div>
+                </div>
+
+                <div
+                  className={rowClass("ctrl-daemon-prompt", { col: true })}
+                  data-control-id="ctrl-daemon-prompt"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <label className="gm-setting-label" htmlFor="daemon-prompt">
+                      Global appendSystemPrompt
+                    </label>
+                    <div className="gm-setting-desc">
+                      Appended to every provider launch across all agent profiles on this daemon.
+                    </div>
+                  </div>
+                  <textarea
+                    id="daemon-prompt"
+                    className="gm-textarea"
+                    placeholder="Instructions shared across every session…"
+                    value={appendSystemPrompt}
+                    onChange={(e) => setAppendSystemPrompt(e.target.value)}
+                  />
+                </div>
+
+                <div
+                  className={rowClass("ctrl-daemon-timeout", { stackMobile: true })}
+                  data-control-id="ctrl-daemon-timeout"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <label className="gm-setting-label" htmlFor="daemon-timeout">
+                      Catalog refresh timeout (ms)
+                    </label>
+                    <div className="gm-setting-desc">
+                      Maximum wait time per provider CLI during model discovery (default 15000).
+                    </div>
+                    {fieldErrors.catalogRefreshTimeoutMs && (
+                      <div className="gm-field-error">{fieldErrors.catalogRefreshTimeoutMs}</div>
+                    )}
+                  </div>
+                  <input
+                    id="daemon-timeout"
+                    type="number"
+                    min={1000}
+                    step={1000}
+                    className="gm-input gm-mono gm-tabular"
+                    style={{ width: 132 }}
+                    value={catalogRefreshTimeoutMs}
+                    onChange={(e) => setCatalogRefreshTimeoutMs(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* ===================== REMOTE ACCESS ===================== */}
+            {section === "remote" && (
+              <div className="gm-setting-stack">
+                <div
+                  className={rowClass("ctrl-remote-relay", { col: true })}
+                  data-control-id="ctrl-remote-relay"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <label className="gm-setting-label" htmlFor="remote-relay">
+                      Relay server URL
+                    </label>
+                    <div className="gm-setting-desc">
+                      Outbound HTTPS/WSS relay endpoint saved in daemon config. Leave blank to disable
+                      relay forwarding.
+                    </div>
+                  </div>
+                  <input
+                    id="remote-relay"
+                    type="url"
+                    className="gm-input gm-mono"
+                    placeholder="https://relay.gomsoon.dev"
+                    value={relayUrl}
+                    onChange={(e) => setRelayUrl(e.target.value)}
+                  />
+                  {fieldErrors.relayUrl && (
+                    <div className="gm-field-error">{fieldErrors.relayUrl}</div>
+                  )}
+                </div>
+
+                <div
+                  className={rowClass("ctrl-remote-connections", { col: true })}
+                  data-control-id="ctrl-remote-connections"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <div className="gm-setting-label">Connection profiles &amp; direct URL</div>
+                    <div className="gm-setting-desc">
+                      Saved endpoints for local Wi-Fi, direct HTTPS/WSS, or relay connections on this
+                      client.
+                    </div>
+                  </div>
+
+                  {connections.length === 0 ? (
+                    <div className="gm-empty-well">
+                      No connection profiles saved on this device yet. Add a local, direct, or relay
+                      endpoint below.
+                    </div>
+                  ) : (
+                    <div className="gm-env-table">
+                      {connections.map((conn) => (
+                        <div key={conn.id} className="gm-env-item">
+                          <div>
+                            <div style={{ fontWeight: 600, color: "var(--gm-ink)" }}>
+                              {conn.name}
+                            </div>
+                            <div className="gm-mono" style={{ color: "var(--gm-muted)", marginTop: 2 }}>
+                              {conn.url}
+                            </div>
+                          </div>
+                          <div className="gm-env-actions">
+                            <span className="gm-pill">{conn.mode}</span>
+                            <button
+                              type="button"
+                              className="gm-ghost-btn gm-small-btn"
+                              onClick={() => handleRemoveConnection(conn.id)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="gm-add-conn-inline">
+                    <input
+                      type="text"
+                      className="gm-input"
+                      aria-label="Connection profile name"
+                      placeholder="Profile name"
+                      value={newConn.name}
+                      onChange={(e) =>
+                        setNewConn((prev) => ({ ...prev, name: e.target.value }))
+                      }
+                    />
+                    <select
+                      className="gm-select"
+                      aria-label="Connection mode"
+                      value={newConn.mode}
+                      onChange={(e) =>
+                        setNewConn((prev) => ({ ...prev, mode: e.target.value as ConnectionMode }))
+                      }
+                    >
+                      <option value="local">Local</option>
+                      <option value="direct">Direct</option>
+                      <option value="relay">Relay</option>
+                    </select>
+                    <input
+                      type="url"
+                      className="gm-input gm-mono"
+                      aria-label="Connection URL"
+                      placeholder="https://mac.local:7420"
+                      value={newConn.url}
+                      onChange={(e) =>
+                        setNewConn((prev) => ({ ...prev, url: e.target.value }))
+                      }
+                    />
+                    <button type="button" className="gm-ghost-btn" onClick={handleAddConnection}>
+                      <PlusIcon size={13} />
+                      <span>Add</span>
+                    </button>
+                  </div>
+                  {(connErrors.name || connErrors.url) && (
+                    <div className="gm-field-error">{connErrors.name ?? connErrors.url}</div>
+                  )}
+                </div>
+
+                <div
+                  className={rowClass("ctrl-remote-qr")}
+                  data-control-id="ctrl-remote-qr"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <div className="gm-setting-label">QR code device pairing</div>
+                    <div className="gm-setting-desc">
+                      Pair a phone by QR code with end-to-end encryption. Not available yet.
+                    </div>
+                  </div>
+                  <span className="gm-pill">Planned</span>
+                </div>
+              </div>
+            )}
+
+            {hasUnsavedConfig && (
+              <div className="gm-save-sticky" role="status">
+                <span style={{ fontSize: 13, color: "var(--gm-accent-ink)", fontWeight: 550 }}>
+                  Unsaved changes in daemon configuration.
+                </span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="gm-ghost-btn"
+                    disabled={savingConfig}
+                    onClick={() => {
+                      if (configBaseline) applyConfigToForm(configBaseline);
+                      setStatusBanner(null);
+                    }}
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    className="gm-primary-btn"
+                    disabled={savingConfig}
+                    onClick={() => void handleSaveConfig()}
+                  >
+                    {savingConfig ? "Saving…" : "Save changes"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        <div className="gm-sr-only" aria-live="polite" aria-atomic="true">
+          {announcement}
+        </div>
+      </main>
+    </div>
+  );
+}

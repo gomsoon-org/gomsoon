@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import { SETTINGS_CATALOG, SETTINGS_SECTIONS } from "./catalog";
+import { buildSettingsSearchItems, searchSettings } from "./search";
+
+describe("settings search engine", () => {
+  const items = buildSettingsSearchItems();
+
+  it("indexes all five required domains with unique control targets", () => {
+    const sectionIds = SETTINGS_SECTIONS.map((s) => s.id);
+    expect(sectionIds).toEqual(["sidebar", "providers", "profiles", "daemon", "remote"]);
+
+    const controlIds = items
+      .map((item) => item.controlId)
+      .filter((id): id is string => id !== null);
+    expect(new Set(controlIds).size).toBe(controlIds.length);
+    expect(SETTINGS_CATALOG.length).toBeGreaterThanOrEqual(16);
+  });
+
+  it("finds settings by multi-token queries in any word order", () => {
+    const forward = searchSettings(items, "daemon port");
+    const reversed = searchSettings(items, "port daemon");
+    expect(forward[0]?.controlId).toBe("ctrl-daemon-port");
+    expect(reversed[0]?.controlId).toBe("ctrl-daemon-port");
+  });
+
+  it("ranks visible label matches ahead of hidden keyword matches", () => {
+    const relay = searchSettings(items, "relay");
+    expect(relay[0]?.controlId).toBe("ctrl-remote-relay");
+
+    const compact = searchSettings(items, "compact");
+    expect(compact[0]?.controlId).toBe("ctrl-sidebar-compact");
+  });
+
+  it("matches controls via hidden option and synonym keywords without scattered false positives", () => {
+    const qrHits = searchSettings(items, "x25519");
+    expect(qrHits.map((i) => i.controlId)).toContain("ctrl-remote-qr");
+
+    const promptHits = searchSettings(items, "appendSystemPrompt");
+    expect(promptHits.map((i) => i.controlId)).toContain("ctrl-daemon-prompt");
+    expect(promptHits.map((i) => i.controlId)).toContain("ctrl-profiles-prompt");
+
+    // Scattered letters in hidden keywords should NOT match (contiguous only on hidden)
+    expect(searchSettings(items, "x59")).toEqual([]);
+  });
+
+  it("includes section page entries and returns empty array for blank query", () => {
+    expect(searchSettings(items, "   ")).toEqual([]);
+    const daemonPages = searchSettings(items, "daemon config");
+    expect(daemonPages.some((i) => i.controlId === null && i.section === "daemon")).toBe(true);
+  });
+
+  it("supports extensible catalog entries (for #12 multi-account integration)", () => {
+    const extended = buildSettingsSearchItems([
+      {
+        id: "providers.accounts.fallback",
+        section: "providers",
+        title: "Auto-fallback on quota limit",
+        description: "Automatically switch to next priority account when rate limited.",
+        controlId: "ctrl-providers-auto-fallback",
+        keywords: ["quota", "priority", "account", "failover"],
+      },
+    ]);
+    const hits = searchSettings(extended, "quota fallback");
+    expect(hits[0]?.controlId).toBe("ctrl-providers-auto-fallback");
+  });
+});

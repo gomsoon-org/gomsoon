@@ -3,6 +3,7 @@ import { access, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import {
   ModelDescriptorSchema,
+  isSensitiveEnvKey,
   type DaemonConfig,
   type ModelDescriptor,
   type ProviderConfig,
@@ -28,9 +29,6 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const SENSITIVE_ENV_KEY_PATTERN =
-  /^(?!SSH_AUTH_SOCK$).*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL)/i;
-
 export function collectProviderSecretValues(
   provider: ProviderId,
   config: Pick<DaemonConfig, "providerEnv" | "providers">,
@@ -38,7 +36,7 @@ export function collectProviderSecretValues(
 ): string[] {
   const values: string[] = [];
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (typeof value === "string" && value.length > 0 && SENSITIVE_ENV_KEY_PATTERN.test(key)) {
+    if (typeof value === "string" && value.length > 0 && isSensitiveEnvKey(key)) {
       values.push(value);
     }
   }

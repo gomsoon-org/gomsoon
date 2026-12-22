@@ -46,10 +46,12 @@ export function groupSessionsByWorkspace(
   workspaces: readonly WorkspaceRecord[],
   sessions: readonly ImportedSessionRecord[],
   searchQuery: string,
+  options?: { includeArchived?: boolean },
 ): WorkspaceSessionGroup[] {
   const query = searchQuery.trim().toLowerCase();
+  const includeArchived = options?.includeArchived ?? false;
   const activeSessions = sessions.filter((s) => {
-    if (s.archivedAt !== null) return false;
+    if (!includeArchived && s.archivedAt !== null) return false;
     if (!query) return true;
     const haystack =
       `${s.title} ${s.firstPromptPreview ?? ""} ${s.cwd} ${PROVIDER_DISPLAY[s.provider].label}`.toLowerCase();
