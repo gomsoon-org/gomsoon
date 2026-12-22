@@ -68,6 +68,7 @@ const DEFAULT_SIDEBAR: SidebarState = {
   projectOrder: [],
   workspaceOrderByProject: {},
   pinnedWorkspaceIds: [],
+  workspaceSort: "updated",
   visibility: {
     showArchived: false,
     showEmptyProjects: true,

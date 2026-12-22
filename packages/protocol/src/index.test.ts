@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   AgentProfileSchema,
+  DaemonClientMessageSchema,
   DaemonConfigPatchSchema,
   DaemonConfigSchema,
+  DaemonServerMessageSchema,
   ImportAllActiveSessionsResponseSchema,
   ImportedSessionRecordSchema,
   ModelDescriptorSchema,
@@ -13,11 +15,19 @@ import {
   ProviderConfigSchema,
   RedactedDaemonConfigSchema,
   SessionTranscriptSchema,
+  SidebarCatalogSchema,
   SidebarStatePatchSchema,
   SidebarStateSchema,
   WorkspaceRecordSchema,
+  applyIncomingSidebarState,
+  applyStoredOrdering,
+  dedupeKeys,
+  hasVisibleOrderChanged,
   isSensitiveEnvEntry,
   isSensitiveEnvKey,
+  mergeSidebarStatePatch,
+  mergeWithRemainder,
+  projectSidebarView,
 } from "./index.js";
 
 describe("@gomsoon/protocol schemas", () => {
@@ -26,8 +36,10 @@ describe("@gomsoon/protocol schemas", () => {
     expect(parsed.version).toBe(0);
     expect(parsed.projectOrder).toEqual([]);
     expect(parsed.pinnedWorkspaceIds).toEqual([]);
+    expect(parsed.workspaceSort).toBe("updated");
     expect(parsed.visibility.showArchived).toBe(false);
     expect(parsed.visibility.showEmptyProjects).toBe(true);
+    expect(parsed.visibility.compactMode).toBe(false);
   });
 
   it("validates daemon config defaults and preserves backwards compatibility", () => {
@@ -202,6 +214,212 @@ describe("@gomsoon/protocol schemas", () => {
       providerErrors: [],
     });
     expect(bulk.importedCount).toBe(1);
+  });
+
+  it("validates catalog, patch, and WebSocket message schemas", () => {
+    const catalog = SidebarCatalogSchema.parse({
+      projects: [{ id: "proj-1", name: "gomsoon" }],
+      workspaces: [
+        {
+          id: "ws-1",
+          projectId: "proj-1",
+          name: "Sync sidebar",
+          createdAt: "2026-12-22T08:00:00.000Z",
+          updatedAt: "2026-12-22T09:00:00.000Z",
+        },
+      ],
+    });
+    expect(catalog.workspaces[0]?.status).toBe("idle");
+    expect(catalog.workspaces[0]?.archived).toBe(false);
+
+    const patch = SidebarStatePatchSchema.parse({
+      workspaceSort: "manual",
+      visibility: { compactMode: true },
+    });
+    expect(patch.visibility?.compactMode).toBe(true);
+    expect(patch.visibility?.showArchived).toBeUndefined();
+
+    const clientMsg = DaemonClientMessageSchema.parse({
+      type: "update_sidebar_state",
+      requestId: "req-1",
+      patch,
+    });
+    expect(clientMsg.type).toBe("update_sidebar_state");
+
+    const serverMsg = DaemonServerMessageSchema.parse({
+      type: "hello",
+      protocolVersion: 1,
+      sidebarState: SidebarStateSchema.parse({}),
+      catalog,
+    });
+    expect(serverMsg.type).toBe("hello");
+
+    expect(() =>
+      SidebarCatalogSchema.parse({
+        projects: [{ id: "   ", name: "blank-id" }],
+      }),
+    ).toThrow();
+  });
+});
+
+describe("@gomsoon/protocol sidebar ordering helpers", () => {
+  it("deduplicates keys while dropping blank entries and preserving exact spelling", () => {
+    expect(dedupeKeys(["a", "", "  ", "b ", "a", "b ", "c"])).toEqual(["a", "b ", "c"]);
+  });
+
+  it("merges reordered visible keys while preserving hidden remainder order", () => {
+    const current = ["p1", "p-hidden-1", "p2", "p-hidden-2", "p3"];
+    const reorderedVisible = ["p3", "p1", "p2"];
+    expect(hasVisibleOrderChanged(current, reorderedVisible)).toBe(true);
+    expect(hasVisibleOrderChanged(current, ["p1", "p2", "p3"])).toBe(false);
+    expect(mergeWithRemainder(current, reorderedVisible)).toEqual([
+      "p3",
+      "p1",
+      "p2",
+      "p-hidden-1",
+      "p-hidden-2",
+    ]);
+  });
+
+  it("applies stored ordering without losing newly added items", () => {
+    const items = [
+      { id: "a" },
+      { id: "new-1" },
+      { id: "b" },
+      { id: "c" },
+    ];
+    const ordered = applyStoredOrdering(items, ["c", "a", "missing", "b"], (i) => i.id);
+    expect(ordered.map((i) => i.id)).toEqual(["c", "new-1", "a", "b"]);
+  });
+
+  it("deep-merges partial visibility and per-project workspace orders and bumps version", () => {
+    const base = SidebarStateSchema.parse({
+      version: 3,
+      projectOrder: ["p1", "p2"],
+      workspaceOrderByProject: {
+        p1: ["w1", "w2"],
+        p2: ["w3", "w4"],
+      },
+      visibility: { showArchived: true, showEmptyProjects: true, compactMode: false },
+    });
+
+    const next = mergeSidebarStatePatch(
+      base,
+      {
+        visibility: { compactMode: true },
+        workspaceOrderByProject: { p1: ["w2", "w1", "w1"] },
+      },
+      "2026-12-22T10:00:00.000Z",
+    );
+
+    expect(next.version).toBe(4);
+    expect(next.updatedAt).toBe("2026-12-22T10:00:00.000Z");
+    expect(next.visibility).toEqual({
+      showArchived: true,
+      showEmptyProjects: true,
+      compactMode: true,
+    });
+    expect(next.workspaceOrderByProject).toEqual({
+      p1: ["w2", "w1"],
+      p2: ["w3", "w4"],
+    });
+    expect(next.projectOrder).toEqual(["p1", "p2"]);
+  });
+
+  it("ignores stale incoming sidebar states unless forced", () => {
+    const current = SidebarStateSchema.parse({ version: 5, projectOrder: ["p2", "p1"] });
+    const stale = SidebarStateSchema.parse({ version: 4, projectOrder: ["p1", "p2"] });
+    const fresh = SidebarStateSchema.parse({ version: 6, projectOrder: ["p1", "p2"] });
+
+    expect(applyIncomingSidebarState(current, stale)).toBe(current);
+    expect(applyIncomingSidebarState(current, stale, { force: true })).toBe(stale);
+    expect(applyIncomingSidebarState(current, fresh)).toBe(fresh);
+  });
+
+  it("projects pinned workspaces, sort modes, archived toggle, and keeps projects with pinned items when showEmptyProjects is false", () => {
+    const catalog = SidebarCatalogSchema.parse({
+      projects: [
+        { id: "p-main", name: "gomsoon" },
+        { id: "p-all-pinned", name: "sample-plugin" },
+        { id: "p-empty", name: "empty-sandbox" },
+      ],
+      workspaces: [
+        {
+          id: "w-old-updated",
+          projectId: "p-main",
+          name: "Created newer, updated older",
+          createdAt: "2026-12-22T08:00:00.000Z",
+          updatedAt: "2026-12-22T08:10:00.000Z",
+        },
+        {
+          id: "w-new-updated",
+          projectId: "p-main",
+          name: "Created older, updated newer",
+          createdAt: "2026-12-21T08:00:00.000Z",
+          updatedAt: "2026-12-22T09:00:00.000Z",
+        },
+        {
+          id: "w-archived",
+          projectId: "p-main",
+          name: "Archived",
+          archived: true,
+          createdAt: "2026-12-20T08:00:00.000Z",
+          updatedAt: "2026-12-22T09:30:00.000Z",
+        },
+        {
+          id: "w-pinned-only",
+          projectId: "p-all-pinned",
+          name: "Pinned only",
+          createdAt: "2026-12-21T08:00:00.000Z",
+          updatedAt: "2026-12-22T07:00:00.000Z",
+        },
+      ],
+    });
+
+    const updatedView = projectSidebarView(
+      catalog,
+      SidebarStateSchema.parse({
+        projectOrder: ["p-all-pinned", "p-main", "p-empty"],
+        pinnedWorkspaceIds: ["w-pinned-only"],
+        workspaceSort: "updated",
+        visibility: { showArchived: false, showEmptyProjects: false, compactMode: false },
+      }),
+    );
+
+    expect(updatedView.pinnedWorkspaces.map((w) => w.id)).toEqual(["w-pinned-only"]);
+    // p-all-pinned kept because totalVisibleCount === 1 (in Pinned); p-empty hidden because totalVisibleCount === 0
+    expect(updatedView.projectGroups.map((g) => g.project.id)).toEqual(["p-all-pinned", "p-main"]);
+    expect(updatedView.projectGroups[0]?.workspaces).toEqual([]);
+    expect(updatedView.projectGroups[0]?.totalCount).toBe(1);
+    expect(updatedView.projectGroups[1]?.workspaces.map((w) => w.id)).toEqual([
+      "w-new-updated",
+      "w-old-updated",
+    ]);
+
+    const createdView = projectSidebarView(
+      catalog,
+      SidebarStateSchema.parse({
+        workspaceSort: "created",
+        visibility: { showArchived: true, showEmptyProjects: true, compactMode: false },
+      }),
+    );
+    expect(createdView.projectGroups[0]?.workspaces.map((w) => w.id)).toEqual([
+      "w-old-updated",
+      "w-new-updated",
+      "w-archived",
+    ]);
+
+    const manualView = projectSidebarView(
+      catalog,
+      SidebarStateSchema.parse({
+        workspaceSort: "manual",
+        workspaceOrderByProject: { "p-main": ["w-old-updated", "w-new-updated"] },
+      }),
+    );
+    expect(manualView.projectGroups[0]?.workspaces.map((w) => w.id)).toEqual([
+      "w-old-updated",
+      "w-new-updated",
+    ]);
   });
 
   it("classifies sensitive env keys consistently and validates config/sidebar patches", () => {

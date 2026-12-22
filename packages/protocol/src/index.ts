@@ -90,6 +90,9 @@ export const ProviderCatalogSnapshotSchema = z.object({
 });
 export type ProviderCatalogSnapshot = z.infer<typeof ProviderCatalogSnapshotSchema>;
 
+export const SidebarWorkspaceSortSchema = z.enum(["updated", "created", "manual"]);
+export type SidebarWorkspaceSort = z.infer<typeof SidebarWorkspaceSortSchema>;
+
 export const SidebarVisibilitySchema = z.object({
   showArchived: z.boolean().default(false),
   showEmptyProjects: z.boolean().default(true),
@@ -97,15 +100,93 @@ export const SidebarVisibilitySchema = z.object({
 });
 export type SidebarVisibility = z.infer<typeof SidebarVisibilitySchema>;
 
+export const SidebarVisibilityPatchSchema = SidebarVisibilitySchema.partial();
+export type SidebarVisibilityPatch = z.infer<typeof SidebarVisibilityPatchSchema>;
+
 export const SidebarStateSchema = z.object({
   version: z.number().int().nonnegative().default(0),
   projectOrder: z.array(z.string()).default([]),
   workspaceOrderByProject: z.record(z.string(), z.array(z.string())).default({}),
   pinnedWorkspaceIds: z.array(z.string()).default([]),
+  workspaceSort: SidebarWorkspaceSortSchema.default("updated"),
   visibility: SidebarVisibilitySchema.default({}),
   updatedAt: z.string().datetime().optional(),
 });
 export type SidebarState = z.infer<typeof SidebarStateSchema>;
+
+export const SidebarStatePatchSchema = z.object({
+  projectOrder: z.array(z.string()).optional(),
+  workspaceOrderByProject: z.record(z.string(), z.array(z.string())).optional(),
+  pinnedWorkspaceIds: z.array(z.string()).optional(),
+  workspaceSort: SidebarWorkspaceSortSchema.optional(),
+  visibility: SidebarVisibilityPatchSchema.optional(),
+});
+export type SidebarStatePatch = z.infer<typeof SidebarStatePatchSchema>;
+
+export const WorkspaceStatusSchema = z.enum(["active", "needs_input", "idle", "done"]);
+export type WorkspaceStatus = z.infer<typeof WorkspaceStatusSchema>;
+
+export const ProjectSummarySchema = z.object({
+  id: z.string().trim().min(1),
+  name: z.string().trim().min(1),
+  path: z.string().min(1).optional(),
+  createdAt: z.string().datetime().optional(),
+});
+export type ProjectSummary = z.infer<typeof ProjectSummarySchema>;
+
+export const WorkspaceSummarySchema = z.object({
+  id: z.string().trim().min(1),
+  projectId: z.string().trim().min(1),
+  name: z.string().trim().min(1),
+  branch: z.string().min(1).optional(),
+  status: WorkspaceStatusSchema.default("idle"),
+  archived: z.boolean().default(false),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type WorkspaceSummary = z.infer<typeof WorkspaceSummarySchema>;
+
+export const SidebarCatalogSchema = z.object({
+  projects: z.array(ProjectSummarySchema).default([]),
+  workspaces: z.array(WorkspaceSummarySchema).default([]),
+});
+export type SidebarCatalog = z.infer<typeof SidebarCatalogSchema>;
+
+export const DaemonClientMessageSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("update_sidebar_state"),
+    requestId: z.string().min(1).optional(),
+    patch: SidebarStatePatchSchema,
+  }),
+  z.object({
+    type: z.literal("request_sync"),
+  }),
+]);
+export type DaemonClientMessage = z.infer<typeof DaemonClientMessageSchema>;
+
+export const DaemonServerMessageSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("hello"),
+    protocolVersion: z.number().int().positive(),
+    sidebarState: SidebarStateSchema,
+    catalog: SidebarCatalogSchema.default({}),
+  }),
+  z.object({
+    type: z.literal("sidebar_state_updated"),
+    sidebarState: SidebarStateSchema,
+  }),
+  z.object({
+    type: z.literal("catalog_updated"),
+    catalog: SidebarCatalogSchema,
+  }),
+  z.object({
+    type: z.literal("error"),
+    requestId: z.string().min(1).optional(),
+    code: z.string().min(1),
+    message: z.string().min(1),
+  }),
+]);
+export type DaemonServerMessage = z.infer<typeof DaemonServerMessageSchema>;
 
 export const ConnectionModeSchema = z.enum(["local", "relay", "direct"]);
 export type ConnectionMode = z.infer<typeof ConnectionModeSchema>;
@@ -339,19 +420,16 @@ export const RevealEnvRequestSchema = z.object({
 });
 export type RevealEnvRequest = z.infer<typeof RevealEnvRequestSchema>;
 
-export const SidebarVisibilityPatchSchema = z.object({
-  showArchived: z.boolean().optional(),
-  showEmptyProjects: z.boolean().optional(),
-  compactMode: z.boolean().optional(),
-});
-export type SidebarVisibilityPatch = z.infer<typeof SidebarVisibilityPatchSchema>;
-
-export const SidebarStatePatchSchema = z.object({
-  projectOrder: z.array(z.string()).optional(),
-  workspaceOrderByProject: z.record(z.string(), z.array(z.string())).optional(),
-  pinnedWorkspaceIds: z.array(z.string()).optional(),
-  visibility: SidebarVisibilityPatchSchema.optional(),
-});
-export type SidebarStatePatch = z.infer<typeof SidebarStatePatchSchema>;
-
 export const PROTOCOL_VERSION = 1 as const;
+
+export {
+  applyIncomingSidebarState,
+  applyStoredOrdering,
+  dedupeKeys,
+  hasVisibleOrderChanged,
+  mergeSidebarStatePatch,
+  mergeWithRemainder,
+  projectSidebarView,
+  type ProjectedProjectGroup,
+  type ProjectedSidebarView,
+} from "./sidebar.js";

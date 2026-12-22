@@ -1,22 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   PROTOCOL_VERSION,
-  SidebarStateSchema,
   type ImportedSessionRecord,
   type NativeSessionProvider,
   type NativeSessionsListResponse,
   type RedactedDaemonConfig,
   type SessionTranscript,
-  type SidebarState,
+  type SidebarCatalog,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   archiveSession,
   connectDaemonWs,
   fetchImportedSessions,
   fetchNativeSessions,
   fetchSessionTranscript,
-  fetchSidebarState,
   fetchWorkspaces,
   importAllActiveSessions,
   refreshProviders,
@@ -26,16 +24,14 @@ import { CommandCenterModal } from "./command-center/CommandCenterModal";
 import type { CommandCenterSessionSummary } from "./command-center/search";
 import { BulkImportDialog } from "./components/BulkImportDialog";
 import { TranscriptViewer } from "./components/TranscriptViewer";
-import {
-  PROVIDER_DISPLAY,
-  buildBulkImportSummary,
-  formatRelativeTime,
-  groupSessionsByWorkspace,
-} from "./sessions-view-model";
-import { GearIcon, SearchIcon } from "./settings/icons";
+import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
 import { SettingsScreen, type SettingsJumpTarget } from "./settings/SettingsScreen";
 import { buildSettingsSearchItems, searchSettings, type SettingsSearchItem } from "./settings/search";
+import { Sidebar } from "./sidebar/Sidebar";
+import { MenuIcon } from "./sidebar/SidebarIcons";
+import { useDaemonSidebarSync } from "./sidebar/useDaemonSidebarSync";
 import "./styles.css";
+import "./sidebar/sidebar.css";
 
 export interface SettingItem {
   id: string;
@@ -80,23 +76,21 @@ export function filterSettings(
     }));
 }
 
-const INITIAL_SESSIONS_PER_WORKSPACE = 25;
-const DEFAULT_SIDEBAR_STATE: SidebarState = SidebarStateSchema.parse({});
-
 export function App() {
   const [activeView, setActiveView] = useState<"workspace" | "settings">("workspace");
   const [settingsJumpTarget, setSettingsJumpTarget] = useState<SettingsJumpTarget | null>(null);
   const [commandCenterOpen, setCommandCenterOpen] = useState(false);
-
-  const [sidebarQuery, setSidebarQuery] = useState("");
-  const [expandedLimits, setExpandedLimits] = useState<Record<string, number>>({});
-  const [sidebarState, setSidebarState] = useState<SidebarState>(DEFAULT_SIDEBAR_STATE);
   const [liveConfig, setLiveConfig] = useState<RedactedDaemonConfig | null>(null);
 
-  const [wsConnected, setWsConnected] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 768px)").matches
+      : false,
+  );
+
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
   const [importedSessions, setImportedSessions] = useState<ImportedSessionRecord[]>([]);
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
 
   const [transcript, setTranscript] = useState<SessionTranscript | null>(null);
   const [transcriptLoading, setTranscriptLoading] = useState(false);
@@ -109,38 +103,46 @@ export function App() {
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
 
-  const [banner, setBanner] = useState<{ kind: "success" | "info" | "error"; text: string } | null>(
-    null,
-  );
+  const [banner, setBanner] = useState<{
+    kind: "success" | "info" | "error";
+    text: string;
+  } | null>(null);
   const [lastArchived, setLastArchived] = useState<ImportedSessionRecord | null>(null);
   const scanSeqRef = useRef(0);
   const jumpNonceRef = useRef(0);
 
   const settingsItems = useMemo(() => buildSettingsSearchItems(), []);
 
-  const visibleSessions = useMemo(
-    () =>
-      sidebarState.visibility.showArchived
-        ? importedSessions
-        : importedSessions.filter((s) => s.archivedAt === null),
-    [importedSessions, sidebarState.visibility.showArchived],
+  const importedCatalog = useMemo<SidebarCatalog>(
+    () => ({
+      projects: workspaces.map((ws) => ({
+        id: ws.id,
+        name: ws.name,
+        path: ws.cwd,
+        createdAt: ws.createdAt,
+      })),
+      workspaces: importedSessions.map((session) => ({
+        id: session.id,
+        projectId: session.workspaceId,
+        name: session.title,
+        status: "idle" as const,
+        archived: session.archivedAt !== null,
+        createdAt: session.importedAt,
+        updatedAt: session.updatedAt,
+      })),
+    }),
+    [workspaces, importedSessions],
   );
 
-  const workspaceGroups = useMemo(() => {
-    const groups = groupSessionsByWorkspace(workspaces, visibleSessions, sidebarQuery, {
-      includeArchived: sidebarState.visibility.showArchived,
-    });
-    if (sidebarState.visibility.showEmptyProjects || sidebarQuery.trim().length > 0) {
-      return groups;
-    }
-    return groups.filter((g) => g.sessions.length > 0);
-  }, [
-    workspaces,
-    visibleSessions,
-    sidebarQuery,
-    sidebarState.visibility.showArchived,
-    sidebarState.visibility.showEmptyProjects,
-  ]);
+  const sidebarController = useDaemonSidebarSync(undefined, importedCatalog);
+
+  const visibleSessions = useMemo(
+    () =>
+      sidebarController.sidebarState.visibility.showArchived
+        ? importedSessions
+        : importedSessions.filter((s) => s.archivedAt === null),
+    [importedSessions, sidebarController.sidebarState.visibility.showArchived],
+  );
 
   const commandCenterSessions = useMemo<CommandCenterSessionSummary[]>(() => {
     const wsNameById = new Map(workspaces.map((w) => [w.id, w.name]));
@@ -153,41 +155,31 @@ export function App() {
     }));
   }, [visibleSessions, workspaces]);
 
-  const selectedSession = useMemo(() => {
-    if (selectedSessionId) {
-      const found = visibleSessions.find((s) => s.id === selectedSessionId);
-      if (found) return found;
-    }
-    return visibleSessions[0] ?? null;
-  }, [visibleSessions, selectedSessionId]);
-
-  const loadStateFromHttp = useCallback(async () => {
+  const loadSessionsFromHttp = useCallback(async () => {
     try {
-      const [wsList, sessionList, sb] = await Promise.all([
+      const [wsList, sessionList] = await Promise.all([
         fetchWorkspaces(),
         fetchImportedSessions(true),
-        fetchSidebarState().catch(() => DEFAULT_SIDEBAR_STATE),
       ]);
       setWorkspaces(wsList);
       setImportedSessions(sessionList);
-      setSidebarState(sb);
     } catch {
       // Daemon might be starting; WS reconnect will hydrate once online.
     }
   }, []);
 
   useEffect(() => {
-    void loadStateFromHttp();
+    void loadSessionsFromHttp();
     return connectDaemonWs({
-      onStatusChange: setWsConnected,
+      onStatusChange: () => {},
       onSessionsSnapshot: (snapshot) => {
         setWorkspaces(snapshot.workspaces);
         setImportedSessions(snapshot.importedSessions);
       },
-      onSidebarState: setSidebarState,
+      onSidebarState: sidebarController.applyExternalSidebarState,
       onConfigUpdated: setLiveConfig,
     });
-  }, [loadStateFromHttp]);
+  }, [loadSessionsFromHttp, sidebarController.applyExternalSidebarState]);
 
   // Global keyboard shortcuts: Cmd/Ctrl+K (Command Center), Cmd/Ctrl+, (Settings), Esc (exit Settings)
   useEffect(() => {
@@ -223,7 +215,37 @@ export function App() {
   }, [activeView, commandCenterOpen]);
 
   useEffect(() => {
-    if (!selectedSession) {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 768px)");
+    const update = () => {
+      setIsMobileViewport(mq.matches);
+      if (!mq.matches) setMobileOpen(false);
+    };
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
+  const selectedImportedSession = useMemo(
+    () =>
+      sidebarController.selectedWorkspaceId
+        ? importedSessions.find((s) => s.id === sidebarController.selectedWorkspaceId) ?? null
+        : null,
+    [importedSessions, sidebarController.selectedWorkspaceId],
+  );
+
+  const activeCatalogWorkspace = useMemo(
+    () =>
+      sidebarController.selectedWorkspaceId
+        ? sidebarController.catalog.workspaces.find(
+            (w) => w.id === sidebarController.selectedWorkspaceId,
+          ) ?? null
+        : null,
+    [sidebarController.catalog.workspaces, sidebarController.selectedWorkspaceId],
+  );
+
+  useEffect(() => {
+    if (activeView !== "workspace" || !selectedImportedSession) {
       setTranscript(null);
       setTranscriptError(null);
       return;
@@ -231,7 +253,7 @@ export function App() {
     let cancelled = false;
     setTranscriptLoading(true);
     setTranscriptError(null);
-    fetchSessionTranscript(selectedSession.id)
+    fetchSessionTranscript(selectedImportedSession.id)
       .then((data) => {
         if (!cancelled) setTranscript(data);
       })
@@ -247,7 +269,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedSession?.id]);
+  }, [activeView, selectedImportedSession?.id]);
 
   const scanNative = useCallback(async (providers?: NativeSessionProvider[]) => {
     const seq = ++scanSeqRef.current;
@@ -269,6 +291,7 @@ export function App() {
   }, []);
 
   const openBulkImport = useCallback(() => {
+    setMobileOpen(false);
     setDialogOpen(true);
     void scanNative();
   }, [scanNative]);
@@ -278,9 +301,9 @@ export function App() {
     setImportError(null);
     try {
       const result = await importAllActiveSessions();
-      await loadStateFromHttp();
+      await loadSessionsFromHttp();
       if (result.importedSessions[0]) {
-        setSelectedSessionId(result.importedSessions[0].id);
+        sidebarController.selectWorkspace(result.importedSessions[0].id);
         setActiveView("workspace");
       }
       const summaryText = buildBulkImportSummary({
@@ -310,7 +333,7 @@ export function App() {
     } finally {
       setImporting(false);
     }
-  }, [loadStateFromHttp]);
+  }, [loadSessionsFromHttp, sidebarController]);
 
   const handleArchive = useCallback(
     async (sessionId: string) => {
@@ -321,7 +344,7 @@ export function App() {
           kind: "info",
           text: `Archived "${archived.title}".`,
         });
-        await loadStateFromHttp();
+        await loadSessionsFromHttp();
       } catch (err) {
         setBanner({
           kind: "error",
@@ -329,24 +352,33 @@ export function App() {
         });
       }
     },
-    [loadStateFromHttp],
+    [loadSessionsFromHttp],
   );
 
   const handleUndoArchive = useCallback(async () => {
     if (!lastArchived) return;
     try {
       const restored = await unarchiveSession(lastArchived.id);
-      setSelectedSessionId(restored.id);
+      sidebarController.selectWorkspace(restored.id);
+      setActiveView("workspace");
       setLastArchived(null);
       setBanner({ kind: "success", text: `Restored "${restored.title}".` });
-      await loadStateFromHttp();
+      await loadSessionsFromHttp();
     } catch (err) {
       setBanner({
         kind: "error",
         text: `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
-  }, [lastArchived, loadStateFromHttp]);
+  }, [lastArchived, loadSessionsFromHttp, sidebarController]);
+
+  const handleCloseMobile = useCallback(() => setMobileOpen(false), []);
+  const handleSelectWorkspace = useCallback(() => setActiveView("workspace"), []);
+  const handleOpenSettings = useCallback(() => {
+    setSettingsJumpTarget(null);
+    setActiveView("settings");
+    setMobileOpen(false);
+  }, []);
 
   const handleJumpToSetting = useCallback((item: SettingsSearchItem) => {
     setSettingsJumpTarget({
@@ -381,157 +413,68 @@ export function App() {
     [openBulkImport],
   );
 
+  const sidebarNode = (
+    <Sidebar
+      controller={sidebarController}
+      onSelectWorkspace={handleSelectWorkspace}
+      onOpenSettings={handleOpenSettings}
+      onOpenImport={openBulkImport}
+      mobileOpen={isMobileViewport && mobileOpen}
+      onCloseMobile={handleCloseMobile}
+    />
+  );
+
   return (
     <>
       {activeView === "settings" ? (
         <SettingsScreen
           settingsItems={settingsItems}
-          sidebarState={sidebarState}
+          sidebarState={sidebarController.sidebarState}
           liveConfig={liveConfig}
           jumpTarget={settingsJumpTarget}
-          onSidebarStateChange={setSidebarState}
+          onSidebarStateChange={sidebarController.applyExternalSidebarState}
           onConfigSynced={setLiveConfig}
           onBackToWorkspace={() => setActiveView("workspace")}
           onOpenCommandCenter={() => setCommandCenterOpen(true)}
         />
       ) : (
-        <div className="gm-shell">
-          <aside
-            className={`gm-sidebar${sidebarState.visibility.compactMode ? " compact" : ""}`}
-            aria-label="Workspaces and imported sessions"
-          >
-            <div className="gm-brand-row">
-              <span className="gm-brand">Gomsoon</span>
-              <span className="gm-status-pill gm-mono" title={`Protocol v${PROTOCOL_VERSION}`}>
-                <span className={`gm-status-dot${wsConnected ? " connected" : ""}`} />
-                {wsConnected ? "Live" : "Offline"}
-              </span>
-            </div>
-
+        <div className="app-shell">
+          <div className="app-mobile-bar">
             <button
               type="button"
-              className="gm-cmdk-trigger"
-              aria-label="Open Command Center"
-              onClick={() => setCommandCenterOpen(true)}
+              className="sb-icon-btn"
+              aria-label="Open sidebar"
+              onClick={() => setMobileOpen(true)}
             >
-              <span className="gm-cmdk-trigger-left">
-                <SearchIcon size={14} />
-                <span>Search…</span>
-              </span>
-              <span className="gm-kbd">⌘K</span>
+              <MenuIcon size={17} />
             </button>
+            <span className="sb-brand">Gomsoon</span>
+            <span className="main-meta" style={{ marginLeft: "auto" }}>
+              v{sidebarController.sidebarState.version}
+            </span>
+          </div>
 
-            <button type="button" className="gm-primary-btn" onClick={openBulkImport}>
-              Import active CLI sessions
-            </button>
+          {!isMobileViewport && <div className="app-desktop-sidebar">{sidebarNode}</div>}
 
-            <div className="gm-sidebar-scroll">
-              <input
-                type="search"
-                className="gm-input"
-                aria-label="Filter imported sessions"
-                value={sidebarQuery}
-                onChange={(e) => setSidebarQuery(e.target.value)}
-                placeholder="Filter imported sessions…"
-              />
-
-              <div className="gm-section-label">Workspaces</div>
-              {workspaceGroups.length === 0 ? (
-                <div style={{ fontSize: 12.5, color: "#939cad", padding: "6px 6px" }}>
-                  {visibleSessions.length === 0
-                    ? "No imported sessions yet."
-                    : "No sessions match that filter."}
-                </div>
-              ) : (
-                workspaceGroups.map(({ workspace, sessions }) => {
-                  const limit = expandedLimits[workspace.id] ?? INITIAL_SESSIONS_PER_WORKSPACE;
-                  const visible = sessions.slice(0, limit);
-                  return (
-                    <details key={workspace.id} open className="gm-ws-group">
-                      <summary className="gm-ws-summary">
-                        <span
-                          style={{
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {workspace.name}
-                        </span>
-                        <span className="gm-ws-count gm-mono gm-tabular">{sessions.length}</span>
-                      </summary>
-                      {visible.map((session) => {
-                        const meta = PROVIDER_DISPLAY[session.provider];
-                        return (
-                          <button
-                            key={session.id}
-                            type="button"
-                            className={`gm-session-item${
-                              selectedSession?.id === session.id ? " active" : ""
-                            }`}
-                            onClick={() => setSelectedSessionId(session.id)}
-                          >
-                            <span className="gm-session-title">{session.title}</span>
-                            <span className="gm-session-meta">
-                              <span
-                                className="gm-provider-dot"
-                                style={{ backgroundColor: meta.accent }}
-                                aria-hidden="true"
-                              />
-                              <span>{meta.label}</span>
-                              <span>·</span>
-                              <span>{formatRelativeTime(session.updatedAt)}</span>
-                              {session.archivedAt !== null && (
-                                <>
-                                  <span>·</span>
-                                  <span>Archived</span>
-                                </>
-                              )}
-                            </span>
-                          </button>
-                        );
-                      })}
-                      {sessions.length > visible.length && (
-                        <button
-                          type="button"
-                          className="gm-ghost-btn"
-                          style={{ marginTop: 4, width: "100%" }}
-                          onClick={() =>
-                            setExpandedLimits((prev) => ({
-                              ...prev,
-                              [workspace.id]: limit + 50,
-                            }))
-                          }
-                        >
-                          Show more ({sessions.length - visible.length} more)
-                        </button>
-                      )}
-                    </details>
-                  );
-                })
-              )}
-            </div>
-
-            <div className="gm-sidebar-footer">
-              <button
-                type="button"
-                className="gm-sidebar-settings-btn"
-                aria-label="Open Settings"
-                onClick={() => {
-                  setSettingsJumpTarget(null);
-                  setActiveView("settings");
-                }}
+          {isMobileViewport && mobileOpen && (
+            <div
+              className="app-drawer-backdrop"
+              role="presentation"
+              onClick={() => setMobileOpen(false)}
+            >
+              <div
+                className="app-drawer-panel"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Workspaces navigation"
+                onClick={(e) => e.stopPropagation()}
               >
-                <span className="gm-sidebar-settings-left">
-                  <GearIcon size={16} />
-                  <span>Settings</span>
-                </span>
-                <span className="gm-kbd">⌘,</span>
-              </button>
+                {sidebarNode}
+              </div>
             </div>
-          </aside>
+          )}
 
-          <main className="gm-main">
+          <main className="app-main">
             {banner && (
               <div className={`gm-banner ${banner.kind}`} role="status">
                 <span>{banner.text}</span>
@@ -555,15 +498,39 @@ export function App() {
               </div>
             )}
 
-            {selectedSession ? (
+            {selectedImportedSession ? (
               <TranscriptViewer
-                session={selectedSession}
+                session={selectedImportedSession}
                 transcript={transcript}
                 loading={transcriptLoading}
                 error={transcriptError}
                 onSyncActive={openBulkImport}
                 onArchive={handleArchive}
               />
+            ) : activeCatalogWorkspace ? (
+              <>
+                <div className="main-header">
+                  <h1 className="main-title">{activeCatalogWorkspace.name}</h1>
+                  <span className="main-meta">Protocol v{PROTOCOL_VERSION}</span>
+                </div>
+                <div className="main-workspace-bar">
+                  {activeCatalogWorkspace.branch && (
+                    <span>
+                      Branch:{" "}
+                      <strong style={{ color: "var(--ink-primary)", fontWeight: 500 }}>
+                        {activeCatalogWorkspace.branch}
+                      </strong>
+                    </span>
+                  )}
+                  <span>
+                    Status:{" "}
+                    <strong style={{ color: "var(--ink-primary)", fontWeight: 500 }}>
+                      {activeCatalogWorkspace.status}
+                    </strong>
+                  </span>
+                  <span>Sidebar v{sidebarController.sidebarState.version}</span>
+                </div>
+              </>
             ) : (
               <section className="gm-empty-stage">
                 <h1>Import your active CLI sessions</h1>
@@ -601,7 +568,7 @@ export function App() {
         settingsItems={settingsItems}
         onClose={() => setCommandCenterOpen(false)}
         onSelectSession={(sessionId) => {
-          setSelectedSessionId(sessionId);
+          sidebarController.selectWorkspace(sessionId);
           setActiveView("workspace");
         }}
         onSelectSetting={handleJumpToSetting}
