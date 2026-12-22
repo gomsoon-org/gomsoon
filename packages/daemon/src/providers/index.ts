@@ -36,6 +36,7 @@ export {
 } from "./registry.js";
 export type {
   BuildProviderLaunchOptions,
+  ProviderAccountLaunchOverride,
   ProviderAdapter,
   ProviderDiscoveryOptions,
   ProviderDiscoveryResult,

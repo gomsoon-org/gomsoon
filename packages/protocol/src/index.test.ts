@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  AccountAuthUpdatedWsEventSchema,
+  AccountKindSchema,
+  AccountOnboardingSessionSchema,
+  AccountStatusSchema,
+  AccountsStateSchema,
+  AccountsUpdatedWsEventSchema,
   AgentProfileSchema,
   ChatMessageSchema,
   ChatSessionStateSchema,
@@ -18,16 +24,24 @@ import {
   NativeSessionsListResponseSchema,
   PermissionModeSchema,
   PermissionRequestSchema,
+  ProviderAccountPolicySchema,
+  ProviderAccountSchema,
+  ProviderAccountsPoolSchema,
   ProviderCatalogSnapshotSchema,
   ProviderConfigSchema,
   RedactedDaemonConfigSchema,
+  ReorderProviderAccountsRequestSchema,
   RespondPermissionRequestSchema,
   SendTurnRequestSchema,
   SessionTranscriptSchema,
   SidebarCatalogSchema,
   SidebarStatePatchSchema,
   SidebarStateSchema,
+  StartAccountOnboardingRequestSchema,
+  SubmitAccountOnboardingInputRequestSchema,
   TerminalSessionSummarySchema,
+  UpdateProviderAccountPatchSchema,
+  UpdateProviderAccountPolicyPatchSchema,
   WorkspaceDiffResponseSchema,
   WorkspaceRecordSchema,
   WsClientMessageSchema,
@@ -601,5 +615,147 @@ describe("@gomsoon/protocol sidebar ordering helpers", () => {
       visibility: { compactMode: true },
     });
     expect(sidebarPatch.visibility?.compactMode).toBe(true);
+  });
+
+  it("validates multi-account schemas, per-vendor default policies, priority invariants, and WS events", () => {
+    expect(AccountKindSchema.options).toEqual(["default_cli", "isolated"]);
+    expect(AccountStatusSchema.options).toEqual([
+      "ready",
+      "cooldown",
+      "reauth_required",
+      "authenticating",
+    ]);
+
+    const defaultPolicy = ProviderAccountPolicySchema.parse({});
+    expect(defaultPolicy.autoFallbackEnabled).toBe(true);
+    expect(defaultPolicy.waitOnAllExhaustedEnabled).toBe(true);
+
+    const emptyState = AccountsStateSchema.parse({});
+    expect(emptyState.version).toBe(0);
+    expect(emptyState.providers.claude.policy.autoFallbackEnabled).toBe(true);
+    expect(emptyState.providers.claude.policy.waitOnAllExhaustedEnabled).toBe(true);
+    expect(emptyState.providers.codex.accounts).toEqual([]);
+    expect(emptyState.providers.gemini.policy.autoFallbackEnabled).toBe(true);
+
+    const acc1 = ProviderAccountSchema.parse({
+      id: "default-claude",
+      provider: "claude",
+      label: "Default Claude",
+      kind: "default_cli",
+      createdAt: "2026-12-22T10:00:00.000Z",
+      updatedAt: "2026-12-22T10:00:00.000Z",
+    });
+    expect(acc1.enabled).toBe(true);
+    expect(acc1.status).toBe("ready");
+    expect(acc1.cooldownUntil).toBeNull();
+    expect(acc1.lastError).toBeNull();
+    expect(acc1.accountHint).toBeNull();
+
+    const acc2 = ProviderAccountSchema.parse({
+      id: "work-2",
+      provider: "claude",
+      label: "Work Max",
+      kind: "isolated",
+      enabled: false,
+      status: "cooldown",
+      cooldownUntil: "2026-12-22T12:00:00.000Z",
+      lastError: "5-hour usage cap reached",
+      accountHint: "work@example.com",
+      createdAt: "2026-12-22T10:05:00.000Z",
+      updatedAt: "2026-12-22T11:00:00.000Z",
+    });
+
+    const pool = ProviderAccountsPoolSchema.parse({
+      provider: "claude",
+      accounts: [acc1, acc2],
+    });
+    expect(pool.accounts.map((a) => a.id)).toEqual(["default-claude", "work-2"]);
+    expect(pool.policy.autoFallbackEnabled).toBe(true);
+
+    // Rejects path traversal in account id
+    expect(() =>
+      ProviderAccountSchema.parse({
+        ...acc1,
+        id: "../escape",
+      }),
+    ).toThrow();
+
+    // Rejects duplicate account IDs within a provider pool
+    expect(() =>
+      ProviderAccountsPoolSchema.parse({
+        provider: "claude",
+        accounts: [acc1, { ...acc1 }],
+      }),
+    ).toThrow();
+
+    // Rejects mismatched provider inside pool
+    expect(() =>
+      ProviderAccountsPoolSchema.parse({
+        provider: "claude",
+        accounts: [{ ...acc2, provider: "codex" }],
+      }),
+    ).toThrow();
+
+    // Rejects duplicate account IDs in reorder request
+    expect(() =>
+      ReorderProviderAccountsRequestSchema.parse({
+        accountIds: ["a1", "a1"],
+      }),
+    ).toThrow();
+
+    expect(
+      UpdateProviderAccountPatchSchema.parse({ label: "Personal", enabled: false }),
+    ).toEqual({ label: "Personal", enabled: false });
+    expect(
+      UpdateProviderAccountPolicyPatchSchema.parse({ autoFallbackEnabled: false }),
+    ).toEqual({ autoFallbackEnabled: false });
+
+    const startReq = StartAccountOnboardingRequestSchema.parse({
+      provider: "codex",
+      label: "Codex #2",
+      mode: "device_auth",
+    });
+    expect(startReq.mode).toBe("device_auth");
+    // Unsupported provider + login mode combinations are rejected
+    expect(() =>
+      StartAccountOnboardingRequestSchema.parse({ provider: "claude", mode: "device_auth" }),
+    ).toThrow();
+    expect(() =>
+      StartAccountOnboardingRequestSchema.parse({ provider: "gemini", mode: "device_auth" }),
+    ).toThrow();
+    expect(() =>
+      StartAccountOnboardingRequestSchema.parse({ provider: "codex", mode: "manual_code" }),
+    ).toThrow();
+    expect(SubmitAccountOnboardingInputRequestSchema.parse({ input: "code-123" }).input).toBe(
+      "code-123",
+    );
+
+    const session = AccountOnboardingSessionSchema.parse({
+      sessionId: "auth-1",
+      accountId: "codex-2",
+      provider: "codex",
+      label: "Codex #2",
+      mode: "device_auth",
+      status: "awaiting_user",
+      authUrl: "https://auth.openai.com/device",
+      deviceCode: "ABCD-EFGH",
+      startedAt: "2026-12-22T10:00:00.000Z",
+      expiresAt: "2026-12-22T10:05:00.000Z",
+      updatedAt: "2026-12-22T10:00:01.000Z",
+    });
+    expect(session.isReauth).toBe(false);
+    expect(session.awaitingCodeInput).toBe(false);
+
+    const updatedEvent = AccountsUpdatedWsEventSchema.parse({
+      type: "accounts_updated",
+      accounts: emptyState,
+    });
+    expect(updatedEvent.type).toBe("accounts_updated");
+
+    const authEvent = AccountAuthUpdatedWsEventSchema.parse({
+      type: "account_auth_updated",
+      session,
+    });
+    expect(authEvent.type).toBe("account_auth_updated");
   });
 });

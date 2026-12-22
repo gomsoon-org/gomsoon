@@ -355,7 +355,10 @@ export class GeminiProviderAdapter implements ProviderAdapter {
 
   buildLaunchSpec(options: BuildProviderLaunchOptions): ProviderLaunchSpec {
     const resolvedCommand = resolveProviderCommand("gemini", options.config);
-    const env = createProviderEnv("gemini", options.config, { baseEnv: options.baseEnv });
+    const env = createProviderEnv("gemini", options.config, {
+      baseEnv: options.baseEnv,
+      account: options.account,
+    });
     const model = options.model ?? options.profile?.model;
     const modeId = options.modeId ?? options.profile?.modeId;
     const reasoningEffort = options.reasoningEffort ?? options.profile?.reasoningEffort;
@@ -387,6 +390,7 @@ export class GeminiProviderAdapter implements ProviderAdapter {
 
     return {
       provider: "gemini",
+      ...(options.account ? { accountId: options.account.accountId } : {}),
       command: resolvedCommand.binary,
       args: appendAcpFlag(resolvedCommand.prefixArgs),
       env,

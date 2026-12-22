@@ -297,7 +297,10 @@ export class CodexProviderAdapter implements ProviderAdapter {
 
   buildLaunchSpec(options: BuildProviderLaunchOptions): ProviderLaunchSpec {
     const resolvedCommand = resolveProviderCommand("codex", options.config);
-    const env = createProviderEnv("codex", options.config, { baseEnv: options.baseEnv });
+    const env = createProviderEnv("codex", options.config, {
+      baseEnv: options.baseEnv,
+      account: options.account,
+    });
     const model = options.model ?? options.profile?.model;
     const modeId = options.modeId ?? options.profile?.modeId;
     const reasoningEffort = options.reasoningEffort ?? options.profile?.reasoningEffort;
@@ -333,6 +336,7 @@ export class CodexProviderAdapter implements ProviderAdapter {
 
     return {
       provider: "codex",
+      ...(options.account ? { accountId: options.account.accountId } : {}),
       command: resolvedCommand.binary,
       args: appendAppServerArg(resolvedCommand.prefixArgs),
       env,

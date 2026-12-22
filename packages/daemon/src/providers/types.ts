@@ -1,9 +1,18 @@
 import type {
+  AccountKind,
   AgentProfile,
   DaemonConfig,
   ModelDescriptor,
   ProviderId,
 } from "@gomsoon/protocol";
+
+export interface ProviderAccountLaunchOverride {
+  accountId: string;
+  kind: AccountKind;
+  env: Record<string, string>;
+  unsetEnv: readonly string[];
+  unsetEnvPrefixes?: readonly string[];
+}
 
 export interface ProviderDiscoveryOptions {
   config: DaemonConfig;
@@ -21,6 +30,7 @@ export interface ProviderDiscoveryResult {
 export interface BuildProviderLaunchOptions {
   config: DaemonConfig;
   profile?: AgentProfile;
+  account?: ProviderAccountLaunchOverride;
   model?: string;
   modeId?: string;
   reasoningEffort?: string;
@@ -37,6 +47,7 @@ export type SystemPromptDelivery =
 
 export interface ProviderLaunchSpec {
   provider: ProviderId;
+  accountId?: string;
   command: string;
   args: string[];
   env: Record<string, string>;

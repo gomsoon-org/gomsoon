@@ -10,6 +10,7 @@ import {
   type ProviderId,
   type ProviderProfileModel,
 } from "@gomsoon/protocol";
+import type { ProviderAccountLaunchOverride } from "./types.js";
 
 export const DEFAULT_PROVIDER_BINARIES: Readonly<Record<ProviderId, string>> = {
   claude: "claude",
@@ -147,6 +148,7 @@ export async function resolveExecutablePath(
 
 export interface CreateProviderEnvOptions {
   baseEnv?: NodeJS.ProcessEnv;
+  account?: ProviderAccountLaunchOverride;
   overlays?: Array<Record<string, string | undefined> | undefined>;
 }
 
@@ -182,6 +184,22 @@ export function createProviderEnv(
 
   if (providerConfig?.env) {
     for (const [key, value] of Object.entries(providerConfig.env)) {
+      result[key] = value;
+    }
+  }
+
+  if (options.account) {
+    for (const key of options.account.unsetEnv) {
+      delete result[key];
+    }
+    for (const prefix of options.account.unsetEnvPrefixes ?? []) {
+      for (const existingKey of Object.keys(result)) {
+        if (existingKey.startsWith(prefix)) {
+          delete result[existingKey];
+        }
+      }
+    }
+    for (const [key, value] of Object.entries(options.account.env)) {
       result[key] = value;
     }
   }

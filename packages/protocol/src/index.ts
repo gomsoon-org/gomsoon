@@ -612,6 +612,258 @@ export const RevealEnvRequestSchema = z.object({
 });
 export type RevealEnvRequest = z.infer<typeof RevealEnvRequestSchema>;
 
+export const ACCOUNT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
+export const AccountIdSchema = z
+  .string()
+  .regex(
+    ACCOUNT_ID_PATTERN,
+    "Account ID must start with an alphanumeric character and contain only letters, digits, '-' or '_'",
+  );
+export type AccountId = z.infer<typeof AccountIdSchema>;
+
+export const AccountKindSchema = z.enum(["default_cli", "isolated"]);
+export type AccountKind = z.infer<typeof AccountKindSchema>;
+
+export const AccountStatusSchema = z.enum([
+  "ready",
+  "cooldown",
+  "reauth_required",
+  "authenticating",
+]);
+export type AccountStatus = z.infer<typeof AccountStatusSchema>;
+
+export const ProviderAccountSchema = z.object({
+  id: AccountIdSchema,
+  provider: ProviderIdSchema,
+  label: z.string().trim().min(1).max(100),
+  kind: AccountKindSchema,
+  enabled: z.boolean().default(true),
+  status: AccountStatusSchema.default("ready"),
+  cooldownUntil: z.string().datetime().nullable().default(null),
+  lastError: z.string().nullable().default(null),
+  accountHint: z.string().nullable().default(null),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type ProviderAccount = z.infer<typeof ProviderAccountSchema>;
+
+export const ProviderAccountPolicySchema = z.object({
+  autoFallbackEnabled: z.boolean().default(true),
+  waitOnAllExhaustedEnabled: z.boolean().default(true),
+});
+export type ProviderAccountPolicy = z.infer<typeof ProviderAccountPolicySchema>;
+
+export const ProviderAccountsPoolSchema = z
+  .object({
+    provider: ProviderIdSchema,
+    policy: ProviderAccountPolicySchema.default({}),
+    accounts: z.array(ProviderAccountSchema).default([]),
+  })
+  .superRefine((pool, ctx) => {
+    const seenIds = new Set<string>();
+    for (let index = 0; index < pool.accounts.length; index += 1) {
+      const account = pool.accounts[index]!;
+      if (account.provider !== pool.provider) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["accounts", index, "provider"],
+          message: `Account '${account.id}' belongs to '${account.provider}', expected '${pool.provider}'`,
+        });
+      }
+      if (seenIds.has(account.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["accounts", index, "id"],
+          message: `Duplicate account ID '${account.id}' in '${pool.provider}' pool`,
+        });
+      }
+      seenIds.add(account.id);
+    }
+  });
+export type ProviderAccountsPool = z.infer<typeof ProviderAccountsPoolSchema>;
+
+function makeDefaultProviderPool(provider: ProviderId): ProviderAccountsPool {
+  return {
+    provider,
+    policy: {
+      autoFallbackEnabled: true,
+      waitOnAllExhaustedEnabled: true,
+    },
+    accounts: [],
+  };
+}
+
+export const AccountsStateSchema = z.object({
+  version: z.number().int().nonnegative().default(0),
+  providers: z
+    .object({
+      claude: ProviderAccountsPoolSchema.default(makeDefaultProviderPool("claude")),
+      codex: ProviderAccountsPoolSchema.default(makeDefaultProviderPool("codex")),
+      gemini: ProviderAccountsPoolSchema.default(makeDefaultProviderPool("gemini")),
+    })
+    .default({
+      claude: makeDefaultProviderPool("claude"),
+      codex: makeDefaultProviderPool("codex"),
+      gemini: makeDefaultProviderPool("gemini"),
+    }),
+  unlinkedDefaultProviders: z.array(ProviderIdSchema).default([]),
+  updatedAt: z.string().datetime().optional(),
+});
+export type AccountsState = z.infer<typeof AccountsStateSchema>;
+
+export const ReorderProviderAccountsRequestSchema = z
+  .object({
+    accountIds: z.array(AccountIdSchema),
+  })
+  .superRefine((req, ctx) => {
+    const seen = new Set<string>();
+    for (let index = 0; index < req.accountIds.length; index += 1) {
+      const id = req.accountIds[index]!;
+      if (seen.has(id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["accountIds", index],
+          message: `Duplicate account ID '${id}' in reorder list`,
+        });
+      }
+      seen.add(id);
+    }
+  });
+export type ReorderProviderAccountsRequest = z.infer<
+  typeof ReorderProviderAccountsRequestSchema
+>;
+
+export const UpdateProviderAccountPatchSchema = z.object({
+  label: z.string().trim().min(1).max(100).optional(),
+  enabled: z.boolean().optional(),
+});
+export type UpdateProviderAccountPatch = z.infer<typeof UpdateProviderAccountPatchSchema>;
+
+export const UpdateProviderAccountPolicyPatchSchema = z.object({
+  autoFallbackEnabled: z.boolean().optional(),
+  waitOnAllExhaustedEnabled: z.boolean().optional(),
+});
+export type UpdateProviderAccountPolicyPatch = z.infer<
+  typeof UpdateProviderAccountPolicyPatchSchema
+>;
+
+export const OAuthLoginModeSchema = z.enum(["browser", "device_auth", "manual_code"]);
+export type OAuthLoginMode = z.infer<typeof OAuthLoginModeSchema>;
+
+export const SUPPORTED_OAUTH_LOGIN_MODES: Readonly<Record<ProviderId, readonly OAuthLoginMode[]>> = {
+  claude: ["browser", "manual_code"],
+  codex: ["browser", "device_auth"],
+  gemini: ["browser", "manual_code"],
+};
+
+export function isSupportedOAuthLoginMode(
+  provider: ProviderId,
+  mode: OAuthLoginMode,
+): boolean {
+  return SUPPORTED_OAUTH_LOGIN_MODES[provider].includes(mode);
+}
+
+export const StartAccountOnboardingRequestSchema = z
+  .object({
+    provider: ProviderIdSchema,
+    label: z.string().trim().min(1).max(100).optional(),
+    mode: OAuthLoginModeSchema.optional(),
+    timeoutMs: z.number().int().positive().max(900_000).optional(),
+  })
+  .superRefine((req, ctx) => {
+    if (req.mode && !isSupportedOAuthLoginMode(req.provider, req.mode)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["mode"],
+        message: `OAuth login mode '${req.mode}' is not supported for provider '${req.provider}'`,
+      });
+    }
+  });
+export type StartAccountOnboardingRequest = z.infer<
+  typeof StartAccountOnboardingRequestSchema
+>;
+
+export const SubmitAccountOnboardingInputRequestSchema = z.object({
+  input: z.string().min(1).max(4096),
+});
+export type SubmitAccountOnboardingInputRequest = z.infer<
+  typeof SubmitAccountOnboardingInputRequestSchema
+>;
+
+export const DiscoverDefaultAccountsRequestSchema = z.object({
+  providers: z.array(ProviderIdSchema).min(1).optional(),
+  forceRelink: z.boolean().optional(),
+});
+export type DiscoverDefaultAccountsRequest = z.infer<
+  typeof DiscoverDefaultAccountsRequestSchema
+>;
+
+export const StartAccountReauthRequestSchema = z.object({
+  mode: OAuthLoginModeSchema.optional(),
+  timeoutMs: z.number().int().positive().max(900_000).optional(),
+});
+export type StartAccountReauthRequest = z.infer<typeof StartAccountReauthRequestSchema>;
+
+export const AccountOnboardingStatusSchema = z.enum([
+  "pending",
+  "awaiting_user",
+  "verifying",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "timed_out",
+]);
+export type AccountOnboardingStatus = z.infer<typeof AccountOnboardingStatusSchema>;
+
+export const AccountOnboardingSessionSchema = z.object({
+  sessionId: z.string().min(1),
+  accountId: AccountIdSchema,
+  provider: ProviderIdSchema,
+  label: z.string().min(1),
+  mode: OAuthLoginModeSchema,
+  isReauth: z.boolean().default(false),
+  status: AccountOnboardingStatusSchema,
+  authUrl: z.string().url().nullable().default(null),
+  deviceCode: z.string().nullable().default(null),
+  awaitingCodeInput: z.boolean().default(false),
+  promptMessage: z.string().nullable().default(null),
+  signInCommand: z.string().nullable().default(null),
+  error: z.string().nullable().default(null),
+  startedAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type AccountOnboardingSession = z.infer<typeof AccountOnboardingSessionSchema>;
+
+export const AccountsUpdatedWsEventSchema = z.object({
+  type: z.literal("accounts_updated"),
+  accounts: AccountsStateSchema,
+});
+export type AccountsUpdatedWsEvent = z.infer<typeof AccountsUpdatedWsEventSchema>;
+
+export const AccountAuthUpdatedWsEventSchema = z.object({
+  type: z.literal("account_auth_updated"),
+  session: AccountOnboardingSessionSchema,
+});
+export type AccountAuthUpdatedWsEvent = z.infer<typeof AccountAuthUpdatedWsEventSchema>;
+
+export const RemoveProviderAccountResponseSchema = z.object({
+  removed: z.boolean(),
+  kind: AccountKindSchema,
+  logoutAttempted: z.boolean(),
+  logoutError: z.string().optional(),
+});
+export type RemoveProviderAccountResponse = z.infer<
+  typeof RemoveProviderAccountResponseSchema
+>;
+
+export const AccountsSnapshotResponseSchema = z.object({
+  accounts: AccountsStateSchema,
+  onboardingSessions: z.array(AccountOnboardingSessionSchema),
+});
+export type AccountsSnapshotResponse = z.infer<typeof AccountsSnapshotResponseSchema>;
+
 export const PROTOCOL_VERSION = 1 as const;
 
 export {

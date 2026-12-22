@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import {
+  ACCOUNT_ID_PATTERN,
   AgentProfileSchema,
   CreateChatSessionRequestSchema,
   CreateTerminalRequestSchema,
@@ -12,6 +13,7 @@ import {
   DaemonClientMessageSchema,
   DaemonConfigPatchSchema,
   DaemonConfigSchema,
+  DiscoverDefaultAccountsRequestSchema,
   GitDiffScopeSchema,
   ImportAllActiveSessionsRequestSchema,
   ImportSessionRequestSchema,
@@ -22,6 +24,7 @@ import {
   ProviderConfigSchema,
   ProviderIdSchema,
   RedactedDaemonConfigSchema,
+  ReorderProviderAccountsRequestSchema,
   RespondPermissionRequestSchema,
   RevealEnvRequestSchema,
   SendTurnRequestSchema,
@@ -29,9 +32,17 @@ import {
   SidebarStatePatchSchema,
   SidebarStateSchema,
   WorkspaceSummarySchema,
+  StartAccountOnboardingRequestSchema,
+  StartAccountReauthRequestSchema,
+  SubmitAccountOnboardingInputRequestSchema,
+  UpdateProviderAccountPatchSchema,
+  UpdateProviderAccountPolicyPatchSchema,
   WsClientMessageSchema,
   isSensitiveEnvEntry,
   mergeSidebarStatePatch,
+  type AccountOnboardingSession,
+  type AccountStatus,
+  type AccountsState,
   type AgentProfile,
   type ChatSessionState,
   type DaemonConfig,
@@ -42,7 +53,10 @@ import {
   type ImportedSessionRecord,
   type NativeSessionProvider,
   type NativeSessionsListResponse,
+  type OAuthLoginMode,
   type ProjectSummary,
+  type ProviderAccount,
+  type ProviderAccountPolicy,
   type ProviderCatalogSnapshot,
   type ProviderId,
   type RedactedDaemonConfig,
@@ -51,12 +65,25 @@ import {
   type SidebarCatalog,
   type SidebarState,
   type SidebarStatePatch,
+  type StartAccountOnboardingRequest,
   type TerminalSessionSummary,
+  type UpdateProviderAccountPatch,
+  type UpdateProviderAccountPolicyPatch,
   type WorkspaceDiffResponse,
   type WorkspaceRecord,
   type WorkspaceSummary,
 } from "@gomsoon/protocol";
 import { WebSocketServer, type WebSocket } from "ws";
+import {
+  AccountConflictError,
+  AccountManager,
+  AccountNotFoundError,
+  AccountValidationError,
+  OnboardingSessionNotFoundError,
+  SymlinkUnavailableError,
+  type AccountRoots,
+  type RemoveAccountResult,
+} from "./accounts/index.js";
 import {
   ChatRuntimeManager,
   ChatSessionNotFoundError,
@@ -84,6 +111,7 @@ import {
 } from "./sessions/index.js";
 import { PtyTerminalManager } from "./terminal/pty-manager.js";
 
+export * from "./accounts/index.js";
 export * from "./chat/chat-runtime.js";
 export * from "./git/diff-service.js";
 export * from "./providers/index.js";
@@ -113,6 +141,8 @@ export interface DaemonOptions {
   providerAdapters?: Partial<Record<ProviderId, ProviderAdapter>>;
   baseEnv?: NodeJS.ProcessEnv;
   scannerRoots?: ScannerRoots;
+  accountRoots?: Partial<AccountRoots>;
+  autoDiscoverDefaultAccounts?: boolean;
   staticDir?: string;
   allowedOrigins?: string[];
 }
@@ -143,10 +173,57 @@ export interface RunningDaemon {
     provider: ProviderId,
     options?: Omit<BuildProviderLaunchOptions, "config">,
   ): ProviderLaunchSpec;
+  buildAccountLaunch(
+    provider: ProviderId,
+    accountId: string,
+    options?: Omit<BuildProviderLaunchOptions, "config" | "account">,
+  ): Promise<ProviderLaunchSpec>;
   resolveProfileLaunch(
     profileId: string,
     overrides?: Omit<BuildProviderLaunchOptions, "config" | "profile">,
   ): ProviderLaunchSpec;
+  getAccountsState(): AccountsState;
+  discoverDefaultAccounts(
+    providers?: ProviderId[],
+    options?: { forceRelink?: boolean },
+  ): Promise<AccountsState>;
+  reorderProviderAccounts(provider: ProviderId, accountIds: string[]): Promise<AccountsState>;
+  updateProviderAccount(
+    provider: ProviderId,
+    accountId: string,
+    patch: UpdateProviderAccountPatch,
+  ): Promise<ProviderAccount>;
+  updateProviderAccountPolicy(
+    provider: ProviderId,
+    patch: UpdateProviderAccountPolicyPatch,
+  ): Promise<ProviderAccountPolicy>;
+  resetAccountCooldown(provider: ProviderId, accountId: string): Promise<ProviderAccount>;
+  setAccountRuntimeStatus(
+    provider: ProviderId,
+    accountId: string,
+    update: {
+      status: AccountStatus;
+      cooldownUntil?: string | null;
+      lastError?: string | null;
+      accountHint?: string | null;
+    },
+  ): Promise<ProviderAccount>;
+  removeProviderAccount(provider: ProviderId, accountId: string): Promise<RemoveAccountResult>;
+  startAccountOnboarding(
+    request: StartAccountOnboardingRequest,
+  ): Promise<AccountOnboardingSession>;
+  startAccountReauth(
+    provider: ProviderId,
+    accountId: string,
+    options?: { mode?: OAuthLoginMode; timeoutMs?: number },
+  ): Promise<AccountOnboardingSession>;
+  getAccountOnboardingSession(sessionId: string): AccountOnboardingSession | undefined;
+  listAccountOnboardingSessions(): AccountOnboardingSession[];
+  submitAccountOnboardingInput(
+    sessionId: string,
+    input: string,
+  ): Promise<AccountOnboardingSession>;
+  cancelAccountOnboarding(sessionId: string): Promise<AccountOnboardingSession>;
   listNativeSessions(options?: ListNativeSessionsOptions): Promise<NativeSessionsListResponse>;
   importAllActiveSessions(
     request?: ImportAllActiveSessionsRequest,
@@ -601,6 +678,32 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     },
   });
 
+  const accountManager = await AccountManager.create({
+    homeDir,
+    getConfig: () => config,
+    baseEnv: options.baseEnv,
+    roots: options.accountRoots,
+    autoDiscoverOnStart: options.autoDiscoverDefaultAccounts,
+    onAccountsChanged: (accounts) => {
+      broadcast({ type: "accounts_updated", accounts });
+    },
+    onAuthSessionChanged: (session) => {
+      broadcast({ type: "account_auth_updated", session });
+    },
+  });
+
+  const buildAccountLaunch = async (
+    provider: ProviderId,
+    accountId: string,
+    launchOptions?: Omit<BuildProviderLaunchOptions, "config" | "account">,
+  ): Promise<ProviderLaunchSpec> => {
+    const accountOverride = await accountManager.prepareLaunchOverride(provider, accountId);
+    return providerRegistry.buildLaunchSpec(provider, {
+      ...launchOptions,
+      account: accountOverride,
+    });
+  };
+
   const ptyManager = new PtyTerminalManager({
     onListChanged: (terminals) => {
       broadcast({
@@ -879,18 +982,34 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     protocolVersion: PROTOCOL_VERSION,
     sidebarState,
     catalog,
+    accounts: accountManager.getState(),
+    onboardingSessions: accountManager.listOnboardingSessions(),
     workspaces: sessionImportService.listWorkspaces(),
     importedSessions: sessionImportService.listImportedSessions({ includeArchived: true }),
     chatSessions: chatRuntime.listSessionSummaries(),
     terminals: ptyManager.list(),
   });
 
+  let closing = false;
+  let closePromise: Promise<void> | null = null;
+
   const handleHttpRequest = async (
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> => {
+    if (closing) {
+      sendJson(req, res, 503, { error: "shutting_down", message: "Daemon is shutting down" });
+      return;
+    }
+
     const method = req.method ?? "GET";
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      sendJson(req, res, 400, { error: "bad_request", message: "Invalid request URL" });
+      return;
+    }
     const pathname = url.pathname;
     const originOptions = { boundHost: config.host, allowedOrigins };
 
@@ -1438,6 +1557,276 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       return;
     }
 
+    if (pathname.startsWith("/api/accounts") && !isLocalLoopbackAuthorized(req, originOptions)) {
+      sendJson(req, res, 403, {
+        error: "forbidden",
+        message: "Managing provider accounts is restricted to local loopback clients",
+      });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/accounts") {
+      sendJson(req, res, 200, {
+        accounts: accountManager.getState(),
+        onboardingSessions: accountManager.listOnboardingSessions(),
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/accounts/discover") {
+      const body = await readJsonBody(req, { allowEmpty: true });
+      const parsed = DiscoverDefaultAccountsRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(req, res, 400, {
+          error: "invalid_discover_request",
+          message: parsed.error.issues[0]?.message ?? "Invalid discover accounts request",
+        });
+        return;
+      }
+      const accounts = await accountManager.discoverDefaultAccounts(parsed.data.providers, {
+        forceRelink: parsed.data.forceRelink,
+      });
+      sendJson(req, res, 200, { accounts });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/accounts/onboarding") {
+      const body = await readJsonBody(req);
+      const parsed = StartAccountOnboardingRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(req, res, 400, {
+          error: "invalid_onboarding_request",
+          message: parsed.error.issues[0]?.message ?? "Invalid onboarding request",
+        });
+        return;
+      }
+      try {
+        const session = await accountManager.startOnboarding(parsed.data);
+        sendJson(req, res, 201, { session });
+      } catch (err) {
+        if (err instanceof AccountConflictError) {
+          sendJson(req, res, 409, { error: "onboarding_conflict", message: err.message });
+          return;
+        }
+        if (err instanceof SymlinkUnavailableError) {
+          sendJson(req, res, 500, { error: "symlink_unavailable", message: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const onboardingSessionMatch = /^\/api\/accounts\/onboarding\/([^/]+)$/.exec(pathname);
+    if (method === "GET" && onboardingSessionMatch) {
+      const sessionId = safeDecodePathParam(onboardingSessionMatch[1]!);
+      const session = accountManager.getOnboardingSession(sessionId);
+      if (!session) {
+        sendJson(req, res, 404, { error: "onboarding_session_not_found" });
+        return;
+      }
+      sendJson(req, res, 200, { session });
+      return;
+    }
+
+    const onboardingActionMatch = /^\/api\/accounts\/onboarding\/([^/]+)\/(input|cancel)$/.exec(
+      pathname,
+    );
+    if (method === "POST" && onboardingActionMatch) {
+      const sessionId = safeDecodePathParam(onboardingActionMatch[1]!);
+      const action = onboardingActionMatch[2];
+      try {
+        if (action === "input") {
+          const body = await readJsonBody(req);
+          const parsed = SubmitAccountOnboardingInputRequestSchema.safeParse(body);
+          if (!parsed.success) {
+            sendJson(req, res, 400, {
+              error: "invalid_onboarding_input",
+              message: parsed.error.issues[0]?.message ?? "Invalid onboarding input",
+            });
+            return;
+          }
+          const session = await accountManager.submitOnboardingInput(sessionId, parsed.data.input);
+          sendJson(req, res, 200, { session });
+          return;
+        }
+        const session = await accountManager.cancelOnboarding(sessionId);
+        sendJson(req, res, 200, { session });
+        return;
+      } catch (err) {
+        if (err instanceof OnboardingSessionNotFoundError) {
+          sendJson(req, res, 404, { error: "onboarding_session_not_found", message: err.message });
+          return;
+        }
+        if (err instanceof AccountConflictError) {
+          sendJson(req, res, 409, { error: "onboarding_conflict", message: err.message });
+          return;
+        }
+        throw err;
+      }
+    }
+
+    const accountPolicyMatch = /^\/api\/accounts\/([^/]+)\/policy$/.exec(pathname);
+    if (method === "PATCH" && accountPolicyMatch) {
+      const decodedProvider = safeDecodePathParam(accountPolicyMatch[1]!);
+      const parsedProvider = ProviderIdSchema.safeParse(decodedProvider);
+      if (!parsedProvider.success) {
+        sendJson(req, res, 404, { error: "provider_not_found" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const parsed = UpdateProviderAccountPolicyPatchSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(req, res, 400, {
+          error: "invalid_account_policy_patch",
+          message: parsed.error.issues[0]?.message ?? "Invalid account policy patch",
+        });
+        return;
+      }
+      const policy = await accountManager.updatePolicy(parsedProvider.data, parsed.data);
+      sendJson(req, res, 200, { policy, accounts: accountManager.getState() });
+      return;
+    }
+
+    const accountOrderMatch = /^\/api\/accounts\/([^/]+)\/order$/.exec(pathname);
+    if (method === "PUT" && accountOrderMatch) {
+      const decodedProvider = safeDecodePathParam(accountOrderMatch[1]!);
+      const parsedProvider = ProviderIdSchema.safeParse(decodedProvider);
+      if (!parsedProvider.success) {
+        sendJson(req, res, 404, { error: "provider_not_found" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const parsed = ReorderProviderAccountsRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(req, res, 400, {
+          error: "invalid_account_order",
+          message: parsed.error.issues[0]?.message ?? "Invalid account order",
+        });
+        return;
+      }
+      try {
+        const accounts = await accountManager.reorderAccounts(
+          parsedProvider.data,
+          parsed.data.accountIds,
+        );
+        sendJson(req, res, 200, { accounts });
+      } catch (err) {
+        if (err instanceof AccountValidationError) {
+          sendJson(req, res, 400, { error: "invalid_account_order", message: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const accountSubActionMatch =
+      /^\/api\/accounts\/([^/]+)\/([^/]+)\/(reset-cooldown|reauth)$/.exec(pathname);
+    if (method === "POST" && accountSubActionMatch) {
+      const decodedProvider = safeDecodePathParam(accountSubActionMatch[1]!);
+      const parsedProvider = ProviderIdSchema.safeParse(decodedProvider);
+      if (!parsedProvider.success) {
+        sendJson(req, res, 404, { error: "provider_not_found" });
+        return;
+      }
+      const accountId = safeDecodePathParam(accountSubActionMatch[2]!);
+      if (!ACCOUNT_ID_PATTERN.test(accountId)) {
+        sendJson(req, res, 400, { error: "invalid_account_id", message: "Invalid account ID" });
+        return;
+      }
+      const action = accountSubActionMatch[3];
+      try {
+        if (action === "reset-cooldown") {
+          const account = await accountManager.resetCooldown(parsedProvider.data, accountId);
+          sendJson(req, res, 200, { account });
+          return;
+        }
+        const body = await readJsonBody(req, { allowEmpty: true });
+        const parsed = StartAccountReauthRequestSchema.safeParse(body);
+        if (!parsed.success) {
+          sendJson(req, res, 400, {
+            error: "invalid_reauth_request",
+            message: parsed.error.issues[0]?.message ?? "Invalid reauth request",
+          });
+          return;
+        }
+        const session = await accountManager.startReauth(
+          parsedProvider.data,
+          accountId,
+          parsed.data,
+        );
+        sendJson(req, res, 201, { session });
+        return;
+      } catch (err) {
+        if (err instanceof AccountNotFoundError) {
+          sendJson(req, res, 404, { error: "account_not_found", message: err.message });
+          return;
+        }
+        if (err instanceof AccountValidationError) {
+          sendJson(req, res, 400, { error: "invalid_reauth_request", message: err.message });
+          return;
+        }
+        if (err instanceof AccountConflictError) {
+          sendJson(req, res, 409, { error: "account_conflict", message: err.message });
+          return;
+        }
+        if (err instanceof SymlinkUnavailableError) {
+          sendJson(req, res, 500, { error: "symlink_unavailable", message: err.message });
+          return;
+        }
+        throw err;
+      }
+    }
+
+    const accountItemMatch = /^\/api\/accounts\/([^/]+)\/([^/]+)$/.exec(pathname);
+    if (accountItemMatch && (method === "PATCH" || method === "DELETE")) {
+      const decodedProvider = safeDecodePathParam(accountItemMatch[1]!);
+      const parsedProvider = ProviderIdSchema.safeParse(decodedProvider);
+      if (!parsedProvider.success) {
+        sendJson(req, res, 404, { error: "provider_not_found" });
+        return;
+      }
+      const accountId = safeDecodePathParam(accountItemMatch[2]!);
+      if (!ACCOUNT_ID_PATTERN.test(accountId)) {
+        sendJson(req, res, 400, { error: "invalid_account_id", message: "Invalid account ID" });
+        return;
+      }
+      try {
+        if (method === "PATCH") {
+          const body = await readJsonBody(req);
+          const parsed = UpdateProviderAccountPatchSchema.safeParse(body);
+          if (!parsed.success) {
+            sendJson(req, res, 400, {
+              error: "invalid_account_patch",
+              message: parsed.error.issues[0]?.message ?? "Invalid account patch",
+            });
+            return;
+          }
+          const account = await accountManager.updateAccount(
+            parsedProvider.data,
+            accountId,
+            parsed.data,
+          );
+          sendJson(req, res, 200, { account });
+          return;
+        }
+        const result = await accountManager.removeAccount(parsedProvider.data, accountId);
+        sendJson(req, res, 200, result);
+        return;
+      } catch (err) {
+        if (err instanceof AccountNotFoundError) {
+          sendJson(req, res, 404, { error: "account_not_found", message: err.message });
+          return;
+        }
+        if (err instanceof AccountConflictError) {
+          sendJson(req, res, 409, { error: "account_conflict", message: err.message });
+          return;
+        }
+        throw err;
+      }
+    }
+
     if (method === "GET" && pathname === "/api/profiles") {
       sendJson(req, res, 200, { profiles: providerRegistry.listProfiles() });
       return;
@@ -1706,8 +2095,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : config.port;
 
-  let closePromise: Promise<void> | null = null;
-
   return {
     host: config.host,
     port: actualPort,
@@ -1730,8 +2117,33 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     deleteAgentProfile,
     buildProviderLaunch: (provider, launchOptions) =>
       providerRegistry.buildLaunchSpec(provider, launchOptions),
+    buildAccountLaunch,
     resolveProfileLaunch: (profileId, overrides) =>
       providerRegistry.resolveProfileLaunch(profileId, overrides),
+    getAccountsState: () => accountManager.getState(),
+    discoverDefaultAccounts: (providers, discoverOptions) =>
+      accountManager.discoverDefaultAccounts(providers, discoverOptions),
+    reorderProviderAccounts: (provider, accountIds) =>
+      accountManager.reorderAccounts(provider, accountIds),
+    updateProviderAccount: (provider, accountId, patch) =>
+      accountManager.updateAccount(provider, accountId, patch),
+    updateProviderAccountPolicy: (provider, patch) =>
+      accountManager.updatePolicy(provider, patch),
+    resetAccountCooldown: (provider, accountId) =>
+      accountManager.resetCooldown(provider, accountId),
+    setAccountRuntimeStatus: (provider, accountId, update) =>
+      accountManager.setAccountRuntimeStatus(provider, accountId, update),
+    removeProviderAccount: (provider, accountId) =>
+      accountManager.removeAccount(provider, accountId),
+    startAccountOnboarding: (request) => accountManager.startOnboarding(request),
+    startAccountReauth: (provider, accountId, reauthOptions) =>
+      accountManager.startReauth(provider, accountId, reauthOptions),
+    getAccountOnboardingSession: (sessionId) =>
+      accountManager.getOnboardingSession(sessionId),
+    listAccountOnboardingSessions: () => accountManager.listOnboardingSessions(),
+    submitAccountOnboardingInput: (sessionId, input) =>
+      accountManager.submitOnboardingInput(sessionId, input),
+    cancelAccountOnboarding: (sessionId) => accountManager.cancelOnboarding(sessionId),
     listNativeSessions: (listOptions) => sessionImportService.listNativeSessions(listOptions),
     importAllActiveSessions: (request) => sessionImportService.importAllActiveSessions(request),
     importNativeSession: (request) => sessionImportService.importSingleSession(request),
@@ -1749,6 +2161,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     listTerminals: (workspaceId) => ptyManager.list(workspaceId),
     close() {
       if (closePromise) return closePromise;
+      closing = true;
       closePromise = (async () => {
         clearInterval(heartbeatTimer);
         if (wss) {
@@ -1756,18 +2169,23 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
             client.terminate();
           }
         }
-        // Stop accepting new HTTP/WS connections immediately and clean up PTYs/turns concurrently
-        // so slow HTTP drains never delay process cleanup.
+        // Stop accepting new HTTP/WS connections immediately and clean up PTYs/turns/onboarding
+        // concurrently so slow HTTP drains never delay process cleanup.
         const wsClose = wss
           ? new Promise<void>((resolve) => wss?.close(() => resolve()))
           : Promise.resolve();
         const httpClose = new Promise<void>((resolve) => server.close(() => resolve()));
+        server.closeIdleConnections?.();
         ptyManager.disposeAll();
-        await Promise.all([
-          mutationQueue.catch(() => undefined),
-          configWriteQueue.catch(() => undefined),
+        await Promise.allSettled([
+          mutationQueue,
+          configWriteQueue,
+          accountManager.dispose(),
           chatRuntime.dispose(),
           providerRegistry.dispose(),
+        ]);
+        server.closeAllConnections?.();
+        await Promise.allSettled([
           wsClose,
           Promise.race([
             httpClose,

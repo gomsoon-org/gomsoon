@@ -372,7 +372,10 @@ export class ClaudeProviderAdapter implements ProviderAdapter {
 
   buildLaunchSpec(options: BuildProviderLaunchOptions): ProviderLaunchSpec {
     const resolvedCommand = resolveProviderCommand("claude", options.config);
-    const env = createProviderEnv("claude", options.config, { baseEnv: options.baseEnv });
+    const env = createProviderEnv("claude", options.config, {
+      baseEnv: options.baseEnv,
+      account: options.account,
+    });
     const model = options.model ?? options.profile?.model;
     const modeId = options.modeId ?? options.profile?.modeId;
     const reasoningEffort = options.reasoningEffort ?? options.profile?.reasoningEffort;
@@ -404,6 +407,7 @@ export class ClaudeProviderAdapter implements ProviderAdapter {
 
     return {
       provider: "claude",
+      ...(options.account ? { accountId: options.account.accountId } : {}),
       command: resolvedCommand.binary,
       args,
       env,
