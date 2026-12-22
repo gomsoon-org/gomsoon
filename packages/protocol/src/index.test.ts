@@ -2,10 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   AgentProfileSchema,
   DaemonConfigSchema,
+  ImportAllActiveSessionsResponseSchema,
+  ImportedSessionRecordSchema,
   ModelDescriptorSchema,
+  NATIVE_SESSION_PROVIDERS,
+  NativeSessionSummarySchema,
+  NativeSessionsListResponseSchema,
   ProviderCatalogSnapshotSchema,
   ProviderConfigSchema,
+  SessionTranscriptSchema,
   SidebarStateSchema,
+  WorkspaceRecordSchema,
 } from "./index.js";
 
 describe("@gomsoon/protocol schemas", () => {
@@ -113,5 +120,82 @@ describe("@gomsoon/protocol schemas", () => {
     });
     expect(snapshot.available).toBe(false);
     expect(snapshot.error?.code).toBe("binary_not_found");
+  });
+
+  it("validates native session discovery, workspace, imported session, and transcript schemas", () => {
+    expect(NATIVE_SESSION_PROVIDERS).toEqual(["claude", "codex", "antigravity"]);
+
+    const summary = NativeSessionSummarySchema.parse({
+      provider: "antigravity",
+      nativeId: "conv-123",
+      cwd: "/Users/dev/Desktop/projects/gomsoon",
+      title: "Session import plan",
+      firstPromptPreview: "Scan local sessions",
+      updatedAt: "2026-12-22T08:00:00.000Z",
+    });
+    expect(summary.provider).toBe("antigravity");
+
+    const listRes = NativeSessionsListResponseSchema.parse({
+      sessions: [summary],
+      countsByProvider: { claude: 0, codex: 0, antigravity: 1 },
+      filteredAlreadyImportedCount: 2,
+      providerErrors: [{ provider: "codex", message: "EACCES" }],
+    });
+    expect(listRes.filteredAlreadyImportedCount).toBe(2);
+    expect(listRes.providerErrors).toHaveLength(1);
+
+    const workspace = WorkspaceRecordSchema.parse({
+      id: "ws-1",
+      name: "gomsoon",
+      cwd: "/Users/dev/Desktop/projects/gomsoon",
+      createdAt: "2026-12-22T08:00:00.000Z",
+      updatedAt: "2026-12-22T08:00:00.000Z",
+    });
+    expect(workspace.name).toBe("gomsoon");
+
+    const imported = ImportedSessionRecordSchema.parse({
+      id: "imp-1",
+      workspaceId: workspace.id,
+      provider: "antigravity",
+      nativeId: "conv-123",
+      cwd: workspace.cwd,
+      title: "Session import plan",
+      updatedAt: "2026-12-22T08:00:00.000Z",
+      importedAt: "2026-12-22T08:05:00.000Z",
+      messageCount: 2,
+    });
+    expect(imported.archivedAt).toBeNull();
+    expect(imported.transcriptTruncated).toBe(false);
+
+    const transcript = SessionTranscriptSchema.parse({
+      sessionId: imported.id,
+      provider: "antigravity",
+      nativeId: "conv-123",
+      extractedAt: "2026-12-22T08:05:00.000Z",
+      messages: [
+        {
+          id: "m1",
+          role: "user",
+          text: "Hello",
+        },
+        {
+          id: "m2",
+          role: "assistant",
+          text: "Hi",
+          toolCalls: [{ id: "tc1", name: "read_file", status: "done", summary: "README.md" }],
+        },
+      ],
+    });
+    expect(transcript.messages[1]?.toolCalls).toHaveLength(1);
+
+    const bulk = ImportAllActiveSessionsResponseSchema.parse({
+      importedSessions: [imported],
+      importedCount: 1,
+      skippedAlreadyImportedCount: 2,
+      workspacesCreated: 1,
+      failedSessions: [],
+      providerErrors: [],
+    });
+    expect(bulk.importedCount).toBe(1);
   });
 });

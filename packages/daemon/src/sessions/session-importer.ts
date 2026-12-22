@@ -1,0 +1,635 @@
+import { randomUUID } from "node:crypto";
+import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  ImportedSessionRecordSchema,
+  NATIVE_SESSION_PROVIDERS,
+  SessionTranscriptSchema,
+  WorkspaceRecordSchema,
+  type ImportAllActiveSessionsRequest,
+  type ImportAllActiveSessionsResponse,
+  type ImportFailedSession,
+  type ImportSessionRequest,
+  type ImportedSessionRecord,
+  type NativeSessionCountsByProvider,
+  type NativeSessionProvider,
+  type NativeSessionProviderError,
+  type NativeSessionsListResponse,
+  type SessionTranscript,
+  type WorkspaceRecord,
+} from "@gomsoon/protocol";
+import {
+  extractAntigravityTranscript,
+  scanAntigravitySessions,
+} from "./antigravity-scanner.js";
+import { extractClaudeTranscript, scanClaudeSessions } from "./claude-scanner.js";
+import { extractCodexTranscript, scanCodexSessions } from "./codex-scanner.js";
+import {
+  canonicalizePath,
+  isPathInsideDir,
+  isRealPathInsideDir,
+  resolveWorkspaceName,
+} from "./path-utils.js";
+import {
+  DEFAULT_SCAN_CONCURRENCY,
+  isMissingFileError,
+  mapWithConcurrency,
+  type DiscoveredNativeSession,
+  type ScannerRoots,
+} from "./types.js";
+
+function parseArrayWith<T>(raw: unknown, parseItem: (item: unknown) => T): T[] {
+  if (!Array.isArray(raw)) {
+    throw new Error("Expected JSON array");
+  }
+  return raw.map((item) => parseItem(item));
+}
+
+export class SessionAlreadyImportedError extends Error {
+  constructor(provider: NativeSessionProvider, nativeId: string) {
+    super(`Session is already imported: ${provider}:${nativeId}`);
+    this.name = "SessionAlreadyImportedError";
+  }
+}
+
+export class SessionNotFoundError extends Error {
+  constructor(provider: NativeSessionProvider, nativeId: string) {
+    super(`Native session not found: ${provider}:${nativeId}`);
+    this.name = "SessionNotFoundError";
+  }
+}
+
+export class WorkspaceMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WorkspaceMismatchError";
+  }
+}
+
+export class ProviderScanError extends Error {
+  constructor(
+    readonly provider: NativeSessionProvider,
+    message: string,
+  ) {
+    super(`Failed to scan ${provider} sessions: ${message}`);
+    this.name = "ProviderScanError";
+  }
+}
+
+export interface SessionImportServiceOptions {
+  homeDir: string;
+  scannerRoots?: ScannerRoots;
+  onStateChanged?: (snapshot: {
+    workspaces: WorkspaceRecord[];
+    importedSessions: ImportedSessionRecord[];
+  }) => void;
+}
+
+export interface ListNativeSessionsOptions {
+  providers?: NativeSessionProvider[];
+  cwd?: string;
+  query?: string;
+  limit?: number;
+}
+
+export interface SingleImportResult {
+  session: ImportedSessionRecord;
+  workspace: WorkspaceRecord;
+  createdWorkspace: boolean;
+  restored: boolean;
+}
+
+async function writeJsonAtomic0600(filePath: string, data: unknown): Promise<void> {
+  let targetMode = 0o600;
+  try {
+    const existing = await stat(filePath);
+    targetMode = existing.mode & 0o777;
+  } catch {
+    // New file defaults to 0o600.
+  }
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  try {
+    await writeFile(tempPath, `${JSON.stringify(data, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: targetMode,
+    });
+    await chmod(tempPath, targetMode);
+    await rename(tempPath, filePath);
+  } catch (error) {
+    await unlink(tempPath).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function readJsonOrFallback<T>(
+  filePath: string,
+  parse: (raw: unknown) => T,
+  fallback: T,
+): Promise<T> {
+  try {
+    const raw = await readFile(filePath, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    return parse(parsed);
+  } catch (error) {
+    if (isMissingFileError(error)) return fallback;
+    throw error;
+  }
+}
+
+function sessionKey(provider: NativeSessionProvider, nativeId: string): string {
+  return `${provider}\0${nativeId}`;
+}
+
+export class SessionImportService {
+  private readonly homeDir: string;
+  private readonly workspacesPath: string;
+  private readonly importedSessionsPath: string;
+  private readonly transcriptsDir: string;
+  private readonly scannerRoots: ScannerRoots;
+  private readonly onStateChanged?: SessionImportServiceOptions["onStateChanged"];
+
+  private workspaces: WorkspaceRecord[];
+  private importedSessions: ImportedSessionRecord[];
+  private mutationQueue: Promise<void> = Promise.resolve();
+
+  private constructor(
+    options: SessionImportServiceOptions,
+    workspaces: WorkspaceRecord[],
+    importedSessions: ImportedSessionRecord[],
+  ) {
+    this.homeDir = options.homeDir;
+    this.workspacesPath = join(options.homeDir, "workspaces.json");
+    this.importedSessionsPath = join(options.homeDir, "imported-sessions.json");
+    this.transcriptsDir = join(options.homeDir, "transcripts");
+    this.scannerRoots = options.scannerRoots ?? {};
+    this.onStateChanged = options.onStateChanged;
+    this.workspaces = workspaces;
+    this.importedSessions = importedSessions;
+  }
+
+  static async create(options: SessionImportServiceOptions): Promise<SessionImportService> {
+    await mkdir(options.homeDir, { recursive: true });
+    const transcriptsDir = join(options.homeDir, "transcripts");
+    await mkdir(transcriptsDir, { recursive: true });
+
+    const workspaces = await readJsonOrFallback(
+      join(options.homeDir, "workspaces.json"),
+      (raw) => parseArrayWith(raw, (item) => WorkspaceRecordSchema.parse(item)),
+      [],
+    );
+    const importedSessions = await readJsonOrFallback(
+      join(options.homeDir, "imported-sessions.json"),
+      (raw) => parseArrayWith(raw, (item) => ImportedSessionRecordSchema.parse(item)),
+      [],
+    );
+
+    return new SessionImportService(options, workspaces, importedSessions);
+  }
+
+  private enqueueMutation<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.mutationQueue.then(work, work);
+    this.mutationQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private notifyChanged(): void {
+    this.onStateChanged?.({
+      workspaces: this.listWorkspaces(),
+      importedSessions: this.listImportedSessions({ includeArchived: true }),
+    });
+  }
+
+  listWorkspaces(): WorkspaceRecord[] {
+    return this.workspaces.map((w) => ({ ...w }));
+  }
+
+  listImportedSessions(options: { includeArchived?: boolean } = {}): ImportedSessionRecord[] {
+    const filtered = options.includeArchived
+      ? this.importedSessions
+      : this.importedSessions.filter((s) => s.archivedAt === null);
+    return filtered
+      .map((s) => ({ ...s }))
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  }
+
+  private async scanProviders(
+    providers: readonly NativeSessionProvider[],
+  ): Promise<{
+    discovered: DiscoveredNativeSession[];
+    providerErrors: NativeSessionProviderError[];
+  }> {
+    const uniqueProviders = Array.from(new Set(providers));
+    const providerErrors: NativeSessionProviderError[] = [];
+    const results = await Promise.all(
+      uniqueProviders.map(async (provider): Promise<DiscoveredNativeSession[]> => {
+        try {
+          switch (provider) {
+            case "claude":
+              return await scanClaudeSessions({ claudeDir: this.scannerRoots.claudeDir });
+            case "codex":
+              return await scanCodexSessions({ codexDir: this.scannerRoots.codexDir });
+            case "antigravity":
+              return await scanAntigravitySessions({ geminiDir: this.scannerRoots.geminiDir });
+          }
+        } catch (error) {
+          providerErrors.push({
+            provider,
+            message: error instanceof Error ? error.message : String(error),
+          });
+          return [];
+        }
+      }),
+    );
+
+    const discovered = results
+      .flat()
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    return { discovered, providerErrors };
+  }
+
+  async listNativeSessions(
+    options: ListNativeSessionsOptions = {},
+  ): Promise<NativeSessionsListResponse> {
+    const providers = options.providers?.length ? options.providers : NATIVE_SESSION_PROVIDERS;
+    const { discovered, providerErrors } = await this.scanProviders(providers);
+
+    // Exclude both active and Gomsoon-archived imported sessions so discovery counts
+    // match what importAllActiveSessions will actually import.
+    const importedKeys = new Set(
+      this.importedSessions.map((s) => sessionKey(s.provider, s.nativeId)),
+    );
+    const normalizedFilterCwd = options.cwd ? await canonicalizePath(options.cwd) : null;
+    const query = options.query?.trim().toLowerCase() || null;
+
+    let filteredAlreadyImportedCount = 0;
+    const countsByProvider: NativeSessionCountsByProvider = {
+      claude: 0,
+      codex: 0,
+      antigravity: 0,
+    };
+    const filtered: DiscoveredNativeSession[] = [];
+
+    for (const item of discovered) {
+      if (normalizedFilterCwd) {
+        const itemCwd = await canonicalizePath(item.cwd);
+        if (itemCwd !== normalizedFilterCwd) continue;
+      }
+      if (query) {
+        const haystack =
+          `${item.title} ${item.firstPromptPreview ?? ""} ${item.cwd}`.toLowerCase();
+        if (!haystack.includes(query)) continue;
+      }
+      if (importedKeys.has(sessionKey(item.provider, item.nativeId))) {
+        filteredAlreadyImportedCount += 1;
+        continue;
+      }
+      countsByProvider[item.provider] += 1;
+      filtered.push(item);
+    }
+
+    const sliced =
+      typeof options.limit === "number" && options.limit > 0
+        ? filtered.slice(0, options.limit)
+        : filtered;
+
+    return {
+      sessions: sliced.map(
+        ({ sourcePath: _sourcePath, transcriptPath: _transcriptPath, ...summary }) => summary,
+      ),
+      countsByProvider,
+      filteredAlreadyImportedCount,
+      providerErrors,
+    };
+  }
+
+  private async extractTranscriptForSession(
+    discovered: DiscoveredNativeSession,
+    sessionId: string,
+  ): Promise<SessionTranscript> {
+    switch (discovered.provider) {
+      case "claude":
+        return extractClaudeTranscript(discovered.sourcePath, {
+          sessionId,
+          nativeId: discovered.nativeId,
+        });
+      case "codex":
+        return extractCodexTranscript(discovered.sourcePath, {
+          sessionId,
+          nativeId: discovered.nativeId,
+        });
+      case "antigravity":
+        return extractAntigravityTranscript(discovered, { sessionId });
+    }
+  }
+
+  private transcriptFilePath(sessionId: string): string | null {
+    // Reject anything that could escape transcriptsDir.
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) {
+      return null;
+    }
+    const candidate = join(this.transcriptsDir, `${sessionId}.json`);
+    if (!isPathInsideDir(this.transcriptsDir, candidate)) {
+      return null;
+    }
+    return candidate;
+  }
+
+  private async persistTranscript(transcript: SessionTranscript): Promise<void> {
+    const targetPath = this.transcriptFilePath(transcript.sessionId);
+    if (!targetPath) {
+      throw new Error(`Invalid transcript session id: ${transcript.sessionId}`);
+    }
+    await writeJsonAtomic0600(targetPath, transcript);
+  }
+
+  async getTranscript(sessionId: string): Promise<SessionTranscript | null> {
+    const exists = this.importedSessions.some((s) => s.id === sessionId);
+    if (!exists) return null;
+    const targetPath = this.transcriptFilePath(sessionId);
+    if (!targetPath) return null;
+    if (!(await isRealPathInsideDir(this.transcriptsDir, targetPath))) {
+      return null;
+    }
+    try {
+      const raw = await readFile(targetPath, "utf8");
+      return SessionTranscriptSchema.parse(JSON.parse(raw));
+    } catch (error) {
+      if (isMissingFileError(error)) return null;
+      throw error;
+    }
+  }
+
+  private async resolveOrCreateWorkspaceInMemory(
+    cwd: string,
+    workspaceList: WorkspaceRecord[],
+    options: { workspaceId?: string; newWorkspace?: boolean; nowIso: string },
+  ): Promise<{ workspace: WorkspaceRecord; created: boolean }> {
+    const canonicalCwd = await canonicalizePath(cwd);
+
+    if (options.workspaceId && options.newWorkspace) {
+      throw new WorkspaceMismatchError(
+        "Import targets either workspaceId or newWorkspace, not both",
+      );
+    }
+
+    if (options.workspaceId) {
+      const found = workspaceList.find((w) => w.id === options.workspaceId);
+      if (!found) {
+        throw new WorkspaceMismatchError(`Workspace not found: ${options.workspaceId}`);
+      }
+      const wsCanonical = await canonicalizePath(found.cwd);
+      if (wsCanonical !== canonicalCwd) {
+        throw new WorkspaceMismatchError(
+          `Session cwd (${canonicalCwd}) does not match workspace cwd (${wsCanonical})`,
+        );
+      }
+      return { workspace: found, created: false };
+    }
+
+    if (!options.newWorkspace) {
+      for (const ws of workspaceList) {
+        if ((await canonicalizePath(ws.cwd)) === canonicalCwd) {
+          return { workspace: ws, created: false };
+        }
+      }
+    }
+
+    const createdWorkspace: WorkspaceRecord = {
+      id: `ws-${randomUUID()}`,
+      name: resolveWorkspaceName(canonicalCwd),
+      cwd: canonicalCwd,
+      createdAt: options.nowIso,
+      updatedAt: options.nowIso,
+    };
+    workspaceList.push(createdWorkspace);
+    return { workspace: createdWorkspace, created: true };
+  }
+
+  async importAllActiveSessions(
+    request: ImportAllActiveSessionsRequest = {},
+  ): Promise<ImportAllActiveSessionsResponse> {
+    return this.enqueueMutation(async () => {
+      const providers = request.providers?.length ? request.providers : NATIVE_SESSION_PROVIDERS;
+      const { discovered, providerErrors } = await this.scanProviders(providers);
+
+      const existingByKey = new Map(
+        this.importedSessions.map((s) => [sessionKey(s.provider, s.nativeId), s]),
+      );
+
+      const toImport: DiscoveredNativeSession[] = [];
+      let skippedAlreadyImportedCount = 0;
+
+      for (const item of discovered) {
+        if (existingByKey.has(sessionKey(item.provider, item.nativeId))) {
+          skippedAlreadyImportedCount += 1;
+          continue;
+        }
+        toImport.push(item);
+      }
+
+      if (toImport.length === 0) {
+        return {
+          importedSessions: [],
+          importedCount: 0,
+          skippedAlreadyImportedCount,
+          workspacesCreated: 0,
+          failedSessions: [],
+          providerErrors,
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextWorkspaces = this.workspaces.map((w) => ({ ...w }));
+      const nextImported = this.importedSessions.map((s) => ({ ...s }));
+      const failedSessions: ImportFailedSession[] = [];
+      const newlyImported: ImportedSessionRecord[] = [];
+      let workspacesCreated = 0;
+
+      // Extract & persist per-session transcripts first so failed extractions never create orphan workspaces.
+      const prepared = toImport.map((disc) => ({
+        discovered: disc,
+        sessionId: `sess-${randomUUID()}`,
+      }));
+
+      const outcomes = await mapWithConcurrency(
+        prepared,
+        DEFAULT_SCAN_CONCURRENCY,
+        async (item) => {
+          try {
+            const transcript = await this.extractTranscriptForSession(
+              item.discovered,
+              item.sessionId,
+            );
+            await this.persistTranscript(transcript);
+            return { ok: true as const, item, transcript };
+          } catch (error) {
+            return {
+              ok: false as const,
+              item,
+              message: error instanceof Error ? error.message : String(error),
+            };
+          }
+        },
+      );
+
+      for (const outcome of outcomes) {
+        if (!outcome.ok) {
+          failedSessions.push({
+            provider: outcome.item.discovered.provider,
+            nativeId: outcome.item.discovered.nativeId,
+            message: outcome.message,
+          });
+          continue;
+        }
+        const { discovered: disc, sessionId } = outcome.item;
+        const { workspace, created } = await this.resolveOrCreateWorkspaceInMemory(
+          disc.cwd,
+          nextWorkspaces,
+          { nowIso },
+        );
+        if (created) workspacesCreated += 1;
+
+        const record: ImportedSessionRecord = {
+          id: sessionId,
+          workspaceId: workspace.id,
+          provider: disc.provider,
+          nativeId: disc.nativeId,
+          cwd: workspace.cwd,
+          title: disc.title,
+          firstPromptPreview: disc.firstPromptPreview ?? null,
+          lastPromptPreview: disc.lastPromptPreview ?? null,
+          updatedAt: disc.updatedAt,
+          importedAt: nowIso,
+          archivedAt: null,
+          messageCount: outcome.transcript.messages.length,
+          transcriptTruncated: outcome.transcript.truncated,
+        };
+        nextImported.push(record);
+        newlyImported.push(record);
+      }
+
+      if (newlyImported.length > 0) {
+        await writeJsonAtomic0600(this.workspacesPath, nextWorkspaces);
+        await writeJsonAtomic0600(this.importedSessionsPath, nextImported);
+        this.workspaces = nextWorkspaces;
+        this.importedSessions = nextImported;
+        this.notifyChanged();
+      }
+
+      return {
+        importedSessions: newlyImported,
+        importedCount: newlyImported.length,
+        skippedAlreadyImportedCount,
+        workspacesCreated,
+        failedSessions,
+        providerErrors,
+      };
+    });
+  }
+
+  async importSingleSession(request: ImportSessionRequest): Promise<SingleImportResult> {
+    return this.enqueueMutation(async () => {
+      const existing = this.importedSessions.find(
+        (s) => s.provider === request.provider && s.nativeId === request.nativeId,
+      );
+      if (existing && existing.archivedAt === null) {
+        throw new SessionAlreadyImportedError(request.provider, request.nativeId);
+      }
+
+      const { discovered, providerErrors } = await this.scanProviders([request.provider]);
+      if (providerErrors.length > 0) {
+        throw new ProviderScanError(request.provider, providerErrors[0]!.message);
+      }
+      const match = discovered.find((d) => d.nativeId === request.nativeId);
+      if (!match) {
+        throw new SessionNotFoundError(request.provider, request.nativeId);
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextWorkspaces = this.workspaces.map((w) => ({ ...w }));
+      const nextImported = this.importedSessions.map((s) => ({ ...s }));
+      const { workspace, created } = await this.resolveOrCreateWorkspaceInMemory(
+        match.cwd,
+        nextWorkspaces,
+        {
+          workspaceId: request.workspaceId,
+          newWorkspace: request.newWorkspace,
+          nowIso,
+        },
+      );
+
+      const sessionId = existing?.id ?? `sess-${randomUUID()}`;
+      const transcript = await this.extractTranscriptForSession(match, sessionId);
+      await this.persistTranscript(transcript);
+
+      const record: ImportedSessionRecord = {
+        id: sessionId,
+        workspaceId: workspace.id,
+        provider: match.provider,
+        nativeId: match.nativeId,
+        cwd: workspace.cwd,
+        title: match.title,
+        firstPromptPreview: match.firstPromptPreview ?? null,
+        lastPromptPreview: match.lastPromptPreview ?? null,
+        updatedAt: match.updatedAt,
+        importedAt: nowIso,
+        archivedAt: null,
+        messageCount: transcript.messages.length,
+        transcriptTruncated: transcript.truncated,
+      };
+
+      if (existing) {
+        const idx = nextImported.findIndex((s) => s.id === existing.id);
+        if (idx >= 0) nextImported[idx] = record;
+        else nextImported.push(record);
+      } else {
+        nextImported.push(record);
+      }
+
+      await writeJsonAtomic0600(this.workspacesPath, nextWorkspaces);
+      await writeJsonAtomic0600(this.importedSessionsPath, nextImported);
+      this.workspaces = nextWorkspaces;
+      this.importedSessions = nextImported;
+      this.notifyChanged();
+
+      return {
+        session: record,
+        workspace,
+        createdWorkspace: created,
+        restored: Boolean(existing),
+      };
+    });
+  }
+
+  async archiveSession(sessionId: string): Promise<ImportedSessionRecord | null> {
+    return this.enqueueMutation(async () => {
+      const idx = this.importedSessions.findIndex((s) => s.id === sessionId);
+      if (idx === -1) return null;
+      const nowIso = new Date().toISOString();
+      const nextImported = this.importedSessions.map((s, i) =>
+        i === idx ? { ...s, archivedAt: nowIso } : { ...s },
+      );
+      await writeJsonAtomic0600(this.importedSessionsPath, nextImported);
+      this.importedSessions = nextImported;
+      this.notifyChanged();
+      return { ...nextImported[idx]! };
+    });
+  }
+
+  async unarchiveSession(sessionId: string): Promise<ImportedSessionRecord | null> {
+    return this.enqueueMutation(async () => {
+      const idx = this.importedSessions.findIndex((s) => s.id === sessionId);
+      if (idx === -1) return null;
+      const nextImported = this.importedSessions.map((s, i) =>
+        i === idx ? { ...s, archivedAt: null } : { ...s },
+      );
+      await writeJsonAtomic0600(this.importedSessionsPath, nextImported);
+      this.importedSessions = nextImported;
+      this.notifyChanged();
+      return { ...nextImported[idx]! };
+    });
+  }
+}

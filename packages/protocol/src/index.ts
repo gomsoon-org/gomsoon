@@ -120,14 +120,134 @@ export const ConnectionProfileSchema = z.object({
 });
 export type ConnectionProfile = z.infer<typeof ConnectionProfileSchema>;
 
+export const NativeSessionProviderSchema = z.enum(["claude", "codex", "antigravity"]);
+export type NativeSessionProvider = z.infer<typeof NativeSessionProviderSchema>;
+
+export const NATIVE_SESSION_PROVIDERS: readonly NativeSessionProvider[] =
+  NativeSessionProviderSchema.options;
+
 export const NativeSessionSummarySchema = z.object({
-  provider: ProviderIdSchema,
+  provider: NativeSessionProviderSchema,
   nativeId: z.string().min(1),
   cwd: z.string().min(1),
   title: z.string().min(1),
+  firstPromptPreview: z.string().nullable().optional(),
+  lastPromptPreview: z.string().nullable().optional(),
+  messageCount: z.number().int().nonnegative().optional(),
   updatedAt: z.string().datetime(),
 });
 export type NativeSessionSummary = z.infer<typeof NativeSessionSummarySchema>;
+
+export const NativeSessionProviderErrorSchema = z.object({
+  provider: NativeSessionProviderSchema,
+  message: z.string().min(1),
+});
+export type NativeSessionProviderError = z.infer<typeof NativeSessionProviderErrorSchema>;
+
+export const NativeSessionCountsByProviderSchema = z.object({
+  claude: z.number().int().nonnegative().default(0),
+  codex: z.number().int().nonnegative().default(0),
+  antigravity: z.number().int().nonnegative().default(0),
+});
+export type NativeSessionCountsByProvider = z.infer<
+  typeof NativeSessionCountsByProviderSchema
+>;
+
+export const NativeSessionsListResponseSchema = z.object({
+  sessions: z.array(NativeSessionSummarySchema),
+  countsByProvider: NativeSessionCountsByProviderSchema,
+  filteredAlreadyImportedCount: z.number().int().nonnegative().default(0),
+  providerErrors: z.array(NativeSessionProviderErrorSchema).default([]),
+});
+export type NativeSessionsListResponse = z.infer<typeof NativeSessionsListResponseSchema>;
+
+export const WorkspaceRecordSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  cwd: z.string().min(1),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type WorkspaceRecord = z.infer<typeof WorkspaceRecordSchema>;
+
+export const TranscriptToolCallSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  status: z.enum(["done", "error", "pending"]).default("done"),
+  summary: z.string().default(""),
+});
+export type TranscriptToolCall = z.infer<typeof TranscriptToolCallSchema>;
+
+export const TranscriptMessageSchema = z.object({
+  id: z.string().min(1),
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  timestamp: z.string().datetime().optional(),
+  toolCalls: z.array(TranscriptToolCallSchema).default([]),
+});
+export type TranscriptMessage = z.infer<typeof TranscriptMessageSchema>;
+
+export const SessionTranscriptSchema = z.object({
+  sessionId: z.string().min(1),
+  provider: NativeSessionProviderSchema,
+  nativeId: z.string().min(1),
+  messages: z.array(TranscriptMessageSchema),
+  truncated: z.boolean().default(false),
+  totalMessages: z.number().int().nonnegative().optional(),
+  extractedAt: z.string().datetime(),
+});
+export type SessionTranscript = z.infer<typeof SessionTranscriptSchema>;
+
+export const ImportedSessionRecordSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1),
+  provider: NativeSessionProviderSchema,
+  nativeId: z.string().min(1),
+  cwd: z.string().min(1),
+  title: z.string().min(1),
+  firstPromptPreview: z.string().nullable().default(null),
+  lastPromptPreview: z.string().nullable().default(null),
+  updatedAt: z.string().datetime(),
+  importedAt: z.string().datetime(),
+  archivedAt: z.string().datetime().nullable().default(null),
+  messageCount: z.number().int().nonnegative().default(0),
+  transcriptTruncated: z.boolean().default(false),
+});
+export type ImportedSessionRecord = z.infer<typeof ImportedSessionRecordSchema>;
+
+export const ImportSessionRequestSchema = z.object({
+  provider: NativeSessionProviderSchema,
+  nativeId: z.string().min(1),
+  workspaceId: z.string().min(1).optional(),
+  newWorkspace: z.boolean().optional(),
+});
+export type ImportSessionRequest = z.infer<typeof ImportSessionRequestSchema>;
+
+export const ImportAllActiveSessionsRequestSchema = z.object({
+  providers: z.array(NativeSessionProviderSchema).min(1).optional(),
+});
+export type ImportAllActiveSessionsRequest = z.infer<
+  typeof ImportAllActiveSessionsRequestSchema
+>;
+
+export const ImportFailedSessionSchema = z.object({
+  provider: NativeSessionProviderSchema,
+  nativeId: z.string().min(1),
+  message: z.string().min(1),
+});
+export type ImportFailedSession = z.infer<typeof ImportFailedSessionSchema>;
+
+export const ImportAllActiveSessionsResponseSchema = z.object({
+  importedSessions: z.array(ImportedSessionRecordSchema),
+  importedCount: z.number().int().nonnegative(),
+  skippedAlreadyImportedCount: z.number().int().nonnegative(),
+  workspacesCreated: z.number().int().nonnegative(),
+  failedSessions: z.array(ImportFailedSessionSchema).default([]),
+  providerErrors: z.array(NativeSessionProviderErrorSchema).default([]),
+});
+export type ImportAllActiveSessionsResponse = z.infer<
+  typeof ImportAllActiveSessionsResponseSchema
+>;
 
 export const DaemonConfigSchema = z.object({
   port: z.number().int().min(0).max(65535).default(7420),

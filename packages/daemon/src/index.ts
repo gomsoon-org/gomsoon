@@ -5,14 +5,25 @@ import { join } from "node:path";
 import {
   AgentProfileSchema,
   DaemonConfigSchema,
+  ImportAllActiveSessionsRequestSchema,
+  ImportSessionRequestSchema,
+  NativeSessionProviderSchema,
   PROTOCOL_VERSION,
   ProviderIdSchema,
   SidebarStateSchema,
   type AgentProfile,
   type DaemonConfig,
+  type ImportAllActiveSessionsRequest,
+  type ImportAllActiveSessionsResponse,
+  type ImportSessionRequest,
+  type ImportedSessionRecord,
+  type NativeSessionProvider,
+  type NativeSessionsListResponse,
   type ProviderCatalogSnapshot,
   type ProviderId,
+  type SessionTranscript,
   type SidebarState,
+  type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import { WebSocketServer } from "ws";
 import {
@@ -22,8 +33,19 @@ import {
   type ProviderAdapter,
   type ProviderLaunchSpec,
 } from "./providers/index.js";
+import {
+  ProviderScanError,
+  SessionAlreadyImportedError,
+  SessionImportService,
+  SessionNotFoundError,
+  WorkspaceMismatchError,
+  type ListNativeSessionsOptions,
+  type ScannerRoots,
+  type SingleImportResult,
+} from "./sessions/index.js";
 
 export * from "./providers/index.js";
+export * from "./sessions/index.js";
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
 
@@ -32,6 +54,7 @@ export interface DaemonOptions {
   config?: Partial<DaemonConfig>;
   providerAdapters?: Partial<Record<ProviderId, ProviderAdapter>>;
   baseEnv?: NodeJS.ProcessEnv;
+  scannerRoots?: ScannerRoots;
 }
 
 export interface RunningDaemon {
@@ -57,6 +80,16 @@ export interface RunningDaemon {
     profileId: string,
     overrides?: Omit<BuildProviderLaunchOptions, "config" | "profile">,
   ): ProviderLaunchSpec;
+  listNativeSessions(options?: ListNativeSessionsOptions): Promise<NativeSessionsListResponse>;
+  importAllActiveSessions(
+    request?: ImportAllActiveSessionsRequest,
+  ): Promise<ImportAllActiveSessionsResponse>;
+  importNativeSession(request: ImportSessionRequest): Promise<SingleImportResult>;
+  listWorkspaces(): WorkspaceRecord[];
+  listImportedSessions(options?: { includeArchived?: boolean }): ImportedSessionRecord[];
+  getSessionTranscript(sessionId: string): Promise<SessionTranscript | null>;
+  archiveSession(sessionId: string): Promise<ImportedSessionRecord | null>;
+  unarchiveSession(sessionId: string): Promise<ImportedSessionRecord | null>;
   close(): Promise<void>;
 }
 
@@ -126,7 +159,10 @@ class HttpRequestError extends Error {
   }
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+async function readJsonBody(
+  req: IncomingMessage,
+  options: { allowEmpty?: boolean } = {},
+): Promise<unknown> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
 
@@ -141,6 +177,7 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (raw.length === 0) {
+    if (options.allowEmpty) return {};
     throw new HttpRequestError(400, "Empty JSON request body");
   }
 
@@ -149,6 +186,24 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   } catch {
     throw new HttpRequestError(400, "Invalid JSON request body");
   }
+}
+
+function parseProvidersParam(raw: string | null): NativeSessionProvider[] | undefined {
+  if (!raw) return undefined;
+  const parts = raw
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return undefined;
+  const parsed: NativeSessionProvider[] = [];
+  for (const part of parts) {
+    const result = NativeSessionProviderSchema.safeParse(part);
+    if (!result.success) {
+      throw new HttpRequestError(400, `Unsupported native session provider: ${part}`);
+    }
+    parsed.push(result.data);
+  }
+  return parsed;
 }
 
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
@@ -201,6 +256,21 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const providerRegistry = new ProviderRegistry(() => config, {
     adapters: options.providerAdapters,
     baseEnv: options.baseEnv,
+  });
+
+  let broadcastSessionsRef:
+    | ((snapshot: {
+        workspaces: WorkspaceRecord[];
+        importedSessions: ImportedSessionRecord[];
+      }) => void)
+    | undefined;
+
+  const sessionImportService = await SessionImportService.create({
+    homeDir,
+    scannerRoots: options.scannerRoots,
+    onStateChanged: (snapshot) => {
+      broadcastSessionsRef?.(snapshot);
+    },
   });
 
   const upsertAgentProfile = (profileInput: AgentProfile): Promise<AgentProfile> =>
@@ -310,6 +380,122 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       return;
     }
 
+    if (method === "GET" && pathname === "/api/workspaces") {
+      sendJson(res, 200, { workspaces: sessionImportService.listWorkspaces() });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/sessions/native") {
+      const providers = parseProvidersParam(url.searchParams.get("providers"));
+      const cwd = url.searchParams.get("cwd") ?? undefined;
+      const query = url.searchParams.get("q") ?? undefined;
+      const limitRaw = url.searchParams.get("limit");
+      let limit: number | undefined;
+      if (limitRaw !== null && limitRaw.trim() !== "") {
+        const parsedLimit = Number(limitRaw);
+        if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
+          throw new HttpRequestError(400, "Query parameter 'limit' must be a positive integer");
+        }
+        limit = parsedLimit;
+      }
+      const listing = await sessionImportService.listNativeSessions({
+        providers,
+        cwd,
+        query,
+        limit,
+      });
+      sendJson(res, 200, listing);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/sessions/import-all") {
+      const body = await readJsonBody(req, { allowEmpty: true });
+      const parsed = ImportAllActiveSessionsRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(res, 400, {
+          error: "invalid_import_request",
+          message: parsed.error.issues[0]?.message ?? "Invalid bulk import request",
+        });
+        return;
+      }
+      const result = await sessionImportService.importAllActiveSessions(parsed.data);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/sessions/import") {
+      const body = await readJsonBody(req);
+      const parsed = ImportSessionRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(res, 400, {
+          error: "invalid_import_request",
+          message: parsed.error.issues[0]?.message ?? "Invalid session import request",
+        });
+        return;
+      }
+      try {
+        const result = await sessionImportService.importSingleSession(parsed.data);
+        sendJson(res, 201, result);
+      } catch (err) {
+        if (err instanceof SessionAlreadyImportedError) {
+          sendJson(res, 409, { error: "already_imported", message: err.message });
+          return;
+        }
+        if (err instanceof SessionNotFoundError) {
+          sendJson(res, 404, { error: "session_not_found", message: err.message });
+          return;
+        }
+        if (err instanceof WorkspaceMismatchError) {
+          sendJson(res, 400, { error: "workspace_mismatch", message: err.message });
+          return;
+        }
+        if (err instanceof ProviderScanError) {
+          sendJson(res, 502, { error: "provider_scan_failed", message: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/sessions/imported") {
+      const includeArchived =
+        url.searchParams.get("includeArchived") === "1" ||
+        url.searchParams.get("includeArchived") === "true";
+      sendJson(res, 200, {
+        sessions: sessionImportService.listImportedSessions({ includeArchived }),
+      });
+      return;
+    }
+
+    const transcriptMatch = /^\/api\/sessions\/([^/]+)\/transcript$/.exec(pathname);
+    if (method === "GET" && transcriptMatch) {
+      const sessionId = safeDecodePathParam(transcriptMatch[1]!);
+      const transcript = await sessionImportService.getTranscript(sessionId);
+      if (!transcript) {
+        sendJson(res, 404, { error: "transcript_not_found" });
+        return;
+      }
+      sendJson(res, 200, transcript);
+      return;
+    }
+
+    const archiveMatch = /^\/api\/sessions\/([^/]+)\/(archive|unarchive)$/.exec(pathname);
+    if (method === "POST" && archiveMatch) {
+      const sessionId = safeDecodePathParam(archiveMatch[1]!);
+      const action = archiveMatch[2];
+      const updated =
+        action === "archive"
+          ? await sessionImportService.archiveSession(sessionId)
+          : await sessionImportService.unarchiveSession(sessionId);
+      if (!updated) {
+        sendJson(res, 404, { error: "session_not_found" });
+        return;
+      }
+      sendJson(res, 200, { session: updated });
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/profiles") {
       sendJson(res, 200, { profiles: providerRegistry.listProfiles() });
       return;
@@ -376,6 +562,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         type: "hello",
         protocolVersion: PROTOCOL_VERSION,
         sidebarState,
+        workspaces: sessionImportService.listWorkspaces(),
+        importedSessions: sessionImportService.listImportedSessions({ includeArchived: true }),
       }),
     );
   });
@@ -384,6 +572,19 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     const payload = JSON.stringify({
       type: "sidebar_state_updated",
       sidebarState,
+    });
+    for (const client of wss.clients) {
+      if (client.readyState === client.OPEN) {
+        client.send(payload);
+      }
+    }
+  };
+
+  broadcastSessionsRef = (snapshot) => {
+    const payload = JSON.stringify({
+      type: "sessions_updated",
+      workspaces: snapshot.workspaces,
+      importedSessions: snapshot.importedSessions,
     });
     for (const client of wss.clients) {
       if (client.readyState === client.OPEN) {
@@ -430,8 +631,19 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       providerRegistry.buildLaunchSpec(provider, launchOptions),
     resolveProfileLaunch: (profileId, overrides) =>
       providerRegistry.resolveProfileLaunch(profileId, overrides),
+    listNativeSessions: (listOptions) => sessionImportService.listNativeSessions(listOptions),
+    importAllActiveSessions: (request) => sessionImportService.importAllActiveSessions(request),
+    importNativeSession: (request) => sessionImportService.importSingleSession(request),
+    listWorkspaces: () => sessionImportService.listWorkspaces(),
+    listImportedSessions: (listOptions) => sessionImportService.listImportedSessions(listOptions),
+    getSessionTranscript: (sessionId) => sessionImportService.getTranscript(sessionId),
+    archiveSession: (sessionId) => sessionImportService.archiveSession(sessionId),
+    unarchiveSession: (sessionId) => sessionImportService.unarchiveSession(sessionId),
     async close() {
       await providerRegistry.dispose();
+      for (const client of wss.clients) {
+        client.terminate();
+      }
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve())),

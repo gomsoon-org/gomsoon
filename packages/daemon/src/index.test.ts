@@ -1,8 +1,17 @@
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentProfile, ProviderCatalogSnapshot } from "@gomsoon/protocol";
+import type {
+  AgentProfile,
+  ImportAllActiveSessionsResponse,
+  ImportedSessionRecord,
+  NativeSessionsListResponse,
+  ProviderCatalogSnapshot,
+  SessionTranscript,
+  WorkspaceRecord,
+} from "@gomsoon/protocol";
 import { afterEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
 import { startDaemon, type RunningDaemon } from "./index.js";
 
 async function createFakeClaude(dir: string): Promise<string> {
@@ -256,5 +265,137 @@ describe("@gomsoon/daemon", () => {
     expect(await daemon.deleteAgentProfile("init-a")).toBe(true);
     await daemon.upsertAgentProfile({ id: "added-d", name: "Added D", provider: "claude" });
     expect(daemon.listAgentProfiles().map((p) => p.id)).toEqual(["added-b", "added-c", "added-d"]);
+  });
+
+  it("discovers native sessions, bulk-imports active sessions over HTTP, broadcasts WS updates, and guards transcript paths", async () => {
+    tempHome = await mkdtemp(join(tmpdir(), "gomsoon-daemon-sessions-"));
+    const claudeDir = join(tempHome, "fake-claude");
+    const codexDir = join(tempHome, "fake-codex");
+    const geminiDir = join(tempHome, "fake-gemini");
+    const repoDir = join(tempHome, "repo-one");
+    await mkdir(join(claudeDir, "projects", "-repo-one"), { recursive: true });
+    await mkdir(join(codexDir, "sessions", "2026", "12", "22"), { recursive: true });
+    await mkdir(join(geminiDir, "antigravity-cli", "cache"), { recursive: true });
+    await mkdir(repoDir, { recursive: true });
+
+    await writeFile(
+      join(claudeDir, "projects", "-repo-one", "s-claude.jsonl"),
+      `${JSON.stringify({
+        type: "user",
+        sessionId: "s-claude",
+        cwd: repoDir,
+        timestamp: "2026-12-22T06:00:00.000Z",
+        message: { role: "user", content: "Inspect daemon session endpoints" },
+      })}\n`,
+      "utf8",
+    );
+    await writeFile(
+      join(codexDir, "sessions", "2026", "12", "22", "rollout-2026-12-22T06-00-00-s-codex.jsonl"),
+      [
+        JSON.stringify({
+          timestamp: "2026-12-22T06:05:00.000Z",
+          type: "session_meta",
+          payload: { id: "s-codex", cwd: repoDir },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-22T06:05:01.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "Check codex scanner" }],
+          },
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    daemon = await startDaemon({
+      homeDir: join(tempHome, "home"),
+      config: { host: "127.0.0.1", port: 0 },
+      scannerRoots: { claudeDir, codexDir, geminiDir },
+    });
+
+    const baseUrl = `http://${daemon.host}:${daemon.port}`;
+    const wsMessages: Array<{ type: string }> = [];
+    const ws = new WebSocket(`ws://${daemon.host}:${daemon.port}/ws`);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      ws.on("message", (data) => {
+        wsMessages.push(JSON.parse(data.toString("utf8")) as { type: string });
+      });
+
+      const listRes = await fetch(`${baseUrl}/api/sessions/native`);
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as NativeSessionsListResponse;
+      expect(listBody.sessions).toHaveLength(2);
+      expect(listBody.countsByProvider).toEqual({ claude: 1, codex: 1, antigravity: 0 });
+
+      const importAllRes = await fetch(`${baseUrl}/api/sessions/import-all`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(importAllRes.status).toBe(200);
+      const importAllBody = (await importAllRes.json()) as ImportAllActiveSessionsResponse;
+      expect(importAllBody.importedCount).toBe(2);
+      expect(importAllBody.workspacesCreated).toBe(1);
+
+      // Wait briefly for WS broadcast
+      await new Promise((r) => setTimeout(r, 50));
+      expect(wsMessages.some((m) => m.type === "sessions_updated")).toBe(true);
+    } finally {
+      ws.close();
+    }
+
+    // Duplicate single import returns 409 Conflict
+    const dupRes = await fetch(`${baseUrl}/api/sessions/import`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: "claude", nativeId: "s-claude" }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    // Workspaces & imported sessions & transcript endpoints work
+    const wsRes = await fetch(`${baseUrl}/api/workspaces`);
+    const wsJson = (await wsRes.json()) as { workspaces: WorkspaceRecord[] };
+    expect(wsJson.workspaces).toHaveLength(1);
+
+    const impRes = await fetch(`${baseUrl}/api/sessions/imported`);
+    const impJson = (await impRes.json()) as { sessions: ImportedSessionRecord[] };
+    expect(impJson.sessions).toHaveLength(2);
+
+    const firstId = impJson.sessions[0]!.id;
+    const trRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(firstId)}/transcript`);
+    expect(trRes.status).toBe(200);
+    const trJson = (await trRes.json()) as SessionTranscript;
+    expect(trJson.messages.length).toBeGreaterThan(0);
+
+    // Path traversal blocked
+    const traversalRes = await fetch(`${baseUrl}/api/sessions/..%2Fconfig/transcript`);
+    expect(traversalRes.status).toBe(404);
+
+    // Archive hides from default imported list, unarchive restores
+    const archRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(firstId)}/archive`, {
+      method: "POST",
+    });
+    expect(archRes.status).toBe(200);
+    const afterArch = (await (await fetch(`${baseUrl}/api/sessions/imported`)).json()) as {
+      sessions: ImportedSessionRecord[];
+    };
+    expect(afterArch.sessions).toHaveLength(1);
+
+    const unarchRes = await fetch(
+      `${baseUrl}/api/sessions/${encodeURIComponent(firstId)}/unarchive`,
+      { method: "POST" },
+    );
+    expect(unarchRes.status).toBe(200);
+    const afterUnarch = (await (await fetch(`${baseUrl}/api/sessions/imported`)).json()) as {
+      sessions: ImportedSessionRecord[];
+    };
+    expect(afterUnarch.sessions).toHaveLength(2);
   });
 });

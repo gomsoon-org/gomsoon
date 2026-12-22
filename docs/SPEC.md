@@ -12,7 +12,7 @@
 ## v0.1 scope
 
 1. Local daemon and provider adapters for Claude Code, Codex, and Gemini CLI, with dynamic model listing from each CLI, per-provider environment variables, `appendSystemPrompt`, and agent profiles.
-2. Native session discovery and import from `~/.claude`, `~/.codex`, and `~/.gemini`.
+2. Native session discovery and bulk import of active sessions from `~/.claude`, `~/.codex`, and `~/.gemini/antigravity-cli`.
 3. Server-synced sidebar state (project order, workspace order, pinned workspaces, and visibility toggles) shared across desktop and mobile.
 4. Workspace chat view with streaming output, tool call display, permission prompts, git diff viewer, and an embedded PTY terminal.
 5. Settings page with keyword search.
