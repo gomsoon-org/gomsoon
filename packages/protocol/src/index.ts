@@ -425,19 +425,120 @@ export const PermissionRequestSchema = z.object({
 });
 export type PermissionRequest = z.infer<typeof PermissionRequestSchema>;
 
+export const ACCOUNT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
+export const AccountIdSchema = z
+  .string()
+  .regex(
+    ACCOUNT_ID_PATTERN,
+    "Account ID must start with an alphanumeric character and contain only letters, digits, '-' or '_'",
+  );
+export type AccountId = z.infer<typeof AccountIdSchema>;
+
 export const ChatSessionStatusSchema = z.enum([
   "idle",
   "running",
   "waiting_permission",
+  "waiting_for_quota",
   "error",
 ]);
 export type ChatSessionStatus = z.infer<typeof ChatSessionStatusSchema>;
+
+export const AccountSwitchReasonSchema = z.enum(["quota_exhausted", "auth_expired"]);
+export type AccountSwitchReason = z.infer<typeof AccountSwitchReasonSchema>;
+
+export const ContinuityModeSchema = z.enum(["native_resume", "context_handoff"]);
+export type ContinuityMode = z.infer<typeof ContinuityModeSchema>;
+
+export const QuotaWaitCancelReasonSchema = z.enum([
+  "user_cancel",
+  "new_message",
+  "daemon_restart",
+]);
+export type QuotaWaitCancelReason = z.infer<typeof QuotaWaitCancelReasonSchema>;
+
+export const ChatQuotaWaitStateSchema = z.object({
+  waitToken: z.string().min(1),
+  turnId: z.string().min(1),
+  provider: ProviderIdSchema,
+  targetAccountId: AccountIdSchema,
+  targetAccountLabel: z.string().min(1),
+  resumeAt: z.string().datetime(),
+  startedAt: z.string().datetime(),
+});
+export type ChatQuotaWaitState = z.infer<typeof ChatQuotaWaitStateSchema>;
+
+export const AccountSwitchedNoticeSchema = z.object({
+  id: z.string().min(1),
+  turnId: z.string().min(1),
+  provider: ProviderIdSchema,
+  fromAccountId: AccountIdSchema,
+  fromAccountLabel: z.string().min(1),
+  toAccountId: AccountIdSchema,
+  toAccountLabel: z.string().min(1),
+  reason: AccountSwitchReasonSchema,
+  continuityMode: ContinuityModeSchema,
+  timestamp: z.string().datetime(),
+});
+export type AccountSwitchedNotice = z.infer<typeof AccountSwitchedNoticeSchema>;
+
+export const AccountSwitchedWsEventSchema = z.object({
+  type: z.literal("account_switched"),
+  sessionId: z.string().min(1),
+  turnId: z.string().min(1),
+  provider: ProviderIdSchema,
+  fromAccountId: AccountIdSchema,
+  fromAccountLabel: z.string().min(1),
+  toAccountId: AccountIdSchema,
+  toAccountLabel: z.string().min(1),
+  reason: AccountSwitchReasonSchema,
+  continuityMode: ContinuityModeSchema,
+  timestamp: z.string().datetime(),
+  revision: z.number().int().nonnegative(),
+});
+export type AccountSwitchedWsEvent = z.infer<typeof AccountSwitchedWsEventSchema>;
+
+export const QuotaWaitStartedWsEventSchema = z.object({
+  type: z.literal("quota_wait_started"),
+  sessionId: z.string().min(1),
+  turnId: z.string().min(1),
+  provider: ProviderIdSchema,
+  targetAccountId: AccountIdSchema,
+  targetAccountLabel: z.string().min(1),
+  resumeAt: z.string().datetime(),
+  waitToken: z.string().min(1),
+  revision: z.number().int().nonnegative(),
+});
+export type QuotaWaitStartedWsEvent = z.infer<typeof QuotaWaitStartedWsEventSchema>;
+
+export const QuotaWaitCancelledWsEventSchema = z.object({
+  type: z.literal("quota_wait_cancelled"),
+  sessionId: z.string().min(1),
+  turnId: z.string().min(1),
+  waitToken: z.string().min(1),
+  reason: QuotaWaitCancelReasonSchema,
+  revision: z.number().int().nonnegative(),
+});
+export type QuotaWaitCancelledWsEvent = z.infer<typeof QuotaWaitCancelledWsEventSchema>;
+
+export const QuotaWaitResumedWsEventSchema = z.object({
+  type: z.literal("quota_wait_resumed"),
+  sessionId: z.string().min(1),
+  turnId: z.string().min(1),
+  waitToken: z.string().min(1),
+  accountId: AccountIdSchema,
+  accountLabel: z.string().min(1),
+  revision: z.number().int().nonnegative(),
+});
+export type QuotaWaitResumedWsEvent = z.infer<typeof QuotaWaitResumedWsEventSchema>;
 
 export const ChatSessionStateSchema = z.object({
   sessionId: z.string().min(1),
   workspaceId: z.string().min(1),
   provider: ChatSessionProviderSchema,
   nativeId: z.string().min(1).nullable().optional(),
+  activeAccountId: AccountIdSchema.nullable().optional(),
+  nativeAccountId: AccountIdSchema.nullable().optional(),
   title: z.string().min(1),
   cwd: z.string().min(1),
   model: z.string().min(1).optional(),
@@ -446,6 +547,8 @@ export const ChatSessionStateSchema = z.object({
   revision: z.number().int().nonnegative().default(0),
   activeTurnId: z.string().min(1).nullable().optional(),
   pendingPermissions: z.array(PermissionRequestSchema).default([]),
+  quotaWait: ChatQuotaWaitStateSchema.nullable().optional(),
+  accountSwitches: z.array(AccountSwitchedNoticeSchema).optional(),
   messages: z.array(ChatMessageSchema).default([]),
   importedAt: z.string().datetime().optional(),
   transcriptTruncated: z.boolean().default(false),
@@ -611,16 +714,6 @@ export const RevealEnvRequestSchema = z.object({
   key: z.string().min(1),
 });
 export type RevealEnvRequest = z.infer<typeof RevealEnvRequestSchema>;
-
-export const ACCOUNT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
-
-export const AccountIdSchema = z
-  .string()
-  .regex(
-    ACCOUNT_ID_PATTERN,
-    "Account ID must start with an alphanumeric character and contain only letters, digits, '-' or '_'",
-  );
-export type AccountId = z.infer<typeof AccountIdSchema>;
 
 export const AccountKindSchema = z.enum(["default_cli", "isolated"]);
 export type AccountKind = z.infer<typeof AccountKindSchema>;

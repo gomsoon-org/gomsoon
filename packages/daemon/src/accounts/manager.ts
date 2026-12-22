@@ -321,15 +321,18 @@ function accountKey(provider: ProviderId, accountId: string): string {
   return `${provider}:${accountId}`;
 }
 
+function getDefaultDirForProvider(roots: AccountRoots, provider: ProviderId): string {
+  return provider === "claude"
+    ? roots.claudeDir
+    : provider === "codex"
+      ? roots.codexDir
+      : roots.geminiDir;
+}
+
 function customDefaultDirForProvider(roots: AccountRoots, provider: ProviderId): string | undefined {
   const hostLeaf =
     provider === "claude" ? ".claude" : provider === "codex" ? ".codex" : ".gemini";
-  const actualDir =
-    provider === "claude"
-      ? roots.claudeDir
-      : provider === "codex"
-        ? roots.codexDir
-        : roots.geminiDir;
+  const actualDir = getDefaultDirForProvider(roots, provider);
   const hostDefault = resolve(join(homedir(), hostLeaf));
   const resolvedActual = resolve(actualDir);
   if (resolvedActual === hostDefault) {
@@ -674,6 +677,19 @@ export class AccountManager {
     return getIsolatedAccountPath(this.accountsRootDir, provider, accountId);
   }
 
+  getProviderDefaultDir(provider: ProviderId): string {
+    return getDefaultDirForProvider(this.roots, provider);
+  }
+
+  getAccountConfigDir(provider: ProviderId, accountId: string): string | null {
+    const account = this.state.providers[provider].accounts.find((a) => a.id === accountId);
+    if (!account) return null;
+    if (account.kind === "isolated") {
+      return this.getIsolatedAccountDir(provider, accountId);
+    }
+    return getDefaultDirForProvider(this.roots, provider);
+  }
+
   private trackProbe<T>(promise: Promise<T>): Promise<T> {
     this.activeProbes.add(promise);
     return promise.finally(() => {
@@ -905,6 +921,41 @@ export class AccountManager {
       });
       pool.accounts[idx] = updated;
       return { changed: true, broadcast: true, value: structuredClone(updated) };
+    });
+  }
+
+  /**
+   * Atomically expires all cooldown accounts for `provider` whose `cooldownUntil <= nowMs`
+   * against live serialized state so concurrent sessions can never overwrite fresh cooldown
+   * or `reauth_required` transitions back to `ready`.
+   */
+  expireElapsedCooldowns(provider: ProviderId, nowMs: number = Date.now()): Promise<string[]> {
+    this.assertNotDisposed();
+    return this.enqueueTransaction((draft) => {
+      const pool = draft.state.providers[provider];
+      const expiredIds: string[] = [];
+      const nowIso = new Date().toISOString();
+      for (let i = 0; i < pool.accounts.length; i += 1) {
+        const acc = pool.accounts[i]!;
+        if (acc.status !== "cooldown") continue;
+        const key = accountKey(provider, acc.id);
+        if (this.inFlightAccountAuth.has(key)) continue;
+        const parsed = acc.cooldownUntil ? Date.parse(acc.cooldownUntil) : Number.NaN;
+        if (!Number.isNaN(parsed) && parsed > nowMs) continue;
+        pool.accounts[i] = ProviderAccountSchema.parse({
+          ...acc,
+          status: "ready",
+          cooldownUntil: null,
+          lastError: null,
+          updatedAt: nowIso,
+        });
+        expiredIds.push(acc.id);
+      }
+      return {
+        changed: expiredIds.length > 0,
+        broadcast: expiredIds.length > 0,
+        value: expiredIds,
+      };
     });
   }
 

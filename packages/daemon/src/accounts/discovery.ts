@@ -73,7 +73,7 @@ const REDACTION_RULES: ReadonlyArray<{
   },
   {
     pattern:
-      /\b(?:sk-[A-Za-z0-9_-]{8,}|ya29\.[A-Za-z0-9._-]{10,}|4\/0[A-Za-z0-9._~+/-]{10,}|1\/\/0[A-Za-z0-9._~+/-]{10,}|ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,})/g,
+      /\b(?:sk-[A-Za-z0-9_-]{8,}|ya29\.[A-Za-z0-9._-]{10,}|4\/0[A-Za-z0-9._~+/-]{10,}|1\/\/0[A-Za-z0-9._~+/-]{10,}|ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,})/g,
     replace: () => "[REDACTED]",
   },
   {

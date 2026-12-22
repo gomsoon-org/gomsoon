@@ -156,7 +156,11 @@ async function parseClaudeSummary(
       return;
     }
 
-    if (typeof record["sessionId"] === "string" && record["sessionId"].trim()) {
+    if (
+      typeof record["sessionId"] === "string" &&
+      /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/.test(record["sessionId"].trim()) &&
+      !record["sessionId"].includes("..")
+    ) {
       state.sessionId = record["sessionId"].trim();
     }
     if (!state.cwd && typeof record["cwd"] === "string" && record["cwd"].trim()) {
@@ -214,6 +218,8 @@ async function parseClaudeSummary(
 
   let result: DiscoveredNativeSession | null = null;
   if (
+    /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/.test(state.sessionId) &&
+    !state.sessionId.includes("..") &&
     !(state.sawSidechain && !state.sawNonSidechainUser) &&
     state.cwd &&
     state.firstPrompt &&

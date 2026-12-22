@@ -83,6 +83,7 @@ import {
   SymlinkUnavailableError,
   type AccountRoots,
   type RemoveAccountResult,
+  type TurnRouterOptions,
 } from "./accounts/index.js";
 import {
   ChatRuntimeManager,
@@ -143,6 +144,7 @@ export interface DaemonOptions {
   scannerRoots?: ScannerRoots;
   accountRoots?: Partial<AccountRoots>;
   autoDiscoverDefaultAccounts?: boolean;
+  turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   staticDir?: string;
   allowedOrigins?: string[];
 }
@@ -717,6 +719,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     homeDir,
     getConfig: () => config,
     baseEnv: options.baseEnv,
+    accountManager,
+    turnRouterOptions: options.turnRouterOptions,
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
     resolveImportedSession: (sessionId) =>
       sessionImportService
@@ -2177,13 +2181,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         const httpClose = new Promise<void>((resolve) => server.close(() => resolve()));
         server.closeIdleConnections?.();
         ptyManager.disposeAll();
+        // Dispose chatRuntime and providerRegistry BEFORE accountManager so in-flight turns can
+        // persist quota_wait_cancelled / cooldowns cleanly before AccountManager rejects writes.
         await Promise.allSettled([
           mutationQueue,
           configWriteQueue,
-          accountManager.dispose(),
           chatRuntime.dispose(),
           providerRegistry.dispose(),
         ]);
+        await Promise.allSettled([accountManager.dispose()]);
         server.closeAllConnections?.();
         await Promise.allSettled([
           wsClose,

@@ -1,32 +1,66 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   ChatSessionStateSchema,
+  type AccountSwitchedNotice,
+  type AccountSwitchedWsEvent,
   type ChatMessage,
   type ChatSessionProvider,
   type ChatSessionState,
   type ChatToolCall,
+  type ContinuityMode,
   type CreateChatSessionRequest,
   type DaemonConfig,
   type ImportedSessionRecord,
   type PermissionDecision,
   type PermissionMode,
   type PermissionRequest,
+  type ProviderId,
+  type QuotaWaitCancelReason,
+  type QuotaWaitCancelledWsEvent,
+  type QuotaWaitResumedWsEvent,
+  type QuotaWaitStartedWsEvent,
   type SendTurnRequest,
   type SessionTranscript,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import {
+  buildStructuredContextHandoff,
+  classifyProviderError,
+  detectGeminiSessionFileSupport,
+  findClaudeSessionJsonl,
+  isClaudeBinaryMarkedUnsafeForForkResume,
+  isValidNativeSessionId,
+  markClaudeBinaryUnsafeForForkResume,
+  ProviderTurnFailure,
+  readResetsAt,
+  redactOnboardingText,
+  snapshotDirectoryState,
+  snapshotsEqual,
+  stageClaudeForkSourceJsonl,
+  sweepStaleHandoffFiles,
+  TurnRouter,
+  writeGeminiHandoffSessionFile,
+  type AccountManager,
+  type ClaudeFailureDetails,
+  type CodexFailureDetails,
+  type DirectorySnapshot,
+  type GeminiFailureDetails,
+  type TurnRouterOptions,
+} from "../accounts/index.js";
+import {
+  collectProviderSecretValues,
   createProviderEnv,
   isRecord,
   resolveExecutablePath,
   resolveProviderCommand,
 } from "../providers/launch-config.js";
 import { hasChildExited } from "../providers/ndjson-rpc.js";
+import type { ProviderAccountLaunchOverride } from "../providers/types.js";
 import { isPathInsideDir } from "../sessions/path-utils.js";
 
 const MAX_STDOUT_LINE_BYTES = 16 * 1024 * 1024;
@@ -76,7 +110,18 @@ export type ChatRuntimeEvent =
       status: "completed" | "cancelled" | "error";
       error?: string;
       revision: number;
-    };
+    }
+  | AccountSwitchedWsEvent
+  | QuotaWaitStartedWsEvent
+  | QuotaWaitCancelledWsEvent
+  | QuotaWaitResumedWsEvent;
+
+class ClaudeWriteIsolationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ClaudeWriteIsolationError";
+  }
+}
 
 export class ChatSessionNotFoundError extends Error {
   constructor(sessionId: string) {
@@ -110,6 +155,8 @@ export interface ChatRuntimeOptions {
   homeDir: string;
   getConfig: () => DaemonConfig;
   baseEnv?: NodeJS.ProcessEnv;
+  accountManager?: AccountManager;
+  turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   resolveWorkspace: (workspaceId: string) => WorkspaceRecord | null;
   resolveImportedSession?: (sessionId: string) => ImportedSessionRecord | null;
   loadImportedTranscript?: (sessionId: string) => Promise<SessionTranscript | null>;
@@ -125,9 +172,101 @@ interface PendingPermissionEntry {
 interface ActiveTurnRun {
   turnId: string;
   cancelled: boolean;
+  cancelReason: QuotaWaitCancelReason;
+  waitingForQuota: boolean;
+  abortController: AbortController;
   child?: ChildProcessWithoutNullStreams;
   cancelHook?: () => Promise<void> | void;
   promise: Promise<void>;
+}
+
+interface ClaudeCrossAccountResumeOptions {
+  sourceJsonlPath: string;
+  sourceDirToGuard: string;
+  beforeSnap: DirectorySnapshot;
+  onNativeInitVerified: () => void;
+}
+
+interface ProviderTurnExecutionOptions {
+  accountOverride?: ProviderAccountLaunchOverride;
+  accountId?: string;
+  promptOverride?: string;
+  skipNativeResume?: boolean;
+  claudeCrossAccountResume?: ClaudeCrossAccountResumeOptions;
+  geminiSessionFilePath?: string;
+  onFirstOutput?: () => void;
+}
+
+function classifyProviderFailureForFallback(
+  provider: ProviderId,
+  err: unknown,
+): "failover" | "transient" | "other" {
+  if (!(err instanceof ProviderTurnFailure)) return "other";
+  const classified = classifyProviderError({ ...err.signal, provider });
+  if (classified.kind === "quota_exhausted" || classified.kind === "auth_expired") {
+    return "failover";
+  }
+  if (classified.kind === "transient_error") {
+    return "transient";
+  }
+  return "other";
+}
+
+function appendRollingTail(current: string, chunk: string, maxChars = 16_384): string {
+  const next = current + chunk;
+  return next.length <= maxChars ? next : next.slice(next.length - maxChars);
+}
+
+function extractBalancedJsonObjects(text: string): unknown[] {
+  const results: unknown[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const startChar = text[i];
+    if (startChar !== "{" && startChar !== "[") {
+      i += 1;
+      continue;
+    }
+    const closeChar = startChar === "{" ? "}" : "]";
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let j = i; j < text.length; j += 1) {
+      const ch = text[j]!;
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === startChar) {
+        depth += 1;
+      } else if (ch === closeChar) {
+        depth -= 1;
+        if (depth === 0) {
+          end = j + 1;
+          break;
+        }
+      }
+    }
+    if (end !== -1) {
+      try {
+        results.push(JSON.parse(text.slice(i, end)));
+      } catch {
+        // Ignore non-JSON brace blocks.
+      }
+      i = end;
+    } else {
+      i += 1;
+    }
+  }
+  return results;
 }
 
 const liveChildGroupPids = new Set<number>();
@@ -378,6 +517,8 @@ function cloneState(state: ChatSessionState): ChatSessionState {
   return {
     ...state,
     pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
+    quotaWait: state.quotaWait ? { ...state.quotaWait } : null,
+    accountSwitches: (state.accountSwitches ?? []).map((s) => ({ ...s })),
     messages: state.messages.map((m) => ({
       ...m,
       toolCalls: m.toolCalls.map((t) => ({ ...t })),
@@ -523,9 +664,12 @@ function finalizeUnfinishedToolCalls(messages: ChatMessage[]): void {
 export class ChatRuntimeManager {
   private readonly sessionsDir: string;
   private readonly options: ChatRuntimeOptions;
+  private readonly accountManager?: AccountManager;
+  private readonly turnRouter?: TurnRouter;
   private readonly sessions = new Map<string, ChatSessionState>();
   private readonly hydrating = new Map<string, Promise<ChatSessionState | null>>();
   private readonly activeTurns = new Map<string, ActiveTurnRun>();
+  private readonly sessionWriteQueues = new Map<string, Promise<void>>();
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly allowedGrantsBySession = new Map<string, Set<string>>();
   private disposed = false;
@@ -537,6 +681,14 @@ export class ChatRuntimeManager {
   ) {
     this.sessionsDir = sessionsDir;
     this.options = options;
+    this.accountManager = options.accountManager;
+    if (options.accountManager) {
+      this.turnRouter = new TurnRouter({
+        ...(options.turnRouterOptions ?? {}),
+        accountStore: options.accountManager,
+        sanitizeErrorMessage: (provider, message) => this.sanitizeErrorText(provider, message),
+      });
+    }
     for (const sess of loaded) {
       const messages = sess.messages.map((m) => ({
         ...m,
@@ -546,11 +698,15 @@ export class ChatRuntimeManager {
       const sanitized: ChatSessionState = {
         ...sess,
         status:
-          sess.status === "running" || sess.status === "waiting_permission"
+          sess.status === "running" ||
+          sess.status === "waiting_permission" ||
+          sess.status === "waiting_for_quota"
             ? "idle"
             : sess.status,
         activeTurnId: null,
         pendingPermissions: [],
+        quotaWait: null,
+        accountSwitches: sess.accountSwitches ?? [],
         messages,
       };
       this.sessions.set(sanitized.sessionId, sanitized);
@@ -560,6 +716,8 @@ export class ChatRuntimeManager {
   static async create(options: ChatRuntimeOptions): Promise<ChatRuntimeManager> {
     const sessionsDir = join(options.homeDir, "chat-sessions");
     await mkdir(sessionsDir, { recursive: true });
+    // Sweep any orphaned Gemini/Claude handoff temp files left behind by a prior crash/SIGKILL.
+    await sweepStaleHandoffFiles(options.homeDir).catch(() => undefined);
     const loaded: ChatSessionState[] = [];
     try {
       const entries = await readdir(sessionsDir);
@@ -578,16 +736,59 @@ export class ChatRuntimeManager {
     return new ChatRuntimeManager(sessionsDir, options, loaded);
   }
 
+  private getSecretsForProvider(provider: ChatSessionProvider): string[] {
+    const target: ProviderId = provider === "antigravity" ? "gemini" : provider;
+    return collectProviderSecretValues(target, this.options.getConfig(), this.options.baseEnv);
+  }
+
+  private sanitizeErrorText(provider: ChatSessionProvider, message: string): string {
+    const redacted = redactOnboardingText(message, this.getSecretsForProvider(provider)).trim();
+    return redacted.length <= 512 ? redacted : `${redacted.slice(0, 509)}...`;
+  }
+
   private sessionFilePath(sessionId: string): string | null {
     if (!SAFE_ID_RE.test(sessionId)) return null;
     const candidate = join(this.sessionsDir, `${sessionId}.json`);
     return isPathInsideDir(this.sessionsDir, candidate) ? candidate : null;
   }
 
-  private async persistSession(state: ChatSessionState): Promise<void> {
+  private persistSession(state: ChatSessionState): Promise<void> {
     const filePath = this.sessionFilePath(state.sessionId);
-    if (!filePath) return;
-    await writeJsonAtomic0600(filePath, state);
+    if (!filePath) return Promise.resolve();
+    const snapshot = cloneState(state);
+    const prev = this.sessionWriteQueues.get(state.sessionId) ?? Promise.resolve();
+    const next = prev.then(
+      () => writeJsonAtomic0600(filePath, snapshot),
+      () => writeJsonAtomic0600(filePath, snapshot),
+    );
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    const tracked = tail.finally(() => {
+      if (this.sessionWriteQueues.get(state.sessionId) === tracked) {
+        this.sessionWriteQueues.delete(state.sessionId);
+      }
+    });
+    this.sessionWriteQueues.set(state.sessionId, tracked);
+    return next;
+  }
+
+  private clearSessionPendingPermissions(sessionId: string, state: ChatSessionState): void {
+    let cleared = false;
+    for (const [permId, entry] of this.pendingPermissions.entries()) {
+      if (entry.request.sessionId === sessionId) {
+        this.pendingPermissions.delete(permId);
+        entry.resolve("deny");
+        cleared = true;
+      }
+    }
+    if (state.pendingPermissions.length > 0 || cleared) {
+      state.pendingPermissions = [];
+      if (state.status === "waiting_permission") {
+        state.status = "running";
+      }
+    }
   }
 
   private bumpRevision(state: ChatSessionState): number {
@@ -740,8 +941,23 @@ export class ChatRuntimeManager {
     if (!state) {
       throw new ChatSessionNotFoundError(sessionId);
     }
-    if (this.activeTurns.has(sessionId)) {
-      throw new ChatTurnConflictError(sessionId);
+    const existingRun = this.activeTurns.get(sessionId);
+    if (existingRun) {
+      if (existingRun.waitingForQuota || existingRun.cancelled) {
+        if (!existingRun.cancelled) {
+          // Sending a new user message while waiting_for_quota cancels the wait immediately.
+          await this.cancelTurn(sessionId, "new_message");
+        }
+        await existingRun.promise.catch(() => undefined);
+        if (this.disposed) {
+          throw new Error("Chat runtime is shutting down");
+        }
+        if (this.activeTurns.has(sessionId)) {
+          throw new ChatTurnConflictError(sessionId);
+        }
+      } else {
+        throw new ChatTurnConflictError(sessionId);
+      }
     }
 
     const prevMode = state.mode;
@@ -786,46 +1002,77 @@ export class ChatRuntimeManager {
     state.model = model;
     state.status = "running";
     state.activeTurnId = turnId;
+    state.quotaWait = null;
     state.error = null;
     state.updatedAt = now;
     state.messages.push(userMessage, assistantMessage);
     this.bumpRevision(state);
 
-    // Reserve active turn slot synchronously BEFORE any await.
+    // Reserve active turn slot synchronously BEFORE any await, backed by a real deferred promise
+    // so dispose() cannot race past initial persistSession.
+    let resolveRunDeferred!: () => void;
+    const deferredRunPromise = new Promise<void>((resolve) => {
+      resolveRunDeferred = resolve;
+    });
     const run: ActiveTurnRun = {
       turnId,
       cancelled: false,
-      promise: Promise.resolve(),
+      cancelReason: "user_cancel",
+      waitingForQuota: false,
+      abortController: new AbortController(),
+      promise: deferredRunPromise,
     };
     this.activeTurns.set(sessionId, run);
 
     try {
       await this.persistSession(state);
     } catch (err) {
-      this.activeTurns.delete(sessionId);
+      if (this.activeTurns.get(sessionId) === run) {
+        this.activeTurns.delete(sessionId);
+      }
       state.status = "error";
       state.activeTurnId = null;
+      state.quotaWait = null;
       assistantMessage.streaming = false;
       this.bumpRevision(state);
+      resolveRunDeferred();
       throw err;
+    }
+
+    if (this.disposed || run.cancelled) {
+      state.status = "idle";
+      state.activeTurnId = null;
+      state.quotaWait = null;
+      assistantMessage.streaming = false;
+      state.updatedAt = new Date().toISOString();
+      const rev = this.bumpRevision(state);
+      await this.persistSession(state).catch(() => undefined);
+      this.emit({
+        type: "chat_turn_finished",
+        sessionId,
+        turnId,
+        status: "cancelled",
+        revision: rev,
+      });
+      this.emit({ type: "chat_session_updated", session: cloneState(state) });
+      if (this.activeTurns.get(sessionId) === run) {
+        this.activeTurns.delete(sessionId);
+      }
+      resolveRunDeferred();
+      return { session: cloneState(state), turnId };
     }
 
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
 
-    run.promise = this.executeTurn(state, assistantMessage, run, {
+    void this.executeTurn(state, assistantMessage, run, {
       prompt: request.prompt,
       mode,
       model,
       reasoningEffort: request.reasoningEffort,
     }).finally(async () => {
-      this.activeTurns.delete(sessionId);
-      for (const [permId, entry] of this.pendingPermissions.entries()) {
-        if (entry.request.sessionId === sessionId) {
-          this.pendingPermissions.delete(permId);
-          entry.resolve("deny");
-        }
-      }
-      state!.pendingPermissions = [];
+      run.waitingForQuota = false;
+      this.clearSessionPendingPermissions(sessionId, state!);
+      state!.quotaWait = null;
       finalizeUnfinishedToolCalls([assistantMessage]);
       state!.activeTurnId = null;
       state!.updatedAt = new Date().toISOString();
@@ -836,6 +1083,10 @@ export class ChatRuntimeManager {
         // Avoid unhandled rejection if disk write fails during cleanup.
       }
       this.emit({ type: "chat_session_updated", session: cloneState(state!) });
+      if (this.activeTurns.get(sessionId) === run) {
+        this.activeTurns.delete(sessionId);
+      }
+      resolveRunDeferred();
     });
 
     return { session: cloneState(state), turnId };
@@ -888,21 +1139,29 @@ export class ChatRuntimeManager {
     return resolved;
   }
 
-  async cancelTurn(sessionId: string): Promise<boolean> {
+  async cancelTurn(
+    sessionId: string,
+    reason: QuotaWaitCancelReason = "user_cancel",
+  ): Promise<boolean> {
     const run = this.activeTurns.get(sessionId);
     if (!run) return false;
-    run.cancelled = true;
-
-    for (const [permId, entry] of this.pendingPermissions.entries()) {
-      if (entry.request.sessionId === sessionId) {
-        this.pendingPermissions.delete(permId);
-        entry.resolve("deny");
-      }
+    // Preserve the first cancelReason if concurrent cancel calls arrive.
+    if (!run.cancelled) {
+      run.cancelled = true;
+      run.cancelReason = reason;
     }
+    run.abortController.abort();
 
     const state = this.sessions.get(sessionId);
     if (state) {
-      state.pendingPermissions = [];
+      this.clearSessionPendingPermissions(sessionId, state);
+    } else {
+      for (const [permId, entry] of this.pendingPermissions.entries()) {
+        if (entry.request.sessionId === sessionId) {
+          this.pendingPermissions.delete(permId);
+          entry.resolve("deny");
+        }
+      }
     }
 
     try {
@@ -914,7 +1173,9 @@ export class ChatRuntimeManager {
     if (run.child) {
       // Give the provider a brief moment to react to the protocol interrupt before SIGTERM.
       await new Promise((r) => setTimeout(r, INTERRUPT_GRACE_MS));
-      await terminateProcessGroup(run.child, CANCEL_GRACE_MS);
+      if (run.child) {
+        await terminateProcessGroup(run.child, CANCEL_GRACE_MS);
+      }
     }
     return true;
   }
@@ -929,7 +1190,7 @@ export class ChatRuntimeManager {
   async dispose(): Promise<void> {
     this.disposed = true;
     const ids = [...this.activeTurns.keys()];
-    await Promise.all(ids.map((id) => this.cancelTurn(id)));
+    await Promise.all(ids.map((id) => this.cancelTurn(id, "daemon_restart")));
     const pending = [...this.activeTurns.values()].map((r) => r.promise.catch(() => undefined));
     if (pending.length > 0) {
       await Promise.race([
@@ -940,6 +1201,7 @@ export class ChatRuntimeManager {
         }),
       ]);
     }
+    await Promise.allSettled([...this.sessionWriteQueues.values()]);
   }
 
   private requestPermissionFromUser(
@@ -1056,9 +1318,19 @@ export class ChatRuntimeManager {
     });
   }
 
-  private persistNativeId(state: ChatSessionState, nativeId: string): void {
-    if (!nativeId || state.nativeId === nativeId) return;
-    state.nativeId = nativeId;
+  private persistNativeId(state: ChatSessionState, nativeId: string, accountId?: string): void {
+    const trimmed = nativeId.trim();
+    if (!isValidNativeSessionId(trimmed)) {
+      return;
+    }
+    const nextAccountId = accountId ?? state.nativeAccountId ?? null;
+    if (state.nativeId === trimmed && state.nativeAccountId === nextAccountId) {
+      return;
+    }
+    state.nativeId = trimmed;
+    if (accountId !== undefined) {
+      state.nativeAccountId = accountId;
+    }
     this.bumpRevision(state);
     void this.persistSession(state).catch(() => undefined);
   }
@@ -1070,27 +1342,41 @@ export class ChatRuntimeManager {
     input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
   ): Promise<void> {
     try {
-      switch (state.provider) {
-        case "claude":
-          await this.runClaudeTurn(state, assistantMessage, run, input);
-          break;
-        case "codex":
-          await this.runCodexTurn(state, assistantMessage, run, input);
-          break;
-        case "gemini":
-          await this.runAcpTurn("gemini", state, assistantMessage, run, input);
-          break;
-        case "antigravity":
-          await this.runAcpTurn("antigravity", state, assistantMessage, run, input);
-          break;
+      const useRoutedAccounts =
+        state.provider !== "antigravity" &&
+        this.turnRouter !== undefined &&
+        this.accountManager !== undefined &&
+        this.accountManager.getState().providers[state.provider].accounts.length > 0;
+
+      if (useRoutedAccounts && state.provider !== "antigravity") {
+        await this.executeRoutedTurn(state.provider, state, assistantMessage, run, input);
+      } else {
+        switch (state.provider) {
+          case "claude":
+            await this.runClaudeTurn(state, assistantMessage, run, input);
+            break;
+          case "codex":
+            await this.runCodexTurn(state, assistantMessage, run, input);
+            break;
+          case "gemini":
+            await this.runAcpTurn("gemini", state, assistantMessage, run, input);
+            break;
+          case "antigravity":
+            await this.runAcpTurn("antigravity", state, assistantMessage, run, input);
+            break;
+        }
       }
 
       if (run.cancelled) {
-        if (!assistantMessage.text.includes("[Turn stopped by user]")) {
+        if (
+          run.cancelReason === "user_cancel" &&
+          !assistantMessage.text.includes("[Turn stopped by user]")
+        ) {
           const sep = assistantMessage.text.trim() ? "\n\n" : "";
           this.appendDelta(state, assistantMessage, run.turnId, `${sep}[Turn stopped by user]`);
         }
         state.status = "idle";
+        state.quotaWait = null;
         const rev = this.bumpRevision(state);
         this.emit({
           type: "chat_turn_finished",
@@ -1101,6 +1387,7 @@ export class ChatRuntimeManager {
         });
       } else {
         state.status = "idle";
+        state.quotaWait = null;
         const rev = this.bumpRevision(state);
         this.emit({
           type: "chat_turn_finished",
@@ -1113,11 +1400,15 @@ export class ChatRuntimeManager {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (run.cancelled) {
-        if (!assistantMessage.text.includes("[Turn stopped by user]")) {
+        if (
+          run.cancelReason === "user_cancel" &&
+          !assistantMessage.text.includes("[Turn stopped by user]")
+        ) {
           const sep = assistantMessage.text.trim() ? "\n\n" : "";
           this.appendDelta(state, assistantMessage, run.turnId, `${sep}[Turn stopped by user]`);
         }
         state.status = "idle";
+        state.quotaWait = null;
         const rev = this.bumpRevision(state);
         this.emit({
           type: "chat_turn_finished",
@@ -1128,10 +1419,12 @@ export class ChatRuntimeManager {
         });
         return;
       }
+      const safeMessage = this.sanitizeErrorText(state.provider, message);
       state.status = "error";
-      state.error = message;
+      state.quotaWait = null;
+      state.error = safeMessage;
       if (!assistantMessage.text.trim()) {
-        assistantMessage.text = `Error: ${message}`;
+        assistantMessage.text = `Error: ${safeMessage}`;
       }
       const rev = this.bumpRevision(state);
       this.emit({
@@ -1139,14 +1432,593 @@ export class ChatRuntimeManager {
         sessionId: state.sessionId,
         turnId: run.turnId,
         status: "error",
-        error: message,
+        error: safeMessage,
         revision: rev,
       });
     }
   }
 
+  private async executeRoutedTurn(
+    provider: ProviderId,
+    state: ChatSessionState,
+    assistantMessage: ChatMessage,
+    run: ActiveTurnRun,
+    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+  ): Promise<void> {
+    const accountManager = this.accountManager!;
+    const turnRouter = this.turnRouter!;
+    // Snapshot prior messages BEFORE the current turn's user+assistant messages.
+    const priorMessagesSnapshot = state.messages.slice(0, Math.max(0, state.messages.length - 2));
+
+    await turnRouter.executeTurn({
+      provider,
+      cancelSignal: run.abortController.signal,
+      getCancelReason: () => run.cancelReason,
+      onAccountSelected: (account) => {
+        state.activeAccountId = account.id;
+        state.status = "running";
+        state.quotaWait = null;
+        this.bumpRevision(state);
+        this.emit({ type: "chat_session_updated", session: cloneState(state) });
+      },
+      onAccountSwitch: (ev) => {
+        const notice: AccountSwitchedNotice = {
+          id: `switch-${randomUUID()}`,
+          turnId: run.turnId,
+          provider,
+          fromAccountId: ev.fromAccount.id,
+          fromAccountLabel: ev.fromAccount.label,
+          toAccountId: ev.toAccount.id,
+          toAccountLabel: ev.toAccount.label,
+          reason: ev.reason,
+          continuityMode: ev.continuityMode,
+          timestamp: ev.timestamp,
+        };
+        state.accountSwitches = [...(state.accountSwitches ?? []), notice];
+        const rev = this.bumpRevision(state);
+        void this.persistSession(state).catch(() => undefined);
+        this.emit({
+          type: "account_switched",
+          sessionId: state.sessionId,
+          turnId: run.turnId,
+          provider,
+          fromAccountId: ev.fromAccount.id,
+          fromAccountLabel: ev.fromAccount.label,
+          toAccountId: ev.toAccount.id,
+          toAccountLabel: ev.toAccount.label,
+          reason: ev.reason,
+          continuityMode: ev.continuityMode,
+          timestamp: ev.timestamp,
+          revision: rev,
+        });
+        this.emit({ type: "chat_session_updated", session: cloneState(state) });
+      },
+      onQuotaWaitStarted: (ev) => {
+        run.waitingForQuota = true;
+        state.status = "waiting_for_quota";
+        state.quotaWait = {
+          waitToken: ev.waitToken,
+          turnId: run.turnId,
+          provider,
+          targetAccountId: ev.targetAccount.id,
+          targetAccountLabel: ev.targetAccount.label,
+          resumeAt: ev.resumeAt,
+          startedAt: ev.startedAt,
+        };
+        const rev = this.bumpRevision(state);
+        void this.persistSession(state).catch(() => undefined);
+        this.emit({
+          type: "quota_wait_started",
+          sessionId: state.sessionId,
+          turnId: run.turnId,
+          provider,
+          targetAccountId: ev.targetAccount.id,
+          targetAccountLabel: ev.targetAccount.label,
+          resumeAt: ev.resumeAt,
+          waitToken: ev.waitToken,
+          revision: rev,
+        });
+        this.emit({ type: "chat_session_updated", session: cloneState(state) });
+      },
+      onQuotaWaitCancelled: (ev) => {
+        run.waitingForQuota = false;
+        state.quotaWait = null;
+        if (state.status === "waiting_for_quota") {
+          state.status = run.cancelled ? "idle" : "running";
+        }
+        const rev = this.bumpRevision(state);
+        void this.persistSession(state).catch(() => undefined);
+        this.emit({
+          type: "quota_wait_cancelled",
+          sessionId: state.sessionId,
+          turnId: run.turnId,
+          waitToken: ev.waitToken,
+          reason: ev.reason,
+          revision: rev,
+        });
+      },
+      onQuotaWaitResumed: (ev) => {
+        run.waitingForQuota = false;
+        state.quotaWait = null;
+        state.status = "running";
+        state.activeAccountId = ev.account.id;
+        const rev = this.bumpRevision(state);
+        void this.persistSession(state).catch(() => undefined);
+        this.emit({
+          type: "quota_wait_resumed",
+          sessionId: state.sessionId,
+          turnId: run.turnId,
+          waitToken: ev.waitToken,
+          accountId: ev.account.id,
+          accountLabel: ev.account.label,
+          revision: rev,
+        });
+        this.emit({ type: "chat_session_updated", session: cloneState(state) });
+      },
+      runAttempt: async ({
+        account,
+        previousAccount,
+        switchReason,
+        resumedFromWait,
+        onContinuitySelected,
+      }) => {
+        const accountOverride = await accountManager.prepareLaunchOverride(provider, account.id);
+        const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
+          provider,
+          accountOverride,
+        );
+        const secretValues = this.getSecretsForProvider(provider);
+
+        const isMidTurnFailover = previousAccount !== null && previousAccount.id !== account.id;
+        // Derive session ownership strictly from state.nativeAccountId (or previousAccount only if no native session yet)
+        // so post-wait recovery back to Account A never treats A as a cross-account switch from B.
+        const ownerAccountId = state.nativeAccountId ?? (isMidTurnFailover ? previousAccount.id : null);
+        const isImportedSessionOnIsolated =
+          ownerAccountId === null && Boolean(state.nativeId) && account.kind === "isolated";
+        const isCrossAccountSwitch =
+          isImportedSessionOnIsolated ||
+          (ownerAccountId !== null && ownerAccountId !== account.id) ||
+          (isMidTurnFailover && state.nativeAccountId === null);
+
+        const handoffReason = switchReason ?? "priority_recovery";
+        const buildHandoffPrompt = (): string =>
+          buildStructuredContextHandoff({
+            priorMessages: priorMessagesSnapshot,
+            currentUserPrompt: input.prompt,
+            partialAssistantText: assistantMessage.text,
+            currentTurnToolCalls: assistantMessage.toolCalls,
+            reason: handoffReason,
+            secretValues,
+          });
+
+        const currentUserMessage = state.messages[Math.max(0, state.messages.length - 2)];
+        const ctx = {
+          state,
+          assistantMessage,
+          currentUserMessage,
+          run,
+          input,
+          account,
+          accountOverride,
+          binaryPath,
+          prefixArgs,
+          env,
+          secretValues,
+          ownerAccountId,
+          isMidTurnFailover,
+          isCrossAccountSwitch,
+          resumedFromWait,
+          priorMessagesSnapshot,
+          buildHandoffPrompt,
+          onContinuitySelected,
+        };
+
+        try {
+          if (provider === "claude") {
+            return await this.executeClaudeRoutedAttempt(ctx);
+          }
+          if (provider === "codex") {
+            return await this.executeCodexRoutedAttempt(ctx);
+          }
+          return await this.executeGeminiRoutedAttempt(ctx);
+        } finally {
+          // Always clear any orphaned pending permissions from a failed/interrupted attempt.
+          this.clearSessionPendingPermissions(state.sessionId, state);
+        }
+      },
+    });
+  }
+
+  private async executeClaudeRoutedAttempt(ctx: {
+    state: ChatSessionState;
+    assistantMessage: ChatMessage;
+    run: ActiveTurnRun;
+    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
+    account: { id: string; kind: string };
+    accountOverride: ProviderAccountLaunchOverride;
+    binaryPath: string;
+    prefixArgs: string[];
+    secretValues: readonly string[];
+    ownerAccountId: string | null;
+    isMidTurnFailover: boolean;
+    isCrossAccountSwitch: boolean;
+    resumedFromWait: boolean;
+    buildHandoffPrompt: () => string;
+    onContinuitySelected: (mode: ContinuityMode) => void;
+  }): Promise<{ continuityModeUsed: ContinuityMode }> {
+    const {
+      state,
+      assistantMessage,
+      run,
+      input,
+      account,
+      accountOverride,
+      binaryPath,
+      prefixArgs,
+      secretValues,
+      ownerAccountId,
+      isMidTurnFailover,
+      isCrossAccountSwitch,
+      resumedFromWait,
+      buildHandoffPrompt,
+      onContinuitySelected,
+    } = ctx;
+
+    const hasPartialProgress =
+      assistantMessage.text.trim().length > 0 || assistantMessage.toolCalls.length > 0;
+    // Redact prompt text when crossing account boundaries so credentials in user prompts
+    // never leak to a lower-priority account via native_resume continuationPrompt.
+    const promptForAccount = isCrossAccountSwitch
+      ? redactOnboardingText(input.prompt, secretValues)
+      : input.prompt;
+    const continuationPrompt =
+      (isMidTurnFailover || resumedFromWait) && hasPartialProgress
+        ? `Continue fulfilling the previous user request seamlessly from where the interrupted turn left off.\n\nOriginal request:\n${promptForAccount}`
+        : promptForAccount;
+
+    if (!isCrossAccountSwitch) {
+      await this.runClaudeTurn(state, assistantMessage, run, input, {
+        accountOverride,
+        accountId: account.id,
+        promptOverride: continuationPrompt,
+      });
+      return { continuityModeUsed: "native_resume" };
+    }
+
+    const accountManager = this.accountManager!;
+    const sourceConfigDir = ownerAccountId
+      ? accountManager.getAccountConfigDir("claude", ownerAccountId)
+      : accountManager.getProviderDefaultDir("claude");
+    const targetConfigDir = accountManager.getAccountConfigDir("claude", account.id);
+    const sameConfigDir =
+      sourceConfigDir !== null &&
+      targetConfigDir !== null &&
+      resolve(sourceConfigDir) === resolve(targetConfigDir);
+
+    const sourceJsonl =
+      !sameConfigDir &&
+      sourceConfigDir &&
+      state.nativeId &&
+      !isClaudeBinaryMarkedUnsafeForForkResume(binaryPath, prefixArgs)
+        ? await findClaudeSessionJsonl(sourceConfigDir, state.cwd, state.nativeId)
+        : null;
+
+    if (sourceJsonl) {
+      // Stage source JSONL into an isolated private temp directory with secret redaction so even
+      // a buggy CLI can NEVER mutate Account #1's live config dir or leak Account #1 secrets.
+      const { stageDir, stagedJsonlPath } = await stageClaudeForkSourceJsonl(
+        this.options.homeDir,
+        sourceJsonl,
+        secretValues,
+      );
+      const beforeSnap = await snapshotDirectoryState(stageDir);
+      const textLenBefore = assistantMessage.text.length;
+      const toolCountBefore = assistantMessage.toolCalls.length;
+      let nativeInitVerified = false;
+      let nativeEmitted = false;
+      const emitNativeOnce = () => {
+        if (!nativeEmitted && !run.cancelled) {
+          nativeEmitted = true;
+          onContinuitySelected("native_resume");
+        }
+      };
+
+      try {
+        await this.runClaudeTurn(state, assistantMessage, run, input, {
+          accountOverride,
+          accountId: account.id,
+          promptOverride: continuationPrompt,
+          claudeCrossAccountResume: {
+            sourceJsonlPath: stagedJsonlPath,
+            sourceDirToGuard: stageDir,
+            beforeSnap,
+            onNativeInitVerified: () => {
+              nativeInitVerified = true;
+            },
+          },
+          onFirstOutput: () => {
+            if (nativeInitVerified) {
+              emitNativeOnce();
+            }
+          },
+        });
+        if (run.cancelled) {
+          return { continuityModeUsed: "native_resume" };
+        }
+        const afterSnap = await snapshotDirectoryState(stageDir);
+        if (!snapshotsEqual(beforeSnap, afterSnap)) {
+          markClaudeBinaryUnsafeForForkResume(binaryPath, prefixArgs);
+          throw new ClaudeWriteIsolationError(
+            "Claude cross-account --fork-session mutated staged source transcript directory",
+          );
+        }
+        emitNativeOnce();
+        return { continuityModeUsed: "native_resume" };
+      } catch (err) {
+        if (run.cancelled) throw err;
+        const afterSnap = await snapshotDirectoryState(stageDir);
+        const violatedIsolation =
+          err instanceof ClaudeWriteIsolationError || !snapshotsEqual(beforeSnap, afterSnap);
+        if (violatedIsolation) {
+          markClaudeBinaryUnsafeForForkResume(binaryPath, prefixArgs);
+        }
+        const producedOutput =
+          assistantMessage.text.length > textLenBefore ||
+          assistantMessage.toolCalls.length > toolCountBefore;
+
+        if (!violatedIsolation) {
+          const kind = classifyProviderFailureForFallback("claude", err);
+          if (kind === "failover" || kind === "transient") {
+            throw err instanceof ProviderTurnFailure
+              ? new ProviderTurnFailure(err.signal, {
+                  continuityModeUsed: "native_resume",
+                  cause: err,
+                })
+              : err;
+          }
+        }
+
+        // Only fall back to context_handoff when no output has been emitted to the user yet.
+        if (!producedOutput) {
+          await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
+          if (!run.cancelled) {
+            onContinuitySelected("context_handoff");
+          }
+          await this.runClaudeTurn(state, assistantMessage, run, input, {
+            accountOverride,
+            accountId: account.id,
+            skipNativeResume: true,
+            promptOverride: buildHandoffPrompt(),
+          });
+          return { continuityModeUsed: "context_handoff" };
+        }
+        throw err;
+      } finally {
+        await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+
+    if (!run.cancelled) {
+      onContinuitySelected("context_handoff");
+    }
+    await this.runClaudeTurn(state, assistantMessage, run, input, {
+      accountOverride,
+      accountId: account.id,
+      skipNativeResume: true,
+      promptOverride: buildHandoffPrompt(),
+    });
+    return { continuityModeUsed: "context_handoff" };
+  }
+
+  private async executeCodexRoutedAttempt(ctx: {
+    state: ChatSessionState;
+    assistantMessage: ChatMessage;
+    run: ActiveTurnRun;
+    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
+    account: { id: string };
+    accountOverride: ProviderAccountLaunchOverride;
+    isCrossAccountSwitch: boolean;
+    resumedFromWait: boolean;
+    buildHandoffPrompt: () => string;
+    onContinuitySelected: (mode: ContinuityMode) => void;
+  }): Promise<{ continuityModeUsed: ContinuityMode }> {
+    const {
+      state,
+      assistantMessage,
+      run,
+      input,
+      account,
+      accountOverride,
+      isCrossAccountSwitch,
+      resumedFromWait,
+      buildHandoffPrompt,
+      onContinuitySelected,
+    } = ctx;
+
+    if (isCrossAccountSwitch) {
+      if (!run.cancelled) {
+        onContinuitySelected("context_handoff");
+      }
+      await this.runCodexTurn(state, assistantMessage, run, input, {
+        accountOverride,
+        accountId: account.id,
+        skipNativeResume: true,
+        promptOverride: buildHandoffPrompt(),
+      });
+      return { continuityModeUsed: "context_handoff" };
+    }
+
+    const hasPartialProgress =
+      assistantMessage.text.trim().length > 0 || assistantMessage.toolCalls.length > 0;
+    await this.runCodexTurn(state, assistantMessage, run, input, {
+      accountOverride,
+      accountId: account.id,
+      ...(resumedFromWait && hasPartialProgress
+        ? {
+            promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
+          }
+        : {}),
+    });
+    return { continuityModeUsed: "native_resume" };
+  }
+
+  private async executeGeminiRoutedAttempt(ctx: {
+    state: ChatSessionState;
+    assistantMessage: ChatMessage;
+    currentUserMessage?: ChatMessage;
+    run: ActiveTurnRun;
+    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
+    account: { id: string };
+    accountOverride: ProviderAccountLaunchOverride;
+    binaryPath: string;
+    prefixArgs: string[];
+    env: Record<string, string>;
+    secretValues: readonly string[];
+    isMidTurnFailover: boolean;
+    isCrossAccountSwitch: boolean;
+    resumedFromWait: boolean;
+    priorMessagesSnapshot: readonly ChatMessage[];
+    buildHandoffPrompt: () => string;
+    onContinuitySelected: (mode: ContinuityMode) => void;
+  }): Promise<{ continuityModeUsed: ContinuityMode }> {
+    const {
+      state,
+      assistantMessage,
+      currentUserMessage,
+      run,
+      input,
+      account,
+      accountOverride,
+      binaryPath,
+      prefixArgs,
+      env,
+      secretValues,
+      isMidTurnFailover,
+      isCrossAccountSwitch,
+      resumedFromWait,
+      priorMessagesSnapshot,
+      buildHandoffPrompt,
+      onContinuitySelected,
+    } = ctx;
+
+    if (!isCrossAccountSwitch) {
+      const hasPartialProgress =
+        assistantMessage.text.trim().length > 0 || assistantMessage.toolCalls.length > 0;
+      await this.runAcpTurn("gemini", state, assistantMessage, run, input, {
+        accountOverride,
+        accountId: account.id,
+        ...(resumedFromWait && hasPartialProgress
+          ? {
+              promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
+            }
+          : {}),
+      });
+      return { continuityModeUsed: "native_resume" };
+    }
+
+    const supportsSessionFile = await detectGeminiSessionFileSupport(binaryPath, env, {
+      prefixArgs,
+      signal: run.abortController.signal,
+    });
+    const exportMessages: ChatMessage[] = [...priorMessagesSnapshot];
+    if (assistantMessage.text.trim() || assistantMessage.toolCalls.length > 0) {
+      if (currentUserMessage) {
+        exportMessages.push({ ...currentUserMessage });
+      }
+      exportMessages.push({ ...assistantMessage, streaming: false });
+    }
+    const hasExportableHistory = exportMessages.some(
+      (m) =>
+        (m.role === "user" || m.role === "assistant") &&
+        (m.text.trim().length > 0 || m.toolCalls.length > 0),
+    );
+
+    if (supportsSessionFile && hasExportableHistory && !run.cancelled) {
+      const sessionFilePath = await writeGeminiHandoffSessionFile(
+        this.options.homeDir,
+        state.sessionId,
+        exportMessages,
+        secretValues,
+        state.cwd,
+      );
+      const textLenBefore = assistantMessage.text.length;
+      const toolCountBefore = assistantMessage.toolCalls.length;
+      let nativeEmitted = false;
+      const emitNativeOnce = () => {
+        if (!nativeEmitted && !run.cancelled) {
+          nativeEmitted = true;
+          onContinuitySelected("native_resume");
+        }
+      };
+
+      const hasPartialProgress =
+        assistantMessage.text.trim().length > 0 || assistantMessage.toolCalls.length > 0;
+      const redactedPrompt = redactOnboardingText(input.prompt, secretValues);
+      try {
+        await this.runAcpTurn("gemini", state, assistantMessage, run, input, {
+          accountOverride,
+          accountId: account.id,
+          skipNativeResume: true,
+          geminiSessionFilePath: sessionFilePath,
+          promptOverride:
+            isMidTurnFailover && hasPartialProgress
+              ? `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${redactedPrompt}`
+              : redactedPrompt,
+          onFirstOutput: emitNativeOnce,
+        });
+        if (!run.cancelled) {
+          emitNativeOnce();
+        }
+        return { continuityModeUsed: "native_resume" };
+      } catch (err) {
+        // Delete temp session file immediately once the --session-file attempt ends.
+        await unlink(sessionFilePath).catch(() => undefined);
+        if (run.cancelled) throw err;
+        const producedOutput =
+          assistantMessage.text.length > textLenBefore ||
+          assistantMessage.toolCalls.length > toolCountBefore;
+        const kind = classifyProviderFailureForFallback("gemini", err);
+        if (kind === "failover" || kind === "transient") {
+          throw err instanceof ProviderTurnFailure
+            ? new ProviderTurnFailure(err.signal, {
+                continuityModeUsed: "native_resume",
+                cause: err,
+              })
+            : err;
+        }
+        if (!producedOutput) {
+          if (!run.cancelled) {
+            onContinuitySelected("context_handoff");
+          }
+          await this.runAcpTurn("gemini", state, assistantMessage, run, input, {
+            accountOverride,
+            accountId: account.id,
+            skipNativeResume: true,
+            promptOverride: buildHandoffPrompt(),
+          });
+          return { continuityModeUsed: "context_handoff" };
+        }
+        throw err;
+      } finally {
+        await unlink(sessionFilePath).catch(() => undefined);
+      }
+    }
+
+    if (!run.cancelled) {
+      onContinuitySelected("context_handoff");
+    }
+    await this.runAcpTurn("gemini", state, assistantMessage, run, input, {
+      accountOverride,
+      accountId: account.id,
+      skipNativeResume: true,
+      promptOverride: buildHandoffPrompt(),
+    });
+    return { continuityModeUsed: "context_handoff" };
+  }
+
   private async resolveBinaryForProvider(
     provider: ChatSessionProvider,
+    accountOverride?: ProviderAccountLaunchOverride,
   ): Promise<{ binaryPath: string; prefixArgs: string[]; env: Record<string, string> }> {
     const config = this.options.getConfig();
     if (provider === "antigravity") {
@@ -1159,7 +2031,10 @@ export class ChatRuntimeManager {
     }
 
     const resolved = resolveProviderCommand(provider, config);
-    const env = createProviderEnv(provider, config, { baseEnv: this.options.baseEnv });
+    const env = createProviderEnv(provider, config, {
+      baseEnv: this.options.baseEnv,
+      account: accountOverride,
+    });
     const binaryPath = await resolveExecutablePath(resolved.binary, env);
     if (!binaryPath) {
       throw new Error(`Executable '${resolved.binary}' not found in PATH`);
@@ -1172,8 +2047,12 @@ export class ChatRuntimeManager {
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
     input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
-    const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider("claude");
+    const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
+      "claude",
+      execOpts.accountOverride,
+    );
     if (run.cancelled) return;
 
     const args = [
@@ -1201,7 +2080,14 @@ export class ChatRuntimeManager {
     if (input.reasoningEffort) {
       args.push("--effort", input.reasoningEffort);
     }
-    if (state.nativeId) {
+    if (execOpts.claudeCrossAccountResume) {
+      args.push(
+        "--resume",
+        execOpts.claudeCrossAccountResume.sourceJsonlPath,
+        "--allow-account-switch",
+        "--fork-session",
+      );
+    } else if (!execOpts.skipNativeResume && isValidNativeSessionId(state.nativeId)) {
       args.push("--resume", state.nativeId);
     }
 
@@ -1234,9 +2120,34 @@ export class ChatRuntimeManager {
     let sawToolSinceLastText = false;
     let sawResult = false;
     let resultError: string | null = null;
+    let lastErrorText: string | null = null;
+    let nativeInitChecked = false;
+    let nativeInitPassed = !execOpts.claudeCrossAccountResume;
+    let pendingNativeSid: string | null = null;
+    let nativeIdPersisted = false;
+    let producedAnyOutput = false;
+    let pendingInitCheck: Promise<void> | null = null;
+    const claudeSignals: ClaudeFailureDetails = {};
+
+    const commitNativeIdIfReady = () => {
+      if (!run.cancelled && !nativeIdPersisted && pendingNativeSid && nativeInitPassed) {
+        this.persistNativeId(state, pendingNativeSid, execOpts.accountId);
+        nativeIdPersisted = true;
+      }
+    };
+
+    const buildClaudeFailure = (message: string, exitCode: number | null): ProviderTurnFailure =>
+      new ProviderTurnFailure({
+        provider: "claude",
+        message,
+        stderr: stderr.trim() || undefined,
+        exitCode,
+        claude: Object.keys(claudeSignals).length > 0 ? { ...claudeSignals } : undefined,
+      });
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      let doneStarted = false;
       const finishOk = () => {
         if (settled) return;
         settled = true;
@@ -1249,6 +2160,9 @@ export class ChatRuntimeManager {
       };
 
       const appendWithStepBreak = (chunk: string) => {
+        producedAnyOutput = true;
+        commitNativeIdIfReady();
+        execOpts.onFirstOutput?.();
         const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
         // Always clear on every text chunk so tool-first turns never insert \n\n after chunk 1.
         sawToolSinceLastText = false;
@@ -1259,8 +2173,68 @@ export class ChatRuntimeManager {
         child,
         (msg) => {
           const type = msg["type"];
-          if (type === "system" && typeof msg["session_id"] === "string" && msg["session_id"]) {
-            this.persistNativeId(state, msg["session_id"]);
+          if (type === "system") {
+            if (msg["subtype"] === "api_retry") {
+              const usageLimit = isRecord(msg["usage_limit"])
+                ? msg["usage_limit"]
+                : isRecord(msg["usageLimit"])
+                  ? msg["usageLimit"]
+                  : null;
+              if (usageLimit) {
+                const rawResets = readResetsAt(usageLimit) ?? null;
+                claudeSignals.apiRetryUsageLimit = { resetsAt: rawResets };
+                const errMsg =
+                  typeof msg["error"] === "string"
+                    ? msg["error"]
+                    : typeof msg["message"] === "string"
+                      ? msg["message"]
+                      : "Claude usage limit retry watchdog aborted";
+                finishErr(buildClaudeFailure(errMsg, null));
+                void terminateProcessGroup(child, 200);
+                return;
+              }
+            }
+            if (typeof msg["session_id"] === "string" && msg["session_id"]) {
+              const sid = msg["session_id"];
+              pendingNativeSid = sid;
+              const crossResume = execOpts.claudeCrossAccountResume;
+              if (crossResume && !nativeInitChecked) {
+                nativeInitChecked = true;
+                pendingInitCheck = snapshotDirectoryState(crossResume.sourceDirToGuard).then(
+                  (afterSnap) => {
+                    if (settled || run.cancelled) return;
+                    if (!snapshotsEqual(crossResume.beforeSnap, afterSnap)) {
+                      finishErr(
+                        new ClaudeWriteIsolationError(
+                          "Claude cross-account --fork-session mutated staged source transcript directory",
+                        ),
+                      );
+                      void terminateProcessGroup(child, 200);
+                      return;
+                    }
+                    nativeInitPassed = true;
+                    crossResume.onNativeInitVerified();
+                    if (producedAnyOutput) {
+                      commitNativeIdIfReady();
+                    }
+                  },
+                );
+              }
+            }
+            return;
+          }
+
+          if (type === "rate_limit_event") {
+            const info = isRecord(msg["rate_limit_info"])
+              ? msg["rate_limit_info"]
+              : isRecord(msg["rateLimitInfo"])
+                ? msg["rateLimitInfo"]
+                : null;
+            if (info) {
+              const status = typeof info["status"] === "string" ? info["status"] : undefined;
+              const resetsAt = readResetsAt(info) ?? null;
+              claudeSignals.rateLimitInfo = { status, resetsAt };
+            }
             return;
           }
 
@@ -1272,31 +2246,52 @@ export class ChatRuntimeManager {
               ev["delta"]["type"] === "text_delta" &&
               typeof ev["delta"]["text"] === "string"
             ) {
-              streamedViaDeltas = true;
-              appendWithStepBreak(ev["delta"]["text"]);
+              if (claudeSignals.rateLimitInfo?.status === "rejected") {
+                lastErrorText = `${lastErrorText ?? ""}${ev["delta"]["text"]}`;
+              } else {
+                streamedViaDeltas = true;
+                appendWithStepBreak(ev["delta"]["text"]);
+              }
             }
             return;
           }
 
-          if (type === "assistant" && isRecord(msg["message"])) {
-            const content = msg["message"]["content"];
-            if (Array.isArray(content)) {
-              for (const block of content) {
-                if (!isRecord(block)) continue;
-                if (block["type"] === "text" && typeof block["text"] === "string" && !streamedViaDeltas) {
-                  appendWithStepBreak(block["text"]);
-                } else if (block["type"] === "tool_use") {
-                  sawToolSinceLastText = true;
-                  const id = typeof block["id"] === "string" ? block["id"] : `tc-${randomUUID()}`;
-                  const name = typeof block["name"] === "string" ? block["name"] : "Tool";
-                  const info = summarizeInput(block["input"]);
-                  this.upsertToolCall(state, assistantMessage, run.turnId, {
-                    id,
-                    name,
-                    status: "running",
-                    summary: info.summary,
-                    input: info.formatted,
-                  });
+          if (type === "assistant") {
+            let hasErrorOnMessage = false;
+            if (typeof msg["error"] === "string" && msg["error"]) {
+              claudeSignals.assistantError = msg["error"];
+              hasErrorOnMessage = true;
+            } else if (isRecord(msg["message"]) && typeof msg["message"]["error"] === "string") {
+              claudeSignals.assistantError = msg["message"]["error"];
+              hasErrorOnMessage = true;
+            }
+            if (isRecord(msg["message"])) {
+              const content = msg["message"]["content"];
+              if (Array.isArray(content)) {
+                for (const block of content) {
+                  if (!isRecord(block)) continue;
+                  if (block["type"] === "text" && typeof block["text"] === "string") {
+                    if (hasErrorOnMessage || claudeSignals.rateLimitInfo?.status === "rejected") {
+                      lastErrorText = block["text"];
+                    } else if (!streamedViaDeltas) {
+                      appendWithStepBreak(block["text"]);
+                    }
+                  } else if (block["type"] === "tool_use") {
+                    producedAnyOutput = true;
+                    commitNativeIdIfReady();
+                    execOpts.onFirstOutput?.();
+                    sawToolSinceLastText = true;
+                    const id = typeof block["id"] === "string" ? block["id"] : `tc-${randomUUID()}`;
+                    const name = typeof block["name"] === "string" ? block["name"] : "Tool";
+                    const info = summarizeInput(block["input"]);
+                    this.upsertToolCall(state, assistantMessage, run.turnId, {
+                      id,
+                      name,
+                      status: "running",
+                      summary: info.summary,
+                      input: info.formatted,
+                    });
+                  }
                 }
               }
             }
@@ -1369,15 +2364,29 @@ export class ChatRuntimeManager {
           if (type === "result") {
             sawResult = true;
             if (typeof msg["session_id"] === "string" && msg["session_id"]) {
-              this.persistNativeId(state, msg["session_id"]);
+              pendingNativeSid = msg["session_id"];
             }
-            if (msg["is_error"] === true) {
-              resultError =
-                typeof msg["result"] === "string"
+            if (typeof msg["api_error_status"] === "number") {
+              claudeSignals.resultApiErrorStatus = msg["api_error_status"];
+            }
+            if (typeof msg["terminal_reason"] === "string") {
+              claudeSignals.resultTerminalReason = msg["terminal_reason"];
+            }
+            const hasFailureSignal =
+              msg["is_error"] === true ||
+              claudeSignals.rateLimitInfo?.status === "rejected" ||
+              claudeSignals.assistantError === "rate_limit" ||
+              claudeSignals.assistantError === "authentication_failed";
+            if (hasFailureSignal) {
+              const candidateText =
+                typeof msg["result"] === "string" && msg["result"].trim()
                   ? msg["result"]
-                  : typeof msg["error"] === "string"
+                  : typeof msg["error"] === "string" && msg["error"].trim()
                     ? msg["error"]
-                    : "Claude returned an error result";
+                    : lastErrorText;
+              if (msg["is_error"] === true || candidateText) {
+                resultError = candidateText || "Claude returned an error result";
+              }
             } else if (!streamedViaDeltas && !assistantMessage.text && typeof msg["result"] === "string") {
               appendWithStepBreak(msg["result"]);
             }
@@ -1394,24 +2403,53 @@ export class ChatRuntimeManager {
         },
       );
 
-      const handleDone = (code: number | null) => {
+      const handleDone = async (code: number | null) => {
+        if (doneStarted) return;
+        doneStarted = true;
+        if (pendingInitCheck) {
+          await pendingInitCheck.catch(() => undefined);
+        }
+        if (settled) return;
         if (run.cancelled) {
           finishOk();
           return;
         }
         if (resultError) {
-          finishErr(new Error(resultError));
+          finishErr(buildClaudeFailure(resultError, code));
+          return;
+        }
+        if (
+          claudeSignals.rateLimitInfo?.status === "rejected" ||
+          claudeSignals.assistantError === "rate_limit" ||
+          claudeSignals.assistantError === "authentication_failed"
+        ) {
+          finishErr(
+            buildClaudeFailure(
+              lastErrorText ||
+                stderr.trim() ||
+                `Claude error (${claudeSignals.assistantError ?? "rate_limit"})`,
+              code,
+            ),
+          );
           return;
         }
         if (code !== 0 && !sawResult) {
-          finishErr(new Error(stderr.trim() || `claude exited with status ${code ?? "unknown"}`));
+          finishErr(
+            buildClaudeFailure(
+              stderr.trim() || `claude exited with status ${code ?? "unknown"}`,
+              code,
+            ),
+          );
           return;
         }
+        commitNativeIdIfReady();
         finishOk();
       };
 
       child.once("error", (err) => finishErr(err));
-      child.once("close", (code) => handleDone(code));
+      child.once("close", (code) => {
+        void handleDone(code);
+      });
       // Settle on exit + brief drain timer so a grandchild holding stdout can never hang the session.
       child.once("exit", (code) => {
         const drain = setTimeout(() => {
@@ -1421,17 +2459,21 @@ export class ChatRuntimeManager {
           } catch {
             // ignore
           }
-          handleDone(code);
+          void handleDone(code);
         }, EXIT_DRAIN_MS);
         drain.unref();
       });
 
       writeNdjson(child, {
         type: "user",
-        message: { role: "user", content: input.prompt },
+        message: { role: "user", content: execOpts.promptOverride ?? input.prompt },
       });
     }).finally(async () => {
       await terminateProcessGroup(child, 300);
+      if (run.child === child) {
+        run.child = undefined;
+        run.cancelHook = undefined;
+      }
     });
   }
 
@@ -1440,9 +2482,27 @@ export class ChatRuntimeManager {
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
     input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
-    const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider("codex");
+    const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
+      "codex",
+      execOpts.accountOverride,
+    );
     if (this.disposed || run.cancelled) return;
+
+    if (prefixArgs.includes("exec")) {
+      await this.runCodexExecJsonTurn(
+        binaryPath,
+        prefixArgs,
+        env,
+        state,
+        assistantMessage,
+        run,
+        input,
+        execOpts,
+      );
+      return;
+    }
 
     const args = prefixArgs.includes("app-server")
       ? [...prefixArgs]
@@ -1472,9 +2532,67 @@ export class ChatRuntimeManager {
       { resolve: (v: unknown) => void; reject: (e: Error) => void }
     >();
     const startedItemsById = new Map<string, Record<string, unknown>>();
+    const attemptToolNonce = randomUUID().slice(0, 8);
+    const attemptToolIdMap = new Map<string, string>();
+    const resolveCodexToolId = (rawId: string): string => {
+      const mapped = attemptToolIdMap.get(rawId);
+      if (mapped) return mapped;
+      const collides = assistantMessage.toolCalls.some((t) => t.id === rawId);
+      const next = collides ? `${rawId}#${attemptToolNonce}` : rawId;
+      attemptToolIdMap.set(rawId, next);
+      return next;
+    };
     let activeThreadId: string | undefined;
     let activeTurnId: string | undefined;
+    let codexNativePersisted = false;
     let sawToolSinceLastText = false;
+    const commitCodexNativeId = () => {
+      if (!run.cancelled && !codexNativePersisted && activeThreadId) {
+        this.persistNativeId(state, activeThreadId, execOpts.accountId);
+        codexNativePersisted = true;
+      }
+    };
+
+    const extractCodexFailure = (
+      errObj: Record<string, unknown> | null,
+      fallbackMsg: string,
+      opts?: { execEventType?: "error" | "turn.failed"; exitCode?: number | null },
+    ): ProviderTurnFailure => {
+      const baseMsg =
+        errObj && typeof errObj["message"] === "string" && errObj["message"].trim()
+          ? errObj["message"]
+          : fallbackMsg;
+      const stringDetails =
+        errObj && typeof errObj["additionalDetails"] === "string" && errObj["additionalDetails"].trim()
+          ? errObj["additionalDetails"].trim()
+          : "";
+      const msg = stringDetails && !baseMsg.includes(stringDetails)
+        ? `${baseMsg} (${stringDetails})`
+        : baseMsg;
+      const dataObj = errObj && isRecord(errObj["data"]) ? errObj["data"] : null;
+      const detailsObj =
+        errObj && isRecord(errObj["additionalDetails"]) ? errObj["additionalDetails"] : null;
+      const codexErrorInfo =
+        errObj?.["codexErrorInfo"] ?? dataObj?.["codexErrorInfo"] ?? undefined;
+      const resetsAt =
+        readResetsAt(errObj) ?? readResetsAt(detailsObj) ?? readResetsAt(dataObj);
+      const rpcErrorCode =
+        errObj && typeof errObj["code"] === "number" ? errObj["code"] : undefined;
+
+      const codexDetails: CodexFailureDetails = {};
+      if (codexErrorInfo !== undefined) codexDetails.codexErrorInfo = codexErrorInfo;
+      if (resetsAt !== undefined) codexDetails.resetsAt = resetsAt;
+      if (rpcErrorCode !== undefined) codexDetails.rpcErrorCode = rpcErrorCode;
+      if (opts?.execEventType) codexDetails.execEventType = opts.execEventType;
+
+      return new ProviderTurnFailure({
+        provider: "codex",
+        message: msg,
+        stderr: stderr.trim() || undefined,
+        exitCode: opts?.exitCode ?? null,
+        codex: Object.keys(codexDetails).length > 0 ? codexDetails : undefined,
+      });
+    };
 
     const sendRpc = (method: string, params?: unknown): Promise<unknown> => {
       if (run.cancelled) {
@@ -1515,14 +2633,26 @@ export class ChatRuntimeManager {
           const slot = pendingRpc.get(msg["id"])!;
           pendingRpc.delete(msg["id"]);
           if (msg["error"]) {
-            const errMsg =
-              isRecord(msg["error"]) && typeof msg["error"]["message"] === "string"
-                ? msg["error"]["message"]
-                : "Codex RPC error";
-            slot.reject(new Error(errMsg));
+            slot.reject(
+              extractCodexFailure(
+                isRecord(msg["error"]) ? msg["error"] : null,
+                "Codex RPC error",
+              ),
+            );
           } else {
             slot.resolve(msg["result"]);
           }
+          return;
+        }
+
+        // Also handle codex exec --json error / turn.failed payloads if emitted on stdout
+        if (msg["type"] === "error" || msg["type"] === "turn.failed") {
+          const errObj = isRecord(msg["error"]) ? msg["error"] : msg;
+          rejectTurnDone(
+            extractCodexFailure(errObj, "Codex turn failed", {
+              execEventType: msg["type"],
+            }),
+          );
           return;
         }
 
@@ -1573,6 +2703,7 @@ export class ChatRuntimeManager {
         }
 
         if (method === "item/agentMessage/delta" && typeof params["delta"] === "string") {
+          commitCodexNativeId();
           const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
           sawToolSinceLastText = false;
           this.appendDelta(
@@ -1589,9 +2720,11 @@ export class ChatRuntimeManager {
           if (!item || typeof item["type"] !== "string") return;
           if (!CODEX_TOOL_ITEM_TYPES.has(item["type"])) return;
 
-          const id = typeof item["id"] === "string" ? item["id"] : `codex-${randomUUID()}`;
+          commitCodexNativeId();
+          const rawId = typeof item["id"] === "string" ? item["id"] : `codex-${randomUUID()}`;
+          const id = resolveCodexToolId(rawId);
           if (method === "item/started") {
-            startedItemsById.set(id, item);
+            startedItemsById.set(rawId, item);
             sawToolSinceLastText = true;
           }
 
@@ -1623,12 +2756,8 @@ export class ChatRuntimeManager {
         if (method === "turn/completed") {
           const turn = isRecord(params["turn"]) ? params["turn"] : {};
           if (turn["status"] === "failed") {
-            const errObj = isRecord(turn["error"]) ? turn["error"] : {};
-            rejectTurnDone(
-              new Error(
-                typeof errObj["message"] === "string" ? errObj["message"] : "Codex turn failed",
-              ),
-            );
+            const errObj = isRecord(turn["error"]) ? turn["error"] : null;
+            rejectTurnDone(extractCodexFailure(errObj, "Codex turn failed"));
           } else {
             resolveTurnDone();
           }
@@ -1654,14 +2783,20 @@ export class ChatRuntimeManager {
     child.once("error", (err) => failProcess(err));
     child.once("close", (code) =>
       failProcess(
-        new Error(stderr.trim() || `Codex exited with status ${code ?? "unknown"}`),
+        extractCodexFailure(null, stderr.trim() || `Codex exited with status ${code ?? "unknown"}`, {
+          exitCode: code,
+        }),
         code === 0,
       ),
     );
     child.once("exit", (code) => {
       const drain = setTimeout(() => {
         failProcess(
-          new Error(stderr.trim() || `Codex exited with status ${code ?? "unknown"}`),
+          extractCodexFailure(
+            null,
+            stderr.trim() || `Codex exited with status ${code ?? "unknown"}`,
+            { exitCode: code },
+          ),
           code === 0,
         );
       }, EXIT_DRAIN_MS);
@@ -1686,7 +2821,7 @@ export class ChatRuntimeManager {
       const untrustedConfig = await buildCodexUntrustedConfig(state.cwd, env);
 
       let threadRes: unknown;
-      if (state.nativeId) {
+      if (!execOpts.skipNativeResume && state.nativeId) {
         threadRes = await sendRpc("thread/resume", {
           threadId: state.nativeId,
           cwd: state.cwd,
@@ -1709,9 +2844,8 @@ export class ChatRuntimeManager {
         isRecord(threadRes) && isRecord(threadRes["thread"]) ? threadRes["thread"] : null;
       if (threadObj && typeof threadObj["id"] === "string") {
         activeThreadId = threadObj["id"];
-        this.persistNativeId(state, activeThreadId);
       } else {
-        activeThreadId = state.nativeId ?? undefined;
+        activeThreadId = !execOpts.skipNativeResume ? (state.nativeId ?? undefined) : undefined;
       }
 
       if (!activeThreadId) {
@@ -1720,7 +2854,7 @@ export class ChatRuntimeManager {
 
       const turnStartRes = await sendRpc("turn/start", {
         threadId: activeThreadId,
-        input: [{ type: "text", text: input.prompt }],
+        input: [{ type: "text", text: execOpts.promptOverride ?? input.prompt }],
         ...(input.reasoningEffort ? { effort: input.reasoningEffort } : {}),
       });
       const turnObj =
@@ -1730,9 +2864,251 @@ export class ChatRuntimeManager {
       }
 
       await turnDone;
+      commitCodexNativeId();
     } finally {
       await terminateProcessGroup(child, 300);
+      if (run.child === child) {
+        run.child = undefined;
+        run.cancelHook = undefined;
+      }
     }
+  }
+
+  private async runCodexExecJsonTurn(
+    binaryPath: string,
+    prefixArgs: string[],
+    env: Record<string, string>,
+    state: ChatSessionState,
+    assistantMessage: ChatMessage,
+    run: ActiveTurnRun,
+    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    execOpts: ProviderTurnExecutionOptions,
+  ): Promise<void> {
+    const args = [...prefixArgs];
+    if (!args.includes("--json")) {
+      args.push("--json");
+    }
+    if (input.model && !args.includes("--model") && !args.includes("-m")) {
+      args.push("--model", input.model);
+    }
+    const untrustedConfig = await buildCodexUntrustedConfig(state.cwd, env);
+    if (untrustedConfig && isRecord(untrustedConfig["projects"])) {
+      for (const projectPath of Object.keys(untrustedConfig["projects"])) {
+        args.push("-c", `projects.${JSON.stringify(projectPath)}.trust_level="untrusted"`);
+      }
+    }
+    if ((input.mode === "plan" || input.mode === "ask") && !args.includes("--sandbox") && !args.includes("-s")) {
+      // `codex exec` is non-interactive, so enforce read-only sandbox in both plan and ask modes.
+      args.push("--sandbox", "read-only");
+    } else if (input.mode === "auto" && !args.includes("--sandbox") && !args.includes("-s")) {
+      args.push("--sandbox", "workspace-write", "-c", 'approval_policy="never"');
+    }
+    if (
+      !execOpts.skipNativeResume &&
+      isValidNativeSessionId(state.nativeId) &&
+      !args.includes("resume")
+    ) {
+      args.push("resume", state.nativeId);
+    }
+    // Pass prompt via stdin ("-") so large handoffs never leak into process argv or trigger flag injection.
+    args.push("-");
+
+    if (this.disposed || run.cancelled) return;
+    const child = spawn(binaryPath, args, {
+      cwd: state.cwd,
+      env,
+      shell: false,
+      detached: process.platform !== "win32",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    registerTrackedChildGroup(child);
+    run.child = child;
+    run.cancelHook = () => {
+      signalProcessGroupOrChild(child, "SIGTERM");
+    };
+
+    child.stdin.on("error", () => undefined);
+    try {
+      child.stdin.end(`${execOpts.promptOverride ?? input.prompt}\n`);
+    } catch {
+      // ignore
+    }
+
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderr = appendRollingTail(stderr, chunk, 16_384);
+    });
+
+    const attemptToolNonce = randomUUID().slice(0, 8);
+    const attemptToolIdMap = new Map<string, string>();
+    const resolveExecToolId = (rawId: string): string => {
+      const mapped = attemptToolIdMap.get(rawId);
+      if (mapped) return mapped;
+      const collides = assistantMessage.toolCalls.some((t) => t.id === rawId);
+      const next = collides ? `${rawId}#${attemptToolNonce}` : rawId;
+      attemptToolIdMap.set(rawId, next);
+      return next;
+    };
+    let candidateThreadId: string | null = null;
+    let execNativePersisted = false;
+    const commitExecNativeId = () => {
+      if (!run.cancelled && !execNativePersisted && candidateThreadId) {
+        this.persistNativeId(state, candidateThreadId, execOpts.accountId);
+        execNativePersisted = true;
+      }
+    };
+
+    let structuredError: ProviderTurnFailure | null = null;
+    let sawTurnCompleted = false;
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finishOk = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const finishErr = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
+      attachNdjsonReader(
+        child,
+        (msg) => {
+          if (msg["type"] === "thread.started" && typeof msg["thread_id"] === "string") {
+            candidateThreadId = msg["thread_id"];
+            return;
+          }
+          if (msg["type"] === "turn.completed") {
+            sawTurnCompleted = true;
+            structuredError = null;
+            return;
+          }
+          if (msg["type"] === "error" || msg["type"] === "turn.failed") {
+            const errObj = isRecord(msg["error"]) ? msg["error"] : msg;
+            const errMsg =
+              typeof errObj["message"] === "string" ? errObj["message"] : "Codex exec failed";
+            const candidate = new ProviderTurnFailure({
+              provider: "codex",
+              message: errMsg,
+              stderr: stderr.trim() || undefined,
+              codex: {
+                codexErrorInfo: errObj["codexErrorInfo"],
+                resetsAt: readResetsAt(errObj),
+                execEventType: msg["type"],
+              },
+            });
+            // Preserve earlier specific quota/auth error if a trailing turn.failed only carries generic text.
+            if (structuredError) {
+              const prevKind = classifyProviderError({
+                ...structuredError.signal,
+                provider: "codex",
+              }).kind;
+              const nextKind = classifyProviderError({
+                ...candidate.signal,
+                provider: "codex",
+              }).kind;
+              if (
+                (prevKind === "quota_exhausted" || prevKind === "auth_expired") &&
+                nextKind !== "quota_exhausted" &&
+                nextKind !== "auth_expired"
+              ) {
+                return;
+              }
+            }
+            structuredError = candidate;
+            return;
+          }
+          if (
+            (msg["type"] === "item.started" || msg["type"] === "item.completed") &&
+            isRecord(msg["item"])
+          ) {
+            const item = msg["item"];
+            const itemType = typeof item["type"] === "string" ? item["type"] : "";
+            if (
+              msg["type"] === "item.completed" &&
+              itemType === "agent_message" &&
+              typeof item["text"] === "string"
+            ) {
+              commitExecNativeId();
+              this.appendDelta(state, assistantMessage, run.turnId, item["text"]);
+            } else if (
+              itemType === "command_execution" ||
+              itemType === "file_change" ||
+              itemType === "mcp_tool_call"
+            ) {
+              commitExecNativeId();
+              const rawId =
+                typeof item["id"] === "string" ? item["id"] : `codex-exec-${randomUUID()}`;
+              const id = resolveExecToolId(rawId);
+              const info = summarizeInput(item);
+              const itemStatus = typeof item["status"] === "string" ? item["status"].toLowerCase() : "";
+              const exitCode = typeof item["exit_code"] === "number" ? item["exit_code"] : null;
+              const failed =
+                msg["type"] === "item.completed" &&
+                (itemStatus === "failed" ||
+                  itemStatus === "error" ||
+                  (exitCode !== null && exitCode !== 0));
+              this.upsertToolCall(state, assistantMessage, run.turnId, {
+                id,
+                name: itemType,
+                status: msg["type"] === "item.completed" ? (failed ? "error" : "done") : "running",
+                summary: info.summary,
+                input: info.formatted,
+                output:
+                  typeof item["aggregated_output"] === "string"
+                    ? truncateText(item["aggregated_output"])
+                    : undefined,
+              });
+            }
+          }
+        },
+        (oversizedErr) => {
+          finishErr(oversizedErr);
+          void terminateProcessGroup(child, 200);
+        },
+      );
+
+      const handleDone = (code: number | null) => {
+        if (run.cancelled) {
+          finishOk();
+          return;
+        }
+        if (structuredError && !(sawTurnCompleted && code === 0)) {
+          finishErr(structuredError);
+          return;
+        }
+        if (code !== 0) {
+          finishErr(
+            new ProviderTurnFailure({
+              provider: "codex",
+              message: stderr.trim() || `Codex exec exited with status ${code ?? "unknown"}`,
+              stderr: stderr.trim() || undefined,
+              exitCode: code,
+              codex: { execEventType: "error" },
+            }),
+          );
+          return;
+        }
+        commitExecNativeId();
+        finishOk();
+      };
+
+      child.once("error", (err) => finishErr(err));
+      child.once("close", (code) => handleDone(code));
+      child.once("exit", (code) => {
+        const drain = setTimeout(() => handleDone(code), EXIT_DRAIN_MS);
+        drain.unref();
+      });
+    }).finally(async () => {
+      await terminateProcessGroup(child, 300);
+      if (run.child === child) {
+        run.child = undefined;
+        run.cancelHook = undefined;
+      }
+    });
   }
 
   private async runAcpTurn(
@@ -1741,8 +3117,12 @@ export class ChatRuntimeManager {
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
     input: { prompt: string; mode: PermissionMode; model?: string },
+    execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
-    const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(provider);
+    const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
+      provider,
+      execOpts.accountOverride,
+    );
     if (this.disposed || run.cancelled) return;
 
     let args: string[];
@@ -1754,6 +3134,9 @@ export class ChatRuntimeManager {
     } else {
       const hasAcp = prefixArgs.some((a) => a === "--acp" || a === "--experimental-acp");
       args = hasAcp ? [...prefixArgs] : [...prefixArgs, "--acp"];
+      if (execOpts.geminiSessionFilePath) {
+        args.push("--session-file", execOpts.geminiSessionFilePath);
+      }
     }
 
     const child = spawn(binaryPath, args, {
@@ -1769,7 +3152,7 @@ export class ChatRuntimeManager {
     let stderr = "";
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
-      if (stderr.length < 8192) stderr += chunk;
+      stderr = appendRollingTail(stderr, chunk, 16_384);
     });
     child.stdin.on("error", () => undefined);
 
@@ -1777,11 +3160,86 @@ export class ChatRuntimeManager {
     let closedError: Error | null = null;
     let loadingHistory = false;
     let sawToolSinceLastText = false;
+    let geminiStreamJsonError: string | undefined;
     const pendingRpc = new Map<
       number,
       { resolve: (v: unknown) => void; reject: (e: Error) => void }
     >();
     let acpSessionId: string | undefined;
+    let acpNativePersisted = false;
+    const commitAcpNativeId = () => {
+      if (!run.cancelled && !acpNativePersisted && acpSessionId) {
+        this.persistNativeId(state, acpSessionId, execOpts.accountId);
+        acpNativePersisted = true;
+      }
+    };
+
+    const parseGeminiStderrJson = (): {
+      code?: number;
+      status?: string;
+      rawError?: Record<string, unknown>;
+    } => {
+      const trimmed = stderr.trim();
+      if (!trimmed) return {};
+      const inspectParsed = (
+        parsed: unknown,
+      ): { code?: number; status?: string; rawError?: Record<string, unknown> } | null => {
+        if (Array.isArray(parsed)) {
+          let last: { code?: number; status?: string; rawError?: Record<string, unknown> } | null =
+            null;
+          for (const item of parsed) {
+            const found = inspectParsed(item);
+            if (found) last = found;
+          }
+          return last;
+        }
+        if (isRecord(parsed) && isRecord(parsed["error"])) {
+          const e = parsed["error"];
+          const code = typeof e["code"] === "number" ? e["code"] : undefined;
+          const status = typeof e["status"] === "string" ? e["status"] : undefined;
+          if (code !== undefined || status !== undefined) {
+            return { code, status, rawError: e };
+          }
+        }
+        return null;
+      };
+      let lastFound: { code?: number; status?: string; rawError?: Record<string, unknown> } = {};
+      for (const candidate of extractBalancedJsonObjects(trimmed)) {
+        const found = inspectParsed(candidate);
+        if (found) lastFound = found;
+      }
+      return lastFound;
+    };
+
+    const buildAcpFailure = (
+      message: string,
+      opts?: { acpErrorCode?: number; acpErrorData?: unknown; exitCode?: number | null },
+    ): Error => {
+      if (provider !== "gemini") {
+        return new Error(message);
+      }
+      const stderrJson = parseGeminiStderrJson();
+      const geminiDetails: GeminiFailureDetails = {};
+      if (opts?.acpErrorCode !== undefined) geminiDetails.acpErrorCode = opts.acpErrorCode;
+      if (opts?.acpErrorData !== undefined && stderrJson.rawError) {
+        geminiDetails.acpErrorData = [opts.acpErrorData, stderrJson.rawError];
+      } else if (opts?.acpErrorData !== undefined) {
+        geminiDetails.acpErrorData = opts.acpErrorData;
+      } else if (stderrJson.rawError) {
+        geminiDetails.acpErrorData = stderrJson.rawError;
+      }
+      if (geminiStreamJsonError) geminiDetails.streamJsonError = geminiStreamJsonError;
+      if (stderrJson.code !== undefined) geminiDetails.stderrJsonCode = stderrJson.code;
+      if (stderrJson.status !== undefined) geminiDetails.stderrJsonStatus = stderrJson.status;
+
+      return new ProviderTurnFailure({
+        provider: "gemini",
+        message,
+        stderr: stderr.trim() || undefined,
+        exitCode: opts?.exitCode ?? null,
+        gemini: Object.keys(geminiDetails).length > 0 ? geminiDetails : undefined,
+      });
+    };
 
     const sendRpc = (method: string, params?: unknown): Promise<unknown> => {
       if (run.cancelled) {
@@ -1814,14 +3272,42 @@ export class ChatRuntimeManager {
           const slot = pendingRpc.get(msg["id"])!;
           pendingRpc.delete(msg["id"]);
           if (msg["error"]) {
+            const errRec = isRecord(msg["error"]) ? msg["error"] : null;
             const errMsg =
-              isRecord(msg["error"]) && typeof msg["error"]["message"] === "string"
-                ? msg["error"]["message"]
+              errRec && typeof errRec["message"] === "string"
+                ? errRec["message"]
                 : `${provider} ACP error`;
-            slot.reject(new Error(errMsg));
+            slot.reject(
+              buildAcpFailure(errMsg, {
+                acpErrorCode:
+                  errRec && typeof errRec["code"] === "number" ? errRec["code"] : undefined,
+                acpErrorData: errRec?.["data"],
+              }),
+            );
           } else {
             slot.resolve(msg["result"]);
           }
+          return;
+        }
+
+        // Handle Gemini headless stream-json error result if emitted
+        if (
+          provider === "gemini" &&
+          msg["type"] === "result" &&
+          msg["status"] === "error"
+        ) {
+          const errObj = isRecord(msg["error"]) ? msg["error"] : null;
+          const errMsg =
+            errObj && typeof errObj["message"] === "string"
+              ? errObj["message"]
+              : typeof msg["message"] === "string"
+                ? msg["message"]
+                : "Gemini stream-json error";
+          geminiStreamJsonError = errMsg;
+          const err = buildAcpFailure(errMsg);
+          if (!closedError) closedError = err;
+          for (const p of pendingRpc.values()) p.reject(err);
+          pendingRpc.clear();
           return;
         }
 
@@ -1906,6 +3392,8 @@ export class ChatRuntimeManager {
             isRecord(update["content"]) &&
             typeof update["content"]["text"] === "string"
           ) {
+            commitAcpNativeId();
+            execOpts.onFirstOutput?.();
             const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
             sawToolSinceLastText = false;
             this.appendDelta(
@@ -1915,6 +3403,8 @@ export class ChatRuntimeManager {
               needsBreak ? `\n\n${update["content"]["text"]}` : update["content"]["text"],
             );
           } else if (kind === "tool_call" || kind === "tool_call_update") {
+            commitAcpNativeId();
+            execOpts.onFirstOutput?.();
             const isUpdate = kind === "tool_call_update";
             if (!isUpdate) {
               sawToolSinceLastText = true;
@@ -1983,13 +3473,19 @@ export class ChatRuntimeManager {
     child.once("error", (err) => failProcess(err));
     child.once("close", (code) =>
       failProcess(
-        new Error(stderr.trim() || `${provider} ACP exited with status ${code ?? "unknown"}`),
+        buildAcpFailure(
+          stderr.trim() || `${provider} ACP exited with status ${code ?? "unknown"}`,
+          { exitCode: code },
+        ),
       ),
     );
     child.once("exit", (code) => {
       const drain = setTimeout(() => {
         failProcess(
-          new Error(stderr.trim() || `${provider} ACP exited with status ${code ?? "unknown"}`),
+          buildAcpFailure(
+            stderr.trim() || `${provider} ACP exited with status ${code ?? "unknown"}`,
+            { exitCode: code },
+          ),
         );
       }, EXIT_DRAIN_MS);
       drain.unref();
@@ -2009,7 +3505,7 @@ export class ChatRuntimeManager {
 
       let supportsSetMode = false;
 
-      if (state.nativeId && caps?.["loadSession"]) {
+      if (!execOpts.skipNativeResume && state.nativeId && caps?.["loadSession"]) {
         loadingHistory = true;
         try {
           const loadRes = await sendRpc("session/load", {
@@ -2020,7 +3516,11 @@ export class ChatRuntimeManager {
           acpSessionId = state.nativeId;
           supportsSetMode = isRecord(loadRes) ? isRecord(loadRes["modes"]) : true;
         } catch (loadErr) {
-          if (run.cancelled || closedError) {
+          if (
+            run.cancelled ||
+            closedError ||
+            (provider === "gemini" && classifyProviderFailureForFallback("gemini", loadErr) !== "other")
+          ) {
             throw loadErr;
           }
           // Fall back cleanly to a fresh session and inform the user.
@@ -2042,7 +3542,6 @@ export class ChatRuntimeManager {
         });
         if (isRecord(sessRes) && typeof sessRes["sessionId"] === "string") {
           acpSessionId = sessRes["sessionId"];
-          this.persistNativeId(state, acpSessionId);
           supportsSetMode = isRecord(sessRes["modes"]);
         } else {
           throw new Error(`${provider} ACP did not return a sessionId`);
@@ -2082,10 +3581,15 @@ export class ChatRuntimeManager {
 
       await sendRpc("session/prompt", {
         sessionId: acpSessionId,
-        prompt: [{ type: "text", text: input.prompt }],
+        prompt: [{ type: "text", text: execOpts.promptOverride ?? input.prompt }],
       });
+      commitAcpNativeId();
     } finally {
       await terminateProcessGroup(child, 300);
+      if (run.child === child) {
+        run.child = undefined;
+        run.cancelHook = undefined;
+      }
     }
   }
 }

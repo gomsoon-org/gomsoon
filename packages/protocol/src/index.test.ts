@@ -4,11 +4,17 @@ import {
   AccountKindSchema,
   AccountOnboardingSessionSchema,
   AccountStatusSchema,
+  AccountSwitchReasonSchema,
+  AccountSwitchedNoticeSchema,
+  AccountSwitchedWsEventSchema,
   AccountsStateSchema,
   AccountsUpdatedWsEventSchema,
   AgentProfileSchema,
   ChatMessageSchema,
+  ChatQuotaWaitStateSchema,
   ChatSessionStateSchema,
+  ChatSessionStatusSchema,
+  ContinuityModeSchema,
   CreateChatSessionRequestSchema,
   CreateTerminalRequestSchema,
   CreateWorkspaceRequestSchema,
@@ -29,6 +35,10 @@ import {
   ProviderAccountsPoolSchema,
   ProviderCatalogSnapshotSchema,
   ProviderConfigSchema,
+  QuotaWaitCancelReasonSchema,
+  QuotaWaitCancelledWsEventSchema,
+  QuotaWaitResumedWsEventSchema,
+  QuotaWaitStartedWsEventSchema,
   RedactedDaemonConfigSchema,
   ReorderProviderAccountsRequestSchema,
   RespondPermissionRequestSchema,
@@ -757,5 +767,110 @@ describe("@gomsoon/protocol sidebar ordering helpers", () => {
       session,
     });
     expect(authEvent.type).toBe("account_auth_updated");
+  });
+
+  it("validates failover, continuity, and quota-wait session and WebSocket event schemas", () => {
+    expect(ChatSessionStatusSchema.options).toContain("waiting_for_quota");
+    expect(AccountSwitchReasonSchema.options).toEqual(["quota_exhausted", "auth_expired"]);
+    expect(ContinuityModeSchema.options).toEqual(["native_resume", "context_handoff"]);
+    expect(QuotaWaitCancelReasonSchema.options).toEqual([
+      "user_cancel",
+      "new_message",
+      "daemon_restart",
+    ]);
+
+    const quotaWait = ChatQuotaWaitStateSchema.parse({
+      waitToken: "wait-123",
+      turnId: "turn-1",
+      provider: "claude",
+      targetAccountId: "default-claude",
+      targetAccountLabel: "Claude Default",
+      resumeAt: "2026-12-23T03:00:00.000Z",
+      startedAt: "2026-12-23T02:00:00.000Z",
+    });
+    expect(quotaWait.targetAccountId).toBe("default-claude");
+
+    const switchNotice = AccountSwitchedNoticeSchema.parse({
+      id: "sw-1",
+      turnId: "turn-1",
+      provider: "claude",
+      fromAccountId: "default-claude",
+      fromAccountLabel: "Claude Default",
+      toAccountId: "claude-2",
+      toAccountLabel: "Claude #2",
+      reason: "quota_exhausted",
+      continuityMode: "native_resume",
+      timestamp: "2026-12-23T02:01:00.000Z",
+    });
+    expect(switchNotice.continuityMode).toBe("native_resume");
+
+    const sessionState = ChatSessionStateSchema.parse({
+      sessionId: "chat-1",
+      workspaceId: "ws-1",
+      provider: "claude",
+      title: "Failover test",
+      cwd: "/tmp/repo",
+      status: "waiting_for_quota",
+      activeAccountId: "claude-2",
+      nativeAccountId: "claude-2",
+      quotaWait,
+      accountSwitches: [switchNotice],
+      updatedAt: "2026-12-23T02:01:00.000Z",
+    });
+    expect(sessionState.status).toBe("waiting_for_quota");
+    expect(sessionState.activeAccountId).toBe("claude-2");
+    expect(sessionState.nativeAccountId).toBe("claude-2");
+    expect(sessionState.quotaWait?.waitToken).toBe("wait-123");
+    expect(sessionState.accountSwitches).toHaveLength(1);
+
+    const switchedEv = AccountSwitchedWsEventSchema.parse({
+      type: "account_switched",
+      sessionId: "chat-1",
+      turnId: "turn-1",
+      provider: "claude",
+      fromAccountId: "default-claude",
+      fromAccountLabel: "Claude Default",
+      toAccountId: "claude-2",
+      toAccountLabel: "Claude #2",
+      reason: "quota_exhausted",
+      continuityMode: "context_handoff",
+      timestamp: "2026-12-23T02:01:00.000Z",
+      revision: 4,
+    });
+    expect(switchedEv.type).toBe("account_switched");
+
+    const waitStartedEv = QuotaWaitStartedWsEventSchema.parse({
+      type: "quota_wait_started",
+      sessionId: "chat-1",
+      turnId: "turn-1",
+      provider: "claude",
+      targetAccountId: "default-claude",
+      targetAccountLabel: "Claude Default",
+      resumeAt: "2026-12-23T03:00:00.000Z",
+      waitToken: "wait-123",
+      revision: 5,
+    });
+    expect(waitStartedEv.type).toBe("quota_wait_started");
+
+    const waitCancelledEv = QuotaWaitCancelledWsEventSchema.parse({
+      type: "quota_wait_cancelled",
+      sessionId: "chat-1",
+      turnId: "turn-1",
+      waitToken: "wait-123",
+      reason: "new_message",
+      revision: 6,
+    });
+    expect(waitCancelledEv.reason).toBe("new_message");
+
+    const waitResumedEv = QuotaWaitResumedWsEventSchema.parse({
+      type: "quota_wait_resumed",
+      sessionId: "chat-1",
+      turnId: "turn-1",
+      waitToken: "wait-123",
+      accountId: "default-claude",
+      accountLabel: "Claude Default",
+      revision: 7,
+    });
+    expect(waitResumedEv.accountId).toBe("default-claude");
   });
 });
