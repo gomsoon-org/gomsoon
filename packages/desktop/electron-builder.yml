@@ -1,0 +1,23 @@
+appId: dev.gomsoon.desktop
+productName: Gomsoon
+executableName: Gomsoon
+directories:
+  output: release
+files:
+  - dist/**/*
+  - "!**/*.map"
+extraResources:
+  - from: ../web/dist
+    to: web-dist
+publish:
+  provider: github
+  owner: cw991210
+  repo: gomsoon
+mac:
+  artifactName: "Gomsoon-${version}-${arch}.${ext}"
+  category: public.app-category.developer-tools
+  hardenedRuntime: true
+  notarize: true
+  target:
+    - dmg
+    - zip

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+build/
+release/
+coverage/
+.turbo/
+.vite/
+*.tsbuildinfo
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+packages/mobile/android/
+packages/mobile/ios/

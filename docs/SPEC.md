@@ -1,0 +1,27 @@
+# Gomsoon v0.1 spec
+
+## Stack
+
+- Runtime: Node 22+, TypeScript, pnpm workspaces
+- UI: React + Vite (`packages/web`)
+- Desktop: Electron for macOS (signed DMG and ZIP on GitHub Releases)
+- Mobile: Capacitor for Android APK (GitHub Releases in v0.1; Google Play and App Store later)
+- Remote access: End-to-end encrypted WebSocket relay (`packages/relay`), local Wi-Fi, and direct HTTPS/WSS URLs
+- Local data directory: `~/.gomsoon`
+
+## v0.1 scope
+
+1. Local daemon and provider adapters for Claude Code, Codex, and Gemini CLI, with dynamic model listing from each CLI, per-provider environment variables, `appendSystemPrompt`, and agent profiles.
+2. Native session discovery and import from `~/.claude`, `~/.codex`, and `~/.gemini`.
+3. Server-synced sidebar state (project order, workspace order, pinned workspaces, and visibility toggles) shared across desktop and mobile.
+4. Workspace chat view with streaming output, tool call display, permission prompts, git diff viewer, and an embedded PTY terminal.
+5. Settings page with keyword search.
+6. End-to-end encrypted relay pairing via QR code with automatic reconnect after sleep or reboot, plus macOS DMG and Android APK release builds.
+
+## Later milestones
+
+- Extension and plugin support
+- MCP server injection for running agents
+- Multi-host connections
+- Windows and Linux desktop builds
+- Google Play and Apple App Store releases
