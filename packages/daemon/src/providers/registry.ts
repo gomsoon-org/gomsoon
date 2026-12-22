@@ -1,0 +1,211 @@
+import {
+  PROVIDER_IDS,
+  ProviderCatalogSnapshotSchema,
+  type AgentProfile,
+  type DaemonConfig,
+  type ProviderCatalogSnapshot,
+  type ProviderId,
+} from "@gomsoon/protocol";
+import { ClaudeProviderAdapter } from "./claude.js";
+import { CodexProviderAdapter } from "./codex.js";
+import { toProviderStatusError } from "./errors.js";
+import { GeminiProviderAdapter } from "./gemini.js";
+import {
+  applyConfiguredModels,
+  collectProviderSecretValues,
+} from "./launch-config.js";
+import type {
+  BuildProviderLaunchOptions,
+  ProviderAdapter,
+  ProviderLaunchSpec,
+} from "./types.js";
+
+export interface ProviderRegistryOptions {
+  adapters?: Partial<Record<ProviderId, ProviderAdapter>>;
+  baseEnv?: NodeJS.ProcessEnv;
+  now?: () => Date;
+}
+
+export interface DiscoverProviderOptions {
+  refresh?: boolean;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export class ProviderRegistry {
+  private readonly getConfig: () => DaemonConfig;
+  private readonly adapters: Record<ProviderId, ProviderAdapter>;
+  private readonly baseEnv: NodeJS.ProcessEnv | undefined;
+  private readonly now: () => Date;
+  private readonly cache = new Map<ProviderId, ProviderCatalogSnapshot>();
+  private readonly inFlight = new Map<ProviderId, Promise<ProviderCatalogSnapshot>>();
+  private readonly activeControllers = new Set<AbortController>();
+  private disposed = false;
+
+  constructor(
+    getConfig: () => DaemonConfig,
+    options: ProviderRegistryOptions = {},
+  ) {
+    this.getConfig = getConfig;
+    this.baseEnv = options.baseEnv;
+    this.now = options.now ?? (() => new Date());
+    this.adapters = {
+      claude: options.adapters?.claude ?? new ClaudeProviderAdapter(),
+      codex: options.adapters?.codex ?? new CodexProviderAdapter(),
+      gemini: options.adapters?.gemini ?? new GeminiProviderAdapter(),
+    };
+  }
+
+  async discoverProvider(
+    provider: ProviderId,
+    options: DiscoverProviderOptions = {},
+  ): Promise<ProviderCatalogSnapshot> {
+    if (!options.refresh) {
+      const cached = this.cache.get(provider);
+      const isEnabled = this.getConfig().providers?.[provider]?.enabled !== false;
+      if (cached && cached.enabled === isEnabled) {
+        return cached;
+      }
+      const existing = this.inFlight.get(provider);
+      if (existing) {
+        return existing;
+      }
+    }
+
+    const existing = this.inFlight.get(provider);
+    if (existing) {
+      return existing;
+    }
+
+    const work = this.runDiscovery(provider, options);
+    this.inFlight.set(provider, work);
+    try {
+      return await work;
+    } finally {
+      if (this.inFlight.get(provider) === work) {
+        this.inFlight.delete(provider);
+      }
+    }
+  }
+
+  private async runDiscovery(
+    provider: ProviderId,
+    options: DiscoverProviderOptions,
+  ): Promise<ProviderCatalogSnapshot> {
+    const config = this.getConfig();
+    const providerConfig = config.providers?.[provider];
+    const discoveredAt = this.now().toISOString();
+
+    if (providerConfig?.enabled === false) {
+      const disabledSnapshot = ProviderCatalogSnapshotSchema.parse({
+        provider,
+        enabled: false,
+        available: false,
+        binaryPath: null,
+        models: [],
+        discoveredAt,
+        error: {
+          code: "disabled",
+          message: `Provider '${provider}' is disabled in configuration`,
+        },
+      });
+      this.cache.set(provider, disabledSnapshot);
+      return disabledSnapshot;
+    }
+
+    const controller = new AbortController();
+    if (this.disposed) {
+      controller.abort(new Error("Provider registry is disposed"));
+    }
+    this.activeControllers.add(controller);
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, controller.signal])
+      : controller.signal;
+
+    const adapter = this.adapters[provider];
+    try {
+      const result = await adapter.discoverModels({
+        config,
+        baseEnv: this.baseEnv,
+        timeoutMs: options.timeoutMs ?? config.catalogRefreshTimeoutMs,
+        signal,
+      });
+
+      const models = applyConfiguredModels(provider, result.models, providerConfig);
+      const snapshot = ProviderCatalogSnapshotSchema.parse({
+        provider,
+        enabled: true,
+        available: true,
+        binaryPath: result.binaryPath,
+        models,
+        discoveredAt,
+      });
+      this.cache.set(provider, snapshot);
+      return snapshot;
+    } catch (error) {
+      const secretValues = collectProviderSecretValues(provider, config, this.baseEnv);
+      // Do not cache transient/error snapshots so subsequent lookups recover automatically
+      // and failed refreshes never overwrite a previously valid catalog.
+      return ProviderCatalogSnapshotSchema.parse({
+        provider,
+        enabled: true,
+        available: false,
+        binaryPath: null,
+        models: [],
+        discoveredAt,
+        error: toProviderStatusError(provider, error, secretValues),
+      });
+    } finally {
+      this.activeControllers.delete(controller);
+    }
+  }
+
+  async discoverAll(
+    options: DiscoverProviderOptions = {},
+  ): Promise<ProviderCatalogSnapshot[]> {
+    return Promise.all(
+      PROVIDER_IDS.map((provider) => this.discoverProvider(provider, options)),
+    );
+  }
+
+  buildLaunchSpec(
+    provider: ProviderId,
+    options: Omit<BuildProviderLaunchOptions, "config"> = {},
+  ): ProviderLaunchSpec {
+    return this.adapters[provider].buildLaunchSpec({
+      ...options,
+      config: this.getConfig(),
+      baseEnv: options.baseEnv ?? this.baseEnv,
+    });
+  }
+
+  resolveProfileLaunch(
+    profileId: string,
+    overrides: Omit<BuildProviderLaunchOptions, "config" | "profile"> = {},
+  ): ProviderLaunchSpec {
+    const config = this.getConfig();
+    const profile = config.agentProfiles.find((entry) => entry.id === profileId);
+    if (!profile) {
+      throw new Error(`Agent profile '${profileId}' not found`);
+    }
+    return this.buildLaunchSpec(profile.provider, {
+      ...overrides,
+      profile,
+    });
+  }
+
+  listProfiles(): AgentProfile[] {
+    return [...this.getConfig().agentProfiles];
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    for (const controller of this.activeControllers) {
+      controller.abort(new Error("Daemon shutting down"));
+    }
+    await Promise.allSettled([...this.inFlight.values()]);
+    await Promise.all(
+      Object.values(this.adapters).map((adapter) => adapter.dispose?.()),
+    );
+  }
+}
