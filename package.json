@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/cw991210/gomsoon.git"
+    "url": "https://github.com/gomsoon-org/gomsoon.git"
   },
   "packageManager": "pnpm@12.21.0",
   "engines": {

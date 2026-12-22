@@ -11,7 +11,7 @@ extraResources:
     to: web-dist
 publish:
   provider: github
-  owner: cw991210
+  owner: gomsoon-org
   repo: gomsoon
 mac:
   artifactName: "Gomsoon-${version}-${arch}.${ext}"
