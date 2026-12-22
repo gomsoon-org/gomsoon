@@ -1,35 +1,60 @@
 import {
   PROTOCOL_VERSION,
+  type ChatSessionProvider,
+  type ChatSessionState,
   type ImportedSessionRecord,
   type NativeSessionProvider,
   type NativeSessionsListResponse,
+  type PermissionDecision,
+  type PermissionMode,
+  type ProviderCatalogSnapshot,
   type RedactedDaemonConfig,
-  type SessionTranscript,
   type SidebarCatalog,
+  type TerminalSessionSummary,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   archiveSession,
+  cancelChatTurn,
   connectDaemonWs,
+  createChatSession,
+  createWorkspace,
+  fetchChatSession,
+  fetchChatSessions,
   fetchImportedSessions,
   fetchNativeSessions,
-  fetchSessionTranscript,
+  fetchProviderCatalogs,
+  fetchTerminals,
   fetchWorkspaces,
   importAllActiveSessions,
   refreshProviders,
+  respondToPermission,
+  sendChatTurn,
   unarchiveSession,
+  type DaemonWsClient,
+  type TerminalWsEvent,
 } from "./api";
 import { CommandCenterModal } from "./command-center/CommandCenterModal";
 import type { CommandCenterSessionSummary } from "./command-center/search";
 import { BulkImportDialog } from "./components/BulkImportDialog";
-import { TranscriptViewer } from "./components/TranscriptViewer";
+import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
 import { SettingsScreen, type SettingsJumpTarget } from "./settings/SettingsScreen";
-import { buildSettingsSearchItems, searchSettings, type SettingsSearchItem } from "./settings/search";
+import {
+  buildSettingsSearchItems,
+  searchSettings,
+  type SettingsSearchItem,
+} from "./settings/search";
 import { Sidebar } from "./sidebar/Sidebar";
 import { MenuIcon } from "./sidebar/SidebarIcons";
 import { useDaemonSidebarSync } from "./sidebar/useDaemonSidebarSync";
+import {
+  applyChatWsEvent,
+  mergeNewerSessionSnapshot,
+  mergeSidebarSessions,
+  replaceSessionsForBootChange,
+} from "./workspace-state";
 import "./styles.css";
 import "./sidebar/sidebar.css";
 
@@ -50,6 +75,18 @@ export const INITIAL_SETTINGS_INDEX: readonly SettingItem[] = DEFAULT_SETTINGS_I
   label: item.title,
   description: item.description,
 }));
+
+export function isSidebarToggleShortcut(
+  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+  inTerminal: boolean,
+): boolean {
+  if (event.altKey || event.shiftKey || event.key.toLowerCase() !== "b") {
+    return false;
+  }
+  const isMacCmd = event.metaKey && !event.ctrlKey;
+  const isNonMacCtrl = event.ctrlKey && !event.metaKey && !inTerminal;
+  return isMacCmd || isNonMacCtrl;
+}
 
 export function filterSettings(
   query: string,
@@ -83,18 +120,28 @@ export function App() {
   const [liveConfig, setLiveConfig] = useState<RedactedDaemonConfig | null>(null);
 
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(max-width: 768px)").matches
+      ? window.matchMedia("(max-width: 860px)").matches
       : false,
   );
 
+  const [wsConnected, setWsConnected] = useState(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
   const [importedSessions, setImportedSessions] = useState<ImportedSessionRecord[]>([]);
+  const [chatSessionsMap, setChatSessionsMap] = useState<Record<string, ChatSessionState>>({});
+  const [terminals, setTerminals] = useState<TerminalSessionSummary[]>([]);
+  const [providerCatalogs, setProviderCatalogs] = useState<ProviderCatalogSnapshot[]>([]);
+  const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
 
-  const [transcript, setTranscript] = useState<SessionTranscript | null>(null);
-  const [transcriptLoading, setTranscriptLoading] = useState(false);
-  const [transcriptError, setTranscriptError] = useState<string | null>(null);
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  const [addWsOpen, setAddWsOpen] = useState(false);
+  const [newWsPath, setNewWsPath] = useState("");
+  const [newWsError, setNewWsError] = useState<string | null>(null);
+  const [newChatProvider, setNewChatProvider] = useState<ChatSessionProvider>("claude");
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [nativeListing, setNativeListing] = useState<NativeSessionsListResponse | null>(null);
@@ -108,82 +155,238 @@ export function App() {
     text: string;
   } | null>(null);
   const [lastArchived, setLastArchived] = useState<ImportedSessionRecord | null>(null);
+
   const scanSeqRef = useRef(0);
   const jumpNonceRef = useRef(0);
+  const wsClientRef = useRef<DaemonWsClient | null>(null);
+  const daemonBootIdRef = useRef<string | null>(null);
+  const selectedSessionIdRef = useRef<string | null>(null);
+  const [syncGeneration, setSyncGeneration] = useState(0);
+  const termListenersRef = useRef(new Set<(event: TerminalWsEvent) => void>());
+  const addWsDialogRef = useRef<HTMLDialogElement>(null);
+
+  const subscribeTerminalEvents = useCallback((listener: (event: TerminalWsEvent) => void) => {
+    termListenersRef.current.add(listener);
+    return () => {
+      termListenersRef.current.delete(listener);
+    };
+  }, []);
 
   const settingsItems = useMemo(() => buildSettingsSearchItems(), []);
 
-  const importedCatalog = useMemo<SidebarCatalog>(
-    () => ({
+  const unifiedSessions = useMemo(
+    () => mergeSidebarSessions(importedSessions, Object.values(chatSessionsMap)),
+    [importedSessions, chatSessionsMap],
+  );
+
+  const importedCatalog = useMemo<SidebarCatalog>(() => {
+    const activeEntries = unifiedSessions.map((session) => ({
+      id: session.id,
+      projectId: session.workspaceId,
+      name: session.title,
+      status:
+        session.pendingPermissionCount > 0
+          ? ("needs_input" as const)
+          : session.status === "running"
+            ? ("active" as const)
+            : ("idle" as const),
+      archived: false,
+      createdAt: session.updatedAt,
+      updatedAt: session.updatedAt,
+    }));
+    const activeIds = new Set(activeEntries.map((entry) => entry.id));
+    const archivedEntries = importedSessions
+      .filter((session) => session.archivedAt !== null && !activeIds.has(session.id))
+      .map((session) => ({
+        id: session.id,
+        projectId: session.workspaceId,
+        name: session.title,
+        status: "done" as const,
+        archived: true,
+        createdAt: session.importedAt,
+        updatedAt: session.updatedAt,
+      }));
+    return {
       projects: workspaces.map((ws) => ({
         id: ws.id,
         name: ws.name,
         path: ws.cwd,
         createdAt: ws.createdAt,
       })),
-      workspaces: importedSessions.map((session) => ({
-        id: session.id,
-        projectId: session.workspaceId,
-        name: session.title,
-        status: "idle" as const,
-        archived: session.archivedAt !== null,
-        createdAt: session.importedAt,
-        updatedAt: session.updatedAt,
-      })),
-    }),
-    [workspaces, importedSessions],
-  );
+      workspaces: [...activeEntries, ...archivedEntries],
+    };
+  }, [workspaces, unifiedSessions, importedSessions]);
 
   const sidebarController = useDaemonSidebarSync(undefined, importedCatalog);
+  const selectedSessionId = sidebarController.selectedWorkspaceId;
 
-  const visibleSessions = useMemo(
-    () =>
-      sidebarController.sidebarState.visibility.showArchived
-        ? importedSessions
-        : importedSessions.filter((s) => s.archivedAt === null),
-    [importedSessions, sidebarController.sidebarState.visibility.showArchived],
-  );
+  useEffect(() => {
+    selectedSessionIdRef.current = selectedSessionId;
+  }, [selectedSessionId]);
 
   const commandCenterSessions = useMemo<CommandCenterSessionSummary[]>(() => {
     const wsNameById = new Map(workspaces.map((w) => [w.id, w.name]));
-    return visibleSessions.map((session) => ({
+    const showArchived = sidebarController.sidebarState.visibility.showArchived;
+    const base: CommandCenterSessionSummary[] = unifiedSessions.map((session) => ({
       id: session.id,
       title: session.title,
       workspaceName: wsNameById.get(session.workspaceId) ?? "Workspace",
       provider: session.provider,
       updatedAt: session.updatedAt,
     }));
-  }, [visibleSessions, workspaces]);
+    if (!showArchived) return base;
+    const seen = new Set(base.map((s) => s.id));
+    for (const session of importedSessions) {
+      if (session.archivedAt !== null && !seen.has(session.id)) {
+        base.push({
+          id: session.id,
+          title: session.title,
+          workspaceName: wsNameById.get(session.workspaceId) ?? "Workspace",
+          provider: session.provider,
+          updatedAt: session.updatedAt,
+        });
+      }
+    }
+    return base;
+  }, [
+    unifiedSessions,
+    importedSessions,
+    workspaces,
+    sidebarController.sidebarState.visibility.showArchived,
+  ]);
 
-  const loadSessionsFromHttp = useCallback(async () => {
+  const selectedUnified = useMemo(() => {
+    if (!selectedSessionId) return null;
+    return unifiedSessions.find((s) => s.id === selectedSessionId) ?? null;
+  }, [unifiedSessions, selectedSessionId]);
+
+  const selectedImportedRecord = useMemo(() => {
+    if (!selectedSessionId) return null;
+    return importedSessions.find((s) => s.id === selectedSessionId) ?? null;
+  }, [importedSessions, selectedSessionId]);
+
+  const selectedWorkspace = useMemo(() => {
+    const wsId = selectedUnified?.workspaceId ?? selectedImportedRecord?.workspaceId ?? null;
+    if (!wsId) return null;
+    return workspaces.find((w) => w.id === wsId) ?? null;
+  }, [selectedUnified, selectedImportedRecord, workspaces]);
+
+  const selectedLiveSession = selectedSessionId
+    ? chatSessionsMap[selectedSessionId] ?? null
+    : null;
+
+  const activeCatalogWorkspace = useMemo(
+    () =>
+      selectedSessionId
+        ? sidebarController.catalog.workspaces.find((w) => w.id === selectedSessionId) ?? null
+        : null,
+    [sidebarController.catalog.workspaces, selectedSessionId],
+  );
+
+  const loadStateFromHttp = useCallback(async () => {
     try {
-      const [wsList, sessionList] = await Promise.all([
+      const [wsList, sessionList, chatList, termList] = await Promise.all([
         fetchWorkspaces(),
         fetchImportedSessions(true),
+        fetchChatSessions(),
+        fetchTerminals(),
       ]);
       setWorkspaces(wsList);
       setImportedSessions(sessionList);
+      setChatSessionsMap((prev) => {
+        let next = prev;
+        for (const s of chatList) {
+          next = mergeNewerSessionSnapshot(next, s);
+        }
+        return next;
+      });
+      setTerminals(termList);
     } catch {
       // Daemon might be starting; WS reconnect will hydrate once online.
     }
   }, []);
 
   useEffect(() => {
-    void loadSessionsFromHttp();
-    return connectDaemonWs({
-      onStatusChange: () => {},
+    void loadStateFromHttp();
+    void fetchProviderCatalogs()
+      .then(setProviderCatalogs)
+      .catch(() => undefined);
+
+    const client = connectDaemonWs({
+      onStatusChange: setWsConnected,
       onSessionsSnapshot: (snapshot) => {
         setWorkspaces(snapshot.workspaces);
         setImportedSessions(snapshot.importedSessions);
+        const bootChanged =
+          Boolean(snapshot.daemonBootId) &&
+          daemonBootIdRef.current !== null &&
+          daemonBootIdRef.current !== snapshot.daemonBootId;
+        if (snapshot.daemonBootId) {
+          daemonBootIdRef.current = snapshot.daemonBootId;
+        }
+        if (snapshot.chatSessions) {
+          if (bootChanged) {
+            setChatSessionsMap((prev) =>
+              replaceSessionsForBootChange(
+                snapshot.chatSessions!,
+                prev,
+                selectedSessionIdRef.current,
+              ),
+            );
+          } else {
+            setChatSessionsMap((prev) => {
+              let next = prev;
+              for (const s of snapshot.chatSessions!) {
+                next = mergeNewerSessionSnapshot(next, s, { isSummary: snapshot.isHello });
+              }
+              return next;
+            });
+          }
+        }
+        if (snapshot.isHello) {
+          // Always re-hydrate the active session after any WS hello (both same-boot reconnects
+          // and post-restart reconnects) so missed streaming deltas are never left stale.
+          setSyncGeneration((g) => g + 1);
+        }
+        if (snapshot.terminals) {
+          setTerminals(snapshot.terminals);
+        }
+      },
+      onChatEvent: (event) => {
+        setChatSessionsMap((prev) => applyChatWsEvent(prev, event));
+      },
+      onTerminalsUpdated: (nextTerminals) => {
+        setTerminals(nextTerminals);
+      },
+      onTerminalEvent: (event) => {
+        for (const listener of termListenersRef.current) {
+          listener(event);
+        }
       },
       onSidebarState: sidebarController.applyExternalSidebarState,
       onConfigUpdated: setLiveConfig,
     });
-  }, [loadSessionsFromHttp, sidebarController.applyExternalSidebarState]);
+    wsClientRef.current = client;
+    return () => {
+      client.close();
+      wsClientRef.current = null;
+    };
+  }, [loadStateFromHttp, sidebarController.applyExternalSidebarState]);
 
-  // Global keyboard shortcuts: Cmd/Ctrl+K (Command Center), Cmd/Ctrl+, (Settings), Esc (exit Settings)
+  // Global keyboard shortcuts: Cmd/Ctrl+K (Command Center), Cmd/Ctrl+, (Settings), Cmd+B (Sidebar), Esc (exit Settings)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const inTerminal = event.target instanceof Element && Boolean(event.target.closest(".xterm"));
+      if (isSidebarToggleShortcut(event, inTerminal)) {
+        event.preventDefault();
+        if (window.innerWidth <= 860) {
+          setMobileOpen((v) => !v);
+        } else {
+          setDesktopSidebarCollapsed((v) => !v);
+        }
+        return;
+      }
+
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -216,7 +419,7 @@ export function App() {
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(max-width: 768px)");
+    const mq = window.matchMedia("(max-width: 860px)");
     const update = () => {
       setIsMobileViewport(mq.matches);
       if (!mq.matches) setMobileOpen(false);
@@ -226,50 +429,43 @@ export function App() {
     return () => mq.removeEventListener("change", update);
   }, []);
 
-  const selectedImportedSession = useMemo(
-    () =>
-      sidebarController.selectedWorkspaceId
-        ? importedSessions.find((s) => s.id === sidebarController.selectedWorkspaceId) ?? null
-        : null,
-    [importedSessions, sidebarController.selectedWorkspaceId],
-  );
-
-  const activeCatalogWorkspace = useMemo(
-    () =>
-      sidebarController.selectedWorkspaceId
-        ? sidebarController.catalog.workspaces.find(
-            (w) => w.id === sidebarController.selectedWorkspaceId,
-          ) ?? null
-        : null,
-    [sidebarController.catalog.workspaces, sidebarController.selectedWorkspaceId],
-  );
-
+  // Control Add Workspace native modal dialog
   useEffect(() => {
-    if (activeView !== "workspace" || !selectedImportedSession) {
-      setTranscript(null);
-      setTranscriptError(null);
-      return;
+    const dlg = addWsDialogRef.current;
+    if (!dlg) return;
+    if (addWsOpen && !dlg.open) {
+      dlg.showModal();
+    } else if (!addWsOpen && dlg.open) {
+      dlg.close();
     }
+  }, [addWsOpen]);
+
+  const hydratableSessionId = selectedUnified?.id ?? selectedImportedRecord?.id ?? null;
+
+  // Hydrate selected session (including imported sessions with saved transcript) via daemon chat API
+  useEffect(() => {
+    if (activeView !== "workspace" || !hydratableSessionId) return;
     let cancelled = false;
-    setTranscriptLoading(true);
-    setTranscriptError(null);
-    fetchSessionTranscript(selectedImportedSession.id)
-      .then((data) => {
-        if (!cancelled) setTranscript(data);
+    setSessionLoading(true);
+    setSendError(null);
+    fetchChatSession(hydratableSessionId)
+      .then((hydrated) => {
+        if (!cancelled) {
+          setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, hydrated));
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setTranscript(null);
-          setTranscriptError(err instanceof Error ? err.message : String(err));
+          setSendError(err instanceof Error ? err.message : String(err));
         }
       })
       .finally(() => {
-        if (!cancelled) setTranscriptLoading(false);
+        if (!cancelled) setSessionLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [activeView, selectedImportedSession?.id]);
+  }, [activeView, hydratableSessionId, syncGeneration]);
 
   const scanNative = useCallback(async (providers?: NativeSessionProvider[]) => {
     const seq = ++scanSeqRef.current;
@@ -301,7 +497,7 @@ export function App() {
     setImportError(null);
     try {
       const result = await importAllActiveSessions();
-      await loadSessionsFromHttp();
+      await loadStateFromHttp();
       if (result.importedSessions[0]) {
         sidebarController.selectWorkspace(result.importedSessions[0].id);
         setActiveView("workspace");
@@ -333,7 +529,92 @@ export function App() {
     } finally {
       setImporting(false);
     }
-  }, [loadSessionsFromHttp, sidebarController]);
+  }, [loadStateFromHttp, sidebarController]);
+
+  const handleAddWorkspace = useCallback(async () => {
+    const cwd = newWsPath.trim();
+    if (!cwd) return;
+    setNewWsError(null);
+    try {
+      const { workspace } = await createWorkspace({ cwd });
+      const createdChat = await createChatSession({
+        workspaceId: workspace.id,
+        provider: newChatProvider,
+        mode: "auto",
+      });
+      setChatSessionsMap((prev) => ({ ...prev, [createdChat.sessionId]: createdChat }));
+      sidebarController.selectWorkspace(createdChat.sessionId);
+      setActiveView("workspace");
+      setNewWsPath("");
+      setAddWsOpen(false);
+      await loadStateFromHttp();
+    } catch (err) {
+      setNewWsError(err instanceof Error ? err.message : String(err));
+    }
+  }, [newWsPath, newChatProvider, loadStateFromHttp, sidebarController]);
+
+  const handleNewChatInWorkspace = useCallback(
+    async (workspaceId: string) => {
+      try {
+        const created = await createChatSession({
+          workspaceId,
+          provider: newChatProvider,
+          mode: "auto",
+        });
+        setChatSessionsMap((prev) => ({ ...prev, [created.sessionId]: created }));
+        sidebarController.selectWorkspace(created.sessionId);
+        setActiveView("workspace");
+      } catch (err) {
+        setBanner({
+          kind: "error",
+          text: `Failed to start chat: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    },
+    [newChatProvider, sidebarController],
+  );
+
+  const handleSendTurn = useCallback(
+    async (input: { prompt: string; mode: PermissionMode; model?: string | null }) => {
+      if (!hydratableSessionId) return;
+      const targetId = hydratableSessionId;
+      setSendError(null);
+      try {
+        const { session } = await sendChatTurn(targetId, input);
+        setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
+      } catch (err) {
+        setSendError(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
+    },
+    [hydratableSessionId],
+  );
+
+  const handleCancelTurn = useCallback(async () => {
+    if (!hydratableSessionId) return;
+    const targetId = hydratableSessionId;
+    try {
+      const cancelled = await cancelChatTurn(targetId);
+      if (!cancelled) {
+        const latest = await fetchChatSession(targetId);
+        setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, latest));
+      }
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : String(err));
+    }
+  }, [hydratableSessionId]);
+
+  const handleRespondPermission = useCallback(
+    async (permissionId: string, decision: PermissionDecision) => {
+      if (!hydratableSessionId) return;
+      try {
+        await respondToPermission(hydratableSessionId, permissionId, decision);
+      } catch (err) {
+        setSendError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [hydratableSessionId],
+  );
 
   const handleArchive = useCallback(
     async (sessionId: string) => {
@@ -344,7 +625,7 @@ export function App() {
           kind: "info",
           text: `Archived "${archived.title}".`,
         });
-        await loadSessionsFromHttp();
+        await loadStateFromHttp();
       } catch (err) {
         setBanner({
           kind: "error",
@@ -352,25 +633,32 @@ export function App() {
         });
       }
     },
-    [loadSessionsFromHttp],
+    [loadStateFromHttp],
+  );
+
+  const handleRestoreSession = useCallback(
+    async (sessionId: string) => {
+      try {
+        const restored = await unarchiveSession(sessionId);
+        sidebarController.selectWorkspace(restored.id);
+        setActiveView("workspace");
+        setLastArchived(null);
+        setBanner({ kind: "success", text: `Restored "${restored.title}".` });
+        await loadStateFromHttp();
+      } catch (err) {
+        setBanner({
+          kind: "error",
+          text: `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    },
+    [loadStateFromHttp, sidebarController],
   );
 
   const handleUndoArchive = useCallback(async () => {
     if (!lastArchived) return;
-    try {
-      const restored = await unarchiveSession(lastArchived.id);
-      sidebarController.selectWorkspace(restored.id);
-      setActiveView("workspace");
-      setLastArchived(null);
-      setBanner({ kind: "success", text: `Restored "${restored.title}".` });
-      await loadSessionsFromHttp();
-    } catch (err) {
-      setBanner({
-        kind: "error",
-        text: `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
-  }, [lastArchived, loadSessionsFromHttp, sidebarController]);
+    await handleRestoreSession(lastArchived.id);
+  }, [lastArchived, handleRestoreSession]);
 
   const handleCloseMobile = useCallback(() => setMobileOpen(false), []);
   const handleSelectWorkspace = useCallback(() => setActiveView("workspace"), []);
@@ -399,6 +687,7 @@ export function App() {
         openBulkImport();
       } else if (actionId === "refresh-providers") {
         void refreshProviders()
+          .then(() => fetchProviderCatalogs().then(setProviderCatalogs))
           .then(() => {
             setBanner({ kind: "success", text: "Provider model catalogs refreshed." });
           })
@@ -413,12 +702,22 @@ export function App() {
     [openBulkImport],
   );
 
+  const activeModels = useMemo(() => {
+    if (!selectedLiveSession) return [];
+    // Antigravity uses its own model catalog; avoid feeding Gemini CLI model IDs into agy.
+    if (selectedLiveSession.provider === "antigravity") return [];
+    return providerCatalogs.find((p) => p.provider === selectedLiveSession.provider)?.models ?? [];
+  }, [providerCatalogs, selectedLiveSession]);
+
   const sidebarNode = (
     <Sidebar
       controller={sidebarController}
       onSelectWorkspace={handleSelectWorkspace}
       onOpenSettings={handleOpenSettings}
       onOpenImport={openBulkImport}
+      onAddWorkspace={() => setAddWsOpen(true)}
+      onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
+      onRestoreWorkspace={(workspaceId) => void handleRestoreSession(workspaceId)}
       mobileOpen={isMobileViewport && mobileOpen}
       onCloseMobile={handleCloseMobile}
     />
@@ -438,7 +737,7 @@ export function App() {
           onOpenCommandCenter={() => setCommandCenterOpen(true)}
         />
       ) : (
-        <div className="app-shell">
+        <div className={`app-shell${desktopSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
           <div className="app-mobile-bar">
             <button
               type="button"
@@ -449,8 +748,9 @@ export function App() {
               <MenuIcon size={17} />
             </button>
             <span className="sb-brand">Gomsoon</span>
-            <span className="main-meta" style={{ marginLeft: "auto" }}>
-              v{sidebarController.sidebarState.version}
+            <span className="gm-status-pill gm-mono" style={{ marginLeft: "auto" }}>
+              <span className={`gm-status-dot${wsConnected ? " connected" : ""}`} />
+              {wsConnected ? "Live" : "Offline"}
             </span>
           </div>
 
@@ -476,7 +776,11 @@ export function App() {
 
           <main className="app-main">
             {banner && (
-              <div className={`gm-banner ${banner.kind}`} role="status">
+              <div
+                className={`gm-banner ${banner.kind}`}
+                role="status"
+                style={{ margin: "10px 14px 0" }}
+              >
                 <span>{banner.text}</span>
                 <div style={{ display: "flex", gap: 8 }}>
                   {lastArchived && (
@@ -498,17 +802,64 @@ export function App() {
               </div>
             )}
 
-            {selectedImportedSession ? (
-              <TranscriptViewer
-                session={selectedImportedSession}
-                transcript={transcript}
-                loading={transcriptLoading}
-                error={transcriptError}
-                onSyncActive={openBulkImport}
-                onArchive={handleArchive}
+            {selectedImportedRecord?.archivedAt && (
+              <div
+                className="gm-banner info"
+                role="status"
+                style={{ margin: "10px 14px 0" }}
+              >
+                <span>This imported session is archived.</span>
+                <button
+                  type="button"
+                  className="gm-ghost-btn"
+                  onClick={() => void handleRestoreSession(selectedImportedRecord.id)}
+                >
+                  Restore
+                </button>
+              </div>
+            )}
+
+            {selectedWorkspace && selectedLiveSession ? (
+              <WorkspaceWorkbench
+                workspace={selectedWorkspace}
+                session={selectedLiveSession}
+                models={activeModels}
+                draft={draftsBySession[selectedLiveSession.sessionId] ?? ""}
+                onDraftChange={(val) =>
+                  setDraftsBySession((prev) => ({
+                    ...prev,
+                    [selectedLiveSession.sessionId]: val,
+                  }))
+                }
+                sessionLoading={sessionLoading}
+                sendError={sendError}
+                isImported={Boolean(selectedUnified?.isImported || selectedImportedRecord)}
+                wsClient={wsClientRef.current}
+                wsConnected={wsConnected}
+                terminals={terminals}
+                subscribeTerminalEvents={subscribeTerminalEvents}
+                onSendTurn={handleSendTurn}
+                onCancelTurn={handleCancelTurn}
+                onRespondPermission={handleRespondPermission}
+                onArchiveSession={handleArchive}
+                sidebarCollapsed={desktopSidebarCollapsed}
+                onToggleSidebar={() => setDesktopSidebarCollapsed((v) => !v)}
               />
             ) : activeCatalogWorkspace ? (
-              <>
+              <div className="app-catalog-stage">
+                {desktopSidebarCollapsed && (
+                  <div style={{ marginBottom: 12 }}>
+                    <button
+                      type="button"
+                      className="ws-btn va-desktop-only"
+                      aria-label="Show sidebar (⌘B)"
+                      title="Show sidebar (⌘B)"
+                      onClick={() => setDesktopSidebarCollapsed(false)}
+                    >
+                      Show sidebar (⌘B)
+                    </button>
+                  </div>
+                )}
                 <div className="main-header">
                   <h1 className="main-title">{activeCatalogWorkspace.name}</h1>
                   <span className="main-meta">Protocol v{PROTOCOL_VERSION}</span>
@@ -530,25 +881,106 @@ export function App() {
                   </span>
                   <span>Sidebar v{sidebarController.sidebarState.version}</span>
                 </div>
-              </>
+              </div>
             ) : (
               <section className="gm-empty-stage">
-                <h1>Import your active CLI sessions</h1>
+                {desktopSidebarCollapsed && (
+                  <div style={{ marginBottom: 12 }}>
+                    <button
+                      type="button"
+                      className="ws-btn va-desktop-only"
+                      aria-label="Show sidebar (⌘B)"
+                      title="Show sidebar (⌘B)"
+                      onClick={() => setDesktopSidebarCollapsed(false)}
+                    >
+                      Show sidebar (⌘B)
+                    </button>
+                  </div>
+                )}
+                <h1>Open a workspace or import CLI sessions</h1>
                 <p>
-                  Bring all non-archived conversations from Claude Code (
+                  Import active conversations from Claude Code (
                   <code className="gm-mono">~/.claude</code>), Codex (
                   <code className="gm-mono">~/.codex/sessions</code>), and Antigravity (
-                  <code className="gm-mono">~/.gemini/antigravity-cli</code>) into Gomsoon in one
-                  click.
+                  <code className="gm-mono">~/.gemini/antigravity-cli</code>) and continue them
+                  live, or add a local workspace folder to start a new chat, inspect Git diffs, and
+                  run a PTY terminal.
                 </p>
-                <button type="button" className="gm-primary-btn" onClick={openBulkImport}>
-                  Import active CLI sessions
-                </button>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <button type="button" className="gm-primary-btn" onClick={openBulkImport}>
+                    Import active CLI sessions
+                  </button>
+                  <button
+                    type="button"
+                    className="gm-ghost-btn"
+                    onClick={() => setAddWsOpen(true)}
+                  >
+                    + Add workspace folder
+                  </button>
+                </div>
               </section>
             )}
           </main>
         </div>
       )}
+
+      <dialog
+        ref={addWsDialogRef}
+        className="gm-dialog"
+        aria-label="Add workspace folder"
+        onClose={() => setAddWsOpen(false)}
+      >
+        <div className="gm-dialog-surface">
+          <div className="gm-dialog-header">
+            <h2 style={{ margin: 0, fontSize: 16 }}>Add workspace folder</h2>
+            <button
+              type="button"
+              className="gm-ghost-btn"
+              onClick={() => setAddWsOpen(false)}
+            >
+              Close
+            </button>
+          </div>
+          <form
+            className="gm-add-ws-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleAddWorkspace();
+            }}
+          >
+            <input
+              type="text"
+              className="gm-input gm-mono"
+              aria-label="Workspace directory path"
+              value={newWsPath}
+              onChange={(e) => setNewWsPath(e.target.value)}
+              placeholder="/path/to/repo"
+              autoFocus
+            />
+            <div style={{ display: "flex", gap: 8 }}>
+              <select
+                aria-label="Default provider for new chats"
+                className="gm-input"
+                value={newChatProvider}
+                onChange={(e) => setNewChatProvider(e.target.value as ChatSessionProvider)}
+              >
+                <option value="claude">Claude Code</option>
+                <option value="codex">Codex</option>
+                <option value="gemini">Gemini CLI</option>
+                <option value="antigravity">Antigravity</option>
+              </select>
+              <button type="submit" className="gm-primary-btn" style={{ padding: "8px 14px" }}>
+                Add workspace
+              </button>
+            </div>
+            {newWsError && (
+              <div style={{ fontSize: 12, color: "#fca5a5" }} role="alert">
+                {newWsError}
+              </div>
+            )}
+          </form>
+        </div>
+      </dialog>
 
       <BulkImportDialog
         open={dialogOpen}

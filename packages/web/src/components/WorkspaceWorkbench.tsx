@@ -1,0 +1,390 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  ChatSessionState,
+  GitDiffScope,
+  ModelDescriptor,
+  PermissionDecision,
+  PermissionMode,
+  TerminalSessionSummary,
+  WorkspaceDiffResponse,
+  WorkspaceRecord,
+} from "@gomsoon/protocol";
+import {
+  createTerminal,
+  deleteTerminal,
+  fetchWorkspaceDiff,
+  type DaemonWsClient,
+  type TerminalWsEvent,
+} from "../api";
+import { ChatTimeline } from "./ChatTimeline";
+import { DiffViewer } from "./DiffViewer";
+import { PtyTerminal } from "./PtyTerminal";
+
+export interface WorkspaceWorkbenchProps {
+  workspace: WorkspaceRecord;
+  session: ChatSessionState;
+  models: ModelDescriptor[];
+  draft: string;
+  onDraftChange: (value: string) => void;
+  sessionLoading: boolean;
+  sendError: string | null;
+  isImported: boolean;
+  wsClient: DaemonWsClient | null;
+  wsConnected: boolean;
+  terminals: TerminalSessionSummary[];
+  subscribeTerminalEvents: (listener: (event: TerminalWsEvent) => void) => () => void;
+  onSendTurn: (input: {
+    prompt: string;
+    mode: PermissionMode;
+    model?: string | null;
+  }) => Promise<void>;
+  onCancelTurn: () => Promise<void>;
+  onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
+  onArchiveSession?: (sessionId: string) => void;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
+}
+
+export function WorkspaceWorkbench({
+  workspace,
+  session,
+  models,
+  draft,
+  onDraftChange,
+  sessionLoading,
+  sendError,
+  isImported,
+  wsClient,
+  wsConnected,
+  terminals,
+  subscribeTerminalEvents,
+  onSendTurn,
+  onCancelTurn,
+  onRespondPermission,
+  onArchiveSession,
+  sidebarCollapsed = false,
+  onToggleSidebar,
+}: WorkspaceWorkbenchProps) {
+  // Split Workbench state
+  const [showDiffDesktop, setShowDiffDesktop] = useState(true);
+  const [showTermDesktop, setShowTermDesktop] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"chat" | "diff" | "terminal">("chat");
+
+  const [diffScope, setDiffScope] = useState<GitDiffScope>("uncommitted");
+  const [diff, setDiff] = useState<WorkspaceDiffResponse | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const diffSeqRef = useRef(0);
+
+  const [termCreating, setTermCreating] = useState(false);
+  const [termError, setTermError] = useState<string | null>(null);
+  const termAutoSpawnedWsRef = useRef<string | null>(null);
+  const termSuppressedWsRef = useRef<string | null>(null);
+
+  const activeTerminal =
+    terminals.find((t) => t.workspaceId === workspace.id && t.status === "running") ??
+    terminals.find((t) => t.workspaceId === workspace.id) ??
+    null;
+
+  // Clear previous diff immediately on workspace or scope change so stale data never flashes.
+  useEffect(() => {
+    setDiff(null);
+    setDiffError(null);
+  }, [workspace.id, diffScope]);
+
+  const refreshDiff = useCallback(async () => {
+    const seq = ++diffSeqRef.current;
+    const reqWorkspaceId = workspace.id;
+    const reqScope = diffScope;
+    setDiffLoading(true);
+    setDiffError(null);
+    try {
+      const next = await fetchWorkspaceDiff(reqWorkspaceId, reqScope);
+      if (seq !== diffSeqRef.current) return;
+      if (next.workspaceId !== reqWorkspaceId || next.scope !== reqScope) return;
+      setDiff(next);
+    } catch (err) {
+      if (seq !== diffSeqRef.current) return;
+      setDiff(null);
+      setDiffError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === diffSeqRef.current) {
+        setDiffLoading(false);
+      }
+    }
+  }, [workspace.id, diffScope]);
+
+  useEffect(() => {
+    void refreshDiff();
+  }, [refreshDiff]);
+
+  // Refresh git diff automatically whenever a live turn finishes.
+  useEffect(() => {
+    if (session.status === "idle") {
+      void refreshDiff();
+    }
+  }, [session.status, session.messages.length, refreshDiff]);
+
+  const handleCreateTerminal = useCallback(
+    async (cols: number, rows: number) => {
+      termSuppressedWsRef.current = null;
+      setTermCreating(true);
+      setTermError(null);
+      try {
+        await createTerminal({ workspaceId: workspace.id, cols, rows });
+      } catch (err) {
+        termSuppressedWsRef.current = workspace.id;
+        setTermError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setTermCreating(false);
+      }
+    },
+    [workspace.id],
+  );
+
+  const handleRestartTerminal = useCallback(
+    async (cols: number, rows: number) => {
+      termSuppressedWsRef.current = null;
+      setTermCreating(true);
+      setTermError(null);
+      try {
+        if (activeTerminal) {
+          await deleteTerminal(activeTerminal.id).catch(() => undefined);
+        }
+        await createTerminal({ workspaceId: workspace.id, cols, rows });
+      } catch (err) {
+        termSuppressedWsRef.current = workspace.id;
+        setTermError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setTermCreating(false);
+      }
+    },
+    [activeTerminal, workspace.id],
+  );
+
+  const handleKillTerminal = useCallback(
+    async (terminalId: string) => {
+      termSuppressedWsRef.current = workspace.id;
+      setTermError(null);
+      try {
+        await deleteTerminal(terminalId);
+      } catch (err) {
+        setTermError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [workspace.id],
+  );
+
+  // Auto-spawn terminal at most once per workspace when user opens the pane,
+  // and never retry endlessly after failure or user-initiated Kill.
+  useEffect(() => {
+    const visible = showTermDesktop || mobileTab === "terminal";
+    if (
+      visible &&
+      !activeTerminal &&
+      !termCreating &&
+      wsConnected &&
+      termAutoSpawnedWsRef.current !== workspace.id &&
+      termSuppressedWsRef.current !== workspace.id
+    ) {
+      termAutoSpawnedWsRef.current = workspace.id;
+      void handleCreateTerminal(80, 24);
+    }
+  }, [
+    showTermDesktop,
+    mobileTab,
+    activeTerminal,
+    termCreating,
+    wsConnected,
+    workspace.id,
+    handleCreateTerminal,
+  ]);
+
+  const pendingCount = session.pendingPermissions.length;
+  const diffCount = diff?.files.length ?? 0;
+
+  return (
+    <div className="ws-root">
+      <header className="ws-header">
+        <div className="ws-header-left">
+          {onToggleSidebar && (
+            <button
+              type="button"
+              className={`ws-btn va-desktop-only ws-sidebar-toggle${!sidebarCollapsed ? " active" : ""}`}
+              aria-label={sidebarCollapsed ? "Show sidebar (⌘B)" : "Hide sidebar (⌘B)"}
+              aria-expanded={!sidebarCollapsed}
+              title={sidebarCollapsed ? "Show sidebar (⌘B)" : "Hide sidebar (⌘B)"}
+              onClick={onToggleSidebar}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" strokeWidth="1.4" />
+                <line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" strokeWidth="1.4" />
+              </svg>
+            </button>
+          )}
+          <h1 className="ws-title" title={session.title}>
+            {session.title}
+          </h1>
+          <span className="ws-branch-pill gm-mono" title={workspace.cwd}>
+            {diff?.branch ?? workspace.name}
+          </span>
+          {/* Reserved header slot for Issue #13 active account selector pill */}
+          <span
+            className="ws-account-pill gm-mono"
+            data-slot="account-selector"
+            title={`Provider: ${session.provider}`}
+          >
+            {session.provider}
+            {session.nativeId ? " · resumed" : ""}
+          </span>
+          {pendingCount > 0 && (
+            <span className="ws-badge amber">Needs approval ({pendingCount})</span>
+          )}
+        </div>
+
+        <div className="ws-header-actions">
+          <button
+            type="button"
+            className={`ws-btn va-desktop-only${showDiffDesktop ? " active" : ""}`}
+            aria-pressed={showDiffDesktop}
+            onClick={() => setShowDiffDesktop((v) => !v)}
+          >
+            Diff ({diffCount})
+          </button>
+          <button
+            type="button"
+            className={`ws-btn va-desktop-only${showTermDesktop ? " active" : ""}`}
+            aria-pressed={showTermDesktop}
+            onClick={() => setShowTermDesktop((v) => !v)}
+          >
+            Terminal
+          </button>
+          {isImported && onArchiveSession && (
+            <button
+              type="button"
+              className="ws-btn"
+              onClick={() => onArchiveSession(session.sessionId)}
+            >
+              Archive
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="va-mobile-tabs" role="tablist" aria-label="Mobile workspace view">
+        <div className="ws-segmented ws-mobile-segmented">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "chat"}
+            className={`ws-seg-tab${mobileTab === "chat" ? " active" : ""}`}
+            onClick={() => setMobileTab("chat")}
+          >
+            Chat
+            {pendingCount > 0 && <span className="ws-dot running" aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "diff"}
+            className={`ws-seg-tab${mobileTab === "diff" ? " active" : ""}`}
+            onClick={() => setMobileTab("diff")}
+          >
+            Diff ({diffCount})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "terminal"}
+            className={`ws-seg-tab${mobileTab === "terminal" ? " active" : ""}`}
+            onClick={() => setMobileTab("terminal")}
+          >
+            Terminal
+          </button>
+        </div>
+      </div>
+
+      <div className="va-body">
+        <div className={`va-upper${!showDiffDesktop ? " no-diff" : ""}`}>
+          <section
+            className={`va-chat-col${mobileTab !== "chat" ? " va-desktop-only" : ""}`}
+            aria-label="Streaming chat timeline"
+          >
+            <ChatTimeline
+              key={session.sessionId}
+              session={session}
+              models={models}
+              draft={draft}
+              onDraftChange={onDraftChange}
+              loading={sessionLoading}
+              sendError={sendError}
+              onSendTurn={onSendTurn}
+              onCancelTurn={onCancelTurn}
+              onRespondPermission={onRespondPermission}
+            />
+          </section>
+
+          {(showDiffDesktop || mobileTab === "diff") && (
+            <aside
+              className={`va-diff-col${mobileTab !== "diff" ? " va-desktop-only" : ""}`}
+              aria-label="Workspace diff inspector"
+            >
+              <DiffViewer
+                key={`${workspace.id}:${diffScope}`}
+                diff={diff}
+                scope={diffScope}
+                loading={diffLoading}
+                error={diffError}
+                onScopeChange={setDiffScope}
+                onRefresh={() => void refreshDiff()}
+              />
+            </aside>
+          )}
+
+          {mobileTab === "terminal" && (
+            <section className="va-mobile-term-col">
+              <PtyTerminal
+                workspaceId={workspace.id}
+                cwd={workspace.cwd}
+                terminal={activeTerminal}
+                wsClient={wsClient}
+                wsConnected={wsConnected}
+                creating={termCreating}
+                error={termError}
+                subscribeTerminalEvents={subscribeTerminalEvents}
+                onCreateTerminal={(c, r) => void handleCreateTerminal(c, r)}
+                onRestartTerminal={(c, r) => void handleRestartTerminal(c, r)}
+                onKillTerminal={(id) => void handleKillTerminal(id)}
+              />
+            </section>
+          )}
+        </div>
+
+        {showTermDesktop && (
+          <section className="va-term-dock va-desktop-only" aria-label="Workspace PTY terminal">
+            <PtyTerminal
+              workspaceId={workspace.id}
+              cwd={workspace.cwd}
+              terminal={activeTerminal}
+              wsClient={wsClient}
+              wsConnected={wsConnected}
+              creating={termCreating}
+              error={termError}
+              subscribeTerminalEvents={subscribeTerminalEvents}
+              onCreateTerminal={(c, r) => void handleCreateTerminal(c, r)}
+              onRestartTerminal={(c, r) => void handleRestartTerminal(c, r)}
+              onKillTerminal={(id) => void handleKillTerminal(id)}
+              onHide={() => setShowTermDesktop(false)}
+            />
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}

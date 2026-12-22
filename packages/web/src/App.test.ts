@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { INITIAL_SETTINGS_INDEX, filterSettings } from "./App";
+import { INITIAL_SETTINGS_INDEX, filterSettings, isSidebarToggleShortcut } from "./App";
 
 describe("@gomsoon/web settings search", () => {
   it("filters settings across all five domains via the canonical search engine", () => {
@@ -20,5 +20,38 @@ describe("@gomsoon/web settings search", () => {
     expect(profileHits.map((i) => i.id)).toContain("profiles.list");
 
     expect(filterSettings("")).toHaveLength(INITIAL_SETTINGS_INDEX.length);
+  });
+
+  it("matches Cmd+B everywhere and Ctrl+B outside xterm terminals", () => {
+    expect(
+      isSidebarToggleShortcut(
+        { key: "b", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false },
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      isSidebarToggleShortcut(
+        { key: "B", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false },
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      isSidebarToggleShortcut(
+        { key: "b", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false },
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      isSidebarToggleShortcut(
+        { key: "b", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      isSidebarToggleShortcut(
+        { key: "b", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true },
+        false,
+      ),
+    ).toBe(false);
   });
 });

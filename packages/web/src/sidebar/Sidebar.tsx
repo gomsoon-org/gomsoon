@@ -37,6 +37,9 @@ export function Sidebar({
   onSelectWorkspace,
   onOpenSettings,
   onOpenImport,
+  onAddWorkspace,
+  onNewChatInProject,
+  onRestoreWorkspace,
   mobileOpen,
   onCloseMobile,
 }: {
@@ -44,6 +47,9 @@ export function Sidebar({
   onSelectWorkspace?: (workspaceId: string) => void;
   onOpenSettings?: () => void;
   onOpenImport?: () => void;
+  onAddWorkspace?: () => void;
+  onNewChatInProject?: (projectId: string) => void;
+  onRestoreWorkspace?: (workspaceId: string) => void;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
@@ -190,6 +196,20 @@ export function Sidebar({
                 </span>
               </button>
 
+              {ws.archived && onRestoreWorkspace && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-menu-item"
+                  onClick={() => {
+                    onRestoreWorkspace(ws.id);
+                    setOpenRowMenu(null);
+                  }}
+                >
+                  <span>Restore session</span>
+                </button>
+              )}
+
               {canReorder && (
                 <>
                   <button
@@ -245,6 +265,22 @@ export function Sidebar({
         <span className="sb-brand">Gomsoon</span>
 
         <div className="sb-header-actions">
+          {onAddWorkspace && (
+            <button
+              type="button"
+              className="sb-icon-btn"
+              aria-label="Add workspace folder"
+              title="Add workspace folder"
+              onClick={() => {
+                onAddWorkspace();
+                onCloseMobile?.();
+              }}
+            >
+              <span aria-hidden="true" style={{ fontSize: 16, lineHeight: 1 }}>
+                +
+              </span>
+            </button>
+          )}
           <button
             type="button"
             className="sb-icon-btn"
@@ -360,6 +396,19 @@ export function Sidebar({
                 Import active CLI sessions
               </button>
             )}
+            {onAddWorkspace && (
+              <button
+                type="button"
+                className="sb-primary-btn"
+                style={{ marginBottom: 6, marginLeft: onOpenImport ? 6 : 0 }}
+                onClick={() => {
+                  onAddWorkspace();
+                  onCloseMobile?.();
+                }}
+              >
+                + Add workspace
+              </button>
+            )}
             <button
               type="button"
               className="sb-primary-btn"
@@ -431,6 +480,23 @@ export function Sidebar({
                         </button>
 
                         <div className="sb-trailing">
+                          {onNewChatInProject && (
+                            <button
+                              type="button"
+                              className="sb-more-btn sb-more-btn-inline"
+                              aria-label={`New chat in ${project.name}`}
+                              title={`New chat in ${project.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onNewChatInProject(project.id);
+                                onCloseMobile?.();
+                              }}
+                            >
+                              <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1 }}>
+                                +
+                              </span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="sb-more-btn sb-more-btn-inline"
@@ -453,6 +519,20 @@ export function Sidebar({
                               className="sb-row-menu"
                               onClick={(e) => e.stopPropagation()}
                             >
+                              {onNewChatInProject && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="sb-menu-item"
+                                  onClick={() => {
+                                    onNewChatInProject(project.id);
+                                    setOpenRowMenu(null);
+                                    onCloseMobile?.();
+                                  }}
+                                >
+                                  New chat
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 role="menuitem"

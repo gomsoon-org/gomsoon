@@ -1,0 +1,472 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  ChatSessionProvider,
+  ChatSessionState,
+  ModelDescriptor,
+  PermissionDecision,
+  PermissionMode,
+  PermissionRequest,
+} from "@gomsoon/protocol";
+import { MarkdownContent } from "./MarkdownContent";
+
+const PROVIDER_LABELS: Record<ChatSessionProvider, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  gemini: "Gemini CLI",
+  antigravity: "Antigravity",
+};
+
+const AUTO_MODE_META: Record<
+  ChatSessionProvider,
+  { label: string; description: string }
+> = {
+  claude: {
+    label: "Auto (Bypass)",
+    description: "Skip all permission prompts (Claude bypassPermissions)",
+  },
+  codex: {
+    label: "Auto (Workspace)",
+    description: "Edit files and run commands inside Codex workspace-write sandbox without prompting",
+  },
+  antigravity: {
+    label: "Auto (Full access)",
+    description: "Approve edits and commands without prompting (--dangerously-skip-permissions)",
+  },
+  gemini: {
+    label: "Auto",
+    description: "Run tools automatically without prompting",
+  },
+};
+
+function getModeDescription(provider: ChatSessionProvider, mode: PermissionMode): string {
+  if (mode === "auto") return AUTO_MODE_META[provider].description;
+  if (mode === "plan") return "Plan mode: analyze and plan without modifying files";
+  return "Ask mode: prompt for approval before running tools or edits";
+}
+
+export interface ChatTimelineProps {
+  session: ChatSessionState;
+  models: ModelDescriptor[];
+  draft: string;
+  onDraftChange: (value: string) => void;
+  loading: boolean;
+  sendError: string | null;
+  onSendTurn: (input: {
+    prompt: string;
+    mode: PermissionMode;
+    model?: string | null;
+  }) => Promise<void>;
+  onCancelTurn: () => Promise<void>;
+  onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
+}
+
+function formatMessageTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  return date.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function PermissionCard({
+  permission,
+  busy,
+  onRespond,
+}: {
+  permission: PermissionRequest;
+  busy: boolean;
+  onRespond: (decision: PermissionDecision) => void;
+}) {
+  const showFullInput =
+    Boolean(permission.input) && permission.input !== permission.command;
+  const sessionScopeLabel = permission.command
+    ? "Allow exact command (session)"
+    : "Allow same action (session)";
+
+  return (
+    <div className="ws-perm-card" role="alert" aria-label="Tool permission request">
+      <div className="ws-perm-head">
+        <div className="ws-perm-head-left">
+          <span className="ws-badge amber">Permission required</span>
+          <strong className="gm-mono">{permission.toolName}</strong>
+        </div>
+        {permission.cwd && (
+          <span className="gm-mono ws-perm-cwd" title={permission.cwd}>
+            {permission.cwd}
+          </span>
+        )}
+      </div>
+      <div className="ws-perm-summary">{permission.summary}</div>
+      {permission.command && (
+        <pre className="ws-perm-cmd gm-mono">
+          <code>{permission.command}</code>
+        </pre>
+      )}
+      {showFullInput && (
+        <details className="ws-tool-card">
+          <summary className="gm-mono" style={{ padding: "5px 9px", fontSize: 11.5 }}>
+            Full parameters
+          </summary>
+          <pre className="ws-perm-cmd gm-mono" style={{ borderRadius: 0, border: "none" }}>
+            <code>{permission.input}</code>
+          </pre>
+        </details>
+      )}
+      <div className="ws-perm-actions">
+        <button
+          type="button"
+          className="ws-btn amber"
+          disabled={busy}
+          onClick={() => onRespond("allow_once")}
+        >
+          Allow once
+        </button>
+        <button
+          type="button"
+          className="ws-btn"
+          disabled={busy}
+          onClick={() => onRespond("allow_session")}
+        >
+          {sessionScopeLabel}
+        </button>
+        <button
+          type="button"
+          className="ws-btn danger"
+          disabled={busy}
+          onClick={() => onRespond("deny")}
+        >
+          Deny
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ChatTimeline({
+  session,
+  models,
+  draft,
+  onDraftChange,
+  loading,
+  sendError,
+  onSendTurn,
+  onCancelTurn,
+  onRespondPermission,
+}: ChatTimelineProps) {
+  const [mode, setMode] = useState<PermissionMode>(session.mode ?? "auto");
+  const [selectedModel, setSelectedModel] = useState<string>(session.model ?? "");
+  const [submitting, setSubmitting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [permBusyId, setPermBusyId] = useState<string | null>(null);
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+
+  useEffect(() => {
+    setMode(session.mode ?? "auto");
+    setSelectedModel(session.model ?? "");
+  }, [session.sessionId, session.mode, session.model]);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+    stickToBottomRef.current = true;
+    setShowJumpBottom(false);
+  }, []);
+
+  // Auto-follow streaming output only while user is anchored near bottom
+  const lastMsgTextLen = session.messages.at(-1)?.text.length ?? 0;
+  useEffect(() => {
+    if (stickToBottomRef.current) {
+      scrollToBottom("auto");
+    }
+  }, [session.sessionId, session.messages.length, lastMsgTextLen, session.pendingPermissions.length, scrollToBottom]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distance < 80;
+    stickToBottomRef.current = atBottom;
+    setShowJumpBottom(!atBottom);
+  };
+
+  const isRunning =
+    session.status === "running" || session.status === "waiting_permission" || submitting;
+
+  const handleSubmit = async () => {
+    const text = draft.trim();
+    if (!text || isRunning) return;
+    setSubmitting(true);
+    try {
+      await onSendTurn({
+        prompt: text,
+        mode,
+        model: selectedModel ? selectedModel : null,
+      });
+      onDraftChange("");
+      stickToBottomRef.current = true;
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (cancelling) return;
+    setCancelling(true);
+    try {
+      await onCancelTurn();
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handlePermission = async (permissionId: string, decision: PermissionDecision) => {
+    setPermBusyId(permissionId);
+    try {
+      await onRespondPermission(permissionId, decision);
+    } finally {
+      setPermBusyId(null);
+    }
+  };
+
+  const providerLabel = PROVIDER_LABELS[session.provider];
+
+  return (
+    <div className="ws-chat-surface">
+      <div
+        className="ws-scroll"
+        ref={scrollRef}
+        onScroll={handleScroll}
+        aria-label="Conversation timeline"
+      >
+        <div className="ws-timeline">
+          {(session.importedAt || session.transcriptTruncated) && (
+            <div className="gm-banner info" role="note">
+              <span>
+                {session.importedAt
+                  ? `History imported ${formatMessageTimestamp(session.importedAt)}. Later terminal turns are not shown`
+                  : "Showing the latest imported snapshot messages"}
+                {session.transcriptTruncated ? " (older turns were trimmed during import)" : ""}.
+                {" "}Sending a prompt continues the full native session.
+              </span>
+            </div>
+          )}
+          {loading && session.messages.length === 0 ? (
+            <div className="ws-pane-empty" role="status">
+              Loading conversation history…
+            </div>
+          ) : session.messages.length === 0 ? (
+            <div className="ws-pane-empty">
+              <h2>Start chatting with {providerLabel}</h2>
+              <p>
+                Send a prompt below to run live turns in{" "}
+                <code className="ws-inline-code gm-mono">{session.cwd}</code>.
+              </p>
+            </div>
+          ) : (
+            session.messages.map((msg) => (
+              <article
+                key={msg.id}
+                className={`ws-msg ${msg.role === "user" ? "ws-msg-user" : "ws-msg-assistant"}`}
+              >
+                <div className="ws-msg-head">
+                  <strong className={`ws-msg-author ${msg.role}`}>
+                    {msg.role === "user" ? "You" : providerLabel}
+                  </strong>
+                  <span className="gm-mono">
+                    {msg.streaming ? (
+                      <span className="ws-streaming-label">
+                        <span className="ws-dot running" aria-hidden="true" />
+                        Streaming…
+                      </span>
+                    ) : (
+                      formatMessageTimestamp(msg.timestamp)
+                    )}
+                  </span>
+                </div>
+
+                {msg.text ? (
+                  msg.role === "user" ? (
+                    <div className="ws-user-text">{msg.text}</div>
+                  ) : (
+                    <MarkdownContent text={msg.text} />
+                  )
+                ) : msg.streaming ? (
+                  <div className="ws-thinking-placeholder">Thinking…</div>
+                ) : null}
+
+                {msg.toolCalls.length > 0 && (
+                  <div className="ws-tool-list">
+                    {msg.toolCalls.map((tc) => (
+                      <details
+                        key={tc.id}
+                        className="ws-tool-card"
+                        open={tc.status === "running" || tc.status === "error"}
+                      >
+                        <summary>
+                          <span className="ws-tool-summary-left">
+                            <span className={`ws-dot ${tc.status}`} aria-hidden="true" />
+                            <strong className="gm-mono">{tc.name}</strong>
+                            {tc.summary && (
+                              <span className="gm-mono ws-tool-target">{tc.summary}</span>
+                            )}
+                          </span>
+                          <span className="gm-mono ws-tool-status">{tc.status}</span>
+                        </summary>
+                        {(tc.input || tc.output) && (
+                          <div className="ws-tool-body gm-mono">
+                            {tc.input && (
+                              <div>
+                                <div className="ws-tool-section-label">Input</div>
+                                <pre>{tc.input}</pre>
+                              </div>
+                            )}
+                            {tc.output && (
+                              <div>
+                                <div className="ws-tool-section-label">Output</div>
+                                <pre>{tc.output}</pre>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </details>
+                    ))}
+                  </div>
+                )}
+              </article>
+            ))
+          )}
+
+          {session.error && (
+            <div className="gm-banner error" role="alert">
+              <span>{session.error}</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {showJumpBottom && (
+        <button
+          type="button"
+          className="ws-jump-btn"
+          onClick={() => scrollToBottom("smooth")}
+        >
+          ↓ Latest
+        </button>
+      )}
+
+      <div className="ws-composer-wrap">
+        {session.pendingPermissions.length > 0 && (
+          <div className="ws-perm-stack">
+            {session.pendingPermissions.map((perm) => (
+              <PermissionCard
+                key={perm.id}
+                permission={perm}
+                busy={permBusyId === perm.id}
+                onRespond={(decision) => void handlePermission(perm.id, decision)}
+              />
+            ))}
+          </div>
+        )}
+
+        {sendError && (
+          <div className="gm-banner error" role="alert" style={{ maxWidth: 820, margin: "0 auto 8px" }}>
+            <span>{sendError}</span>
+          </div>
+        )}
+
+        <div className="ws-composer-box">
+          <textarea
+            className="ws-textarea"
+            aria-label="Prompt input"
+            rows={2}
+            value={draft}
+            onChange={(e) => onDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleSubmit();
+              }
+            }}
+            placeholder={
+              session.nativeId
+                ? `Continue this ${providerLabel} session… (Enter to send, Shift+Enter for newline)`
+                : `Message ${providerLabel}… (Enter to send, Shift+Enter for newline)`
+            }
+          />
+          <div className="ws-composer-bar">
+            <div className="ws-composer-pills">
+              <span className="ws-select-pill gm-mono">{providerLabel}</span>
+
+              {models.length > 0 && (
+                <select
+                  aria-label="Model"
+                  className="ws-select-pill gm-mono"
+                  value={selectedModel}
+                  disabled={isRunning}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                >
+                  <option value="">Default model</option>
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <select
+                aria-label="Permission mode"
+                className="ws-select-pill"
+                title={getModeDescription(session.provider, mode)}
+                value={mode}
+                disabled={isRunning}
+                onChange={(e) => setMode(e.target.value as PermissionMode)}
+              >
+                <option value="auto">Mode: {AUTO_MODE_META[session.provider].label}</option>
+                <option value="ask">Mode: Ask</option>
+                <option value="plan">Mode: Plan</option>
+              </select>
+            </div>
+
+            <div className="ws-composer-actions">
+              {isRunning ? (
+                <button
+                  type="button"
+                  className="ws-btn danger"
+                  disabled={cancelling}
+                  onClick={() => void handleCancel()}
+                >
+                  {cancelling ? "Stopping…" : "■ Stop turn"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="ws-btn primary"
+                  disabled={!draft.trim()}
+                  onClick={() => void handleSubmit()}
+                >
+                  Send ↵
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -13,16 +13,13 @@ export default defineConfig({
     proxy: {
       "/api": {
         target: daemonTarget,
-        changeOrigin: true,
       },
       "/healthz": {
         target: daemonTarget,
-        changeOrigin: true,
       },
       "/ws": {
         target: daemonTarget,
         ws: true,
-        changeOrigin: true,
       },
     },
   },

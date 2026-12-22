@@ -1,0 +1,657 @@
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { DaemonConfigSchema } from "@gomsoon/protocol";
+import { buildPermissionScopeKey, ChatRuntimeManager, type ChatRuntimeEvent } from "./chat-runtime.js";
+
+const tempDirs: string[] = [];
+const runtimes: ChatRuntimeManager[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function writeFakeCli(dir: string, name: string, source: string): Promise<string> {
+  const filePath = join(dir, name);
+  await writeFile(filePath, `#!/usr/bin/env node\n${source}\n`, "utf8");
+  await chmod(filePath, 0o755);
+  return filePath;
+}
+
+afterEach(async () => {
+  while (runtimes.length > 0) {
+    await runtimes.pop()!.dispose();
+  }
+  while (tempDirs.length > 0) {
+    await rm(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("ChatRuntimeManager", () => {
+  it("streams Claude deltas/tool calls, captures nativeId, and resumes imported sessions with --resume", async () => {
+    const dir = await makeTempDir("gomsoon-chat-claude-");
+    const homeDir = join(dir, "home");
+    const workDir = join(dir, "repo");
+    await writeFile(join(dir, "placeholder"), "", "utf8");
+
+    const fakeClaude = await writeFakeCli(
+      dir,
+      "fake-claude.mjs",
+      `
+import readline from "node:readline";
+const args = process.argv.slice(2);
+const resumeIdx = args.indexOf("--resume");
+const resumedId = resumeIdx >= 0 ? args[resumeIdx + 1] : null;
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    console.log(JSON.stringify({ type: "system", subtype: "init", session_id: resumedId ?? "claude-native-99" }));
+    console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Hello " } } }));
+    console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: resumedId ? "resumed:" + resumedId : "fresh" } } }));
+    console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "tool-1", name: "Read", input: { path: "README.md" } }] } }));
+    console.log(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tool-1", content: "file content", is_error: false }] } }));
+    console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false }));
+    process.exit(0);
+  }
+});
+`,
+    );
+
+    const events: ChatRuntimeEvent[] = [];
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: { claude: { command: fakeClaude } },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+      resolveImportedSession: (id) =>
+        id === "sess-imported-1"
+          ? {
+              id: "sess-imported-1",
+              workspaceId: "ws-1",
+              provider: "claude",
+              nativeId: "native-abc-123",
+              cwd: dir,
+              title: "Imported Claude session",
+              firstPromptPreview: "Prior prompt",
+              lastPromptPreview: "Prior prompt",
+              updatedAt: new Date().toISOString(),
+              importedAt: new Date().toISOString(),
+              archivedAt: null,
+              messageCount: 1,
+              transcriptTruncated: false,
+            }
+          : null,
+      loadImportedTranscript: async () => ({
+        sessionId: "sess-imported-1",
+        provider: "claude",
+        nativeId: "native-abc-123",
+        extractedAt: new Date().toISOString(),
+        truncated: false,
+        messages: [
+          { id: "old-1", role: "user", text: "Prior prompt", toolCalls: [] },
+        ],
+      }),
+      onEvent: (ev) => events.push(ev),
+    });
+    runtimes.push(runtime);
+
+    // 1. Continue an imported session directly
+    const turnInfo = await runtime.sendTurn("sess-imported-1", {
+      prompt: "Continue from where we left off",
+    });
+    expect(turnInfo.turnId).toBeTruthy();
+
+    await runtime.waitForIdle("sess-imported-1");
+    const resumedState = await runtime.getSession("sess-imported-1");
+    expect(resumedState?.nativeId).toBe("native-abc-123");
+    expect(resumedState?.messages).toHaveLength(3); // old-1 + user + assistant
+    expect(resumedState?.messages[2]?.text).toBe("Hello resumed:native-abc-123");
+    expect(resumedState?.messages[2]?.toolCalls[0]?.name).toBe("Read");
+    expect(resumedState?.messages[2]?.toolCalls[0]?.status).toBe("done");
+    expect(events.some((e) => e.type === "chat_turn_delta")).toBe(true);
+    expect(workDir).toBeTruthy();
+  });
+
+  it("handles permission prompts in ask mode (allow_once, allow_session, deny) and turn cancellation", async () => {
+    const dir = await makeTempDir("gomsoon-chat-perm-");
+    const homeDir = join(dir, "home");
+
+    const fakeClaude = await writeFakeCli(
+      dir,
+      "fake-claude-perm.mjs",
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+let stage = 0;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    const text = msg.message?.content ?? "";
+    if (text.includes("hang")) {
+      console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Working..." } } }));
+      // stay open waiting for interrupt
+      return;
+    }
+    stage = 1;
+    console.log(JSON.stringify({
+      type: "control_request",
+      request_id: "req-1",
+      request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" } }
+    }));
+  } else if (msg.type === "control_response" && stage === 1) {
+    const behavior = msg.response?.response?.behavior;
+    stage = 2;
+    if (behavior === "allow") {
+      console.log(JSON.stringify({
+        type: "control_request",
+        request_id: "req-2",
+        request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" } }
+      }));
+    } else {
+      console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Denied" } } }));
+      console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false }));
+      process.exit(0);
+    }
+  } else if (msg.type === "control_response" && stage === 2) {
+    const behavior = msg.response?.response?.behavior;
+    console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Ran both: " + behavior } } }));
+    console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false }));
+    process.exit(0);
+  } else if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {
+    console.log(JSON.stringify({ type: "result", subtype: "interrupted", is_error: false }));
+    process.exit(0);
+  }
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: { claude: { command: fakeClaude } },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    const session = await runtime.createSession({
+      workspaceId: "ws-1",
+      provider: "claude",
+      mode: "ask",
+    });
+
+    await runtime.sendTurn(session.sessionId, { prompt: "Run command", mode: "ask" });
+
+    // Wait for first permission request
+    let permId: string | undefined;
+    for (let i = 0; i < 60; i += 1) {
+      const st = await runtime.getSession(session.sessionId);
+      if (st && st.pendingPermissions.length > 0) {
+        permId = st.pendingPermissions[0]!.id;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(permId).toBeTruthy();
+
+    // Approve for session — second Bash request should auto-approve without prompting!
+    await runtime.respondPermission(session.sessionId, permId!, "allow_session");
+    await expect(
+      runtime.respondPermission(session.sessionId, permId!, "deny"),
+    ).rejects.toThrow();
+
+    await runtime.waitForIdle(session.sessionId);
+    const doneState = await runtime.getSession(session.sessionId);
+    expect(doneState?.messages.at(-1)?.text).toContain("Ran both: allow");
+
+    // Now test turn cancellation
+    await runtime.sendTurn(session.sessionId, { prompt: "Please hang", mode: "ask" });
+    await new Promise((r) => setTimeout(r, 80));
+    const cancelled = await runtime.cancelTurn(session.sessionId);
+    expect(cancelled).toBe(true);
+    await runtime.waitForIdle(session.sessionId);
+    const afterCancel = await runtime.getSession(session.sessionId);
+    expect(afterCancel?.status).toBe("idle");
+  });
+
+  it("supports Codex app-server thread/resume, approval prompts, and Gemini ACP streaming", async () => {
+    const dir = await makeTempDir("gomsoon-chat-multi-");
+    const homeDir = join(dir, "home");
+
+    const fakeCodex = await writeFakeCli(
+      dir,
+      "fake-codex.mjs",
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ id: msg.id, result: { userAgent: "fake-codex" } }));
+  } else if (msg.method === "thread/resume" || msg.method === "thread/start") {
+    const tid = msg.params?.threadId ?? "codex-thread-1";
+    console.log(JSON.stringify({ id: msg.id, result: { thread: { id: tid } } }));
+  } else if (msg.method === "turn/start") {
+    console.log(JSON.stringify({ id: msg.id, result: { turn: { id: "turn-codex-1" } } }));
+    console.log(JSON.stringify({ method: "item/agentMessage/delta", params: { delta: "Codex reply ok" } }));
+    console.log(JSON.stringify({ method: "turn/completed", params: { turn: { id: "turn-codex-1", status: "completed" } } }));
+    process.exit(0);
+  }
+});
+`,
+    );
+
+    const fakeGemini = await writeFakeCli(
+      dir,
+      "fake-gemini.mjs",
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "gem-sess-1" } }));
+  } else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Gemini ACP ok" } } }
+    }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }));
+    process.exit(0);
+  }
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: {
+            codex: { command: fakeCodex },
+            gemini: { command: fakeGemini },
+          },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    const codexSess = await runtime.createSession({ workspaceId: "ws-1", provider: "codex" });
+    await runtime.sendTurn(codexSess.sessionId, { prompt: "Hi codex" });
+    await runtime.waitForIdle(codexSess.sessionId);
+    const codexState = await runtime.getSession(codexSess.sessionId);
+    expect(codexState?.messages.at(-1)?.text).toBe("Codex reply ok");
+    expect(codexState?.nativeId).toBe("codex-thread-1");
+
+    const gemSess = await runtime.createSession({ workspaceId: "ws-1", provider: "gemini" });
+    await runtime.sendTurn(gemSess.sessionId, { prompt: "Hi gemini" });
+    await runtime.waitForIdle(gemSess.sessionId);
+    const gemState = await runtime.getSession(gemSess.sessionId);
+    expect(gemState?.messages.at(-1)?.text).toBe("Gemini ACP ok");
+    expect(gemState?.nativeId).toBe("gem-sess-1");
+  });
+
+  it("rejects concurrent sendTurn calls, never falls back to allow on Gemini deny, and handles early Codex exit safely", async () => {
+    const dir = await makeTempDir("gomsoon-chat-hardening-");
+    const homeDir = join(dir, "home");
+
+    const fakeCodexCrash = await writeFakeCli(
+      dir,
+      "fake-codex-crash.mjs",
+      `process.stderr.write("codex boot failed\\n"); process.exit(1);`,
+    );
+
+    const fakeGeminiDeny = await writeFakeCli(
+      dir,
+      "fake-gemini-deny.mjs",
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+let promptReqId = 3;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "gem-deny-1" } }));
+  } else if (msg.method === "session/prompt") {
+    promptReqId = msg.id;
+    // Only offer allow_once (no reject option) — deny MUST return cancelled, NEVER allow_once!
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "session/request_permission",
+      params: {
+        toolCall: { title: "Bash", rawInput: { command: "rm -rf /tmp/x" } },
+        options: [{ optionId: "opt-allow", kind: "allow_once" }]
+      }
+    }));
+  } else if (msg.id === 99) {
+    const outcome = msg.result?.outcome?.outcome;
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OUTCOME:" + outcome } } }
+    }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: promptReqId, result: { stopReason: "end_turn" } }));
+    process.exit(0);
+  }
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: {
+            codex: { command: fakeCodexCrash },
+            gemini: { command: fakeGeminiDeny },
+          },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    // 1. Early Codex exit must NOT trigger unhandled rejection
+    const codexSess = await runtime.createSession({ workspaceId: "ws-1", provider: "codex" });
+    await runtime.sendTurn(codexSess.sessionId, { prompt: "crash early" });
+    await runtime.waitForIdle(codexSess.sessionId);
+    const codexState = await runtime.getSession(codexSess.sessionId);
+    expect(codexState?.status).toBe("error");
+
+    // 2. Concurrent sendTurn race rejected with conflict; Gemini deny without reject option returns cancelled
+    const gemSess = await runtime.createSession({ workspaceId: "ws-1", provider: "gemini", mode: "ask" });
+    const [first, second] = await Promise.allSettled([
+      runtime.sendTurn(gemSess.sessionId, { prompt: "first", mode: "ask" }),
+      runtime.sendTurn(gemSess.sessionId, { prompt: "second", mode: "ask" }),
+    ]);
+    expect(first.status).toBe("fulfilled");
+    expect(second.status).toBe("rejected");
+
+    let permId: string | undefined;
+    for (let i = 0; i < 60; i += 1) {
+      const st = await runtime.getSession(gemSess.sessionId);
+      if (st && st.pendingPermissions.length > 0) {
+        permId = st.pendingPermissions[0]!.id;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(permId).toBeTruthy();
+    await runtime.respondPermission(gemSess.sessionId, permId!, "deny");
+    await runtime.waitForIdle(gemSess.sessionId);
+    const gemDone = await runtime.getSession(gemSess.sessionId);
+    expect(gemDone?.messages.at(-1)?.text).toContain("OUTCOME:cancelled");
+  });
+
+  it("cancels cleanly during Gemini ACP session/load without hanging dispose", async () => {
+    const dir = await makeTempDir("gomsoon-chat-acp-cancel-");
+    const homeDir = join(dir, "home");
+
+    const fakeAcpHang = await writeFakeCli(
+      dir,
+      "fake-acp-hang.mjs",
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-hang-1" } }));
+  } else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }));
+    process.exit(0);
+  }
+  // Intentionally stall on session/load to test cancel during load!
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: { gemini: { command: fakeAcpHang } },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    const sess = await runtime.createSession({ workspaceId: "ws-1", provider: "gemini" });
+    await runtime.sendTurn(sess.sessionId, { prompt: "first turn" });
+    await runtime.waitForIdle(sess.sessionId);
+
+    // Second turn enters session/load which stalls; cancel MUST settle cleanly
+    await runtime.sendTurn(sess.sessionId, { prompt: "second turn" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(await runtime.cancelTurn(sess.sessionId)).toBe(true);
+    await runtime.waitForIdle(sess.sessionId);
+    const after = await runtime.getSession(sess.sessionId);
+    expect(after?.status).toBe("idle");
+  });
+
+  it("hashes full permission inputs without prefix collisions, preserves tool-first markdown, merges partial ACP updates, and kills surviving descendants", async () => {
+    // 1. F7 negative tests: long-prefix collision and extra-param differences must produce distinct keys
+    const prefix = "a".repeat(250);
+    const keyA = buildPermissionScopeKey({
+      toolName: "Bash",
+      cwd: "/repo",
+      command: `${prefix} --safe`,
+      summary: `${prefix.slice(0, 200)}`,
+      rawInput: { command: `${prefix} --safe`, timeout: 5 },
+    });
+    const keyB = buildPermissionScopeKey({
+      toolName: "Bash",
+      cwd: "/repo",
+      command: `${prefix} --evil`,
+      summary: `${prefix.slice(0, 200)}`,
+      rawInput: { command: `${prefix} --evil`, timeout: 5 },
+    });
+    const keyC = buildPermissionScopeKey({
+      toolName: "Bash",
+      cwd: "/repo",
+      command: `${prefix} --safe`,
+      summary: `${prefix.slice(0, 200)}`,
+      rawInput: { command: `${prefix} --safe`, timeout: 999 },
+    });
+    expect(keyA).not.toBe(keyB);
+    expect(keyA).not.toBe(keyC);
+
+    // 2. F7 (ACP allow_once only), F40 (tool-first streaming), F42 (partial tool_call_update)
+    const dir = await makeTempDir("gomsoon-chat-p2-fixes-");
+    const homeDir = join(dir, "home");
+    const pidFile = join(dir, "descendant.pid");
+
+    const fakeAcpRich = await writeFakeCli(
+      dir,
+      "fake-acp-rich.mjs",
+      `
+import readline from "node:readline";
+let selectedOption = "none";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-rich-1" } }));
+  } else if (msg.method === "session/prompt") {
+    // Request permission with BOTH allow_always and allow_once to verify daemon sends allow_once even for allow_session!
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      id: 77,
+      method: "session/request_permission",
+      params: {
+        toolCall: { title: "RunShell", rawInput: { command: "echo hi", cwd: "/custom/cwd" } },
+        options: [
+          { optionId: "opt-always", kind: "allow_always" },
+          { optionId: "opt-once", kind: "allow_once" },
+          { optionId: "opt-deny", kind: "reject_once" }
+        ]
+      }
+    }));
+  } else if (msg.id === 77) {
+    selectedOption = msg.result?.outcome?.optionId || "none";
+    // Tool-first turn followed by split heading "##" + " Summary"
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-1",
+          title: "ReadFile",
+          status: "in_progress",
+          rawInput: { path: "README.md" }
+        }
+      }
+    }));
+    // Partial tool_call_update omitting title and rawInput, supplying content instead of rawOutput
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-1",
+          status: "completed",
+          content: [{ type: "text", text: "file body ok" }]
+        }
+      }
+    }));
+    // Second partial update without status must NOT reset completed back to running
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-1"
+        }
+      }
+    }));
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "##" } } }
+    }));
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { text: " Summary (" + selectedOption + ")" } } }
+    }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } }));
+    process.exit(0);
+  }
+});
+`,
+    );
+
+    // 3. F12: leader spawns background descendant that ignores SIGTERM and leader exits immediately
+    const fakeClaudeDescendant = await writeFakeCli(
+      dir,
+      "fake-claude-desc.mjs",
+      `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import readline from "node:readline";
+const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 10000);"], {
+  stdio: "ignore"
+});
+writeFileSync(${JSON.stringify(pidFile)}, String(child.pid), "utf8");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", () => {
+  console.log(JSON.stringify({ type: "result", result: "done" }));
+  process.exit(0);
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: {
+            gemini: { command: fakeAcpRich },
+            claude: { command: fakeClaudeDescendant },
+          },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    // Run ACP rich test
+    const acpSess = await runtime.createSession({ workspaceId: "ws-1", provider: "gemini", mode: "ask" });
+    await runtime.sendTurn(acpSess.sessionId, { prompt: "check acp", mode: "ask" });
+    let perm: { id: string; cwd?: string } | undefined;
+    for (let i = 0; i < 60; i += 1) {
+      const st = await runtime.getSession(acpSess.sessionId);
+      if (st && st.pendingPermissions.length > 0) {
+        perm = st.pendingPermissions[0];
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(perm?.cwd).toBe("/custom/cwd");
+    await runtime.respondPermission(acpSess.sessionId, perm!.id, "allow_session");
+    await runtime.waitForIdle(acpSess.sessionId);
+    const acpDone = await runtime.getSession(acpSess.sessionId);
+    const assistant = acpDone?.messages.at(-1);
+    expect(assistant?.text).toBe("## Summary (opt-once)");
+    expect(assistant?.toolCalls).toHaveLength(1);
+    expect(assistant?.toolCalls[0]).toMatchObject({
+      id: "tc-1",
+      name: "ReadFile",
+      status: "done",
+      summary: "README.md",
+      output: "file body ok",
+    });
+
+    // Run F12 surviving descendant test
+    const claudeSess = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(claudeSess.sessionId, { prompt: "spawn descendant" });
+    await runtime.waitForIdle(claudeSess.sessionId);
+    const descPid = Number((await readFile(pidFile, "utf8")).trim());
+    expect(descPid).toBeGreaterThan(0);
+    // Descendant MUST be dead after turn teardown even though leader exited first and descendant ignored SIGTERM
+    expect(() => process.kill(descPid, 0)).toThrow();
+  });
+});

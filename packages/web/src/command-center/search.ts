@@ -1,4 +1,4 @@
-import type { NativeSessionProvider } from "@gomsoon/protocol";
+import type { ChatSessionProvider } from "@gomsoon/protocol";
 import {
   buildSettingsSearchItems,
   compareSearchScores,
@@ -12,7 +12,7 @@ export interface CommandCenterSessionSummary {
   id: string;
   title: string;
   workspaceName: string;
-  provider: NativeSessionProvider;
+  provider: ChatSessionProvider;
   updatedAt: string;
 }
 

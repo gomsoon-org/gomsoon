@@ -1,0 +1,137 @@
+import { memo, useState } from "react";
+import { parseInlineTokens, parseMarkdownBlocks } from "../lib/markdown";
+
+function InlineText({ text }: { text: string }) {
+  const tokens = parseInlineTokens(text);
+  return (
+    <>
+      {tokens.map((tok, idx) => {
+        switch (tok.kind) {
+          case "code":
+            return (
+              <code key={idx} className="ws-inline-code gm-mono">
+                {tok.value}
+              </code>
+            );
+          case "bold":
+            return <strong key={idx}>{tok.value}</strong>;
+          case "italic":
+            return <em key={idx}>{tok.value}</em>;
+          case "link":
+            return (
+              <a
+                key={idx}
+                href={tok.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ws-link"
+              >
+                {tok.label}
+              </a>
+            );
+          default:
+            return <span key={idx}>{tok.value}</span>;
+        }
+      })}
+    </>
+  );
+}
+
+function CodeBlock({ language, code }: { language: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(code).catch(() => undefined);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1400);
+  };
+
+  return (
+    <div className="ws-code-block">
+      <div className="ws-code-head gm-mono">
+        <span>{language || "text"}</span>
+        <button type="button" className="ws-copy-btn" onClick={handleCopy}>
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre className="ws-code-pre gm-mono">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+export const MarkdownContent = memo(function MarkdownContent({ text }: { text: string }) {
+  const blocks = parseMarkdownBlocks(text);
+  if (blocks.length === 0) return null;
+
+  return (
+    <div className="ws-markdown">
+      {blocks.map((block, idx) => {
+        switch (block.kind) {
+          case "heading": {
+            const Tag = `h${Math.min(block.level + 1, 6)}` as "h2" | "h3" | "h4" | "h5";
+            return (
+              <Tag key={idx} className={`ws-md-h ws-md-h${block.level}`}>
+                <InlineText text={block.text} />
+              </Tag>
+            );
+          }
+          case "code":
+            return <CodeBlock key={idx} language={block.language} code={block.code} />;
+          case "blockquote":
+            return (
+              <blockquote key={idx} className="ws-md-quote">
+                <InlineText text={block.text} />
+              </blockquote>
+            );
+          case "list": {
+            const ListTag = block.ordered ? "ol" : "ul";
+            return (
+              <ListTag key={idx} className="ws-md-list">
+                {block.items.map((item, itemIdx) => (
+                  <li key={itemIdx}>
+                    <InlineText text={item} />
+                  </li>
+                ))}
+              </ListTag>
+            );
+          }
+          case "table":
+            return (
+              <div key={idx} className="ws-md-table-wrap">
+                <table className="ws-md-table">
+                  <thead>
+                    <tr>
+                      {block.headers.map((h, hIdx) => (
+                        <th key={hIdx}>
+                          <InlineText text={h} />
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {block.rows.map((row, rIdx) => (
+                      <tr key={rIdx}>
+                        {row.map((cell, cIdx) => (
+                          <td key={cIdx}>
+                            <InlineText text={cell} />
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          default:
+            return (
+              <p key={idx} className="ws-md-p">
+                <InlineText text={block.text} />
+              </p>
+            );
+        }
+      })}
+    </div>
+  );
+});

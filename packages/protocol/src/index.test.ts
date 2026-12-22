@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   AgentProfileSchema,
+  ChatMessageSchema,
+  ChatSessionStateSchema,
+  CreateChatSessionRequestSchema,
+  CreateTerminalRequestSchema,
+  CreateWorkspaceRequestSchema,
   DaemonClientMessageSchema,
   DaemonConfigPatchSchema,
   DaemonConfigSchema,
@@ -11,14 +16,21 @@ import {
   NATIVE_SESSION_PROVIDERS,
   NativeSessionSummarySchema,
   NativeSessionsListResponseSchema,
+  PermissionModeSchema,
+  PermissionRequestSchema,
   ProviderCatalogSnapshotSchema,
   ProviderConfigSchema,
   RedactedDaemonConfigSchema,
+  RespondPermissionRequestSchema,
+  SendTurnRequestSchema,
   SessionTranscriptSchema,
   SidebarCatalogSchema,
   SidebarStatePatchSchema,
   SidebarStateSchema,
+  TerminalSessionSummarySchema,
+  WorkspaceDiffResponseSchema,
   WorkspaceRecordSchema,
+  WsClientMessageSchema,
   applyIncomingSidebarState,
   applyStoredOrdering,
   dedupeKeys,
@@ -214,6 +226,114 @@ describe("@gomsoon/protocol schemas", () => {
       providerErrors: [],
     });
     expect(bulk.importedCount).toBe(1);
+  });
+
+  it("validates live chat session, turn, permission, git diff, and PTY terminal schemas", () => {
+    expect(PermissionModeSchema.parse("auto")).toBe("auto");
+    expect(() => PermissionModeSchema.parse("yolo")).toThrow();
+
+    const createWs = CreateWorkspaceRequestSchema.parse({
+      cwd: "/Users/dev/Desktop/projects/gomsoon",
+    });
+    expect(createWs.cwd).toBe("/Users/dev/Desktop/projects/gomsoon");
+
+    const createChat = CreateChatSessionRequestSchema.parse({
+      workspaceId: "ws-1",
+      provider: "claude",
+    });
+    expect(createChat.mode).toBe("auto");
+
+    const sendTurn = SendTurnRequestSchema.parse({
+      prompt: "Run unit tests",
+    });
+    expect(sendTurn.prompt).toBe("Run unit tests");
+    expect(() => SendTurnRequestSchema.parse({ prompt: "   " })).toThrow();
+
+    const permReq = PermissionRequestSchema.parse({
+      id: "perm-1",
+      sessionId: "sess-1",
+      turnId: "turn-1",
+      toolName: "Bash",
+      summary: "Run pnpm test",
+      command: "pnpm test",
+      createdAt: "2026-12-22T11:00:00.000Z",
+    });
+    expect(permReq.status).toBe("pending");
+
+    const permDecision = RespondPermissionRequestSchema.parse({
+      decision: "allow_session",
+    });
+    expect(permDecision.decision).toBe("allow_session");
+
+    const msg = ChatMessageSchema.parse({
+      id: "msg-1",
+      role: "assistant",
+      text: "Running tests",
+      timestamp: "2026-12-22T11:00:00.000Z",
+      toolCalls: [{ id: "tc-1", name: "Bash", status: "running", summary: "pnpm test" }],
+    });
+    expect(msg.toolCalls[0]?.status).toBe("running");
+
+    const sessionState = ChatSessionStateSchema.parse({
+      sessionId: "sess-1",
+      workspaceId: "ws-1",
+      provider: "antigravity",
+      nativeId: "conv-123",
+      title: "Fix tests",
+      cwd: "/Users/dev/Desktop/projects/gomsoon",
+      updatedAt: "2026-12-22T11:00:00.000Z",
+    });
+    expect(sessionState.mode).toBe("auto");
+    expect(sessionState.status).toBe("idle");
+    expect(sessionState.messages).toEqual([]);
+
+    const diff = WorkspaceDiffResponseSchema.parse({
+      workspaceId: "ws-1",
+      cwd: "/Users/dev/Desktop/projects/gomsoon",
+      isGitRepo: true,
+      scope: "uncommitted",
+      branch: "main",
+      totalAdditions: 5,
+      totalDeletions: 2,
+      truncated: false,
+      files: [
+        {
+          path: "src/index.ts",
+          status: "modified",
+          additions: 5,
+          deletions: 2,
+          binary: false,
+          truncated: false,
+          patch: "@@ -1,2 +1,5 @@",
+        },
+      ],
+      generatedAt: "2026-12-22T11:00:00.000Z",
+    });
+    expect(diff.files).toHaveLength(1);
+
+    const createTerm = CreateTerminalRequestSchema.parse({ workspaceId: "ws-1" });
+    expect(createTerm.cols).toBe(80);
+    expect(createTerm.rows).toBe(24);
+
+    const termSummary = TerminalSessionSummarySchema.parse({
+      id: "term-1",
+      workspaceId: "ws-1",
+      cwd: "/Users/dev/Desktop/projects/gomsoon",
+      shell: "/bin/zsh",
+      cols: 120,
+      rows: 30,
+      status: "running",
+      createdAt: "2026-12-22T11:00:00.000Z",
+    });
+    expect(termSummary.status).toBe("running");
+
+    const wsResize = WsClientMessageSchema.parse({
+      type: "terminal_resize",
+      terminalId: "term-1",
+      cols: 100,
+      rows: 40,
+    });
+    expect(wsResize.type).toBe("terminal_resize");
   });
 
   it("validates catalog, patch, and WebSocket message schemas", () => {

@@ -206,6 +206,47 @@ export class SessionImportService {
     return this.workspaces.map((w) => ({ ...w }));
   }
 
+  getWorkspace(workspaceId: string): WorkspaceRecord | null {
+    const found = this.workspaces.find((w) => w.id === workspaceId);
+    return found ? { ...found } : null;
+  }
+
+  async createWorkspace(input: {
+    cwd: string;
+    name?: string;
+  }): Promise<{ workspace: WorkspaceRecord; created: boolean }> {
+    let dirStat;
+    try {
+      dirStat = await stat(input.cwd);
+    } catch {
+      throw new WorkspaceMismatchError(`Workspace directory does not exist: ${input.cwd}`);
+    }
+    if (!dirStat.isDirectory()) {
+      throw new WorkspaceMismatchError(`Workspace path is not a directory: ${input.cwd}`);
+    }
+
+    return this.enqueueMutation(async () => {
+      const canonicalCwd = await canonicalizePath(input.cwd);
+      const existing = this.workspaces.find((w) => w.cwd === canonicalCwd);
+      if (existing) {
+        return { workspace: { ...existing }, created: false };
+      }
+      const nowIso = new Date().toISOString();
+      const workspace: WorkspaceRecord = {
+        id: `ws-${randomUUID()}`,
+        name: input.name?.trim() || resolveWorkspaceName(canonicalCwd),
+        cwd: canonicalCwd,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const nextWorkspaces = [...this.workspaces.map((w) => ({ ...w })), workspace];
+      await writeJsonAtomic0600(this.workspacesPath, nextWorkspaces);
+      this.workspaces = nextWorkspaces;
+      this.notifyChanged();
+      return { workspace: { ...workspace }, created: true };
+    });
+  }
+
   listImportedSessions(options: { includeArchived?: boolean } = {}): ImportedSessionRecord[] {
     const filtered = options.includeArchived
       ? this.importedSessions

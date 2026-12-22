@@ -344,6 +344,198 @@ export const DaemonConfigSchema = z.object({
 });
 export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;
 
+export const ChatSessionProviderSchema = z.enum([
+  "claude",
+  "codex",
+  "gemini",
+  "antigravity",
+]);
+export type ChatSessionProvider = z.infer<typeof ChatSessionProviderSchema>;
+
+export const PermissionModeSchema = z.enum(["auto", "ask", "plan"]);
+export type PermissionMode = z.infer<typeof PermissionModeSchema>;
+
+export const PermissionDecisionSchema = z.enum([
+  "allow_once",
+  "allow_session",
+  "deny",
+]);
+export type PermissionDecision = z.infer<typeof PermissionDecisionSchema>;
+
+export const CreateWorkspaceRequestSchema = z.object({
+  cwd: z.string().trim().min(1),
+  name: z.string().trim().min(1).max(140).optional(),
+});
+export type CreateWorkspaceRequest = z.infer<typeof CreateWorkspaceRequestSchema>;
+
+export const CreateChatSessionRequestSchema = z.object({
+  workspaceId: z.string().min(1),
+  provider: ChatSessionProviderSchema,
+  title: z.string().trim().min(1).max(160).optional(),
+  model: z.string().trim().min(1).optional(),
+  mode: PermissionModeSchema.default("auto"),
+});
+export type CreateChatSessionRequest = z.infer<typeof CreateChatSessionRequestSchema>;
+
+export const SendTurnRequestSchema = z.object({
+  prompt: z.string().trim().min(1),
+  mode: PermissionModeSchema.optional(),
+  model: z.string().trim().min(1).nullable().optional(),
+  reasoningEffort: z.string().trim().min(1).optional(),
+});
+export type SendTurnRequest = z.infer<typeof SendTurnRequestSchema>;
+
+export const RespondPermissionRequestSchema = z.object({
+  decision: PermissionDecisionSchema,
+});
+export type RespondPermissionRequest = z.infer<typeof RespondPermissionRequestSchema>;
+
+export const ChatToolCallSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  status: z.enum(["pending", "running", "done", "error"]).default("running"),
+  summary: z.string().default(""),
+  input: z.string().optional(),
+  output: z.string().optional(),
+});
+export type ChatToolCall = z.infer<typeof ChatToolCallSchema>;
+
+export const ChatMessageSchema = z.object({
+  id: z.string().min(1),
+  role: z.enum(["user", "assistant", "system"]),
+  text: z.string(),
+  timestamp: z.string().datetime(),
+  streaming: z.boolean().default(false),
+  toolCalls: z.array(ChatToolCallSchema).default([]),
+});
+export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+
+export const PermissionRequestSchema = z.object({
+  id: z.string().min(1),
+  sessionId: z.string().min(1),
+  turnId: z.string().min(1),
+  toolName: z.string().min(1),
+  summary: z.string().min(1),
+  command: z.string().optional(),
+  input: z.string().optional(),
+  cwd: z.string().optional(),
+  createdAt: z.string().datetime(),
+  status: z.enum(["pending", "resolved"]).default("pending"),
+  decision: PermissionDecisionSchema.optional(),
+});
+export type PermissionRequest = z.infer<typeof PermissionRequestSchema>;
+
+export const ChatSessionStatusSchema = z.enum([
+  "idle",
+  "running",
+  "waiting_permission",
+  "error",
+]);
+export type ChatSessionStatus = z.infer<typeof ChatSessionStatusSchema>;
+
+export const ChatSessionStateSchema = z.object({
+  sessionId: z.string().min(1),
+  workspaceId: z.string().min(1),
+  provider: ChatSessionProviderSchema,
+  nativeId: z.string().min(1).nullable().optional(),
+  title: z.string().min(1),
+  cwd: z.string().min(1),
+  model: z.string().min(1).optional(),
+  mode: PermissionModeSchema.default("auto"),
+  status: ChatSessionStatusSchema.default("idle"),
+  revision: z.number().int().nonnegative().default(0),
+  activeTurnId: z.string().min(1).nullable().optional(),
+  pendingPermissions: z.array(PermissionRequestSchema).default([]),
+  messages: z.array(ChatMessageSchema).default([]),
+  importedAt: z.string().datetime().optional(),
+  transcriptTruncated: z.boolean().default(false),
+  error: z.string().nullable().optional(),
+  updatedAt: z.string().datetime(),
+});
+export type ChatSessionState = z.infer<typeof ChatSessionStateSchema>;
+
+export const GitDiffScopeSchema = z.enum(["uncommitted", "branch"]);
+export type GitDiffScope = z.infer<typeof GitDiffScopeSchema>;
+
+export const GitDiffFileStatusSchema = z.enum([
+  "added",
+  "modified",
+  "deleted",
+  "renamed",
+  "untracked",
+]);
+export type GitDiffFileStatus = z.infer<typeof GitDiffFileStatusSchema>;
+
+export const GitDiffFileSchema = z.object({
+  path: z.string().min(1),
+  oldPath: z.string().min(1).optional(),
+  status: GitDiffFileStatusSchema,
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  binary: z.boolean().default(false),
+  truncated: z.boolean().default(false),
+  patch: z.string(),
+});
+export type GitDiffFile = z.infer<typeof GitDiffFileSchema>;
+
+export const WorkspaceDiffResponseSchema = z.object({
+  workspaceId: z.string().min(1),
+  cwd: z.string().min(1),
+  isGitRepo: z.boolean(),
+  scope: GitDiffScopeSchema,
+  branch: z.string().nullable().optional(),
+  baseRef: z.string().nullable().optional(),
+  totalAdditions: z.number().int().nonnegative(),
+  totalDeletions: z.number().int().nonnegative(),
+  truncated: z.boolean().default(false),
+  files: z.array(GitDiffFileSchema),
+  generatedAt: z.string().datetime(),
+});
+export type WorkspaceDiffResponse = z.infer<typeof WorkspaceDiffResponseSchema>;
+
+export const CreateTerminalRequestSchema = z.object({
+  workspaceId: z.string().min(1),
+  cols: z.number().int().min(20).max(400).default(80),
+  rows: z.number().int().min(5).max(160).default(24),
+});
+export type CreateTerminalRequest = z.infer<typeof CreateTerminalRequestSchema>;
+
+export const TerminalSessionSummarySchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1),
+  cwd: z.string().min(1),
+  shell: z.string().min(1),
+  cols: z.number().int().positive(),
+  rows: z.number().int().positive(),
+  status: z.enum(["running", "exited"]),
+  exitCode: z.number().int().nullable().optional(),
+  createdAt: z.string().datetime(),
+});
+export type TerminalSessionSummary = z.infer<typeof TerminalSessionSummarySchema>;
+
+export const WsClientMessageSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("terminal_attach"),
+    terminalId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("terminal_detach"),
+    terminalId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("terminal_input"),
+    terminalId: z.string().min(1),
+    data: z.string().max(65_536),
+  }),
+  z.object({
+    type: z.literal("terminal_resize"),
+    terminalId: z.string().min(1),
+    cols: z.number().int().min(20).max(400),
+    rows: z.number().int().min(5).max(160),
+  }),
+]);
+export type WsClientMessage = z.infer<typeof WsClientMessageSchema>;
+
 export const SENSITIVE_ENV_KEY_PATTERN =
   /^(?!SSH_AUTH_SOCK$).*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL)/i;
 

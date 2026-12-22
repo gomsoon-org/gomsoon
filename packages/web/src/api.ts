@@ -1,18 +1,28 @@
 import type {
   AgentProfile,
+  ChatSessionProvider,
+  ChatSessionState,
   DaemonConfigPatch,
+  GitDiffScope,
   ImportAllActiveSessionsResponse,
   ImportedSessionRecord,
   NativeSessionProvider,
   NativeSessionsListResponse,
+  PermissionDecision,
+  PermissionMode,
+  PermissionRequest,
   ProviderCatalogSnapshot,
   ProviderId,
   RedactedDaemonConfig,
   SessionTranscript,
   SidebarState,
   SidebarStatePatch,
+  TerminalSessionSummary,
+  WorkspaceDiffResponse,
   WorkspaceRecord,
+  WsClientMessage,
 } from "@gomsoon/protocol";
+import type { ChatWsEvent } from "./workspace-state";
 
 function getDaemonWsUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -67,6 +77,25 @@ export async function fetchWorkspaces(): Promise<WorkspaceRecord[]> {
   return res.workspaces;
 }
 
+export async function createWorkspace(input: {
+  cwd: string;
+  name?: string;
+}): Promise<{ workspace: WorkspaceRecord; created: boolean }> {
+  return requestJson<{ workspace: WorkspaceRecord; created: boolean }>("/api/workspaces", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function fetchWorkspaceDiff(
+  workspaceId: string,
+  scope: GitDiffScope = "uncommitted",
+): Promise<WorkspaceDiffResponse> {
+  return requestJson<WorkspaceDiffResponse>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/diff?scope=${encodeURIComponent(scope)}`,
+  );
+}
+
 export async function fetchImportedSessions(
   includeArchived = false,
 ): Promise<ImportedSessionRecord[]> {
@@ -97,6 +126,115 @@ export async function unarchiveSession(sessionId: string): Promise<ImportedSessi
   );
   return res.session;
 }
+
+export async function fetchProviderCatalogs(): Promise<ProviderCatalogSnapshot[]> {
+  const res = await requestJson<{ providers: ProviderCatalogSnapshot[] }>("/api/providers");
+  return res.providers;
+}
+
+export async function fetchChatSessions(): Promise<ChatSessionState[]> {
+  const res = await requestJson<{ sessions: ChatSessionState[] }>("/api/chat/sessions");
+  return res.sessions;
+}
+
+export async function createChatSession(input: {
+  workspaceId: string;
+  provider: ChatSessionProvider;
+  title?: string;
+  model?: string;
+  mode?: PermissionMode;
+}): Promise<ChatSessionState> {
+  const res = await requestJson<{ session: ChatSessionState }>("/api/chat/sessions", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return res.session;
+}
+
+export async function fetchChatSession(sessionId: string): Promise<ChatSessionState> {
+  const res = await requestJson<{ session: ChatSessionState }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
+  );
+  return res.session;
+}
+
+export async function sendChatTurn(
+  sessionId: string,
+  input: {
+    prompt: string;
+    mode?: PermissionMode;
+    model?: string | null;
+    reasoningEffort?: string;
+  },
+): Promise<{ session: ChatSessionState; turnId: string }> {
+  return requestJson<{ session: ChatSessionState; turnId: string }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/turns`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function cancelChatTurn(sessionId: string): Promise<boolean> {
+  const res = await requestJson<{ cancelled: boolean }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/cancel`,
+    { method: "POST" },
+  );
+  return res.cancelled;
+}
+
+export async function respondToPermission(
+  sessionId: string,
+  permissionId: string,
+  decision: PermissionDecision,
+): Promise<PermissionRequest> {
+  const res = await requestJson<{ permission: PermissionRequest }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    },
+  );
+  return res.permission;
+}
+
+export async function fetchTerminals(workspaceId?: string): Promise<TerminalSessionSummary[]> {
+  const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
+  const res = await requestJson<{ terminals: TerminalSessionSummary[] }>(`/api/terminals${qs}`);
+  return res.terminals;
+}
+
+export async function createTerminal(input: {
+  workspaceId: string;
+  cols?: number;
+  rows?: number;
+}): Promise<TerminalSessionSummary> {
+  const res = await requestJson<{ terminal: TerminalSessionSummary }>("/api/terminals", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return res.terminal;
+}
+
+export async function deleteTerminal(terminalId: string): Promise<boolean> {
+  const res = await requestJson<{ deleted: boolean }>(
+    `/api/terminals/${encodeURIComponent(terminalId)}`,
+    { method: "DELETE" },
+  );
+  return res.deleted;
+}
+
+export type TerminalWsEvent =
+  | {
+      type: "terminal_snapshot";
+      terminalId: string;
+      data: string;
+      status: "running" | "exited";
+      exitCode?: number | null;
+    }
+  | { type: "terminal_output"; terminalId: string; data: string }
+  | { type: "terminal_exit"; terminalId: string; exitCode: number | null; signal?: number };
 
 export async function fetchDaemonConfig(): Promise<RedactedDaemonConfig> {
   const res = await requestJson<{ config: RedactedDaemonConfig }>("/api/config");
@@ -176,14 +314,26 @@ export async function patchSidebarState(patch: SidebarStatePatch): Promise<Sideb
 export interface DaemonWsCallbacks {
   onStatusChange: (connected: boolean) => void;
   onSessionsSnapshot: (snapshot: {
+    daemonBootId?: string;
+    isHello?: boolean;
     workspaces: WorkspaceRecord[];
     importedSessions: ImportedSessionRecord[];
+    chatSessions?: ChatSessionState[];
+    terminals?: TerminalSessionSummary[];
   }) => void;
+  onChatEvent?: (event: ChatWsEvent) => void;
+  onTerminalsUpdated?: (terminals: TerminalSessionSummary[]) => void;
+  onTerminalEvent?: (event: TerminalWsEvent) => void;
   onSidebarState?: (sidebarState: SidebarState) => void;
   onConfigUpdated?: (config: RedactedDaemonConfig) => void;
 }
 
-export function connectDaemonWs(callbacks: DaemonWsCallbacks): () => void {
+export interface DaemonWsClient {
+  send(message: WsClientMessage): boolean;
+  close(): void;
+}
+
+export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
   let closed = false;
   let socket: WebSocket | null = null;
   let retryTimer: number | null = null;
@@ -200,37 +350,68 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): () => void {
     }
 
     socket.addEventListener("open", () => {
-      retryDelayMs = 1000;
       callbacks.onStatusChange(true);
     });
 
     socket.addEventListener("message", (event) => {
       try {
-        const msg = JSON.parse(String(event.data)) as {
-          type?: string;
-          workspaces?: WorkspaceRecord[];
-          importedSessions?: ImportedSessionRecord[];
-          sidebarState?: SidebarState;
-          config?: RedactedDaemonConfig;
-        };
+        const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
+        const type = msg["type"];
         if (
-          (msg.type === "hello" || msg.type === "sessions_updated") &&
-          Array.isArray(msg.workspaces) &&
-          Array.isArray(msg.importedSessions)
+          (type === "hello" || type === "sidebar_state_updated") &&
+          msg["sidebarState"] &&
+          typeof msg["sidebarState"] === "object"
         ) {
+          callbacks.onSidebarState?.(msg["sidebarState"] as SidebarState);
+        }
+        if (type === "config_updated" && msg["config"] && typeof msg["config"] === "object") {
+          callbacks.onConfigUpdated?.(msg["config"] as RedactedDaemonConfig);
+        }
+        if (
+          (type === "hello" || type === "sessions_updated") &&
+          Array.isArray(msg["workspaces"]) &&
+          Array.isArray(msg["importedSessions"])
+        ) {
+          if (type === "hello") {
+            // Reset reconnect backoff only after hello arrives cleanly.
+            retryDelayMs = 1000;
+          }
           callbacks.onSessionsSnapshot({
-            workspaces: msg.workspaces,
-            importedSessions: msg.importedSessions,
+            daemonBootId:
+              typeof msg["daemonBootId"] === "string" ? msg["daemonBootId"] : undefined,
+            isHello: type === "hello",
+            workspaces: msg["workspaces"] as WorkspaceRecord[],
+            importedSessions: msg["importedSessions"] as ImportedSessionRecord[],
+            chatSessions: Array.isArray(msg["chatSessions"])
+              ? (msg["chatSessions"] as ChatSessionState[])
+              : undefined,
+            terminals: Array.isArray(msg["terminals"])
+              ? (msg["terminals"] as TerminalSessionSummary[])
+              : undefined,
           });
+          return;
+        }
+        if (type === "terminals_updated" && Array.isArray(msg["terminals"])) {
+          callbacks.onTerminalsUpdated?.(msg["terminals"] as TerminalSessionSummary[]);
+          return;
         }
         if (
-          (msg.type === "hello" || msg.type === "sidebar_state_updated") &&
-          msg.sidebarState
+          type === "terminal_snapshot" ||
+          type === "terminal_output" ||
+          type === "terminal_exit"
         ) {
-          callbacks.onSidebarState?.(msg.sidebarState);
+          callbacks.onTerminalEvent?.(msg as unknown as TerminalWsEvent);
+          return;
         }
-        if (msg.type === "config_updated" && msg.config) {
-          callbacks.onConfigUpdated?.(msg.config);
+        if (
+          type === "chat_session_updated" ||
+          type === "chat_turn_delta" ||
+          type === "chat_tool_call" ||
+          type === "chat_permission_requested" ||
+          type === "chat_permission_resolved" ||
+          type === "chat_turn_finished"
+        ) {
+          callbacks.onChatEvent?.(msg as unknown as ChatWsEvent);
         }
       } catch {
         // Ignore malformed WS payloads
@@ -258,12 +439,21 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): () => void {
 
   connect();
 
-  return () => {
-    closed = true;
-    if (retryTimer !== null) {
-      window.clearTimeout(retryTimer);
-      retryTimer = null;
-    }
-    socket?.close();
+  return {
+    send(message: WsClientMessage): boolean {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        return false;
+      }
+      socket.send(JSON.stringify(message));
+      return true;
+    },
+    close() {
+      closed = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      socket?.close();
+    },
   };
 }

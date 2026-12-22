@@ -13,7 +13,13 @@ import type {
 } from "@gomsoon/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { startDaemon, type RunningDaemon } from "./index.js";
+import {
+  isDaemonHostAllowed,
+  isDaemonOriginAllowed,
+  isExactJsonContentType,
+  startDaemon,
+  type RunningDaemon,
+} from "./index.js";
 
 function openWs(url: string): Promise<{
   ws: WebSocket;
@@ -134,6 +140,7 @@ describe("@gomsoon/daemon", () => {
     daemon = await startDaemon({
       homeDir: tempHome,
       config: { host: "127.0.0.1", port: 0 },
+      allowedOrigins: ["http://127.0.0.1:5175"],
     });
     const baseUrl = `http://${daemon.host}:${daemon.port}`;
 
@@ -148,7 +155,7 @@ describe("@gomsoon/daemon", () => {
       method: "OPTIONS",
       headers: { origin: "https://evil.example" },
     });
-    expect(untrustedPreflight.status).toBe(204);
+    expect(untrustedPreflight.status).toBe(403);
     expect(untrustedPreflight.headers.get("access-control-allow-origin")).toBeNull();
 
     const res1 = await fetch(`${baseUrl}/api/sidebar`, {
@@ -679,6 +686,264 @@ describe("@gomsoon/daemon", () => {
       sessions: ImportedSessionRecord[];
     };
     expect(afterUnarch.sessions).toHaveLength(2);
+  });
+
+  it("exposes workspace creation, git diff, WebSocket PTY terminal, and live chat endpoints", async () => {
+    tempHome = await mkdtemp(join(tmpdir(), "gomsoon-daemon-ws-view-"));
+    const repoDir = join(tempHome, "workspace-demo");
+    await mkdir(repoDir, { recursive: true });
+    await writeFile(join(repoDir, "hello.txt"), "hello world\n", "utf8");
+
+    const fakeClaude = join(tempHome, "fake-claude-live");
+    await writeFile(
+      fakeClaude,
+      `#!/usr/bin/env node
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "live-native-1" }));
+    console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Daemon live OK" } } }));
+    console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false }));
+    process.exit(0);
+  }
+});
+`,
+      "utf8",
+    );
+    await chmod(fakeClaude, 0o755);
+
+    daemon = await startDaemon({
+      homeDir: join(tempHome, "home"),
+      config: {
+        host: "127.0.0.1",
+        port: 0,
+        providers: {
+          claude: {
+            command: fakeClaude,
+            env: {},
+            unsetEnv: [],
+            enabled: true,
+            additionalModels: [],
+          },
+        },
+      },
+    });
+
+    const baseUrl = `http://${daemon.host}:${daemon.port}`;
+
+    // Reject missing directory
+    const badWs = await fetch(`${baseUrl}/api/workspaces`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cwd: join(tempHome, "does-not-exist") }),
+    });
+    expect(badWs.status).toBe(400);
+
+    // Create workspace
+    const createWs = await fetch(`${baseUrl}/api/workspaces`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cwd: repoDir, name: "demo-repo" }),
+    });
+    expect(createWs.status).toBe(201);
+    const { workspace } = (await createWs.json()) as { workspace: WorkspaceRecord };
+    expect(workspace.name).toBe("demo-repo");
+
+    // Diff on non-git workspace returns isGitRepo=false cleanly (200)
+    const diffRes = await fetch(
+      `${baseUrl}/api/workspaces/${encodeURIComponent(workspace.id)}/diff?scope=uncommitted`,
+    );
+    expect(diffRes.status).toBe(200);
+    const diffJson = (await diffRes.json()) as { isGitRepo: boolean; files: unknown[] };
+    expect(diffJson.isGitRepo).toBe(false);
+    expect(diffJson.files).toEqual([]);
+
+    // Invalid diff scope returns 400
+    const badDiff = await fetch(
+      `${baseUrl}/api/workspaces/${encodeURIComponent(workspace.id)}/diff?scope=invalid`,
+    );
+    expect(badDiff.status).toBe(400);
+
+    // Embedded PTY terminal over HTTP + WebSocket
+    const termCreate = await fetch(`${baseUrl}/api/terminals`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: workspace.id, cols: 80, rows: 24 }),
+    });
+    expect(termCreate.status).toBe(201);
+    const { terminal } = (await termCreate.json()) as { terminal: { id: string } };
+
+    const ws = new WebSocket(`ws://${daemon.host}:${daemon.port}/ws`);
+    const wsEvents: Array<Record<string, unknown>> = [];
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      ws.on("message", (raw) => {
+        wsEvents.push(JSON.parse(raw.toString("utf8")) as Record<string, unknown>);
+      });
+
+      ws.send(JSON.stringify({ type: "terminal_attach", terminalId: terminal.id }));
+      ws.send(
+        JSON.stringify({
+          type: "terminal_input",
+          terminalId: terminal.id,
+          data: "echo WS_PTY_ECHO_OK\n",
+        }),
+      );
+
+      // Live chat session + turn over HTTP + WS streaming
+      const chatCreate = await fetch(`${baseUrl}/api/chat/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: workspace.id, provider: "claude" }),
+      });
+      expect(chatCreate.status).toBe(201);
+      const { session } = (await chatCreate.json()) as { session: { sessionId: string } };
+
+      const turnRes = await fetch(
+        `${baseUrl}/api/chat/sessions/${encodeURIComponent(session.sessionId)}/turns`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ prompt: "Say hello" }),
+        },
+      );
+      expect(turnRes.status).toBe(202);
+
+      // Wait for both PTY echo and chat_turn_finished
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 6000;
+        const poll = () => {
+          const sawPty = wsEvents.some(
+            (e) => e["type"] === "terminal_output" && String(e["data"]).includes("WS_PTY_ECHO_OK"),
+          );
+          const sawChat = wsEvents.some(
+            (e) => e["type"] === "chat_turn_finished" && e["sessionId"] === session.sessionId,
+          );
+          if (sawPty && sawChat) {
+            resolve();
+            return;
+          }
+          if (Date.now() > deadline) {
+            reject(new Error(`Timed out waiting for WS events. sawPty=${sawPty} sawChat=${sawChat}`));
+            return;
+          }
+          setTimeout(poll, 40);
+        };
+        poll();
+      });
+
+      const fetchedChat = await fetch(
+        `${baseUrl}/api/chat/sessions/${encodeURIComponent(session.sessionId)}`,
+      );
+      expect(fetchedChat.status).toBe(200);
+      const chatBody = (await fetchedChat.json()) as {
+        session: { messages: Array<{ text: string }> };
+      };
+      expect(chatBody.session.messages.at(-1)?.text).toBe("Daemon live OK");
+    } finally {
+      ws.close();
+    }
+
+    const delTerm = await fetch(`${baseUrl}/api/terminals/${encodeURIComponent(terminal.id)}`, {
+      method: "DELETE",
+    });
+    expect(delTerm.status).toBe(200);
+
+    // Cross-origin HTTP POST and WebSocket upgrades are rejected with 403
+    const evilPost = await fetch(`${baseUrl}/api/terminals`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "https://evil.example",
+      },
+      body: JSON.stringify({ workspaceId: workspace.id }),
+    });
+    expect(evilPost.status).toBe(403);
+
+    const evilWsBlocked = await new Promise<boolean>((resolve) => {
+      const badWs = new WebSocket(`ws://${daemon!.host}:${daemon!.port}/ws`, {
+        headers: { origin: "https://evil.example" },
+      });
+      badWs.once("unexpected-response", (_req, res) => {
+        resolve(res.statusCode === 403);
+      });
+      badWs.once("open", () => {
+        badWs.close();
+        resolve(false);
+      });
+      badWs.once("error", () => {
+        resolve(true);
+      });
+    });
+    expect(evilWsBlocked).toBe(true);
+
+    // DNS rebinding, cross-port localhost, and spoofed Content-Type are all rejected
+    expect(isDaemonHostAllowed("rebind.example:7420", "127.0.0.1")).toBe(false);
+    expect(isDaemonOriginAllowed("http://rebind.example:7420", "rebind.example:7420")).toBe(false);
+    expect(isDaemonOriginAllowed("http://localhost:3000", "127.0.0.1:7420")).toBe(false);
+    expect(isDaemonOriginAllowed("http://localhost:7420", "127.0.0.1:7420")).toBe(true);
+    // F46: configured allowedOrigins hostname is accepted by Host + Origin checks
+    expect(
+      isDaemonOriginAllowed("http://my-mac.local:5173", "my-mac.local:5173", {
+        boundHost: "127.0.0.1",
+        allowedOrigins: ["http://my-mac.local:5173"],
+      }),
+    ).toBe(true);
+    expect(isExactJsonContentType("text/plain; x=application/json")).toBe(false);
+    expect(isExactJsonContentType("application/json; charset=utf-8")).toBe(true);
+
+    // Parameterized text/plain spoofing application/json returns 415
+    const spoofedCt = await fetch(`${baseUrl}/api/terminals`, {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain; x=application/json",
+        origin: `http://${daemon.host}:${daemon.port}`,
+      },
+      body: JSON.stringify({ workspaceId: workspace.id }),
+    });
+    expect(spoofedCt.status).toBe(415);
+
+    // F37/F38: WS hello includes daemonBootId and lightweight chat summaries (no full messages)
+    const helloMsg = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const ws2 = new WebSocket(`ws://${daemon!.host}:${daemon!.port}/ws`);
+      ws2.once("message", (raw) => {
+        ws2.close();
+        resolve(JSON.parse(raw.toString("utf8")) as Record<string, unknown>);
+      });
+      ws2.once("error", reject);
+    });
+    expect(helloMsg["type"]).toBe("hello");
+    expect(typeof helloMsg["daemonBootId"]).toBe("string");
+    const helloChats = helloMsg["chatSessions"] as Array<{ messages: unknown[] }>;
+    expect(helloChats.length).toBeGreaterThan(0);
+    expect(helloChats.every((c) => c.messages.length === 0)).toBe(true);
+
+    // Idempotent double close does not throw
+    await daemon.close();
+    await daemon.close();
+    daemon = undefined;
+
+    // F43: staticDir responses include anti-clickjacking CSP and nosniff headers
+    const staticDir = join(tempHome, "static-web");
+    await mkdir(staticDir, { recursive: true });
+    await writeFile(join(staticDir, "index.html"), "<!doctype html><h1>OK</h1>", "utf8");
+    daemon = await startDaemon({
+      homeDir: join(tempHome, "home-static"),
+      config: { host: "127.0.0.1", port: 0 },
+      staticDir,
+    });
+    const staticRes = await fetch(`http://${daemon.host}:${daemon.port}/`);
+    expect(staticRes.status).toBe(200);
+    expect(staticRes.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+    expect(staticRes.headers.get("x-content-type-options")).toBe("nosniff");
+    await daemon.close();
+    daemon = undefined;
   });
 
   it("reads redacted config, reveals sensitive env on explicit request, patches config & sidebar atomically, and rejects invalid payloads", async () => {

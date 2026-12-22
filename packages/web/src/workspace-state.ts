@@ -1,0 +1,379 @@
+import type {
+  ChatSessionProvider,
+  ChatSessionState,
+  ChatSessionStatus,
+  ChatToolCall,
+  ImportedSessionRecord,
+  PermissionDecision,
+  PermissionRequest,
+  WorkspaceRecord,
+} from "@gomsoon/protocol";
+
+export type ChatWsEvent =
+  | { type: "chat_session_updated"; session: ChatSessionState }
+  | {
+      type: "chat_turn_delta";
+      sessionId: string;
+      turnId: string;
+      messageId: string;
+      delta: string;
+      revision?: number;
+    }
+  | {
+      type: "chat_tool_call";
+      sessionId: string;
+      turnId: string;
+      messageId: string;
+      toolCall: ChatToolCall;
+      revision?: number;
+    }
+  | { type: "chat_permission_requested"; permission: PermissionRequest; revision?: number }
+  | {
+      type: "chat_permission_resolved";
+      sessionId: string;
+      permissionId: string;
+      decision: PermissionDecision;
+      revision?: number;
+    }
+  | {
+      type: "chat_turn_finished";
+      sessionId: string;
+      turnId: string;
+      status: "completed" | "cancelled" | "error";
+      error?: string;
+      revision?: number;
+    };
+
+export type ClientChatSessionState = ChatSessionState & {
+  messagesStale?: boolean;
+  pendingEvents?: ChatWsEvent[];
+};
+
+const MAX_PENDING_STALE_EVENTS = 200;
+
+function sanitizeMessagesForStatus(
+  messages: ChatSessionState["messages"],
+  status: ChatSessionStatus,
+): ChatSessionState["messages"] {
+  if (status === "running" || status === "waiting_permission") return messages;
+  return messages.map((m) => (m.streaming ? { ...m, streaming: false } : m));
+}
+
+export function mergeNewerSessionSnapshot(
+  prev: Record<string, ClientChatSessionState>,
+  incoming: ChatSessionState,
+  options: { isSummary?: boolean } = {},
+): Record<string, ClientChatSessionState> {
+  const existing = prev[incoming.sessionId];
+  const existingRev = existing?.revision ?? 0;
+  const incomingRev = incoming.revision ?? 0;
+
+  if (options.isSummary) {
+    if (existing && existingRev > incomingRev) {
+      return prev;
+    }
+    if (!existing) {
+      return {
+        ...prev,
+        [incoming.sessionId]: {
+          ...incoming,
+          messagesStale: true,
+          pendingEvents: [],
+        },
+      };
+    }
+    const movedAhead = incomingRev > existingRev;
+    const stale = movedAhead || Boolean(existing.messagesStale) || existing.messages.length === 0;
+    const visualMessages =
+      existing.messages.length > 0 && incoming.messages.length === 0
+        ? sanitizeMessagesForStatus(existing.messages, incoming.status)
+        : incoming.messages;
+    return {
+      ...prev,
+      [incoming.sessionId]: {
+        ...incoming,
+        messages: visualMessages,
+        messagesStale: stale,
+        pendingEvents: stale ? (movedAhead ? [] : existing.pendingEvents ?? []) : undefined,
+      },
+    };
+  }
+
+  // Non-summary full snapshot (HTTP fetchChatSession or WS chat_session_updated).
+  if (existing && existingRev > incomingRev) {
+    return prev;
+  }
+
+  const buffered = existing?.messagesStale ? (existing.pendingEvents ?? []) : [];
+  let nextMap: Record<string, ClientChatSessionState> = {
+    ...prev,
+    [incoming.sessionId]: {
+      ...incoming,
+      messagesStale: false,
+      pendingEvents: undefined,
+    },
+  };
+  for (const ev of buffered) {
+    nextMap = applyChatWsEvent(nextMap, ev);
+  }
+  return nextMap;
+}
+
+export function replaceSessionsForBootChange(
+  incoming: readonly ChatSessionState[],
+  prev?: Record<string, ClientChatSessionState>,
+  preserveSessionId?: string | null,
+): Record<string, ClientChatSessionState> {
+  const next: Record<string, ClientChatSessionState> = {};
+  for (const session of incoming) {
+    next[session.sessionId] = {
+      ...session,
+      messagesStale: true,
+      pendingEvents: [],
+    };
+  }
+  // Keep an active unpersisted imported session shell mounted at revision 0 while re-hydrating
+  // so WorkspaceWorkbench does not flash/unmount across a daemon restart.
+  if (preserveSessionId && !next[preserveSessionId] && prev?.[preserveSessionId]) {
+    const kept = prev[preserveSessionId]!;
+    next[preserveSessionId] = {
+      ...kept,
+      revision: 0,
+      status: "idle",
+      activeTurnId: null,
+      pendingPermissions: [],
+      messages: sanitizeMessagesForStatus(kept.messages, "idle"),
+      messagesStale: true,
+      pendingEvents: [],
+    };
+  }
+  return next;
+}
+
+export interface UnifiedSidebarSession {
+  id: string;
+  workspaceId: string;
+  provider: ChatSessionProvider;
+  title: string;
+  cwd: string;
+  updatedAt: string;
+  isImported: boolean;
+  status: ChatSessionStatus;
+  pendingPermissionCount: number;
+}
+
+export function applyChatWsEvent(
+  prev: Record<string, ClientChatSessionState>,
+  event: ChatWsEvent,
+): Record<string, ClientChatSessionState> {
+  if (event.type === "chat_session_updated") {
+    return mergeNewerSessionSnapshot(prev, event.session);
+  }
+
+  const targetSessionId =
+    event.type === "chat_permission_requested" ? event.permission.sessionId : event.sessionId;
+  const sess = prev[targetSessionId];
+  if (!sess) return prev;
+
+  // While messages are marked stale (after a WS hello summary), buffer all per-session WS events
+  // in a bounded sliding tail window without splicing onto stale messages or advancing sess.revision
+  // past helloRev. Every post-hello HTTP hydration (incomingRev >= helloRev) then replays them cleanly.
+  if (sess.messagesStale) {
+    const queued = sess.pendingEvents ?? [];
+    const nextQueued =
+      queued.length >= MAX_PENDING_STALE_EVENTS
+        ? [...queued.slice(-(MAX_PENDING_STALE_EVENTS - 1)), event]
+        : [...queued, event];
+    return {
+      ...prev,
+      [sess.sessionId]: {
+        ...sess,
+        pendingEvents: nextQueued,
+      },
+    };
+  }
+
+  if (event.type === "chat_permission_requested") {
+    if (event.revision !== undefined && event.revision < (sess.revision ?? 0)) {
+      return prev;
+    }
+    const exists = sess.pendingPermissions.some((p) => p.id === event.permission.id);
+    const pendingPermissions = exists
+      ? sess.pendingPermissions
+      : [...sess.pendingPermissions, event.permission];
+    return {
+      ...prev,
+      [sess.sessionId]: {
+        ...sess,
+        revision: Math.max(sess.revision ?? 0, event.revision ?? (sess.revision ?? 0)),
+        status: "waiting_permission",
+        pendingPermissions,
+      },
+    };
+  }
+
+  if (event.type === "chat_turn_delta") {
+    // Reject equal-or-older revisions for deltas so an HTTP snapshot that already contains this delta
+    // never has the same text appended a second time.
+    if (event.revision !== undefined && event.revision <= (sess.revision ?? 0)) {
+      return prev;
+    }
+    // Never advance revision on an unhydrated stub whose message list lacks event.messageId;
+    // otherwise live deltas could out-revision and lock out the in-flight HTTP hydration.
+    if (!sess.messages.some((m) => m.id === event.messageId)) {
+      return prev;
+    }
+    const nextRevision = Math.max(sess.revision ?? 0, event.revision ?? (sess.revision ?? 0));
+    const messages = sess.messages.map((m) =>
+      m.id === event.messageId ? { ...m, text: m.text + event.delta, streaming: true } : m,
+    );
+    return {
+      ...prev,
+      [sess.sessionId]: { ...sess, revision: nextRevision, messages },
+    };
+  }
+  if (event.revision !== undefined && event.revision < (sess.revision ?? 0)) {
+    return prev;
+  }
+  const nextRevision = Math.max(sess.revision ?? 0, event.revision ?? (sess.revision ?? 0));
+
+  if (event.type === "chat_tool_call") {
+    if (!sess.messages.some((m) => m.id === event.messageId)) {
+      return prev;
+    }
+    const messages = sess.messages.map((m) => {
+      if (m.id !== event.messageId) return m;
+      const idx = m.toolCalls.findIndex((t) => t.id === event.toolCall.id);
+      const toolCalls =
+        idx === -1
+          ? [...m.toolCalls, event.toolCall]
+          : m.toolCalls.map((t, i) => (i === idx ? { ...t, ...event.toolCall } : t));
+      return { ...m, toolCalls };
+    });
+    return {
+      ...prev,
+      [sess.sessionId]: { ...sess, revision: nextRevision, messages },
+    };
+  }
+
+  if (event.type === "chat_permission_resolved") {
+    const pendingPermissions = sess.pendingPermissions.filter(
+      (p) => p.id !== event.permissionId,
+    );
+    return {
+      ...prev,
+      [sess.sessionId]: {
+        ...sess,
+        revision: nextRevision,
+        pendingPermissions,
+        status:
+          pendingPermissions.length === 0 && sess.status === "waiting_permission"
+            ? "running"
+            : sess.status,
+      },
+    };
+  }
+
+  if (event.type === "chat_turn_finished") {
+    const messages = sess.messages.map((m) => (m.streaming ? { ...m, streaming: false } : m));
+    return {
+      ...prev,
+      [sess.sessionId]: {
+        ...sess,
+        revision: nextRevision,
+        status: event.status === "error" ? "error" : "idle",
+        activeTurnId: null,
+        pendingPermissions: [],
+        error: event.error ?? null,
+        messages,
+      },
+    };
+  }
+
+  return prev;
+}
+
+export function mergeSidebarSessions(
+  importedSessions: readonly ImportedSessionRecord[],
+  liveSessions: readonly ChatSessionState[],
+): UnifiedSidebarSession[] {
+  const byId = new Map<string, UnifiedSidebarSession>();
+  const archivedIds = new Set<string>();
+
+  for (const imp of importedSessions) {
+    if (imp.archivedAt !== null) {
+      archivedIds.add(imp.id);
+      continue;
+    }
+    byId.set(imp.id, {
+      id: imp.id,
+      workspaceId: imp.workspaceId,
+      provider: imp.provider,
+      title: imp.title,
+      cwd: imp.cwd,
+      updatedAt: imp.updatedAt,
+      isImported: true,
+      status: "idle",
+      pendingPermissionCount: 0,
+    });
+  }
+
+  for (const live of liveSessions) {
+    if (archivedIds.has(live.sessionId)) continue;
+    const existing = byId.get(live.sessionId);
+    byId.set(live.sessionId, {
+      id: live.sessionId,
+      workspaceId: live.workspaceId,
+      provider: live.provider,
+      title: live.title,
+      cwd: live.cwd,
+      updatedAt: live.updatedAt,
+      isImported: existing?.isImported ?? false,
+      status: live.status,
+      pendingPermissionCount: live.pendingPermissions.length,
+    });
+  }
+
+  return [...byId.values()].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}
+
+export function groupUnifiedSessionsByWorkspace(
+  workspaces: readonly WorkspaceRecord[],
+  sessions: readonly UnifiedSidebarSession[],
+  searchQuery: string,
+): Array<{ workspace: WorkspaceRecord; sessions: UnifiedSidebarSession[] }> {
+  const query = searchQuery.trim().toLowerCase();
+  const filtered = sessions.filter((s) => {
+    if (!query) return true;
+    const haystack = `${s.title} ${s.cwd} ${s.provider}`.toLowerCase();
+    return haystack.includes(query);
+  });
+
+  const byWs = new Map<string, UnifiedSidebarSession[]>();
+  for (const s of filtered) {
+    const bucket = byWs.get(s.workspaceId) ?? [];
+    bucket.push(s);
+    byWs.set(s.workspaceId, bucket);
+  }
+
+  const groups: Array<{ workspace: WorkspaceRecord; sessions: UnifiedSidebarSession[] }> = [];
+  for (const ws of workspaces) {
+    const wsSessions = (byWs.get(ws.id) ?? []).sort(
+      (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+    );
+    if (query && wsSessions.length === 0 && !ws.name.toLowerCase().includes(query)) continue;
+    groups.push({ workspace: ws, sessions: wsSessions });
+  }
+
+  groups.sort((a, b) => {
+    const aTime = a.sessions[0]
+      ? Date.parse(a.sessions[0].updatedAt)
+      : Date.parse(a.workspace.updatedAt);
+    const bTime = b.sessions[0]
+      ? Date.parse(b.sessions[0].updatedAt)
+      : Date.parse(b.workspace.updatedAt);
+    return bTime - aTime;
+  });
+
+  return groups;
+}

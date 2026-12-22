@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { isIP } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { extname, join, resolve } from "node:path";
 import {
   AgentProfileSchema,
+  CreateChatSessionRequestSchema,
+  CreateTerminalRequestSchema,
+  CreateWorkspaceRequestSchema,
   DaemonClientMessageSchema,
   DaemonConfigPatchSchema,
   DaemonConfigSchema,
+  GitDiffScopeSchema,
   ImportAllActiveSessionsRequestSchema,
   ImportSessionRequestSchema,
   NativeSessionProviderSchema,
@@ -17,14 +22,18 @@ import {
   ProviderConfigSchema,
   ProviderIdSchema,
   RedactedDaemonConfigSchema,
+  RespondPermissionRequestSchema,
   RevealEnvRequestSchema,
+  SendTurnRequestSchema,
   SidebarCatalogSchema,
   SidebarStatePatchSchema,
   SidebarStateSchema,
   WorkspaceSummarySchema,
+  WsClientMessageSchema,
   isSensitiveEnvEntry,
   mergeSidebarStatePatch,
   type AgentProfile,
+  type ChatSessionState,
   type DaemonConfig,
   type DaemonConfigPatch,
   type ImportAllActiveSessionsRequest,
@@ -42,10 +51,20 @@ import {
   type SidebarCatalog,
   type SidebarState,
   type SidebarStatePatch,
+  type TerminalSessionSummary,
+  type WorkspaceDiffResponse,
   type WorkspaceRecord,
   type WorkspaceSummary,
 } from "@gomsoon/protocol";
 import { WebSocketServer, type WebSocket } from "ws";
+import {
+  ChatRuntimeManager,
+  ChatSessionNotFoundError,
+  ChatTurnConflictError,
+  ChatWorkspaceNotFoundError,
+  PermissionNotFoundError,
+} from "./chat/chat-runtime.js";
+import { computeWorkspaceGitDiff, GitDiffError } from "./git/diff-service.js";
 import {
   ProviderRegistry,
   type BuildProviderLaunchOptions,
@@ -63,14 +82,30 @@ import {
   type ScannerRoots,
   type SingleImportResult,
 } from "./sessions/index.js";
+import { PtyTerminalManager } from "./terminal/pty-manager.js";
 
+export * from "./chat/chat-runtime.js";
+export * from "./git/diff-service.js";
 export * from "./providers/index.js";
 export * from "./sessions/index.js";
+export * from "./terminal/pty-manager.js";
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
-const MAX_WS_PAYLOAD_BYTES = 256 * 1024;
-const ALLOWED_LOCAL_ORIGIN_RE =
-  /^(?:https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?|capacitor:\/\/localhost)$/i;
+const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
+const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
+const WS_HEARTBEAT_INTERVAL_MS = 25_000;
+
+const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
 
 export interface DaemonOptions {
   homeDir?: string;
@@ -78,6 +113,8 @@ export interface DaemonOptions {
   providerAdapters?: Partial<Record<ProviderId, ProviderAdapter>>;
   baseEnv?: NodeJS.ProcessEnv;
   scannerRoots?: ScannerRoots;
+  staticDir?: string;
+  allowedOrigins?: string[];
 }
 
 export interface RunningDaemon {
@@ -120,6 +157,9 @@ export interface RunningDaemon {
   getSessionTranscript(sessionId: string): Promise<SessionTranscript | null>;
   archiveSession(sessionId: string): Promise<ImportedSessionRecord | null>;
   unarchiveSession(sessionId: string): Promise<ImportedSessionRecord | null>;
+  listChatSessions(): ChatSessionState[];
+  getWorkspaceDiff(workspaceId: string, scope?: "uncommitted" | "branch"): Promise<WorkspaceDiffResponse | null>;
+  listTerminals(workspaceId?: string): TerminalSessionSummary[];
   close(): Promise<void>;
 }
 
@@ -142,7 +182,9 @@ async function readConfigObjectStrict(filePath: string): Promise<Record<string, 
     raw = await readFile(filePath, "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      return {};
+      let closePromise: Promise<void> | null = null;
+
+  return {};
     }
     throw err;
   }
@@ -194,24 +236,16 @@ function isLoopbackAddress(address: string | undefined): boolean {
   return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
 }
 
-function isHostAndOriginLocal(req: IncomingMessage): boolean {
+function isLocalLoopbackAuthorized(
+  req: IncomingMessage,
+  originOptions: { boundHost?: string; allowedOrigins?: readonly string[] },
+): boolean {
+  if (!isLoopbackAddress(req.socket.remoteAddress)) return false;
   const hostHeader = req.headers.host;
   if (typeof hostHeader !== "string" || !LOOPBACK_HOST_HEADER_RE.test(hostHeader.trim())) {
     return false;
   }
-  const originHeader = req.headers.origin;
-  if (
-    typeof originHeader === "string" &&
-    originHeader.trim().length > 0 &&
-    !ALLOWED_LOCAL_ORIGIN_RE.test(originHeader.trim())
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function isLocalLoopbackAuthorized(req: IncomingMessage): boolean {
-  return isLoopbackAddress(req.socket.remoteAddress) && isHostAndOriginLocal(req);
+  return isDaemonOriginAllowed(req.headers.origin, hostHeader, originOptions);
 }
 
 class HttpRequestError extends Error {
@@ -272,14 +306,119 @@ function parseProvidersParam(raw: string | null): NativeSessionProvider[] | unde
   return parsed;
 }
 
-function corsHeadersFor(req: IncomingMessage): Record<string, string> {
+const CANONICAL_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function extractHostAndPort(hostHeader: string | undefined): {
+  hostname: string;
+  port: string;
+} | null {
+  if (!hostHeader) return null;
+  try {
+    const parsed = new URL(`http://${hostHeader.trim()}`);
+    return {
+      hostname: parsed.hostname.toLowerCase(),
+      port: parsed.port || "80",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isDaemonHostAllowed(
+  hostHeader: string | undefined,
+  boundHost = "127.0.0.1",
+  allowedOrigins?: readonly string[],
+): boolean {
+  const parsed = extractHostAndPort(hostHeader);
+  if (!parsed) return false;
+  const host = parsed.hostname;
+  const normalizedBound = boundHost.trim().toLowerCase();
+  if (CANONICAL_LOOPBACK_HOSTS.has(host)) return true;
+  if (host === normalizedBound) return true;
+  if (allowedOrigins) {
+    for (const origin of allowedOrigins) {
+      try {
+        if (new URL(origin).hostname.toLowerCase() === host) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed configured origins.
+      }
+    }
+  }
+  // IP literals cannot be DNS-rebound.
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  return isIP(bare) !== 0;
+}
+
+export function isExactJsonContentType(contentTypeHeader: string | undefined): boolean {
+  if (!contentTypeHeader) return false;
+  const essence = contentTypeHeader.split(";")[0]?.trim().toLowerCase() ?? "";
+  return essence === "application/json";
+}
+
+// Host + Origin validation:
+// 1. Always enforce Host allowlist first (blocks DNS rebinding even when Origin === Host or Origin is absent).
+// 2. When Origin is present, accept only exact same-origin (matching hostname+port, with canonical
+//    loopback equivalence localhost <-> 127.0.0.1 <-> [::1] ONLY on the same port) or explicitly configured origins.
+export function isDaemonOriginAllowed(
+  originHeader: string | undefined,
+  hostHeader: string | undefined,
+  options: { boundHost?: string; allowedOrigins?: readonly string[] } = {},
+): boolean {
+  if (!isDaemonHostAllowed(hostHeader, options.boundHost, options.allowedOrigins)) {
+    return false;
+  }
+  if (!originHeader) return true;
+
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.protocol !== "http:" && parsedOrigin.protocol !== "https:") {
+    return false;
+  }
+
+  if (options.allowedOrigins?.includes(parsedOrigin.origin)) {
+    return true;
+  }
+
+  const parsedHost = extractHostAndPort(hostHeader);
+  if (!parsedHost) return false;
+
+  const originPort = parsedOrigin.port || (parsedOrigin.protocol === "https:" ? "443" : "80");
+  const originHost = parsedOrigin.hostname.toLowerCase();
+
+  if (originPort !== parsedHost.port) {
+    return false;
+  }
+
+  if (originHost === parsedHost.hostname) {
+    return true;
+  }
+
+  return (
+    CANONICAL_LOOPBACK_HOSTS.has(originHost) &&
+    CANONICAL_LOOPBACK_HOSTS.has(parsedHost.hostname)
+  );
+}
+
+function corsHeadersFor(
+  req: IncomingMessage,
+  originOptions?: { boundHost?: string; allowedOrigins?: readonly string[] },
+): Record<string, string> {
   const headers: Record<string, string> = {
     "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "access-control-allow-headers": "content-type",
     vary: "origin",
   };
   const origin = req.headers.origin;
-  if (typeof origin === "string" && (origin === "null" || ALLOWED_LOCAL_ORIGIN_RE.test(origin))) {
+  if (
+    typeof origin === "string" &&
+    isDaemonOriginAllowed(origin, req.headers.host, originOptions)
+  ) {
     headers["access-control-allow-origin"] = origin;
   }
   return headers;
@@ -290,23 +429,22 @@ function sendJson(
   res: ServerResponse,
   statusCode: number,
   payload: unknown,
+  originOptions?: { boundHost?: string; allowedOrigins?: readonly string[] },
 ): void {
   res.writeHead(statusCode, {
     "content-type": "application/json",
-    ...corsHeadersFor(req),
+    ...corsHeadersFor(req, originOptions),
   });
   res.end(JSON.stringify(payload));
 }
 
-function sendNoContent(req: IncomingMessage, res: ServerResponse): void {
-  res.writeHead(204, corsHeadersFor(req));
+function sendNoContent(
+  req: IncomingMessage,
+  res: ServerResponse,
+  originOptions?: { boundHost?: string; allowedOrigins?: readonly string[] },
+): void {
+  res.writeHead(204, corsHeadersFor(req, originOptions));
   res.end();
-}
-
-function safeSend(socket: WebSocket, message: unknown): void {
-  if (socket.readyState === socket.OPEN) {
-    socket.send(JSON.stringify(message));
-  }
 }
 
 function upsertById<T extends { id: string }>(items: readonly T[], nextItem: T): T[] {
@@ -433,8 +571,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     if (!wss) return;
     const payload = JSON.stringify(message);
     for (const client of wss.clients) {
-      if (client.readyState === client.OPEN) {
+      if (client.readyState !== client.OPEN) continue;
+      if (client.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+        client.terminate();
+        continue;
+      }
+      try {
         client.send(payload);
+      } catch {
+        client.terminate();
       }
     }
   };
@@ -453,6 +598,30 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         workspaces: snapshot.workspaces,
         importedSessions: snapshot.importedSessions,
       });
+    },
+  });
+
+  const ptyManager = new PtyTerminalManager({
+    onListChanged: (terminals) => {
+      broadcast({
+        type: "terminals_updated",
+        terminals,
+      });
+    },
+  });
+
+  const chatRuntime = await ChatRuntimeManager.create({
+    homeDir,
+    getConfig: () => config,
+    baseEnv: options.baseEnv,
+    resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
+    resolveImportedSession: (sessionId) =>
+      sessionImportService
+        .listImportedSessions({ includeArchived: true })
+        .find((s) => s.id === sessionId) ?? null,
+    loadImportedTranscript: (sessionId) => sessionImportService.getTranscript(sessionId),
+    onEvent: (event) => {
+      broadcast(event);
     },
   });
 
@@ -692,13 +861,28 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       return true;
     });
 
+  const allowedOrigins = [
+    ...(options.allowedOrigins ?? []),
+    ...(process.env["GOMSOON_ALLOWED_ORIGINS"]
+      ?.split(",")
+      .map((s) => s.trim())
+      .filter(Boolean) ?? []),
+  ];
+  const resolvedStaticRoot = options.staticDir
+    ? await realpath(resolve(options.staticDir)).catch(() => null)
+    : null;
+  const daemonBootId = randomUUID();
+
   const buildHelloPayload = () => ({
     type: "hello" as const,
+    daemonBootId,
     protocolVersion: PROTOCOL_VERSION,
     sidebarState,
     catalog,
     workspaces: sessionImportService.listWorkspaces(),
     importedSessions: sessionImportService.listImportedSessions({ includeArchived: true }),
+    chatSessions: chatRuntime.listSessionSummaries(),
+    terminals: ptyManager.list(),
   });
 
   const handleHttpRequest = async (
@@ -708,18 +892,42 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     const method = req.method ?? "GET";
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
     const pathname = url.pathname;
+    const originOptions = { boundHost: config.host, allowedOrigins };
 
-    if (method === "OPTIONS") {
-      sendNoContent(req, res);
+    const originHeader = req.headers.origin;
+    if (!isDaemonOriginAllowed(originHeader, req.headers.host, originOptions)) {
+      sendJson(
+        req,
+        res,
+        403,
+        { error: "forbidden_origin", message: "Cross-origin or untrusted host rejected" },
+        originOptions,
+      );
       return;
     }
 
-    if (pathname.startsWith("/api/") && !isHostAndOriginLocal(req)) {
-      sendJson(req, res, 403, {
-        error: "forbidden",
-        message: "Rejected non-local Host or Origin header",
-      });
+    if (method === "OPTIONS") {
+      sendNoContent(req, res, originOptions);
       return;
+    }
+
+    if (
+      originHeader &&
+      (method === "POST" || method === "PUT" || method === "DELETE" || method === "PATCH")
+    ) {
+      if (!isExactJsonContentType(req.headers["content-type"])) {
+        sendJson(
+          req,
+          res,
+          415,
+          {
+            error: "unsupported_media_type",
+            message: "Browser mutations must send exact application/json content-type",
+          },
+          originOptions,
+        );
+        return;
+      }
     }
 
     if (method === "GET" && pathname === "/healthz") {
@@ -802,7 +1010,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     }
 
     if (method === "GET" && pathname === "/api/config") {
-      if (!isLocalLoopbackAuthorized(req)) {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
         sendJson(req, res, 403, {
           error: "forbidden",
           message: "Reading daemon configuration is restricted to local loopback clients",
@@ -814,7 +1022,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     }
 
     if (method === "PATCH" && pathname === "/api/config") {
-      if (!isLocalLoopbackAuthorized(req)) {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
         sendJson(req, res, 403, {
           error: "forbidden",
           message: "Modifying daemon configuration is restricted to local loopback clients",
@@ -836,7 +1044,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     }
 
     if (method === "POST" && pathname === "/api/config/reveal-env") {
-      if (!isLocalLoopbackAuthorized(req)) {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
         sendJson(req, res, 403, {
           error: "forbidden",
           message: "Revealing sensitive environment variables is restricted to local loopback clients",
@@ -896,6 +1104,222 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
     if (method === "GET" && pathname === "/api/workspaces") {
       sendJson(req, res, 200, { workspaces: sessionImportService.listWorkspaces() });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/workspaces") {
+      const body = await readJsonBody(req);
+      const parsed = CreateWorkspaceRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(req, res, 400, {
+          error: "invalid_workspace_request",
+          message: parsed.error.issues[0]?.message ?? "Invalid workspace request",
+        });
+        return;
+      }
+      try {
+        const result = await sessionImportService.createWorkspace(parsed.data);
+        sendJson(req, res, result.created ? 201 : 200, result);
+      } catch (err) {
+        if (err instanceof WorkspaceMismatchError) {
+          sendJson(req, res, 400, { error: "invalid_workspace_cwd", message: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const wsDiffMatch = /^\/api\/workspaces\/([^/]+)\/diff$/.exec(pathname);
+    if (method === "GET" && wsDiffMatch) {
+      const workspaceId = safeDecodePathParam(wsDiffMatch[1]!);
+      const workspace = sessionImportService.getWorkspace(workspaceId);
+      if (!workspace) {
+        sendJson(req, res, 404, { error: "workspace_not_found" });
+        return;
+      }
+      const rawScope = url.searchParams.get("scope") ?? "uncommitted";
+      const parsedScope = GitDiffScopeSchema.safeParse(rawScope);
+      if (!parsedScope.success) {
+        sendJson(req, res, 400, {
+          error: "invalid_diff_scope",
+          message: "Query parameter 'scope' must be 'uncommitted' or 'branch'",
+        });
+        return;
+      }
+      try {
+        const diff = await computeWorkspaceGitDiff({
+          workspaceId: workspace.id,
+          cwd: workspace.cwd,
+          scope: parsedScope.data,
+        });
+        sendJson(req, res, 200, diff);
+      } catch (err) {
+        if (err instanceof GitDiffError) {
+          sendJson(req, res, 502, { error: "git_diff_failed", message: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/chat/sessions") {
+      sendJson(req, res, 200, { sessions: chatRuntime.listSessions() });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/chat/sessions") {
+      const body = await readJsonBody(req);
+      const parsed = CreateChatSessionRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(req, res, 400, {
+          error: "invalid_chat_session",
+          message: parsed.error.issues[0]?.message ?? "Invalid chat session request",
+        });
+        return;
+      }
+      try {
+        const session = await chatRuntime.createSession(parsed.data);
+        sendJson(req, res, 201, { session });
+      } catch (err) {
+        if (err instanceof ChatWorkspaceNotFoundError) {
+          sendJson(req, res, 404, { error: "workspace_not_found", message: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const chatSessionMatch = /^\/api\/chat\/sessions\/([^/]+)$/.exec(pathname);
+    if (method === "GET" && chatSessionMatch) {
+      const sessionId = safeDecodePathParam(chatSessionMatch[1]!);
+      const session = await chatRuntime.getSession(sessionId);
+      if (!session) {
+        sendJson(req, res, 404, { error: "chat_session_not_found" });
+        return;
+      }
+      sendJson(req, res, 200, { session });
+      return;
+    }
+
+    const chatTurnMatch = /^\/api\/chat\/sessions\/([^/]+)\/turns$/.exec(pathname);
+    if (method === "POST" && chatTurnMatch) {
+      const sessionId = safeDecodePathParam(chatTurnMatch[1]!);
+      const body = await readJsonBody(req);
+      const parsed = SendTurnRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(req, res, 400, {
+          error: "invalid_turn_request",
+          message: parsed.error.issues[0]?.message ?? "Invalid turn request",
+        });
+        return;
+      }
+      try {
+        const result = await chatRuntime.sendTurn(sessionId, parsed.data);
+        sendJson(req, res, 202, result);
+      } catch (err) {
+        if (err instanceof ChatSessionNotFoundError) {
+          sendJson(req, res, 404, { error: "chat_session_not_found", message: err.message });
+          return;
+        }
+        if (err instanceof ChatTurnConflictError) {
+          sendJson(req, res, 409, { error: "turn_already_running", message: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const chatCancelMatch = /^\/api\/chat\/sessions\/([^/]+)\/cancel$/.exec(pathname);
+    if (method === "POST" && chatCancelMatch) {
+      const sessionId = safeDecodePathParam(chatCancelMatch[1]!);
+      const cancelled = await chatRuntime.cancelTurn(sessionId);
+      sendJson(req, res, 200, { cancelled });
+      return;
+    }
+
+    const chatPermMatch = /^\/api\/chat\/sessions\/([^/]+)\/permissions\/([^/]+)$/.exec(
+      pathname,
+    );
+    if (method === "POST" && chatPermMatch) {
+      const sessionId = safeDecodePathParam(chatPermMatch[1]!);
+      const permissionId = safeDecodePathParam(chatPermMatch[2]!);
+      const body = await readJsonBody(req);
+      const parsed = RespondPermissionRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(req, res, 400, {
+          error: "invalid_permission_decision",
+          message: parsed.error.issues[0]?.message ?? "Invalid permission decision",
+        });
+        return;
+      }
+      try {
+        const permission = await chatRuntime.respondPermission(
+          sessionId,
+          permissionId,
+          parsed.data.decision,
+        );
+        sendJson(req, res, 200, { permission });
+      } catch (err) {
+        if (err instanceof PermissionNotFoundError) {
+          sendJson(req, res, 404, { error: "permission_not_found", message: err.message });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/terminals") {
+      const workspaceId = url.searchParams.get("workspaceId") ?? undefined;
+      sendJson(req, res, 200, { terminals: ptyManager.list(workspaceId) });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/terminals") {
+      const body = await readJsonBody(req);
+      const parsed = CreateTerminalRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(req, res, 400, {
+          error: "invalid_terminal_request",
+          message: parsed.error.issues[0]?.message ?? "Invalid terminal request",
+        });
+        return;
+      }
+      const workspace = sessionImportService.getWorkspace(parsed.data.workspaceId);
+      if (!workspace) {
+        sendJson(req, res, 404, { error: "workspace_not_found" });
+        return;
+      }
+      try {
+        const terminal = ptyManager.create({
+          workspaceId: workspace.id,
+          cwd: workspace.cwd,
+          cols: parsed.data.cols,
+          rows: parsed.data.rows,
+        });
+        sendJson(req, res, 201, { terminal });
+      } catch (err) {
+        sendJson(req, res, 400, {
+          error: "terminal_spawn_failed",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    const termDeleteMatch = /^\/api\/terminals\/([^/]+)$/.exec(pathname);
+    if (method === "DELETE" && termDeleteMatch) {
+      const terminalId = safeDecodePathParam(termDeleteMatch[1]!);
+      const killed = ptyManager.kill(terminalId);
+      if (!killed) {
+        sendJson(req, res, 404, { error: "terminal_not_found" });
+        return;
+      }
+      sendJson(req, res, 200, { deleted: true });
       return;
     }
 
@@ -998,6 +1422,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     if (method === "POST" && archiveMatch) {
       const sessionId = safeDecodePathParam(archiveMatch[1]!);
       const action = archiveMatch[2];
+      if (action === "archive") {
+        // Cancel any running turn before archiving so an agent cannot keep running out of sight.
+        await chatRuntime.cancelTurn(sessionId).catch(() => undefined);
+      }
       const updated =
         action === "archive"
           ? await sessionImportService.archiveSession(sessionId)
@@ -1052,6 +1480,46 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       }
     }
 
+    if (
+      method === "GET" &&
+      resolvedStaticRoot &&
+      !pathname.startsWith("/api/") &&
+      pathname !== "/ws"
+    ) {
+      const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+      const candidate = resolve(resolvedStaticRoot, rel);
+      const rootWithSep = resolvedStaticRoot.endsWith("/")
+        ? resolvedStaticRoot
+        : `${resolvedStaticRoot}/`;
+
+      const serveFile = async (filePath: string): Promise<boolean> => {
+        try {
+          const real = await realpath(filePath);
+          if (real !== resolvedStaticRoot && !real.startsWith(rootWithSep)) {
+            return false;
+          }
+          const st = await stat(real);
+          if (!st.isFile()) return false;
+          const body = await readFile(real);
+          const mime = STATIC_MIME_TYPES[extname(real).toLowerCase()] ?? "application/octet-stream";
+          res.writeHead(200, {
+            "content-type": mime,
+            "content-security-policy": "frame-ancestors 'none'",
+            "x-content-type-options": "nosniff",
+          });
+          res.end(body);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      if (candidate === resolvedStaticRoot || candidate.startsWith(rootWithSep)) {
+        if (await serveFile(candidate)) return;
+      }
+      if (await serveFile(join(resolvedStaticRoot, "index.html"))) return;
+    }
+
     sendJson(req, res, 404, { error: "not_found" });
   };
 
@@ -1073,57 +1541,160 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     server,
     path: "/ws",
     maxPayload: MAX_WS_PAYLOAD_BYTES,
-    verifyClient: ({ req }: { req: IncomingMessage }) => isHostAndOriginLocal(req),
+    verifyClient: (info, done) => {
+      if (
+        !isDaemonOriginAllowed(info.req.headers.origin, info.req.headers.host, {
+          boundHost: config.host,
+          allowedOrigins,
+        })
+      ) {
+        done(false, 403, "Forbidden origin");
+        return;
+      }
+      done(true);
+    },
   });
+
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
+  const heartbeatTimer = setInterval(() => {
+    if (!wss) return;
+    for (const client of wss.clients) {
+      if (aliveSockets.get(client) === false) {
+        client.terminate();
+        continue;
+      }
+      aliveSockets.set(client, false);
+      try {
+        client.ping();
+      } catch {
+        client.terminate();
+      }
+    }
+  }, WS_HEARTBEAT_INTERVAL_MS);
+  heartbeatTimer.unref();
+
+  const sendWs = (
+    socket: WebSocket,
+    payload: unknown,
+    opts?: { bypassBackpressure?: boolean },
+  ) => {
+    if (socket.readyState !== socket.OPEN) return;
+    if (!opts?.bypassBackpressure && socket.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+      socket.terminate();
+      return;
+    }
+    try {
+      socket.send(JSON.stringify(payload), (err) => {
+        if (err) {
+          socket.terminate();
+        }
+      });
+    } catch {
+      socket.terminate();
+    }
+  };
+
   wss.on("connection", (socket) => {
+    aliveSockets.set(socket, true);
+    const termUnsubs = new Map<string, () => void>();
+
+    socket.on("pong", () => {
+      aliveSockets.set(socket, true);
+    });
     socket.on("error", () => {
-      // Prevent uncaught socket errors from crashing the daemon process
+      socket.terminate();
     });
 
-    safeSend(socket, buildHelloPayload());
+    sendWs(socket, buildHelloPayload(), { bypassBackpressure: true });
 
     socket.on("message", (raw) => {
-      let parsedJson: unknown;
       try {
-        parsedJson = JSON.parse(raw.toString());
-      } catch {
-        safeSend(socket, {
-          type: "error",
-          code: "invalid_message",
-          message: "WebSocket frame must be valid JSON",
-        });
-        return;
-      }
-
-      const parsedMsg = DaemonClientMessageSchema.safeParse(parsedJson);
-      if (!parsedMsg.success) {
-        safeSend(socket, {
-          type: "error",
-          code: "invalid_message",
-          message: parsedMsg.error.issues[0]?.message ?? "Invalid client message",
-        });
-        return;
-      }
-
-      const msg = parsedMsg.data;
-      if (msg.type === "request_sync") {
-        safeSend(socket, buildHelloPayload());
-        return;
-      }
-
-      if (msg.type === "update_sidebar_state") {
-        void updateSidebarState(msg.patch).catch(() => {
-          safeSend(socket, {
+        let parsedRaw: unknown;
+        try {
+          parsedRaw = JSON.parse(raw.toString("utf8"));
+        } catch {
+          sendWs(socket, {
             type: "error",
-            requestId: msg.requestId,
-            code: "persist_failed",
-            message: "Failed to persist sidebar state",
+            code: "invalid_message",
+            message: "WebSocket frame must be valid JSON",
           });
-        });
+          return;
+        }
+
+        const daemonParsed = DaemonClientMessageSchema.safeParse(parsedRaw);
+        if (daemonParsed.success) {
+          const msg = daemonParsed.data;
+          if (msg.type === "request_sync") {
+            sendWs(socket, buildHelloPayload(), { bypassBackpressure: true });
+            return;
+          }
+          if (msg.type === "update_sidebar_state") {
+            void updateSidebarState(msg.patch).catch(() => {
+              sendWs(socket, {
+                type: "error",
+                requestId: msg.requestId,
+                code: "persist_failed",
+                message: "Failed to persist sidebar state",
+              });
+            });
+            return;
+          }
+        }
+
+        const parsed = WsClientMessageSchema.safeParse(parsedRaw);
+        if (!parsed.success) {
+          sendWs(socket, {
+            type: "error",
+            code: "invalid_message",
+            message: parsed.error.issues[0]?.message ?? "Invalid WS message",
+          });
+          return;
+        }
+
+        const msg = parsed.data;
+        if (msg.type === "terminal_attach") {
+          termUnsubs.get(msg.terminalId)?.();
+          const snapshot = ptyManager.getSnapshot(msg.terminalId);
+          if (!snapshot) return;
+          sendWs(socket, {
+            type: "terminal_snapshot",
+            terminalId: msg.terminalId,
+            data: snapshot.data,
+            status: snapshot.status,
+            exitCode: snapshot.exitCode,
+          });
+          const unsub = ptyManager.subscribe(msg.terminalId, {
+            onData: (data) =>
+              sendWs(socket, { type: "terminal_output", terminalId: msg.terminalId, data }),
+            onExit: ({ exitCode, signal }) =>
+              sendWs(socket, {
+                type: "terminal_exit",
+                terminalId: msg.terminalId,
+                exitCode,
+                signal,
+              }),
+          });
+          termUnsubs.set(msg.terminalId, unsub);
+        } else if (msg.type === "terminal_detach") {
+          termUnsubs.get(msg.terminalId)?.();
+          termUnsubs.delete(msg.terminalId);
+        } else if (msg.type === "terminal_input") {
+          ptyManager.write(msg.terminalId, msg.data);
+        } else if (msg.type === "terminal_resize") {
+          ptyManager.resize(msg.terminalId, msg.cols, msg.rows);
+        }
+      } catch {
+        sendWs(socket, { type: "ws_error", error: "internal_error" });
       }
     });
-  });
 
+    socket.once("close", () => {
+      for (const unsub of termUnsubs.values()) {
+        unsub();
+      }
+      termUnsubs.clear();
+    });
+  });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(config.port, config.host, () => {
@@ -1134,6 +1705,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : config.port;
+
+  let closePromise: Promise<void> | null = null;
 
   return {
     host: config.host,
@@ -1167,19 +1740,45 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     getSessionTranscript: (sessionId) => sessionImportService.getTranscript(sessionId),
     archiveSession: (sessionId) => sessionImportService.archiveSession(sessionId),
     unarchiveSession: (sessionId) => sessionImportService.unarchiveSession(sessionId),
-    async close() {
-      await mutationQueue;
-      await configWriteQueue;
-      await providerRegistry.dispose();
-      if (wss) {
-        for (const client of wss.clients) {
-          client.terminate();
+    listChatSessions: () => chatRuntime.listSessions(),
+    getWorkspaceDiff: async (workspaceId, scope = "uncommitted") => {
+      const ws = sessionImportService.getWorkspace(workspaceId);
+      if (!ws) return null;
+      return computeWorkspaceGitDiff({ workspaceId: ws.id, cwd: ws.cwd, scope });
+    },
+    listTerminals: (workspaceId) => ptyManager.list(workspaceId),
+    close() {
+      if (closePromise) return closePromise;
+      closePromise = (async () => {
+        clearInterval(heartbeatTimer);
+        if (wss) {
+          for (const client of wss.clients) {
+            client.terminate();
+          }
         }
-        await new Promise<void>((resolve) => wss?.close(() => resolve()));
-      }
-      await new Promise<void>((resolve, reject) =>
-        server.close((err) => (err ? reject(err) : resolve())),
-      );
+        // Stop accepting new HTTP/WS connections immediately and clean up PTYs/turns concurrently
+        // so slow HTTP drains never delay process cleanup.
+        const wsClose = wss
+          ? new Promise<void>((resolve) => wss?.close(() => resolve()))
+          : Promise.resolve();
+        const httpClose = new Promise<void>((resolve) => server.close(() => resolve()));
+        ptyManager.disposeAll();
+        await Promise.all([
+          mutationQueue.catch(() => undefined),
+          configWriteQueue.catch(() => undefined),
+          chatRuntime.dispose(),
+          providerRegistry.dispose(),
+          wsClose,
+          Promise.race([
+            httpClose,
+            new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, 1500);
+              t.unref();
+            }),
+          ]),
+        ]);
+      })();
+      return closePromise;
     },
   };
 }
