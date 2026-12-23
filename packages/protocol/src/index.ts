@@ -146,6 +146,8 @@ export const WorkspaceSummarySchema = z.object({
   projectId: z.string().trim().min(1),
   name: z.string().trim().min(1),
   branch: z.string().min(1).optional(),
+  /** The chat whose agent started this one. */
+  parentId: z.string().min(1).optional(),
   status: WorkspaceStatusSchema.default("idle"),
   archived: z.boolean().default(false),
   createdAt: z.string().datetime(),

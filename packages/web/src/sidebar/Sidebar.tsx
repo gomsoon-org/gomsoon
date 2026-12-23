@@ -1,6 +1,6 @@
 import { arrayMove } from "@dnd-kit/sortable";
 import type { SidebarWorkspaceSort, WorkspaceSummary } from "@gomsoon/protocol";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ArchiveIcon,
   CheckIcon,
@@ -14,6 +14,7 @@ import {
   SlidersIcon,
 } from "./SidebarIcons";
 import { SortableDragHandle, SortableList } from "./SortableList";
+import { moveAmongSiblings, nestByParent, type NestedRow } from "./nestChats";
 import { formatRelativeAge } from "./sidebarActions";
 import type { SidebarSyncController } from "./useDaemonSidebarSync";
 
@@ -107,10 +108,9 @@ export function Sidebar({
   };
 
   const renderWorkspaceRow = (
-    ws: WorkspaceSummary,
+    nested: readonly NestedRow[],
+    { ws, depth }: NestedRow,
     scope: "pinned" | string,
-    siblingIds: string[],
-    index: number,
     canReorder: boolean,
   ) => {
     const selected = controller.selectedWorkspaceId === ws.id;
@@ -118,10 +118,10 @@ export function Sidebar({
     const menuKey = `${scope}:${ws.id}`;
     const isMenuOpen = openRowMenu === menuKey;
 
-    const moveBy = (delta: number) => {
-      const target = index + delta;
-      if (target < 0 || target >= siblingIds.length) return;
-      const nextIds = arrayMove(siblingIds, index, target);
+    const earlier = moveAmongSiblings(nested, ws.id, -1);
+    const later = moveAmongSiblings(nested, ws.id, 1);
+    const move = (nextIds: string[] | null) => {
+      if (!nextIds) return;
       if (scope === "pinned") controller.reorderPinned(nextIds);
       else controller.reorderProjectWorkspaces(scope, nextIds);
       setOpenRowMenu(null);
@@ -132,12 +132,18 @@ export function Sidebar({
       compact ? "sb-row-compact" : "",
       selected ? "sb-row-selected" : "",
       ws.archived ? "sb-row-archived" : "",
+      depth > 0 ? "sb-row-child" : "",
     ]
       .filter(Boolean)
       .join(" ");
 
     return (
-      <div className={rowClasses} data-menu-open={isMenuOpen ? "true" : undefined}>
+      <div
+        className={rowClasses}
+        data-menu-open={isMenuOpen ? "true" : undefined}
+        // Deeper levels share one indent so that titles stay readable.
+        style={depth > 0 ? ({ "--sb-depth": Math.min(depth, 3) } as CSSProperties) : undefined}
+      >
         {canReorder && <SortableDragHandle ariaLabel={`Reorder ${ws.name}`} />}
 
         <button
@@ -152,6 +158,7 @@ export function Sidebar({
         >
           <span className={`sb-status-dot sb-status-${ws.status}`} aria-hidden="true" />
           <span className="sb-row-title">{ws.name}</span>
+          {depth > 0 && <span className="sr-only">, started by another chat</span>}
           {ws.archived && (
             <ArchiveIcon size={11} style={{ color: "var(--ink-muted)", flexShrink: 0 }} />
           )}
@@ -216,8 +223,8 @@ export function Sidebar({
                     type="button"
                     role="menuitem"
                     className="sb-menu-item"
-                    disabled={index === 0}
-                    onClick={() => moveBy(-1)}
+                    disabled={!earlier}
+                    onClick={() => move(earlier)}
                   >
                     Move up
                   </button>
@@ -225,8 +232,8 @@ export function Sidebar({
                     type="button"
                     role="menuitem"
                     className="sb-menu-item"
-                    disabled={index === siblingIds.length - 1}
-                    onClick={() => moveBy(1)}
+                    disabled={!later}
+                    onClick={() => move(later)}
                   >
                     Move down
                   </button>
@@ -256,7 +263,7 @@ export function Sidebar({
           : `v${sidebarState.version} synced`;
 
   const visibleProjectIds = projected.projectGroups.map((g) => g.project.id);
-  const visiblePinnedIds = projected.pinnedWorkspaces.map((w) => w.id);
+  const pinnedRows = nestByParent(projected.pinnedWorkspaces);
 
   return (
     <aside aria-label="Workspaces sidebar" className="sb-aside">
@@ -423,14 +430,12 @@ export function Sidebar({
               <section aria-label="Pinned" className="sb-pinned-section">
                 <div className="sb-section-label">Pinned</div>
                 <SortableList
-                  items={projected.pinnedWorkspaces}
-                  getKey={(ws) => ws.id}
+                  items={pinnedRows}
+                  getKey={(row) => row.ws.id}
                   enabled
                   onReorder={controller.reorderPinned}
                   className="sb-rows-list"
-                  renderItem={(ws, index) =>
-                    renderWorkspaceRow(ws, "pinned", visiblePinnedIds, index, true)
-                  }
+                  renderItem={(row) => renderWorkspaceRow(pinnedRows, row, "pinned", true)}
                 />
               </section>
             )}
@@ -451,7 +456,7 @@ export function Sidebar({
                   const collapsed = collapsedProjects.has(project.id);
                   const projMenuKey = `proj:${project.id}`;
                   const isProjMenuOpen = openRowMenu === projMenuKey;
-                  const wsIds = workspaces.map((w) => w.id);
+                  const rows = nestByParent(workspaces);
 
                   const moveProjectBy = (delta: number) => {
                     const target = pIndex + delta;
@@ -563,15 +568,15 @@ export function Sidebar({
                           </div>
                         ) : (
                           <SortableList
-                            items={workspaces}
-                            getKey={(ws) => ws.id}
+                            items={rows}
+                            getKey={(row) => row.ws.id}
                             enabled={isManualSort}
                             onReorder={(nextIds) =>
                               controller.reorderProjectWorkspaces(project.id, nextIds)
                             }
                             className="sb-rows-list"
-                            renderItem={(ws, index) =>
-                              renderWorkspaceRow(ws, project.id, wsIds, index, isManualSort)
+                            renderItem={(row) =>
+                              renderWorkspaceRow(rows, row, project.id, isManualSort)
                             }
                           />
                         ))}

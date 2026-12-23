@@ -363,6 +363,10 @@ textarea {
   gap: 12px;
 }
 
+.gm-setting-stack > .gm-section-label {
+  margin: 0;
+}
+
 .gm-setting-row {
   display: flex;
   align-items: flex-start;

@@ -177,6 +177,7 @@ export function SettingsScreen({
   const [host, setHost] = useState("127.0.0.1");
   const [port, setPort] = useState("7420");
   const [appendSystemPrompt, setAppendSystemPrompt] = useState("");
+  const [agentToolsEnabled, setAgentToolsEnabled] = useState(true);
   const [catalogRefreshTimeoutMs, setCatalogRefreshTimeoutMs] = useState("15000");
   const [relayUrl, setRelayUrl] = useState("");
   const [providerEnabled, setProviderEnabled] = useState<Record<ProviderId, boolean>>({
@@ -254,6 +255,7 @@ export function SettingsScreen({
     setHost(cfg.host);
     setPort(String(cfg.port));
     setAppendSystemPrompt(cfg.appendSystemPrompt);
+    setAgentToolsEnabled(cfg.agentTools.enabled);
     setCatalogRefreshTimeoutMs(String(cfg.catalogRefreshTimeoutMs));
     setRelayUrl(cfg.relayUrl ?? "");
     setProviderEnabled({
@@ -495,6 +497,7 @@ export function SettingsScreen({
       host,
       port: Number.isInteger(portNum) ? portNum : configBaseline.port,
       appendSystemPrompt,
+      agentToolsEnabled,
       catalogRefreshTimeoutMs:
         Number.isInteger(timeoutNum) && timeoutNum > 0
           ? timeoutNum
@@ -507,6 +510,7 @@ export function SettingsScreen({
       baseline: configBaseline,
     });
   }, [
+    agentToolsEnabled,
     appendSystemPrompt,
     catalogRefreshTimeoutMs,
     configBaseline,
@@ -542,6 +546,7 @@ export function SettingsScreen({
       host,
       port: Number(port),
       appendSystemPrompt,
+      agentToolsEnabled,
       catalogRefreshTimeoutMs: Number(catalogRefreshTimeoutMs),
       relayUrl,
       providerEnabled,
@@ -1716,6 +1721,54 @@ export function SettingsScreen({
               </div>
             )}
 
+            {/* ===================== INSTRUCTIONS & TOOLS ===================== */}
+            {section === "tools" && (
+              <div className="gm-setting-stack">
+                <h2 className="gm-section-label">Shared instructions</h2>
+                <div
+                  className={rowClass("ctrl-tools-prompt", { col: true })}
+                  data-control-id="ctrl-tools-prompt"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <label className="gm-setting-label" htmlFor="tools-prompt">
+                      Global appendSystemPrompt
+                    </label>
+                    <div className="gm-setting-desc">
+                      Appended to every provider launch across all agent profiles on this daemon.
+                    </div>
+                  </div>
+                  <textarea
+                    id="tools-prompt"
+                    className="gm-textarea"
+                    placeholder="Instructions shared across every session…"
+                    value={appendSystemPrompt}
+                    onChange={(e) => setAppendSystemPrompt(e.target.value)}
+                  />
+                </div>
+
+                <h2 className="gm-section-label">Agent tools</h2>
+                <div
+                  className={rowClass("ctrl-tools-agent")}
+                  data-control-id="ctrl-tools-agent"
+                  tabIndex={-1}
+                >
+                  <div>
+                    <div className="gm-setting-label">Agent tools</div>
+                    <div className="gm-setting-desc">
+                      Agents can start and message other agents, answer their permission requests,
+                      and use workspaces and terminals. A change applies from the next turn.
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={agentToolsEnabled}
+                    label="Agent tools"
+                    onChange={setAgentToolsEnabled}
+                  />
+                </div>
+              </div>
+            )}
+
             {/* ===================== DAEMON CONFIG ===================== */}
             {section === "daemon" && (
               <div className="gm-setting-stack">
@@ -1765,28 +1818,6 @@ export function SettingsScreen({
                     />
                     {fieldErrors.port && <div className="gm-field-error">{fieldErrors.port}</div>}
                   </div>
-                </div>
-
-                <div
-                  className={rowClass("ctrl-daemon-prompt", { col: true })}
-                  data-control-id="ctrl-daemon-prompt"
-                  tabIndex={-1}
-                >
-                  <div>
-                    <label className="gm-setting-label" htmlFor="daemon-prompt">
-                      Global appendSystemPrompt
-                    </label>
-                    <div className="gm-setting-desc">
-                      Appended to every provider launch across all agent profiles on this daemon.
-                    </div>
-                  </div>
-                  <textarea
-                    id="daemon-prompt"
-                    className="gm-textarea"
-                    placeholder="Instructions shared across every session…"
-                    value={appendSystemPrompt}
-                    onChange={(e) => setAppendSystemPrompt(e.target.value)}
-                  />
                 </div>
 
                 <div

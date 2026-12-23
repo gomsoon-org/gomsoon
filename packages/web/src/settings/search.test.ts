@@ -7,7 +7,7 @@ describe("settings search engine", () => {
 
   it("indexes all five required domains with unique control targets", () => {
     const sectionIds = SETTINGS_SECTIONS.map((s) => s.id);
-    expect(sectionIds).toEqual(["sidebar", "providers", "profiles", "daemon", "remote"]);
+    expect(sectionIds).toEqual(["sidebar", "providers", "profiles", "tools", "daemon", "remote"]);
 
     const controlIds = items
       .map((item) => item.controlId)
@@ -36,11 +36,19 @@ describe("settings search engine", () => {
     expect(qrHits.map((i) => i.controlId)).toContain("ctrl-remote-qr");
 
     const promptHits = searchSettings(items, "appendSystemPrompt");
-    expect(promptHits.map((i) => i.controlId)).toContain("ctrl-daemon-prompt");
+    expect(promptHits.map((i) => i.controlId)).toContain("ctrl-tools-prompt");
     expect(promptHits.map((i) => i.controlId)).toContain("ctrl-profiles-prompt");
 
     // Scattered letters in hidden keywords should NOT match (contiguous only on hidden)
     expect(searchSettings(items, "x59")).toEqual([]);
+  });
+
+  it("finds the agent tools switch and its page", () => {
+    expect(searchSettings(items, "agent tools")[0]?.section).toBe("tools");
+    expect(searchSettings(items, "agent tools").map((i) => i.controlId)).toContain(
+      "ctrl-tools-agent",
+    );
+    expect(searchSettings(items, "mcp").map((i) => i.controlId)).toContain("ctrl-tools-agent");
   });
 
   it("includes section page entries and returns empty array for blank query", () => {

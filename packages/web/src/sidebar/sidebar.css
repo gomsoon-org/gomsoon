@@ -335,6 +335,25 @@ input:focus-visible {
   transition: background-color 110ms ease;
 }
 
+.sb-row-child {
+  margin-left: calc(var(--sb-depth) * 16px);
+}
+
+/* The elbow that ties a chat to the one above that started it. */
+.sb-row-child::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: -3px;
+  width: 9px;
+  height: calc(50% + 3px);
+  border-left: 1px solid var(--ink-muted);
+  border-bottom: 1px solid var(--ink-muted);
+  border-bottom-left-radius: 6px;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
 .sb-row-compact {
   padding: 4.5px 10px 4.5px 18px;
 }

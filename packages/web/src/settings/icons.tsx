@@ -105,6 +105,14 @@ export function SectionIcon({ id, size = 16 }: { id: SettingsSectionId; size?: n
           <path d="M9 4v16" />
         </svg>
       );
+    case "tools":
+      return (
+        <svg {...svgProps(size)}>
+          <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />
+          <circle cx="16" cy="7" r="2" />
+          <circle cx="8" cy="17" r="2" />
+        </svg>
+      );
     case "daemon":
       return (
         <svg {...svgProps(size)}>

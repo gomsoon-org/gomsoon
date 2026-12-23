@@ -133,6 +133,14 @@ describe("workspace-state", () => {
     expect(merged[1]?.status).toBe("running");
   });
 
+  it("keeps which chat started a live chat", () => {
+    const merged = mergeSidebarSessions(
+      [],
+      [makeSession({ sessionId: "chat-3", parentSessionId: "chat-2" })],
+    );
+    expect(merged[0]?.parentId).toBe("chat-2");
+  });
+
   it("leaves an archived live chat out of the sidebar", () => {
     const merged = mergeSidebarSessions(
       [],

@@ -161,6 +161,8 @@ export interface UnifiedSidebarSession {
   isImported: boolean;
   status: ChatSessionStatus;
   pendingPermissionCount: number;
+  /** The chat whose agent started this one. */
+  parentId?: string;
 }
 
 export function applyChatWsEvent(
@@ -333,6 +335,7 @@ export function mergeSidebarSessions(
       isImported: existing?.isImported ?? false,
       status: live.status,
       pendingPermissionCount: live.pendingPermissions.length,
+      parentId: live.parentSessionId,
     });
   }
 

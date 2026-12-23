@@ -218,6 +218,7 @@ export function App() {
       id: session.id,
       projectId: session.workspaceId,
       name: session.title,
+      parentId: session.parentId,
       status:
         session.pendingPermissionCount > 0
           ? ("needs_input" as const)

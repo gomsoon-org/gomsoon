@@ -29,7 +29,8 @@ Every agent that Gomsoon starts gets an MCP server with tools for agents, worksp
 - An agent may archive any chat.
 - There is no limit on the number of turns agents start on each other. A message from Gomsoon never creates a new wait, so reports alone cannot go back and forth: a new exchange needs an agent to send a message. A failure in a turn that such a message started is not reported again while the task stays open.
 - A Codex chat in auto mode runs these tools without asking, so through them it can act outside the Codex sandbox.
-- The tools can be turned off with `agentTools.enabled` in the daemon config.
+- The tools can be turned off in Settings on the Instructions & tools page, or with `agentTools.enabled` in the daemon config.
+- The sidebar shows a chat that an agent started indented under the chat that started it.
 - Reading another chat or a terminal needs no approval in any access mode.
 - An additional Claude account gets the user's own MCP servers without the secrets Gomsoon can recognise. A server with one in its arguments is left out.
 

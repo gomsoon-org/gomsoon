@@ -4,6 +4,7 @@ export type SettingsSectionId =
   | "sidebar"
   | "providers"
   | "profiles"
+  | "tools"
   | "daemon"
   | "remote";
 
@@ -38,10 +39,17 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     keywords: ["profiles", "agents", "presets", "templates"],
   },
   {
+    id: "tools",
+    group: "Host & Agents",
+    label: "Instructions & tools",
+    description: "What every agent on this daemon is told, and whether it can run other agents.",
+    keywords: ["tools", "agent tools", "instructions", "system prompt", "mcp", "orchestration"],
+  },
+  {
     id: "daemon",
     group: "Host & Agents",
     label: "Daemon config",
-    description: "Local HTTP/WebSocket bind settings, global system prompt, and discovery timeout.",
+    description: "Local HTTP/WebSocket bind settings and discovery timeout.",
     keywords: ["daemon", "server", "host", "port", "config"],
   },
   {
@@ -261,6 +269,24 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     keywords: ["system prompt", "appendSystemPrompt", "instructions", "profile", "notes"],
   },
 
+  // Instructions & tools
+  {
+    id: "tools.appendSystemPrompt",
+    section: "tools",
+    title: "Global appendSystemPrompt",
+    description: "Instructions appended to every agent launched by this daemon.",
+    controlId: "ctrl-tools-prompt",
+    keywords: ["system prompt", "appendSystemPrompt", "global", "instructions", "rules"],
+  },
+  {
+    id: "tools.agentTools",
+    section: "tools",
+    title: "Agent tools",
+    description: "Let agents start other agents, answer their requests, and use terminals.",
+    controlId: "ctrl-tools-agent",
+    keywords: ["agent tools", "mcp", "subagent", "orchestration", "terminal", "enable", "disable"],
+  },
+
   // Daemon config
   {
     id: "daemon.host",
@@ -277,14 +303,6 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     description: "TCP port for the daemon HTTP and WebSocket API (default 7420).",
     controlId: "ctrl-daemon-port",
     keywords: ["port", "7420", "http", "websocket", "server", "tcp"],
-  },
-  {
-    id: "daemon.appendSystemPrompt",
-    section: "daemon",
-    title: "Global appendSystemPrompt",
-    description: "Instructions appended to every agent launched by this daemon.",
-    controlId: "ctrl-daemon-prompt",
-    keywords: ["system prompt", "appendSystemPrompt", "global", "instructions", "rules"],
   },
   {
     id: "daemon.catalogRefreshTimeoutMs",
