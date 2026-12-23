@@ -451,8 +451,27 @@ export const DaemonConfigSchema = z.object({
 });
 export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;
 
-export const PermissionModeSchema = z.enum(["auto", "ask", "plan"]);
+export const PermissionModeSchema = z.enum(["full", "auto", "ask", "plan"]);
 export type PermissionMode = z.infer<typeof PermissionModeSchema>;
+
+/** A higher number lets an agent do more without asking. */
+export const ACCESS_RANK: Record<PermissionMode, number> = { plan: 0, ask: 1, auto: 2, full: 3 };
+
+/** A mode the provider does not have is its auto mode. */
+export function supportedMode(
+  provider: z.infer<typeof ChatSessionProviderSchema>,
+  mode: PermissionMode,
+): PermissionMode {
+  return accessModesFor(provider).includes(mode) ? mode : "auto";
+}
+
+/**
+ * The access modes a provider has. Only Codex keeps a sandbox in its auto mode, so only Codex has a
+ * separate full access mode; the others already run without a sandbox in auto.
+ */
+export function accessModesFor(provider: z.infer<typeof ChatSessionProviderSchema>): PermissionMode[] {
+  return provider === "codex" ? ["full", "auto", "ask", "plan"] : ["auto", "ask", "plan"];
+}
 
 export const PermissionDecisionSchema = z.enum([
   "allow_once",
@@ -472,6 +491,7 @@ export const CreateChatSessionRequestSchema = z.object({
   provider: ChatSessionProviderSchema,
   title: z.string().trim().min(1).max(160).optional(),
   model: z.string().trim().min(1).optional(),
+  reasoningEffort: z.string().trim().min(1).optional(),
   mode: PermissionModeSchema.default("auto"),
 });
 export type CreateChatSessionRequest = z.infer<typeof CreateChatSessionRequestSchema>;
@@ -481,8 +501,10 @@ const sendTurnFields = z.object({
   prompt: z.string().trim(),
   attachmentIds: z.array(AttachmentIdSchema).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
   mode: PermissionModeSchema.optional(),
+  /** Left out keeps the chat's model; null goes back to the CLI default. */
   model: z.string().trim().min(1).nullable().optional(),
-  reasoningEffort: z.string().trim().min(1).optional(),
+  /** Left out keeps the chat's effort while the model stays; null goes back to the CLI default. */
+  reasoningEffort: z.string().trim().min(1).nullable().optional(),
   /** Same ID on a retry returns the turn that is already recorded instead of starting another. */
   clientRequestId: z
     .string()
@@ -494,6 +516,15 @@ export const SendTurnRequestSchema = sendTurnFields.refine(
   { message: "A message needs text or an attachment" },
 );
 export type SendTurnRequest = z.infer<typeof SendTurnRequestSchema>;
+
+/** Changes a chat's settings without sending a message. The next turn uses them. */
+export const UpdateChatSettingsRequestSchema = sendTurnFields
+  .pick({ mode: true, model: true, reasoningEffort: true })
+  .refine(
+    (request) => Object.values(request).some((value) => value !== undefined),
+    { message: "Nothing to change" },
+  );
+export type UpdateChatSettingsRequest = z.infer<typeof UpdateChatSettingsRequestSchema>;
 
 export const CancelTurnRequestSchema = z.object({
   /** Cancel only this turn, so a late request cannot stop a newer one. */
@@ -654,6 +685,8 @@ export const ChatSessionStateSchema = z.object({
   workspaceId: z.string().min(1),
   provider: ChatSessionProviderSchema,
   nativeId: z.string().min(1).nullable().optional(),
+  /** The account a turn's error is about. Like every account field, it stays on the Mac. */
+  errorAccountLabel: z.string().optional(),
   activeAccountId: AccountIdSchema.nullable().optional(),
   nativeAccountId: AccountIdSchema.nullable().optional(),
   title: z.string().min(1),

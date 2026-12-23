@@ -1107,9 +1107,245 @@ dialog.gm-dialog[open] {
   max-width: max-content;
 }
 
-/* The permission mode keeps its whole label, since its last word is the one that matters. */
-.ws-composer-pills > select.ws-mode-pill {
+/* A model name is cut only when the row has no room, and the effort word never is. */
+.ws-composer-pills > select.ws-model-pill {
+  flex: 0 1 auto;
+}
+
+.ws-composer-pills > select.ws-fit-pill {
   flex: none;
+}
+
+/* The access mode keeps its whole label, since its last word is the one that matters. */
+.ws-access {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.ws-access.full,
+.ws-settings-button.full {
+  color: var(--gm-amber);
+}
+
+.ws-access.full > select,
+.ws-select-pill.ws-settings-button.full {
+  border-color: var(--gm-amber);
+  background: var(--gm-amber-soft);
+  color: var(--gm-amber);
+}
+
+.ws-composer-box.full-access {
+  border-color: var(--gm-amber);
+  box-shadow: 0 0 0 1px var(--gm-amber);
+}
+
+.ws-warn-icon {
+  flex: none;
+  vertical-align: -2px;
+  margin-right: 2px;
+}
+
+.ws-settings-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.ws-settings-button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.ws-settings-rest {
+  flex: none;
+  white-space: pre;
+}
+
+.ws-settings-button {
+  gap: 0;
+}
+
+.ws-settings-button > .ws-warn-icon {
+  margin-right: 6px;
+}
+
+.ws-settings-button > [aria-hidden="true"]:last-child {
+  margin-left: 6px;
+}
+
+.ws-settings-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-settings-sheet {
+  width: min(440px, calc(100vw - 24px));
+  max-height: min(82dvh, 640px);
+  padding: 0;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 14px;
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+  overscroll-behavior: contain;
+}
+
+.ws-settings-sheet::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.ws-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 14px calc(14px + env(safe-area-inset-bottom));
+}
+
+.ws-sheet-body fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.ws-sheet-body legend {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--gm-muted);
+  margin-bottom: 6px;
+}
+
+.ws-sheet-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--gm-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--gm-surface);
+}
+
+.ws-sheet-models {
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.ws-sheet-list label {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 7px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--gm-border);
+  cursor: pointer;
+}
+
+.ws-sheet-list label:last-child {
+  border-bottom: 0;
+}
+
+.ws-sheet-list label:has(input:checked) {
+  background: var(--gm-accent-soft);
+}
+
+.ws-sheet-list label.full {
+  color: var(--gm-amber);
+}
+
+.ws-sheet-list label.full:has(input:checked) {
+  background: var(--gm-amber-soft);
+}
+
+.ws-sheet-list label > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ws-sheet-list small {
+  display: block;
+  color: var(--gm-muted);
+  font-size: 11.5px;
+}
+
+.ws-sheet-list em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--gm-muted);
+}
+
+.ws-segments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ws-segments label {
+  position: relative;
+  flex: 1 1 56px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 34px;
+  border: 1px solid var(--gm-border);
+  border-radius: 8px;
+  font-size: 12px;
+  background: var(--gm-surface);
+  cursor: pointer;
+}
+
+.ws-segments label:has(input:checked) {
+  border-color: var(--gm-accent);
+  background: var(--gm-accent-soft);
+}
+
+.ws-segments input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ws-segments label:has(input:focus-visible) {
+  outline: 2px solid var(--gm-ink);
+  outline-offset: 2px;
+}
+
+/* Done stays in reach when the sheet is taller than the screen. */
+.ws-sheet-body > .ws-btn {
+  position: sticky;
+  bottom: 0;
+  flex: none;
+}
+
+@media (max-width: 860px) {
+  .ws-composer-pills > .ws-wide-only {
+    display: none;
+  }
+
+  .ws-settings-sheet {
+    width: 100%;
+    max-width: 100%;
+    margin: auto 0 0;
+    border-radius: 16px 16px 0 0;
+  }
+}
+
+@media (min-width: 861px) {
+  .ws-composer-pills > .ws-phone-only {
+    display: none;
+  }
 }
 
 .ws-provider-pill {

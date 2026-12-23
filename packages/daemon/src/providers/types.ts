@@ -20,6 +20,8 @@ export interface ProviderDiscoveryOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   cwd?: string;
+  /** List the models of this account instead of the CLI's default login. */
+  account?: ProviderAccountLaunchOverride;
 }
 
 export interface ProviderDiscoveryResult {

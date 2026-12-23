@@ -221,7 +221,10 @@ export class CodexProviderAdapter implements ProviderAdapter {
 
   async discoverModels(options: ProviderDiscoveryOptions): Promise<ProviderDiscoveryResult> {
     const resolvedCommand = resolveProviderCommand("codex", options.config);
-    const env = createProviderEnv("codex", options.config, { baseEnv: options.baseEnv });
+    const env = createProviderEnv("codex", options.config, {
+      baseEnv: options.baseEnv,
+      account: options.account,
+    });
     const binaryPath = await resolveExecutablePath(resolvedCommand.binary, env);
     if (!binaryPath) {
       throw new ProviderAdapterError({

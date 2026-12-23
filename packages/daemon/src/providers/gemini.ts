@@ -291,6 +291,7 @@ export class GeminiProviderAdapter implements ProviderAdapter {
     const resolvedCommand = resolveProviderCommand("gemini", options.config);
     const env = createProviderEnv("gemini", options.config, {
       baseEnv: options.baseEnv,
+      account: options.account,
       overlays: [GEMINI_PROBE_ENV],
     });
     const binaryPath = await resolveExecutablePath(resolvedCommand.binary, env);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  accessModesFor,
   AccountAuthUpdatedWsEventSchema,
   AccountKindSchema,
   AccountOnboardingSessionSchema,
@@ -18,6 +19,7 @@ import {
   CreateChatSessionRequestSchema,
   CreateTerminalRequestSchema,
   CreateWorkspaceRequestSchema,
+  UpdateChatSettingsRequestSchema,
   DaemonClientMessageSchema,
   DaemonConfigPatchSchema,
   DaemonConfigSchema,
@@ -985,6 +987,28 @@ describe("@gomsoon/protocol sidebar ordering helpers", () => {
       revision: 7,
     });
     expect(waitResumedEv.accountId).toBe("default-claude");
+  });
+});
+
+describe("access modes and chat settings", () => {
+  it("offers full access for Codex only", () => {
+    expect(accessModesFor("codex")).toEqual(["full", "auto", "ask", "plan"]);
+    for (const provider of ["claude", "gemini", "antigravity"] as const) {
+      expect(accessModesFor(provider)).toEqual(["auto", "ask", "plan"]);
+    }
+  });
+
+  it("accepts a cleared effort and rejects an empty settings change", () => {
+    expect(SendTurnRequestSchema.parse({ prompt: "a", mode: "full", reasoningEffort: null })).toMatchObject({
+      mode: "full",
+      reasoningEffort: null,
+    });
+    expect(UpdateChatSettingsRequestSchema.parse({ model: null })).toEqual({ model: null });
+    expect(UpdateChatSettingsRequestSchema.safeParse({}).success).toBe(false);
+    expect(
+      CreateChatSessionRequestSchema.parse({ workspaceId: "w", provider: "codex", reasoningEffort: "high" })
+        .reasoningEffort,
+    ).toBe("high");
   });
 });
 

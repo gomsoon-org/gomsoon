@@ -1014,7 +1014,7 @@ describe("built-in agent tools", () => {
     expect(antigravity.models).toEqual([
       expect.objectContaining({ id: "gemini-4-neon", efforts: ["low", "high"] }),
     ]);
-    expect(providers.data.accessModes).toHaveLength(3);
+    expect(providers.data.accessModes.map((mode: { id: string }) => mode.id)).toEqual(["full", "auto", "ask", "plan"]);
 
     const terminal = await callTool(h, caller, "create_terminal", {});
     const terminalId = terminal.data.terminal.id as string;

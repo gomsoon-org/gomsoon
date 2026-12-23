@@ -16,3 +16,48 @@ describe("what a permission card shows", () => {
     expect(update.preview!({ scheduleId: "sch-1" }, context)).toMatchObject({ cwd: "/old" });
   });
 });
+
+describe("full access", () => {
+  const tools = (created: unknown[] = []) =>
+    scheduleTools({
+      service: {
+        create: async (input: unknown) => (created.push(input), { id: "sch-1", ...(input as object) }),
+        get: () => ({ id: "sch-1", name: "Report", prompt: "x", mode: "full", cwd: "/repo" }),
+      },
+      chat: { peekSession: () => ({ provider: "codex", cwd: "/repo" }) },
+      workspaces: { getWorkspace: () => ({ cwd: "/repo" }) },
+    } as unknown as ScheduleToolDeps);
+  const tool = (name: string, created?: unknown[]) => tools(created).find((t) => t.name === name)!;
+  const args = { prompt: "x", cron: "0 9 * * *" };
+  const from = (mode: "full" | "auto") => ({ callerSessionId: "chat-1", mode });
+
+  it("passes from a full access chat to the schedule it makes", async () => {
+    const created: unknown[] = [];
+    const create = tool("create_schedule", created);
+    expect(() => create.check!({ ...args, mode: "full" }, from("full"))).not.toThrow();
+    await create.handler(args, from("full"));
+    expect(created[0]).toMatchObject({ mode: "full" });
+    expect(create.preview!(args, from("full"))).toMatchObject({
+      summary: expect.stringContaining("in full mode"),
+    });
+    // A provider with no full access mode runs in its auto mode, and the card says so.
+    expect(create.preview!({ ...args, provider: "claude" }, from("full"))).toMatchObject({
+      summary: expect.stringContaining("in auto mode"),
+    });
+    expect(create.inputSchema).toMatchObject({
+      properties: { mode: { enum: expect.arrayContaining(["full"]) } },
+    });
+  });
+
+  it("is out of reach of a chat that does not have it", () => {
+    const auto = from("auto");
+    for (const [name, input] of [
+      ["create_schedule", { ...args, mode: "full" }],
+      ["update_schedule", { scheduleId: "sch-1", prompt: "something else" }],
+      ["run_schedule_once", { scheduleId: "sch-1" }],
+      ["resume_schedule", { scheduleId: "sch-1" }],
+    ] as const) {
+      expect(() => tool(name).check!(input, auto), name).toThrow(/full mode/);
+    }
+  });
+});

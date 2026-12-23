@@ -7,6 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  ACCESS_RANK,
   CreateScheduleRequestSchema,
   type PermissionMode,
   localDate,
@@ -14,6 +15,7 @@ import {
   parseCron,
   type Schedule,
   SCHEDULE_LIST_PROMPT_CHARS,
+  supportedMode,
   type ScheduleRun,
   type ScheduleSummary,
   UpdateScheduleRequestSchema,
@@ -202,6 +204,7 @@ export class ScheduleService {
       const schedule: Schedule = {
         ...input,
         name: input.name || null,
+        mode: supportedMode(input.provider, input.mode),
         id: `sch-${randomUUID().replaceAll("-", "").slice(0, 12)}`,
         status: "active",
         nextRunAt: null,
@@ -242,6 +245,7 @@ export class ScheduleService {
       // An Antigravity model ID names its effort, which an older setting must not overrule.
       const newAgyModel = schedule.provider === "antigravity" && schedule.model !== current.model;
       if (newAgyModel && input.reasoningEffort === undefined) schedule.reasoningEffort = null;
+      schedule.mode = supportedMode(schedule.provider, schedule.mode);
       allow?.(schedule.mode);
       this.checkTiming(schedule);
       const limited = input.maxRuns && input.maxRuns !== current.maxRuns;
@@ -436,12 +440,12 @@ export class ScheduleService {
       schedule.runPending = false;
     }
     await this.commit(schedule);
-    if (!this.closed) this.launch(schedule.id, run.id);
+    if (!this.closed) this.launch(schedule.id, run.id, schedule.mode);
     return schedule;
   }
 
-  private launch(scheduleId: string, runId: string): void {
-    const launched: Promise<void> = this.carryOut(scheduleId, runId)
+  private launch(scheduleId: string, runId: string, mode: PermissionMode): void {
+    const launched: Promise<void> = this.carryOut(scheduleId, runId, mode)
       .catch((error) => {
         console.error("[gomsoon] a scheduled run could not be recorded:", error);
       })
@@ -449,19 +453,19 @@ export class ScheduleService {
     this.launches.add(launched);
   }
 
-  private async carryOut(scheduleId: string, runId: string): Promise<void> {
+  private async carryOut(scheduleId: string, runId: string, mode: PermissionMode): Promise<void> {
     let sessionId: string | null = null;
     let outcome: RunOutcome;
     try {
-      const schedule = this.get(scheduleId);
-      sessionId = await this.options.runner.createChat(schedule);
+      sessionId = await this.options.runner.createChat(noWider(this.get(scheduleId), mode));
       // The chat is on record before the prompt goes, so a crash cannot lose it.
       const recorded = await this.changeRun(scheduleId, runId, { sessionId });
       if (!recorded) {
         if (!this.closed) await this.archive(sessionId);
         return;
       }
-      outcome = await this.options.runner.runPrompt(sessionId, recorded.schedule, runId);
+      const prompted = noWider(recorded.schedule, mode);
+      outcome = await this.options.runner.runPrompt(sessionId, prompted, runId);
     } catch (error) {
       outcome = { status: "failed", error: error instanceof Error ? error.message : String(error) };
     }
@@ -519,6 +523,11 @@ export class ScheduleService {
       console.warn("[gomsoon] could not archive a scheduled chat:", error);
     }
   }
+}
+
+/** A schedule widened after a run started must not widen that run. */
+function noWider(schedule: Schedule, started: PermissionMode): Schedule {
+  return ACCESS_RANK[schedule.mode] > ACCESS_RANK[started] ? { ...schedule, mode: started } : schedule;
 }
 
 function isRunning(schedule: Schedule): boolean {

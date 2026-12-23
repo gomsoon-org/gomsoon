@@ -17,6 +17,7 @@ import {
   type SidebarCatalog,
   type TerminalSessionSummary,
   type WorkspaceRecord,
+  type UpdateChatSettingsRequest,
 } from "@gomsoon/protocol";
 import { computePublicKeyFingerprint } from "@gomsoon/relay/e2ee";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -42,6 +43,7 @@ import {
   refreshProviders,
   respondToPermission,
   sendChatTurn,
+  updateChatSettings,
   subscribeRemoteHost,
   unarchiveSession,
   type DaemonWsClient,
@@ -57,7 +59,8 @@ import type { CommandCenterSessionSummary } from "./command-center/search";
 import { BulkImportDialog } from "./components/BulkImportDialog";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
-import { installedProviders, modelOptions } from "./lib/providers";
+import { newChatSettings, rememberChoice } from "./lib/chat-preferences";
+import { installedProviders } from "./lib/providers";
 import { PROVIDER_LABELS } from "./lib/provider-labels";
 import { SettingsScreen, type SettingsJumpTarget } from "./settings/SettingsScreen";
 import {
@@ -74,7 +77,7 @@ import {
   mergeSidebarSessions,
   replaceSessionsForBootChange,
 } from "./workspace-state";
-import { FailedSends } from "./failed-sends";
+import { FailedSends, withoutSentDraft } from "./failed-sends";
 import { SchedulesScreen } from "./schedules/SchedulesScreen";
 import "./styles.css";
 import "./sidebar/sidebar.css";
@@ -175,6 +178,11 @@ export function App() {
   const [newWsError, setNewWsError] = useState<string | null>(null);
   const [newChatProvider, setNewChatProvider] = useState<ChatSessionProvider>("claude");
   const providerChoices = installedProviders(providerCatalogs);
+  const catalogModels = useCallback(
+    (provider: ChatSessionProvider) =>
+      providerCatalogs.find((p) => p.provider === provider)?.models ?? [],
+    [providerCatalogs],
+  );
   // A provider that turns out not to be installed gives way to the first one that is.
   const chatProvider = providerChoices.includes(newChatProvider)
     ? newChatProvider
@@ -729,7 +737,7 @@ export function App() {
       const createdChat = await createChatSession({
         workspaceId: workspace.id,
         provider: chatProvider,
-        mode: "auto",
+        ...newChatSettings(chatProvider, catalogModels(chatProvider)),
       });
       setChatSessionsMap((prev) => ({ ...prev, [createdChat.sessionId]: createdChat }));
       sidebarController.selectWorkspace(createdChat.sessionId);
@@ -740,7 +748,7 @@ export function App() {
     } catch (err) {
       setNewWsError(err instanceof Error ? err.message : String(err));
     }
-  }, [newWsPath, chatProvider, loadStateFromHttp, sidebarController]);
+  }, [newWsPath, chatProvider, catalogModels, loadStateFromHttp, sidebarController]);
 
   const handleNewChatInWorkspace = useCallback(
     async (workspaceId: string) => {
@@ -748,7 +756,7 @@ export function App() {
         const created = await createChatSession({
           workspaceId,
           provider: chatProvider,
-          mode: "auto",
+          ...newChatSettings(chatProvider, catalogModels(chatProvider)),
         });
         setChatSessionsMap((prev) => ({ ...prev, [created.sessionId]: created }));
         sidebarController.selectWorkspace(created.sessionId);
@@ -760,7 +768,30 @@ export function App() {
         });
       }
     },
-    [chatProvider, sidebarController],
+    [chatProvider, catalogModels, sidebarController],
+  );
+
+  // One request per chat at a time, so an earlier change cannot arrive after a later one.
+  const settingsRequests = useRef(new Map<string, Promise<unknown>>());
+  const selectedProvider = selectedLiveSession?.provider;
+  const handleChangeSettings = useCallback(
+    async (change: UpdateChatSettingsRequest) => {
+      if (!hydratableSessionId || !selectedProvider) return;
+      const targetId = hydratableSessionId;
+      setSendError(null);
+      const previous = settingsRequests.current.get(targetId) ?? Promise.resolve();
+      const request = previous.catch(() => undefined).then(() => updateChatSettings(targetId, change));
+      settingsRequests.current.set(targetId, request);
+      try {
+        const session = await request;
+        // A refused change must not start the next chat.
+        rememberChoice(selectedProvider, change);
+        setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
+      } catch (err) {
+        setSendError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [hydratableSessionId, selectedProvider],
   );
 
   const handleSendTurn = useCallback(
@@ -768,6 +799,7 @@ export function App() {
       prompt: string;
       mode: PermissionMode;
       model?: string | null;
+      reasoningEffort?: string | null;
       attachmentIds?: string[];
     }) => {
       if (!hydratableSessionId) return;
@@ -775,8 +807,11 @@ export function App() {
       setSendError(null);
       const clientRequestId = failedSends.requestId(targetId, input);
       try {
+        // A setting picked just before Send has to arrive first.
+        await settingsRequests.current.get(targetId)?.catch(() => undefined);
         const { session } = await sendChatTurn(targetId, { ...input, clientRequestId });
         failedSends.succeeded(targetId);
+        setDraftsBySession((prev) => withoutSentDraft(prev, targetId, input.prompt));
         setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
       } catch (err) {
         failedSends.failed(targetId, input, clientRequestId);
@@ -794,9 +829,7 @@ export function App() {
     if (prompt === null) return;
     const { sessionId } = selectedLiveSession;
     setSendError(null);
-    setDraftsBySession((prev) =>
-      prev[sessionId]?.trim() === prompt ? { ...prev, [sessionId]: "" } : prev,
-    );
+    setDraftsBySession((prev) => withoutSentDraft(prev, sessionId, prompt));
   }, [failedSends, selectedLiveSession]);
 
   const activeTurnId = selectedLiveSession?.activeTurnId;
@@ -970,12 +1003,7 @@ export function App() {
     [openBulkImport],
   );
 
-  const activeModels = useMemo(() => {
-    if (!selectedLiveSession) return [];
-    const { provider, model } = selectedLiveSession;
-    const models = providerCatalogs.find((p) => p.provider === provider)?.models ?? [];
-    return modelOptions(provider, models, model);
-  }, [providerCatalogs, selectedLiveSession]);
+  const activeModels = selectedLiveSession ? catalogModels(selectedLiveSession.provider) : [];
 
   const sidebarNode = (
     <Sidebar
@@ -1171,6 +1199,7 @@ export function App() {
                 terminals={terminals}
                 subscribeTerminalEvents={subscribeTerminalEvents}
                 onSendTurn={handleSendTurn}
+                onChangeSettings={handleChangeSettings}
                 onCancelTurn={handleCancelTurn}
                 onRespondPermission={handleRespondPermission}
                 accountsStore={accountsStore}

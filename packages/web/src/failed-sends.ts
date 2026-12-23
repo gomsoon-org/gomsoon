@@ -11,6 +11,7 @@ export interface TurnInput {
   prompt: string;
   mode: string;
   model?: string | null;
+  reasoningEffort?: string | null;
   attachmentIds?: string[];
 }
 
@@ -41,4 +42,13 @@ export class FailedSends {
     this.bySession.delete(session.sessionId);
     return failed.prompt;
   }
+}
+
+/** The message boxes after a send: what was typed while it was on its way stays. */
+export function withoutSentDraft(
+  drafts: Record<string, string>,
+  sessionId: string,
+  prompt: string,
+): Record<string, string> {
+  return drafts[sessionId]?.trim() === prompt ? { ...drafts, [sessionId]: "" } : drafts;
 }

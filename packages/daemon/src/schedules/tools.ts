@@ -1,6 +1,8 @@
 /** The schedule tools agents get, next to the built-in ones. */
 import {
   CHAT_PROVIDER_IDS,
+  supportedMode,
+  type ChatSessionProvider,
   type PermissionMode,
   type Schedule,
   type ScheduleSummary,
@@ -35,7 +37,8 @@ const FIELDS: Record<string, JsonSchema> = {
   provider: text("Provider to run on. Defaults to yours", CHAT_PROVIDER_IDS),
   model: text("Model ID. Leave out for the provider's default"),
   effort: text("Reasoning effort. Gemini takes none, and Antigravity only with a model"),
-  mode: text("Access mode of the runs, at most your own. Defaults to yours", [
+  mode: text("Access mode of the runs, at most your own. Defaults to yours. Only Codex has full", [
+    "full",
     "auto",
     "ask",
     "plan",
@@ -74,6 +77,9 @@ export function scheduleTools({
       throw asToolError(error);
     }
   };
+  /** The mode the schedule will be saved with, for the card the user answers. */
+  const savedMode = (provider: unknown, mode: unknown) =>
+    supportedMode(provider as ChatSessionProvider, mode as PermissionMode);
   /** A schedule must not let an agent do later what it may not do now. */
   const checkCeiling = (mode: PermissionMode, context: ToolContext): void => {
     if (exceedsMode(mode, context.mode)) {
@@ -161,11 +167,15 @@ export function scheduleTools({
         checkCeiling((args["mode"] as PermissionMode | undefined) ?? context.mode, context);
         fields(args);
       },
-      preview: (args, context) => ({
-        summary: `Schedule a ${String(args["provider"] ?? caller(context).provider)} agent in ${String(args["mode"] ?? context.mode)} mode at "${String(args["cron"])}"`,
-        command: clip(String(args["prompt"]), MAX_TEXT_CHARS),
-        cwd: args["workspaceId"] ? folderOf(args["workspaceId"]) : caller(context).cwd,
-      }),
+      preview: (args, context) => {
+        const provider = String(args["provider"] ?? caller(context).provider);
+        const mode = savedMode(provider, args["mode"] ?? context.mode);
+        return {
+          summary: `Schedule a ${provider} agent in ${mode} mode at "${String(args["cron"])}"`,
+          command: clip(String(args["prompt"]), MAX_TEXT_CHARS),
+          cwd: args["workspaceId"] ? folderOf(args["workspaceId"]) : caller(context).cwd,
+        };
+      },
       handler: (args, context) =>
         call(() =>
           service.create({
@@ -190,8 +200,9 @@ export function scheduleTools({
         const { scheduleId: _, ...changes } = args;
         const schedule = found(args);
         const moved = args["workspaceId"] !== undefined;
+        const mode = savedMode(args["provider"] ?? schedule.provider, args["mode"] ?? schedule.mode);
         return {
-          summary: `Change the schedule "${label(schedule)}" (${String(args["mode"] ?? schedule.mode)} mode)`,
+          summary: `Change the schedule "${label(schedule)}" (${mode} mode)`,
           command: clip(JSON.stringify(changes, null, 2), MAX_TEXT_CHARS),
           cwd: moved ? folderOf(args["workspaceId"]) : schedule.cwd,
         };

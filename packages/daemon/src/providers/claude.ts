@@ -245,7 +245,10 @@ export class ClaudeProviderAdapter implements ProviderAdapter {
 
   async discoverModels(options: ProviderDiscoveryOptions): Promise<ProviderDiscoveryResult> {
     const resolvedCommand = resolveProviderCommand("claude", options.config);
-    const env = createProviderEnv("claude", options.config, { baseEnv: options.baseEnv });
+    const env = createProviderEnv("claude", options.config, {
+      baseEnv: options.baseEnv,
+      account: options.account,
+    });
     const binaryPath = await resolveExecutablePath(resolvedCommand.binary, env);
     if (!binaryPath) {
       throw new ProviderAdapterError({

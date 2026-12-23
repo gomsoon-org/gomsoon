@@ -50,6 +50,7 @@ import {
   RespondPermissionRequestSchema,
   RevealEnvRequestSchema,
   SendTurnRequestSchema,
+  UpdateChatSettingsRequestSchema,
   SidebarCatalogSchema,
   SidebarStatePatchSchema,
   SidebarStateSchema,
@@ -120,7 +121,9 @@ import { AttachmentError } from "./attachments/store.js";
 import {
   ChatRuntimeManager,
   ChatSessionNotFoundError,
+  ChatAccessChangedError,
   ChatSessionArchivedError,
+  ChatSettingsHeldError,
   ChatTurnConflictError,
   ChatWorkspaceNotFoundError,
   PermissionNotFoundError,
@@ -960,6 +963,35 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return { status: 200, body: { session: viewSession(session) } };
     }
 
+    if (method === "PATCH" && chatSessionMatch) {
+      const sessionId = safeDecodePathParam(chatSessionMatch[1]!);
+      const parsed = UpdateChatSettingsRequestSchema.safeParse(await readBody());
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_chat_settings",
+            message: parsed.error.issues[0]?.message ?? "Invalid chat settings",
+          },
+        };
+      }
+      try {
+        const session = await chatRuntime.updateSettings(sessionId, parsed.data);
+        return { status: 200, body: { session: viewSession(session) } };
+      } catch (err) {
+        if (err instanceof ChatSettingsHeldError) {
+          return { status: 409, body: { error: "chat_settings_held", message: err.message } };
+        }
+        if (err instanceof ChatSessionNotFoundError) {
+          return { status: 404, body: { error: "chat_session_not_found", message: err.message } };
+        }
+        if (err instanceof ChatSessionArchivedError) {
+          return { status: 409, body: { error: "chat_session_archived", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
     // An archived chat, such as a finished schedule run, that the user opens and continues.
     const chatRestoreMatch = /^\/api\/chat\/sessions\/([^/]+)\/unarchive$/.exec(pathname);
     if (method === "POST" && chatRestoreMatch) {
@@ -989,7 +1021,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         };
       }
       try {
-        const result = await chatRuntime.sendTurn(sessionId, parsed.data);
+        // Devices widen access through a settings change, never through a message.
+        const result = await chatRuntime.sendTurn(sessionId, parsed.data, { noWiderAccess: true });
         return {
           status: 202,
           body: { session: viewSession(result.session), turnId: result.turnId },
@@ -1000,6 +1033,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         }
         if (err instanceof ChatSessionArchivedError) {
           return { status: 409, body: { error: "chat_session_archived", message: err.message } };
+        }
+        if (err instanceof ChatAccessChangedError) {
+          return { status: 409, body: { error: "access_mode_changed", message: err.message } };
         }
         if (err instanceof ChatTurnConflictError) {
           return { status: 409, body: { error: "turn_already_running", message: err.message } };
@@ -1777,6 +1813,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     baseEnv: options.baseEnv,
     accountManager,
     turnRouterOptions: options.turnRouterOptions,
+    modelsWithout: (provider, account, model) => providerRegistry.modelsWithout(provider, account, model),
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
     resolveImportedSession: (sessionId) =>
       sessionImportService

@@ -40,6 +40,23 @@ export class ProviderTurnFailure extends Error {
   }
 }
 
+/** The account a turn is about to use lacks the chat's model. No other model is used instead. */
+export class ModelNotOnAccountError extends Error {
+  readonly accountLabel: string;
+
+  constructor(model: string, accountLabel: string, available: readonly string[] = []) {
+    super(
+      [
+        `${model} is not available on the account in use.`,
+        ...(available.length ? [`Models there: ${available.join(", ")}.`] : []),
+        "Choose another model and send your message again.",
+      ].join(" "),
+    );
+    this.name = "ModelNotOnAccountError";
+    this.accountLabel = accountLabel;
+  }
+}
+
 export class NoEligibleAccountError extends Error {
   readonly provider: ProviderId;
   readonly earliestResetAt: string | null;
@@ -303,6 +320,10 @@ export class TurnRouter {
   }
 
   private classifyFailure(provider: ProviderId, err: unknown): ClassifiedProviderError {
+    // Its text holds model names, so it must not be read for signs of a quota or sign-in failure.
+    if (err instanceof ModelNotOnAccountError) {
+      return { kind: "fatal_error", message: err.message, source: "model_check" };
+    }
     if (err instanceof ProviderTurnFailure) {
       return classifyProviderError({
         ...err.signal,

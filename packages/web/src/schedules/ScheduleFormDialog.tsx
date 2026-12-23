@@ -1,13 +1,14 @@
 /** The dialog that makes a new schedule or changes one. */
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  accessModesFor,
   MAX_SCHEDULE_PROMPT_CHARS,
-  type PermissionMode,
   type ProviderCatalogSnapshot,
   type Schedule,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import { createSchedule, updateSchedule } from "../api";
+import { modeText } from "../lib/chat-options";
 import { AUTO_MODE_META, getModeDescription } from "../components/ChatTimeline";
 import { CRON_PRESETS, describeCron, formatWhen, previewRuns } from "./format";
 import {
@@ -251,11 +252,14 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
               <select
                 className="gm-input"
                 value={form.mode}
-                onChange={(e) => change({ mode: e.target.value as PermissionMode })}
+                onChange={(e) => change({ mode: e.target.value as ScheduleFormState["mode"] })}
               >
                 <option value="plan">Plan</option>
                 <option value="ask">Ask</option>
                 <option value="auto">{AUTO_MODE_META[form.provider].label}</option>
+                {accessModesFor(form.provider).includes("full") && (
+                  <option value="full">{modeText(form.provider, "full").label}</option>
+                )}
               </select>
               <small>
                 {form.mode === "ask"

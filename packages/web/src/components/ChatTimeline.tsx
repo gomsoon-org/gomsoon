@@ -6,6 +6,7 @@ import type {
   PermissionDecision,
   PermissionMode,
   PermissionRequest,
+  UpdateChatSettingsRequest,
 } from "@gomsoon/protocol";
 import { attachmentDrafts, carriesFiles, useAttachmentDrafts } from "../attachments/composer";
 import { rememberPreview } from "../attachments/previews";
@@ -13,6 +14,8 @@ import { announceAccountSwitch, groupSwitchesByMessage } from "../accounts/chat-
 import { formatMessageTimestamp } from "../lib/format-timestamp";
 import { PROVIDER_LABELS } from "../lib/provider-labels";
 import { AccountSwitchNotice } from "./AccountSwitchNotice";
+import { ChatSettings } from "./ChatSettings";
+import { modeText, turnEffort } from "../lib/chat-options";
 import { AttachButton } from "./attachments/AttachButton";
 import { ComposerAttachments } from "./attachments/ComposerAttachments";
 import { SentAttachments } from "./attachments/SentAttachments";
@@ -44,12 +47,14 @@ export const AUTO_MODE_META: Record<
 
 export function getModeDescription(provider: ChatSessionProvider, mode: PermissionMode): string {
   if (mode === "auto") return AUTO_MODE_META[provider].description;
+  if (mode === "full") return modeText(provider, "full").detail;
   if (mode === "plan") return "Plan mode: analyze and plan without modifying files";
   return "Ask mode: prompt for approval before running tools or edits";
 }
 
 export interface ChatTimelineProps {
   session: ChatSessionState;
+  /** The provider's CLI model list. */
   models: ModelDescriptor[];
   draft: string;
   onDraftChange: (value: string) => void;
@@ -59,8 +64,10 @@ export interface ChatTimelineProps {
     prompt: string;
     mode: PermissionMode;
     model?: string | null;
+    reasoningEffort?: string | null;
     attachmentIds?: string[];
   }) => Promise<void>;
+  onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
   onRetryAccount: RetryAccount;
@@ -148,12 +155,14 @@ export function ChatTimeline({
   loading,
   sendError,
   onSendTurn,
+  onChangeSettings,
   onCancelTurn,
   onRespondPermission,
   onRetryAccount,
 }: ChatTimelineProps) {
-  const [mode, setMode] = useState<PermissionMode>(session.mode ?? "auto");
-  const [selectedModel, setSelectedModel] = useState<string>(session.model ?? "");
+  // A change shows at once, and until the daemon answers it wins over the chat's saved settings.
+  const [pending, setPending] = useState<UpdateChatSettingsRequest>({});
+  const changeCount = useRef(0);
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [permBusyId, setPermBusyId] = useState<string | null>(null);
@@ -168,11 +177,6 @@ export function ChatTimeline({
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
-
-  useEffect(() => {
-    setMode(session.mode ?? "auto");
-    setSelectedModel(session.model ?? "");
-  }, [session.sessionId, session.mode, session.model]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = scrollRef.current;
@@ -240,6 +244,28 @@ export function ChatTimeline({
   const isRunning =
     session.status === "running" || session.status === "waiting_permission" || submitting;
 
+  const model = pending.model === undefined ? session.model : (pending.model ?? undefined);
+  const effort =
+    pending.reasoningEffort === undefined ? session.reasoningEffort : (pending.reasoningEffort ?? undefined);
+  const choice = {
+    model,
+    effort,
+    mode: pending.mode ?? session.mode ?? "auto",
+    // An imported chat, or a Codex thread, has a model of its own even when the app was not told it.
+    keepsOwnModel:
+      Boolean(session.importedAt) || (session.provider === "codex" && session.messages.length > 0),
+  };
+
+  const handleChangeSettings = async (change: UpdateChatSettingsRequest) => {
+    const count = ++changeCount.current;
+    setPending((previous) => ({ ...previous, ...change }));
+    try {
+      await onChangeSettings(change);
+    } finally {
+      if (count === changeCount.current) setPending({});
+    }
+  };
+
   const handleSubmit = async () => {
     if (!readyToSend(draft, attachments) || isRunning) return;
     const sending = attachments;
@@ -247,11 +273,11 @@ export function ChatTimeline({
     try {
       await onSendTurn({
         prompt: draft.trim(),
-        mode,
-        model: selectedModel ? selectedModel : null,
+        mode: choice.mode,
+        model: choice.model ?? null,
+        reasoningEffort: turnEffort(session.provider, models, choice),
         ...(sending.length ? { attachmentIds: sending.map((item) => item.id) } : {}),
       });
-      onDraftChange("");
       for (const item of sending) rememberPreview(item.id, item.preview);
       attachmentDrafts.release(
         session.sessionId,
@@ -436,7 +462,10 @@ export function ChatTimeline({
 
           {session.error && (
             <div className="gm-banner error" role="alert">
-              <span>{session.error}</span>
+              <span>
+                {session.error}
+                {session.errorAccountLabel ? ` Account: ${session.errorAccountLabel}.` : ""}
+              </span>
             </div>
           )}
         </div>
@@ -479,7 +508,7 @@ export function ChatTimeline({
           </div>
         )}
 
-        <div className="ws-composer-box">
+        <div className={`ws-composer-box${choice.mode === "full" ? " full-access" : ""}`}>
           <ComposerAttachments
             key={session.sessionId}
             items={attachments}
@@ -524,35 +553,14 @@ export function ChatTimeline({
               <AttachButton onFiles={addFiles} />
               <span className="ws-select-pill ws-provider-pill gm-mono">{providerLabel}</span>
 
-              {models.length > 0 && (
-                <select
-                  aria-label="Model"
-                  className="ws-select-pill gm-mono"
-                  value={selectedModel}
-                  disabled={isRunning}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                >
-                  <option value="">Default model</option>
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <select
-                aria-label="Permission mode"
-                className="ws-select-pill ws-mode-pill"
-                title={getModeDescription(session.provider, mode)}
-                value={mode}
-                disabled={isRunning}
-                onChange={(e) => setMode(e.target.value as PermissionMode)}
-              >
-                <option value="auto">Mode: {AUTO_MODE_META[session.provider].label}</option>
-                <option value="ask">Mode: Ask</option>
-                <option value="plan">Mode: Plan</option>
-              </select>
+              <ChatSettings
+                provider={session.provider}
+                catalog={models}
+                choice={choice}
+                // A reply waiting for quota resumes with the settings it started with.
+                disabled={isRunning || session.status === "waiting_for_quota"}
+                onChange={(change) => void handleChangeSettings(change)}
+              />
             </div>
 
             <div className="ws-composer-actions">

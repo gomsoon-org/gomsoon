@@ -2,12 +2,17 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import {
+  PermissionModeSchema,
+  accessModesFor,
   CHAT_PROVIDER_IDS,
+  supportedMode,
+  type ChatSessionProvider,
   type ChatSessionState,
   type DaemonConfig,
   type PermissionMode,
 } from "@gomsoon/protocol";
 import {
+  ChatAccessChangedError,
   ChatTurnConflictError,
   PermissionNotFoundError,
   type ChatRuntimeManager,
@@ -36,6 +41,7 @@ export interface AgentToolDeps {
 }
 
 const ACCESS_MODES = [
+  { id: "full", description: "Codex only: no sandbox, so it uses the network and any file" },
   { id: "auto", description: "Runs tools without asking" },
   { id: "ask", description: "Asks before it changes anything" },
   { id: "plan", description: "Reads and plans, changes nothing" },
@@ -126,6 +132,11 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       );
     }
   };
+  const newAgentMode = (args: Record<string, unknown>, context: ToolContext): PermissionMode =>
+    supportedMode(
+      args["provider"] as ChatSessionProvider,
+      (args["mode"] as PermissionMode | undefined) ?? context.mode,
+    );
   const workspace = (workspaceId: unknown) => {
     const record = workspaces.getWorkspace(String(workspaceId));
     if (!record || record.archivedAt) {
@@ -183,14 +194,15 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       if (chat.peekSession(target.sessionId)?.status === "waiting_for_quota") {
         throw busy();
       }
-      await chat.sendTurn(target.sessionId, {
-        prompt: input.prompt,
-        mode: target.mode,
-        reasoningEffort: input.effort,
-        clientRequestId,
-      });
+      await chat.sendTurn(
+        target.sessionId,
+        { prompt: input.prompt, mode: target.mode, reasoningEffort: input.effort, clientRequestId },
+        // The caller was checked against this mode; the user may have narrowed it since.
+        { noWiderAccess: true },
+      );
     } catch (err) {
       await notifications.unwatchTurn(turnId);
+      if (err instanceof ChatAccessChangedError) throw new AgentToolError(err.message);
       if (err instanceof ChatTurnConflictError) throw busy();
       throw err;
     }
@@ -214,14 +226,14 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
           title: text("Short chat title"),
           model: text("Model ID. Leave out for the provider's default"),
           effort: text("Reasoning effort. Leave out for the model's default"),
-          mode: text("Access mode, at most your own. Defaults to yours", ["auto", "ask", "plan"]),
+          mode: text("Access mode, at most your own. Defaults to yours", [...PermissionModeSchema.options]),
           workspaceId: text("Workspace to work in. Defaults to yours"),
           notify: { type: "boolean", description: "Set false if you do not need to hear back" },
         },
         ["provider", "prompt"],
       ),
       check: (args, context) => {
-        checkCeiling((args["mode"] as PermissionMode | undefined) ?? context.mode, context);
+        checkCeiling(newAgentMode(args, context), context);
         if (!String(args["prompt"]).trim()) throw new AgentToolError("'prompt' is empty");
         const provider = args["provider"] as (typeof CHAT_PROVIDER_IDS)[number];
         if (deps.getConfig().providers?.[provider]?.enabled === false) {
@@ -230,7 +242,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         chosenWorkspace(args, context);
       },
       preview: (args, context) => ({
-        summary: `Start a ${String(args["provider"])} agent in ${String(args["mode"] ?? context.mode)} mode`,
+        summary: `Start a ${String(args["provider"])} agent in ${newAgentMode(args, context)} mode`,
         command: clip(String(args["prompt"]), MAX_TEXT_CHARS),
         cwd: chosenWorkspace(args, context).cwd,
       }),
@@ -242,7 +254,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
             provider: args["provider"] as (typeof CHAT_PROVIDER_IDS)[number],
             title: (args["title"] as string | undefined)?.trim().slice(0, 160) || undefined,
             model: (args["model"] as string | undefined)?.trim() || undefined,
-            mode: (args["mode"] as PermissionMode | undefined) ?? context.mode,
+            mode: newAgentMode(args, context),
           },
           { parentSessionId: context.callerSessionId },
         );
@@ -613,6 +625,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         return {
           providers: catalogs.map((catalog) => ({
             id: catalog.provider,
+            accessModes: accessModesFor(catalog.provider),
             available: catalog.available,
             error: catalog.error?.message,
             models: catalog.models.map((model) => ({

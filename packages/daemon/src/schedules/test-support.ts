@@ -15,7 +15,7 @@ export class FakeRunner implements ScheduleRunner {
   private chats = 0;
   private readonly open = new Map<string, (outcome: RunOutcome) => void>();
 
-  async createChat(): Promise<string> {
+  async createChat(_schedule: Schedule): Promise<string> {
     if (this.mode === "hang") return new Promise(() => undefined);
     if (this.chatError) throw new Error(this.chatError);
     this.chats += 1;

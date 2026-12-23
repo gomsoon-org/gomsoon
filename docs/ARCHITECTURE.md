@@ -42,7 +42,7 @@ Only `create_agent` and `send_agent_message` make one chat wait for another. A t
 
 The cron reader is in `packages/protocol`, so the daemon and the form's preview of the next runs share it. Cron times are local to the schedule's time zone. A time the clocks skip runs once, right after the gap, and a time that comes twice runs once, except for expressions whose minute or hour starts with `*`, which follow real time. While the Mac sleeps the daemon stays alive, and one run covers every time that passed. The same holds for times that pass while the schedule's last run is still going. Times that pass while the daemon is not running are not made up.
 
-The app and paired devices use `/api/schedules`, agents use the schedule tools, and scripts use `~/.gomsoon/bin/gomsoon schedule list` and `schedule run-once <id>`, which the daemon writes at every start together with its port in `daemon.json`. An agent cannot create, change, resume, or run a schedule whose access mode is looser than its own.
+The app and paired devices use `/api/schedules`, agents use the schedule tools, and scripts use `~/.gomsoon/bin/gomsoon schedule list` and `schedule run-once <id>`, which the daemon writes at every start together with its port in `daemon.json`. An agent cannot create, resume, or run a schedule whose access mode is looser than its own, and can change one only if the change leaves it no looser.
 
 #### Notifications
 
@@ -59,6 +59,16 @@ A paired device uses the same workspace, chat, diff, and terminal handlers as th
 ### `packages/web`, `packages/desktop`, `packages/mobile`
 
 `packages/web` builds the shared React app to `packages/web/dist`. `packages/desktop` loads that build inside Electron and manages the local daemon process. It shows the daemon's notifications, and hands the daemon the macOS login item, which `/api/login-item` reads and sets from this Mac only; a packaged app that macOS starts at login opens no window. `packages/mobile` bundles the same `packages/web/dist` directory inside Capacitor. On Android 15 and later the app insets the page from the system bars and the keyboard itself.
+
+## Chat settings
+
+A chat stores its model, effort, and access mode. `PATCH /api/chat/sessions/:id` changes them without a message, and sending a turn can carry them too; a paired device uses the same route. Each turn takes a copy when it starts. A message from a device or from an agent is refused when it asks for more access than the chat has.
+
+Outside full access a Codex app-server turn names its writable folders and its approval reviewer again, because a thread and a config file can both carry wider ones, and nothing is sent if Codex still reports a wider sandbox.
+
+Codex reports the model and effort of a thread. The chat records them when none was picked, so that a switched account is checked against the model the conversation really uses.
+
+A turn on an additional account first checks that account's own model list, which is cached for five minutes. A model that the list of the default login does not name, such as an alias, is not checked.
 
 ## Chat attachments
 

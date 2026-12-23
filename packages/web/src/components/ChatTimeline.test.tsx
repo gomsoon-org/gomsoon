@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ChatSessionStateSchema, type ChatSessionState } from "@gomsoon/protocol";
+import { ChatSessionStateSchema, type ChatSessionState, type ModelDescriptor } from "@gomsoon/protocol";
 import { findButton } from "../test-support/find-button";
 import { ChatTimeline } from "./ChatTimeline";
 import { QuotaWaitCardView } from "./QuotaWaitCard";
@@ -16,7 +16,7 @@ const WAIT = {
   startedAt: T(0),
 };
 
-function render(overrides: Partial<ChatSessionState> = {}) {
+function render(overrides: Partial<ChatSessionState> = {}, models: ModelDescriptor[] = []) {
   const session = ChatSessionStateSchema.parse({
     sessionId: "s1",
     workspaceId: "w1",
@@ -35,12 +35,13 @@ function render(overrides: Partial<ChatSessionState> = {}) {
   return renderToStaticMarkup(
     <ChatTimeline
       session={session}
-      models={[]}
+      models={models}
       draft=""
       onDraftChange={() => undefined}
       loading={false}
       sendError={null}
       onSendTurn={async () => undefined}
+      onChangeSettings={async () => undefined}
       onCancelTurn={async () => undefined}
       onRespondPermission={async () => undefined}
       onRetryAccount={async () => null}
@@ -150,5 +151,78 @@ describe("QuotaWaitCardView", () => {
     expect(findButton(QuotaWaitCardView(view({ busy: "retry" })), "Retrying…").props.disabled).toBe(true);
     expect(findButton(QuotaWaitCardView(view({ busy: "cancel" })), "Cancelling…").props.disabled).toBe(true);
     expect(markup(view({ error: "Daemon unreachable" }))).toMatch(/role="alert"[^>]*>[^<]*Daemon unreachable/);
+  });
+});
+
+const CODEX_MODELS: ModelDescriptor[] = [
+  {
+    id: "gpt-a",
+    label: "GPT A",
+    provider: "codex",
+    isDefault: true,
+    supportsReasoningEffort: true,
+    reasoningLevels: ["low", "high"],
+    defaultReasoningLevel: "low",
+  },
+];
+
+/** The text of the selected option of one of the composer's lists. */
+const chosen = (html: string, label: string) =>
+  new RegExp(`aria-label="${label}"[^>]*>.*?selected="">([^<]*)<`).exec(html)?.[1];
+
+describe("ChatTimeline chat settings", () => {
+  it("shows the chat's model, effort and access, and marks full access", () => {
+    const html = render(
+      { provider: "codex", model: "gpt-a", reasoningEffort: "high", mode: "full" },
+      CODEX_MODELS,
+    );
+    expect([chosen(html, "Model"), chosen(html, "Effort"), chosen(html, "Access mode")]).toEqual([
+      "GPT A",
+      "High",
+      "Full access",
+    ]);
+    expect(html).toContain("ws-composer-box full-access");
+    expect(render({ provider: "codex", mode: "auto" }, CODEX_MODELS)).not.toContain("full-access");
+  });
+
+  it("offers full access to Codex only", () => {
+    expect(render({ provider: "codex" }, CODEX_MODELS)).toContain('value="full"');
+    expect(render({ provider: "claude" })).not.toContain('value="full"');
+  });
+
+  it("names no model for an imported chat that has none", () => {
+    const html = render({ provider: "codex", importedAt: T(1) }, CODEX_MODELS);
+    expect(chosen(html, "Model")).toBe("Default model");
+    expect(html).not.toContain('aria-label="Effort"');
+    // Before its first message the Codex config decides, and an effort can still be picked.
+    const fresh = render({ provider: "codex", messages: [] }, CODEX_MODELS);
+    expect(chosen(fresh, "Model")).toBe("Default model");
+    expect(chosen(fresh, "Effort")).toBe("Default effort");
+  });
+
+  it("names no model for a Codex chat whose thread has one the app was not told", () => {
+    const messages = [
+      { id: "m1", role: "user" as const, text: "hi", timestamp: T(1), streaming: false, toolCalls: [] },
+    ];
+    expect(chosen(render({ provider: "codex", messages }, CODEX_MODELS), "Model")).toBe("Default model");
+  });
+
+  it("names the account that does not have the chosen model", () => {
+    const html = render({
+      status: "error",
+      error: "gpt-a is not available on the account in use.",
+      errorAccountLabel: "Work Team",
+    });
+    expect(html.replace(/<!-- -->/g, "")).toContain("account in use. Account: Work Team.");
+  });
+
+  it("keeps the settings fixed while a reply waits for quota", () => {
+    const html = render(
+      { provider: "codex", model: "gpt-a", status: "waiting_for_quota", quotaWait: WAIT },
+      CODEX_MODELS,
+    );
+    for (const label of ["Model", "Effort", "Access mode"]) {
+      expect(html).toMatch(new RegExp(`aria-label="${label}"[^>]*disabled=""`));
+    }
   });
 });

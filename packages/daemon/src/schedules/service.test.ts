@@ -114,6 +114,48 @@ describe("creating and running", () => {
   });
 });
 
+describe("access modes", () => {
+  it("does not widen a run that was already started", async () => {
+    const { id } = await harness.service.create(scheduleRequest({ mode: "ask" }));
+    const modes: string[] = [];
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    harness.runner.createChat = async (schedule) => {
+      modes.push(schedule.mode);
+      await opened;
+      return "chat-1";
+    };
+    harness.runner.runPrompt = async (_sessionId, schedule) => {
+      modes.push(schedule.mode);
+      return { status: "succeeded", error: null };
+    };
+    await harness.service.runOnce(id);
+    await harness.service.update(id, { mode: "auto" });
+    open();
+    await harness.service.settled();
+    expect(modes).toEqual(["ask", "ask"]);
+    expect(harness.service.get(id).mode).toBe("auto");
+  });
+
+  it("keeps full access for Codex and gives other providers their auto mode", async () => {
+    const codex = await harness.service.create(scheduleRequest({ provider: "codex", mode: "full" }));
+    expect(codex.mode).toBe("full");
+    expect(get(codex.id).mode).toBe("full");
+
+    const claude = await harness.service.create(scheduleRequest({ provider: "claude", mode: "full" }));
+    expect(claude.mode).toBe("auto");
+
+    const asked: string[] = [];
+    const moved = await harness.service.update(codex.id, { provider: "claude" }, (mode) =>
+      asked.push(mode),
+    );
+    expect(moved.mode).toBe("auto");
+    expect(asked).toEqual(["auto"]);
+    // Back on Codex it stays in auto until someone picks full access again.
+    expect((await harness.service.update(codex.id, { provider: "codex" })).mode).toBe("auto");
+  });
+});
+
 // Acceptance: a schedule runs at the right local time across a daylight saving change.
 describe("daylight saving", () => {
   it("runs at 09:00 local on both sides of the start of summer time", async () => {

@@ -61,6 +61,7 @@ export function toRemoteSession(session: ChatSessionState): ChatSessionState {
     nativeAccountId: _nativeAccountId,
     accountSwitches: _accountSwitches,
     quotaWait: _quotaWait,
+    errorAccountLabel: _errorAccountLabel,
     ...visible
   } = session;
   const { kept } = takeTail(visible.messages, REMOTE_TRANSCRIPT_CHARS);

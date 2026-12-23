@@ -66,8 +66,32 @@ afterEach(async () => {
 });
 
 interface Options extends Partial<DaemonOptions> {
+  /** A stand-in Codex CLI, for the tests that run Codex. */
+  codex?: string;
   seed?: (home: string) => Promise<void>;
 }
+
+/** Writes down how each thread was opened, and finishes the turn. */
+const fakeCodex = (log: string) => `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import readline from "node:readline";
+const say = (message) => console.log(JSON.stringify(message));
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return say({ id: msg.id, result: {} });
+  if (msg.method === "thread/start" || msg.method === "thread/resume") {
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify(msg.params) + "\\n");
+    return say({ id: msg.id, result: { thread: { id: "codex-thread-1" }, model: "configured-model" } });
+  }
+  if (msg.method === "turn/start") {
+    say({ id: msg.id, result: { turn: { id: "turn-1" } } });
+    say({ method: "item/agentMessage/delta", params: { delta: "done" } });
+    say({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+    process.exit(0);
+  }
+});
+`;
 
 async function start({ seed, ...overrides }: Options = {}) {
   const root = await mkdtemp(join(tmpdir(), "gomsoon-schedules-e2e-"));
@@ -93,7 +117,13 @@ async function start({ seed, ...overrides }: Options = {}) {
         codexDir: join(root, "codex"),
         geminiDir: join(root, "gemini"),
       },
-      config: { port: 0, providers: { claude: ProviderConfigSchema.parse({ command: cli }) } },
+      config: {
+        port: 0,
+        providers: {
+          claude: ProviderConfigSchema.parse({ command: cli }),
+          ...(overrides.codex ? { codex: ProviderConfigSchema.parse({ command: overrides.codex }) } : {}),
+        },
+      },
       scheduleTiming: { tickMs: 20, pollMs: 20, ...overrides.scheduleTiming },
       turnRouterOptions: overrides.turnRouterOptions,
       lockWaitMs: overrides.lockWaitMs,
@@ -199,6 +229,30 @@ describe("schedules in a running daemon", () => {
       expect.arrayContaining(["--permission-mode", "plan", "--model", "claude-haiku-5-5", "low"]),
     );
     expect(await h.listedChats()).toContain(run.sessionId);
+  });
+
+  it("runs a Codex schedule outside the sandbox in full access only", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gomsoon-schedule-codex-"));
+    roots.push(dir);
+    const codex = join(dir, "fake-codex.mjs");
+    const threads = join(dir, "threads.ndjson");
+    await writeFile(codex, fakeCodex(threads));
+    await chmod(codex, 0o755);
+    const h = await start({ codex });
+    const { id } = await h.create({ provider: "codex", mode: "full" });
+    const sent = async () => {
+      await h.api("POST", `/api/schedules/${id}/run`);
+      expect(await h.ended(id)).toMatchObject({ status: "succeeded", error: null });
+      return JSON.parse((await readFile(threads, "utf8")).trim().split("\n").at(-1)!);
+    };
+
+    expect(await sent()).toMatchObject({ sandbox: "danger-full-access", approvalPolicy: "never" });
+
+    expect((await h.api("PATCH", `/api/schedules/${id}`, { mode: "auto" })).status).toBe(200);
+    expect(await sent()).toMatchObject({
+      sandbox: "workspace-write",
+      config: { sandbox_workspace_write: { network_access: false, writable_roots: [] } },
+    });
   });
 
   it("archives the chat of a finished run when asked to, and keeps it readable", async () => {

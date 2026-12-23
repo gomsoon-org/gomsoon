@@ -516,6 +516,23 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const { sessionId } = (created.body as { session: { sessionId: string } }).session;
     const chat = `/api/chat/sessions/${sessionId}`;
 
+    // A paired device changes the settings without sending a message.
+    const changed = await rpc("PATCH", chat, { mode: "ask", model: "opus", reasoningEffort: "high" });
+    expect(changed.status).toBe(200);
+    expect((changed.body as { session: object }).session).toMatchObject({
+      mode: "ask",
+      model: "opus",
+      reasoningEffort: "high",
+    });
+    expect((await rpc("PATCH", chat, {})).status).toBe(400);
+    expect((await rpc("PATCH", "/api/chat/sessions/chat-missing", { mode: "plan" })).status).toBe(404);
+    expect((await rpc("PATCH", chat, { mode: "ask", model: null, reasoningEffort: null })).status).toBe(200);
+    // A device whose view is out of date cannot widen access by sending a message.
+    const stale = await rpc("POST", `${chat}/turns`, { prompt: "go", mode: "auto" });
+    expect(stale.status).toBe(409);
+    expect(stale.body).toMatchObject({ error: "access_mode_changed" });
+    expect((await rpc("PATCH", chat, { mode: "auto" })).status).toBe(200);
+
     // A file larger than one chunk goes up over the relay and travels with the message.
     const file = Buffer.alloc(ATTACHMENT_CHUNK_BYTES + 10, 7);
     const uploadId = "paired-upload-0001";

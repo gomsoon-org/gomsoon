@@ -24,6 +24,11 @@ const EFFORT_NAMES: Record<string, string> = {
   max: "Max",
 };
 
+/** The CLI names the levels, so one this list does not know is shown with a capital letter. */
+export function effortLabel(level: string): string {
+  return EFFORT_NAMES[level] ?? level.charAt(0).toUpperCase() + level.slice(1);
+}
+
 /**
  * agy has one model ID per effort, so each is its own choice in the composer. A chat that was given a
  * model without an effort keeps that ID as a choice too.
@@ -39,7 +44,7 @@ export function modelOptions(
     const perEffort = model.reasoningLevels.map((level) => ({
       ...model,
       id: `${model.id}-${level}`,
-      label: `${model.label} (${EFFORT_NAMES[level] ?? level})`,
+      label: `${model.label} (${effortLabel(level)})`,
     }));
     return model.id === current ? [model, ...perEffort] : perEffort;
   });

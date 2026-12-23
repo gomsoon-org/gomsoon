@@ -1,6 +1,6 @@
 import type { ChatSessionState } from "@gomsoon/protocol";
 import { describe, expect, it } from "vitest";
-import { FailedSends } from "./failed-sends";
+import { FailedSends, withoutSentDraft } from "./failed-sends";
 
 const input = { prompt: "Fix it", mode: "auto", model: null };
 
@@ -27,5 +27,13 @@ describe("FailedSends", () => {
     expect(sends.takeRecorded(chat("msg-other"))).toBeNull();
     expect(sends.takeRecorded(chat(`msg-${id}`))).toBe("Fix it");
     expect(sends.requestId("a", input)).not.toBe(id);
+  });
+});
+
+describe("withoutSentDraft", () => {
+  it("empties the box only while it still holds what was sent", () => {
+    expect(withoutSentDraft({ a: "go ", b: "go" }, "a", "go")).toEqual({ a: "", b: "go" });
+    const typed = { a: "go, and then the next thing" };
+    expect(withoutSentDraft(typed, "a", "go")).toBe(typed);
   });
 });

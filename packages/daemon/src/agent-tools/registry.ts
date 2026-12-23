@@ -1,4 +1,4 @@
-import type { PermissionMode } from "@gomsoon/protocol";
+import { ACCESS_RANK, type PermissionMode } from "@gomsoon/protocol";
 
 /** The subset of JSON Schema that tool inputs use. MCP clients receive it unchanged. */
 export interface JsonSchema {
@@ -55,11 +55,10 @@ export interface AgentToolRegistryOptions {
 }
 
 /** A message for the calling agent, as opposed to a fault in the daemon. */
-const MODE_RANK: Record<PermissionMode, number> = { plan: 0, ask: 1, auto: 2 };
 
 /** Whether `mode` may do more than `callerMode` may. */
 export function exceedsMode(mode: PermissionMode, callerMode: PermissionMode): boolean {
-  return MODE_RANK[mode] > MODE_RANK[callerMode];
+  return ACCESS_RANK[mode] > ACCESS_RANK[callerMode];
 }
 
 export class AgentToolError extends Error {

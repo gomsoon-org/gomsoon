@@ -5,6 +5,7 @@ import type {
   ModelDescriptor,
   PermissionDecision,
   PermissionMode,
+  UpdateChatSettingsRequest,
   ProviderId,
   TerminalSessionSummary,
   WorkspaceDiffResponse,
@@ -42,8 +43,10 @@ export interface WorkspaceWorkbenchProps {
     prompt: string;
     mode: PermissionMode;
     model?: string | null;
+    reasoningEffort?: string | null;
     attachmentIds?: string[];
   }) => Promise<void>;
+  onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
   accountsStore: AccountsStore;
@@ -68,6 +71,7 @@ export function WorkspaceWorkbench({
   terminals,
   subscribeTerminalEvents,
   onSendTurn,
+  onChangeSettings,
   onCancelTurn,
   onRespondPermission,
   accountsStore,
@@ -334,6 +338,7 @@ export function WorkspaceWorkbench({
               loading={sessionLoading}
               sendError={sendError}
               onSendTurn={onSendTurn}
+              onChangeSettings={onChangeSettings}
               onCancelTurn={onCancelTurn}
               onRespondPermission={onRespondPermission}
               onRetryAccount={(provider, id) =>

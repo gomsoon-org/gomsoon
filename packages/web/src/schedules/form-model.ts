@@ -1,9 +1,10 @@
 /** What the schedule form holds, and the request it sends. */
 import {
+  ACCESS_RANK,
   CHAT_PROVIDER_IDS,
+  supportedMode,
   type ChatSessionProvider,
   type CreateScheduleRequest,
-  type PermissionMode,
   type ProviderCatalogSnapshot,
   type Schedule,
   type UpdateScheduleRequest,
@@ -22,7 +23,7 @@ export interface ScheduleFormState {
   /** Empty means the provider's default. */
   model: string;
   reasoningEffort: string;
-  mode: PermissionMode;
+  mode: Schedule["mode"];
   endDate: string;
   maxRuns: string;
   archiveOnFinish: boolean;
@@ -102,7 +103,8 @@ export function toRequest(form: ScheduleFormState): CreateScheduleRequest {
 
 /**
  * The fields the form changed. The rest may have changed elsewhere while it was open, and sending
- * them would put the old values back.
+ * them would put the old values back. A wider access mode sends them all: what runs with more
+ * access is then what the form showed, not a later edit the user never saw.
  */
 export function toUpdate(
   start: ScheduleFormState,
@@ -110,6 +112,7 @@ export function toUpdate(
 ): UpdateScheduleRequest {
   const before = toRequest(start);
   const after = toRequest(form);
+  if (ACCESS_RANK[form.mode] > ACCESS_RANK[start.mode]) return after;
   const changed = new Set(
     (Object.keys(after) as (keyof typeof after)[]).filter((key) => after[key] !== before[key]),
   );
@@ -124,7 +127,13 @@ export function pickModel(form: ScheduleFormState, value: string) {
   const picked = parseModelValue(value);
   // Antigravity's model IDs name their effort, and another provider has other efforts.
   const keeps = picked.provider === form.provider && picked.provider !== "antigravity";
-  return { ...picked, reasoningEffort: keeps ? form.reasoningEffort : "" };
+  const mode = supportedMode(picked.provider, form.mode);
+  return {
+    ...picked,
+    reasoningEffort: keeps ? form.reasoningEffort : "",
+    // Full access stays with Codex: another provider's model brings the form back to auto.
+    ...(mode === form.mode ? {} : { mode }),
+  };
 }
 
 /** Folders to offer: the projects, plus the schedule's own folder when it is none of them. */

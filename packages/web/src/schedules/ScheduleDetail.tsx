@@ -8,6 +8,7 @@ import type {
   WorkspaceRecord,
 } from "@gomsoon/protocol";
 import { AUTO_MODE_META } from "../components/ChatTimeline";
+import { modeText } from "../lib/chat-options";
 import { PROVIDER_LABELS } from "../lib/provider-labels";
 import { modelOptions } from "../lib/providers";
 import {
@@ -44,9 +45,7 @@ function chips(
   const mode =
     schedule.mode === "auto"
       ? AUTO_MODE_META[schedule.provider].label
-      : schedule.mode === "plan"
-        ? "Plan"
-        : "Ask";
+      : modeText(schedule.provider, schedule.mode).label;
   const limit = schedule.maxRuns;
   return [
     workspaces.find((w) => w.cwd === schedule.cwd)?.name ?? schedule.cwd,

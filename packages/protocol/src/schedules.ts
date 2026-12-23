@@ -41,7 +41,8 @@ const scheduleFields = {
   provider: z.enum(["claude", "codex", "gemini", "antigravity"]),
   model: z.string().trim().min(1).nullable(),
   reasoningEffort: z.string().trim().min(1).nullable(),
-  mode: z.enum(["auto", "ask", "plan"]),
+  /** A provider that lacks the mode gets its auto mode instead. */
+  mode: z.enum(["full", "auto", "ask", "plan"]),
   cron: z.string().trim().min(1).max(200),
   /** IANA time zone the cron expression and the end date are read in. */
   timeZone: z.string().trim().min(1).max(64),

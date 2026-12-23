@@ -260,4 +260,80 @@ describe("ProviderRegistry", () => {
     expect(Date.now() - disposeStart).toBeLessThan(2_000);
     registry = undefined;
   });
+
+  it("blocks an account only for a model the default login lists and the account does not", async () => {
+    let accountFails = false;
+    const model = (id: string) => ({
+      id,
+      label: id,
+      provider: "codex" as const,
+      isDefault: false,
+      supportsReasoningEffort: false,
+      reasoningLevels: [],
+    });
+    const codex = {
+      id: "codex" as const,
+      discoverModels: async (options: { account?: { accountId: string } }) => {
+        if (options.account && accountFails) throw new Error("offline");
+        return {
+          binaryPath: "/bin/codex",
+          models: options.account ? [model("small")] : [model("big"), model("small")],
+        };
+      },
+      buildLaunchSpec: () => {
+        throw new Error("unused");
+      },
+    };
+    registry = new ProviderRegistry(() => DaemonConfigSchema.parse({}), { adapters: { codex } });
+    const account = { accountId: "codex-2", provider: "codex" as const, kind: "isolated" as const, env: {}, unsetEnv: [] };
+
+    expect(await registry.modelsWithout("codex", account, "small")).toBeNull();
+    // A name the list does not have, such as an alias an agent chose, is for the CLI to judge.
+    expect(await registry.modelsWithout("codex", account, "some-alias")).toBeNull();
+    expect(await registry.modelsWithout("codex", account, "big")).toEqual(["small"]);
+
+    accountFails = true;
+    const other = { ...account, accountId: "codex-3" };
+    expect(await registry.modelsWithout("codex", other, "big")).toBeNull();
+  });
+
+  it("reads an account's model list again after the config changes, and not right after a failure", async () => {
+    let reads = 0;
+    let ids = ["small"];
+    let fails = false;
+    const listed = (id: string) => ({
+      id,
+      label: id,
+      provider: "codex" as const,
+      isDefault: false,
+      supportsReasoningEffort: false,
+      reasoningLevels: [],
+    });
+    const codex = {
+      id: "codex" as const,
+      buildLaunchSpec: () => {
+        throw new Error("unused");
+      },
+      discoverModels: async (options: { account?: unknown }) => {
+        if (!options.account) return { binaryPath: "/bin/codex", models: [listed("small"), listed("big")] };
+        reads += 1;
+        if (fails) throw new Error("timeout");
+        return { binaryPath: "/bin/codex", models: ids.map(listed) };
+      },
+    };
+    const registry = new ProviderRegistry(() => DaemonConfigSchema.parse({}), { adapters: { codex } });
+    const account = { accountId: "codex-2", provider: "codex" as const, kind: "isolated" as const, env: {}, unsetEnv: [] };
+
+    expect(await registry.modelsWithout("codex", account, "big")).toEqual(["small"]);
+    ids = ["small", "big"];
+    registry.invalidateCache("codex");
+    expect(await registry.modelsWithout("codex", account, "big")).toBeNull();
+
+    registry.invalidateCache();
+    fails = true;
+    reads = 0;
+    await registry.modelsWithout("codex", account, "big");
+    await registry.modelsWithout("codex", account, "big");
+    expect(reads).toBe(1);
+  });
 });

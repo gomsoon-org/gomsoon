@@ -18,6 +18,7 @@ import type {
   PairingOfferResponse,
   PermissionDecision,
   PermissionMode,
+  UpdateChatSettingsRequest,
   PermissionRequest,
   ProviderAccount,
   ProviderCatalogSnapshot,
@@ -221,6 +222,7 @@ export async function createChatSession(input: {
   provider: ChatSessionProvider;
   title?: string;
   model?: string;
+  reasoningEffort?: string;
   mode?: PermissionMode;
 }): Promise<ChatSessionState> {
   const res = await requestJson<{ session: ChatSessionState }>("/api/chat/sessions", {
@@ -233,6 +235,18 @@ export async function createChatSession(input: {
 export async function fetchChatSession(sessionId: string): Promise<ChatSessionState> {
   const res = await requestJson<{ session: ChatSessionState }>(
     `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
+  );
+  return res.session;
+}
+
+/** Saves the model, effort or access mode a chat's next turn runs with. */
+export async function updateChatSettings(
+  sessionId: string,
+  change: UpdateChatSettingsRequest,
+): Promise<ChatSessionState> {
+  const res = await requestJson<{ session: ChatSessionState }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "PATCH", body: JSON.stringify(change) },
   );
   return res.session;
 }
@@ -277,7 +291,7 @@ export async function sendChatTurn(
     prompt: string;
     mode?: PermissionMode;
     model?: string | null;
-    reasoningEffort?: string;
+    reasoningEffort?: string | null;
     clientRequestId?: string;
     attachmentIds?: string[];
   },

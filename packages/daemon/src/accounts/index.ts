@@ -79,6 +79,7 @@ export {
 } from "./error-classifier.js";
 export {
   NoEligibleAccountError,
+  ModelNotOnAccountError,
   ProviderTurnFailure,
   TurnRouter,
   defaultAbortableSleep,

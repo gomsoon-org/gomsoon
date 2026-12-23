@@ -17,6 +17,7 @@ import {
 } from "./launch-config.js";
 import type {
   BuildProviderLaunchOptions,
+  ProviderAccountLaunchOverride,
   ProviderAdapter,
   ProviderLaunchSpec,
 } from "./types.js";
@@ -33,6 +34,9 @@ export interface DiscoverProviderOptions {
   signal?: AbortSignal;
 }
 
+const ACCOUNT_CATALOG_MS = 5 * 60 * 1000;
+const RETRY_MS = 60 * 1000;
+
 export class ProviderRegistry {
   private readonly getConfig: () => DaemonConfig;
   private readonly adapters: Record<ChatSessionProvider, ProviderAdapter>;
@@ -40,6 +44,7 @@ export class ProviderRegistry {
   private readonly now: () => Date;
   private readonly cache = new Map<ChatSessionProvider, ProviderCatalogSnapshot>();
   private readonly inFlight = new Map<ChatSessionProvider, Promise<ProviderCatalogSnapshot>>();
+  private readonly accountCache = new Map<string, { at: number; ids: string[] }>();
   private readonly activeControllers = new Set<AbortController>();
   private disposed = false;
 
@@ -162,6 +167,48 @@ export class ProviderRegistry {
     }
   }
 
+  /**
+   * The models `account` offers, when it lacks `model` although the CLI's default login has it; null
+   * otherwise. A model the default list does not name, or a list that cannot be read, is left to the
+   * CLI to judge.
+   */
+  async modelsWithout(
+    provider: ChatSessionProvider,
+    account: ProviderAccountLaunchOverride,
+    model: string,
+  ): Promise<string[] | null> {
+    const usual = await this.discoverProvider(provider);
+    if (!usual.models.some((entry) => entry.id === model)) return null;
+
+    const key = `${provider}:${account.accountId}`;
+    let listed = this.accountCache.get(key);
+    if (!listed || this.now().getTime() - listed.at > ACCOUNT_CATALOG_MS) {
+      const config = this.getConfig();
+      const controller = new AbortController();
+      if (this.disposed) controller.abort(new Error("Provider registry is disposed"));
+      this.activeControllers.add(controller);
+      try {
+        const result = await this.adapters[provider].discoverModels({
+          config,
+          baseEnv: this.baseEnv,
+          timeoutMs: config.catalogRefreshTimeoutMs,
+          signal: controller.signal,
+          account,
+        });
+        const models = applyConfiguredModels(provider, result.models, config.providers?.[provider]);
+        listed = { at: this.now().getTime(), ids: models.map((entry) => entry.id) };
+        this.accountCache.set(key, listed);
+      } catch {
+        // Remembered for a short while, so a listing that times out does not delay every turn.
+        this.accountCache.set(key, { at: this.now().getTime() - ACCOUNT_CATALOG_MS + RETRY_MS, ids: [] });
+        return null;
+      } finally {
+        this.activeControllers.delete(controller);
+      }
+    }
+    return listed.ids.length === 0 || listed.ids.includes(model) ? null : listed.ids;
+  }
+
   async discoverAll(
     options: DiscoverProviderOptions = {},
   ): Promise<ProviderCatalogSnapshot[]> {
@@ -197,6 +244,9 @@ export class ProviderRegistry {
   }
 
   invalidateCache(provider?: ChatSessionProvider): void {
+    for (const key of this.accountCache.keys()) {
+      if (!provider || key.startsWith(`${provider}:`)) this.accountCache.delete(key);
+    }
     if (provider) {
       this.cache.delete(provider);
       return;

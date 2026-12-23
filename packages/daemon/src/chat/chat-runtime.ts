@@ -5,6 +5,7 @@ import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, wr
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
+  ACCESS_RANK,
   ChatSessionStateSchema,
   type AccountSwitchedNotice,
   type AccountSwitchedWsEvent,
@@ -18,6 +19,8 @@ import {
   type ImportedSessionRecord,
   type PermissionDecision,
   type PermissionMode,
+  supportedMode,
+  type UpdateChatSettingsRequest,
   type PermissionRequest,
   type ProviderId,
   type QuotaWaitCancelReason,
@@ -45,6 +48,7 @@ import {
   isClaudeBinaryMarkedUnsafeForForkResume,
   isValidNativeSessionId,
   markClaudeBinaryUnsafeForForkResume,
+  ModelNotOnAccountError,
   ProviderTurnFailure,
   readResetsAt,
   redactOnboardingText,
@@ -88,6 +92,7 @@ import {
   resolveProviderCommand,
 } from "../providers/launch-config.js";
 import { hasChildExited } from "../providers/ndjson-rpc.js";
+import type { ProviderRegistry } from "../providers/registry.js";
 import type { ProviderAccountLaunchOverride } from "../providers/types.js";
 import { isPathInsideDir } from "../sessions/path-utils.js";
 
@@ -165,6 +170,24 @@ export class ChatTurnConflictError extends Error {
   }
 }
 
+/** A message asked for more access than the chat has, as from a device with an old view of it. */
+export class ChatAccessChangedError extends Error {
+  constructor(current: PermissionMode, requested: PermissionMode) {
+    super(
+      `This chat is in ${current} mode, so the message was not sent in ${requested} mode. Check the access mode and send again.`,
+    );
+    this.name = "ChatAccessChangedError";
+  }
+}
+
+/** A reply that is not finished keeps what it started with, so that is not changed under it. */
+export class ChatSettingsHeldError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ChatSettingsHeldError";
+  }
+}
+
 /** Answered like a conflict, but says why: nothing is running, the user stopped the message. */
 export class ChatTurnStoppedError extends ChatTurnConflictError {
   constructor(sessionId: string) {
@@ -200,6 +223,8 @@ export interface ChatRuntimeOptions {
   baseEnv?: NodeJS.ProcessEnv;
   accountManager?: AccountManager;
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
+  /** See `ProviderRegistry.modelsWithout`. Without it no account is checked. */
+  modelsWithout?: ProviderRegistry["modelsWithout"];
   resolveWorkspace: (workspaceId: string) => WorkspaceRecord | null;
   resolveImportedSession?: (sessionId: string) => ImportedSessionRecord | null;
   loadImportedTranscript?: (sessionId: string) => Promise<SessionTranscript | null>;
@@ -229,6 +254,8 @@ interface ActiveTurnRun {
   retryQuota?: () => void;
   promise: Promise<void>;
   attachments?: TurnAttachments;
+  /** What Codex reported for the thread of a chat that had not picked a model. */
+  threadSettings?: { model?: string; reasoningEffort?: string };
 }
 
 interface ClaudeCrossAccountResumeOptions {
@@ -246,6 +273,54 @@ interface ProviderTurnExecutionOptions {
   claudeCrossAccountResume?: ClaudeCrossAccountResumeOptions;
   onFirstOutput?: () => void;
   quotaGate?: AgyQuotaGate;
+  /** Set on an additional or switched account: a refused model ends the turn, with no default in its place. */
+  noOtherModelOn?: { accountLabel: string };
+}
+
+/** What Codex's workspace sandbox is held to in every mode but full access. */
+const CODEX_CLOSED_WORKSPACE = { network_access: false, writable_roots: [] as string[] };
+
+// Live web search reaches the web from inside any sandbox, so outside full access it is held to
+// cached results. A config that turns search off stays off, whatever a project config says.
+async function codexWebSearchSetting(env: Record<string, string>): Promise<"cached" | "disabled"> {
+  const home = env["CODEX_HOME"] || join(homedir(), ".codex");
+  const config = await readFile(join(home, "config.toml"), "utf8").catch(() => "");
+  // Only the keys above the first table are the top-level ones.
+  const topLevel = config.split(/^\s*\[/m)[0] ?? "";
+  return /^\s*web_search\s*=\s*["']disabled["']/m.test(topLevel) ? "disabled" : "cached";
+}
+
+/** Whether the sandbox Codex reports allows more than the mode does. */
+async function opensSandbox(sandbox: unknown, cwd: string, mode: PermissionMode): Promise<boolean> {
+  if (!isRecord(sandbox)) return false;
+  if (sandbox["type"] === "dangerFullAccess" || sandbox["networkAccess"] === true) return true;
+  if (mode === "plan" && sandbox["type"] !== "readOnly") return true;
+  const roots = Array.isArray(sandbox["writableRoots"]) ? sandbox["writableRoots"] : [];
+  const folders = [cwd, await realpath(cwd).catch(() => cwd)];
+  return roots.some(
+    (root) =>
+      typeof root !== "string" || !folders.some((dir) => root === dir || root.startsWith(`${dir}/`)),
+  );
+}
+
+/** What a request leaves a chat's model, effort and access mode at. */
+function resolveSettings(
+  state: ChatSessionState,
+  request: UpdateChatSettingsRequest,
+): { mode: PermissionMode; model?: string; reasoningEffort?: string } {
+  const model = request.model === null ? undefined : (request.model ?? state.model);
+  // An effort belongs to the model it was chosen for.
+  const reasoningEffort =
+    request.reasoningEffort !== undefined
+      ? (request.reasoningEffort ?? undefined)
+      : model === state.model
+        ? state.reasoningEffort
+        : undefined;
+  return {
+    mode: supportedMode(state.provider, request.mode ?? state.mode ?? "auto"),
+    model,
+    reasoningEffort,
+  };
 }
 
 function classifyProviderFailureForFallback(
@@ -857,6 +932,67 @@ export class ChatRuntimeManager {
     }
   }
 
+  private applySettings(
+    state: ChatSessionState,
+    settings: ReturnType<typeof resolveSettings>,
+  ): void {
+    if (settings.mode !== state.mode) {
+      // Clear session-scoped permission grants whenever mode changes (e.g., Ask -> Plan).
+      this.allowedGrantsBySession.delete(state.sessionId);
+    }
+    state.mode = settings.mode;
+    // Antigravity names the effort in the model ID, which is also what the composer lists.
+    state.model =
+      state.provider === "antigravity"
+        ? agyModelId(settings.model, settings.reasoningEffort)
+        : settings.model;
+    state.reasoningEffort = settings.reasoningEffort;
+  }
+
+  /** Saves new settings without a message, so a turn that something else starts cannot use old ones. */
+  async updateSettings(
+    sessionId: string,
+    request: UpdateChatSettingsRequest,
+  ): Promise<ChatSessionState> {
+    const state =
+      this.sessions.get(sessionId) ?? (await this.hydrateImportedSessionIfPresent(sessionId));
+    if (this.disposed) throw new Error("Chat runtime is shutting down");
+    if (!state) throw new ChatSessionNotFoundError(sessionId);
+    if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
+    if (state.status === "waiting_for_quota") {
+      throw new ChatSettingsHeldError(
+        "A reply is waiting for quota and keeps its settings. Cancel the wait to change them.",
+      );
+    }
+    const settings = resolveSettings(state, request);
+    // A reply that restarts, on another account for example, still has the mode it started with.
+    const replying = state.status === "running" || state.status === "waiting_permission";
+    if (replying && settings.mode !== (state.mode ?? "auto")) {
+      throw new ChatSettingsHeldError(
+        "A reply is running and keeps its access mode. Stop it or wait for it to finish.",
+      );
+    }
+    this.applySettings(state, settings);
+    state.updatedAt = new Date().toISOString();
+    this.bumpRevision(state);
+    await this.persistSession(state);
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    return cloneState(state);
+  }
+
+  /** Stops a turn that would run on an account without the chat's model. */
+  private async requireModelOnAccount(
+    provider: ProviderId,
+    model: string | undefined,
+    account: { kind: string; label: string },
+    override: ProviderAccountLaunchOverride,
+  ): Promise<void> {
+    // The CLI's default login is where the composer's list comes from.
+    if (!model || account.kind !== "isolated") return;
+    const available = await this.options.modelsWithout?.(provider, override, model);
+    if (available) throw new ModelNotOnAccountError(model, account.label, available);
+  }
+
   private bumpRevision(state: ChatSessionState): number {
     state.revision = (state.revision ?? 0) + 1;
     return state.revision;
@@ -1037,8 +1173,12 @@ export class ChatRuntimeManager {
       title: request.title ?? "New chat",
       parentSessionId: origin.parentSessionId,
       cwd: workspace.cwd,
-      model: request.model,
-      mode: request.mode ?? "auto",
+      model:
+        request.provider === "antigravity"
+          ? agyModelId(request.model, request.reasoningEffort)
+          : request.model,
+      reasoningEffort: request.reasoningEffort,
+      mode: supportedMode(request.provider, request.mode ?? "auto"),
       status: "idle",
       revision: 1,
       activeTurnId: null,
@@ -1058,6 +1198,8 @@ export class ChatRuntimeManager {
   async sendTurn(
     sessionId: string,
     request: SendTurnRequest,
+    /** Set for a message that must not widen the chat's access; only a settings change does that. */
+    options: { noWiderAccess?: boolean } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -1077,6 +1219,15 @@ export class ChatRuntimeManager {
     const alreadySent = this.findSentTurn(state, request.clientRequestId);
     if (alreadySent) return alreadySent;
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
+    const chat = state;
+    const refuseWiderAccess = (): void => {
+      if (!options.noWiderAccess) return;
+      const current = chat.mode ?? "auto";
+      const { mode } = resolveSettings(chat, request);
+      if (ACCESS_RANK[mode] > ACCESS_RANK[current]) throw new ChatAccessChangedError(current, mode);
+    };
+    // Checked before anything a refused message must leave alone, such as a quota wait.
+    refuseWiderAccess();
     let files: StoredAttachment[] = [];
     // Keeps the files from removal. Until the message is saved, every exit gives them back.
     let hold: AttachmentHold | undefined;
@@ -1121,24 +1272,14 @@ export class ChatRuntimeManager {
       if ((this.stopRequests.get(sessionId) ?? 0) !== stopsBefore) {
         throw new ChatTurnStoppedError(sessionId);
       }
+      // The mode may have changed while this message waited.
+      refuseWiderAccess();
     } catch (err) {
       hold?.release();
       throw err;
     }
 
-    const prevMode = state.mode;
-    const mode: PermissionMode = request.mode ?? state.mode ?? "auto";
-    if (mode !== prevMode) {
-      // Clear session-scoped permission grants whenever mode changes (e.g., Ask -> Plan).
-      this.allowedGrantsBySession.delete(sessionId);
-    }
-
-    const model =
-      request.model === null
-        ? undefined
-        : request.model !== undefined
-          ? request.model
-          : state.model;
+    const { mode, model, reasoningEffort } = resolveSettings(state, request);
 
     const now = new Date().toISOString();
     // Both IDs derive from the request, so the saved transcript itself marks a request as handled.
@@ -1168,11 +1309,8 @@ export class ChatRuntimeManager {
       toolCalls: [],
     };
 
-    state.mode = mode;
-    // Antigravity names the effort in the model ID, which is also what the composer lists.
-    state.model =
-      state.provider === "antigravity" ? agyModelId(model, request.reasoningEffort) : model;
-    state.reasoningEffort = request.reasoningEffort;
+    this.applySettings(state, { mode, model, reasoningEffort });
+    delete state.errorAccountLabel;
     state.status = "running";
     state.activeTurnId = turnId;
     state.quotaWait = null;
@@ -1248,7 +1386,7 @@ export class ChatRuntimeManager {
       prompt: withAttachedFiles(request.prompt, files.map((f) => f.path)),
       mode,
       model,
-      reasoningEffort: request.reasoningEffort,
+      reasoningEffort,
     }).finally(async () => {
       run.waitingForQuota = false;
       this.clearSessionPendingPermissions(sessionId, state!);
@@ -1423,7 +1561,7 @@ export class ChatRuntimeManager {
       rawInput?: unknown;
     },
   ): Promise<PermissionDecision> {
-    if (mode === "auto") {
+    if (mode === "auto" || mode === "full") {
       return Promise.resolve("allow_once");
     }
     const effectiveCwd = info.cwd || state.cwd;
@@ -1629,6 +1767,7 @@ export class ChatRuntimeManager {
         return;
       }
       const safeMessage = this.sanitizeErrorText(state.provider, message);
+      if (err instanceof ModelNotOnAccountError) state.errorAccountLabel = err.accountLabel;
       const cause = err instanceof Error ? (err.cause ?? err) : err;
       console.error("Chat turn failed:", this.sanitizeErrorText(state.provider, String(cause)));
       state.status = "error";
@@ -1718,6 +1857,16 @@ export class ChatRuntimeManager {
         onContinuitySelected,
       }) => {
         const accountOverride = await accountManager.prepareLaunchOverride(provider, account.id);
+        // A chat that picked no model still keeps the one its Codex thread started with.
+        const settings = input.model
+          ? input
+          : {
+              ...input,
+              model: run.threadSettings?.model,
+              reasoningEffort: input.reasoningEffort ?? run.threadSettings?.reasoningEffort,
+            };
+        await this.requireModelOnAccount(provider, settings.model, account, accountOverride);
+        if (run.cancelled) return;
         const { binaryPath, prefixArgs } = await this.resolveBinaryForProvider(
           provider,
           accountOverride,
@@ -1750,7 +1899,7 @@ export class ChatRuntimeManager {
           state,
           assistantMessage,
           run,
-          input,
+          input: settings,
           account,
           accountOverride,
           binaryPath,
@@ -2133,7 +2282,7 @@ export class ChatRuntimeManager {
     assistantMessage: ChatMessage;
     run: ActiveTurnRun;
     input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
-    account: { id: string };
+    account: { id: string; kind: string; label: string };
     accountOverride: ProviderAccountLaunchOverride;
     isCrossAccountSwitch: boolean;
     resumedFromWait: boolean;
@@ -2152,6 +2301,10 @@ export class ChatRuntimeManager {
       buildHandoffPrompt,
       onContinuitySelected,
     } = ctx;
+    const noOtherModelOn =
+      account.kind === "isolated" || isCrossAccountSwitch
+        ? { accountLabel: account.label }
+        : undefined;
 
     if (!isCrossAccountSwitch) {
       const hasPartialProgress =
@@ -2159,6 +2312,7 @@ export class ChatRuntimeManager {
       await this.runAcpTurn("gemini", state, assistantMessage, run, input, {
         accountOverride,
         accountId: account.id,
+        noOtherModelOn,
         ...(resumedFromWait && hasPartialProgress
           ? {
               promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
@@ -2177,6 +2331,7 @@ export class ChatRuntimeManager {
     await this.runAcpTurn("gemini", state, assistantMessage, run, input, {
       accountOverride,
       accountId: account.id,
+      noOtherModelOn,
       skipNativeResume: true,
       promptOverride: buildHandoffPrompt(),
     });
@@ -3002,7 +3157,8 @@ export class ChatRuntimeManager {
     try {
       await sendRpc("initialize", {
         clientInfo: { name: "gomsoon", version: "0.1.0" },
-        capabilities: {},
+        // Naming the writable folders of a thread is an experimental part of the protocol.
+        capabilities: input.mode === "full" ? {} : { experimentalApi: true },
       });
       writeNdjson(child, { method: "initialized", params: {} });
 
@@ -3010,13 +3166,40 @@ export class ChatRuntimeManager {
       // AskForApproval accepts "untrusted" | "on-request" | "never".
       // Use "untrusted" in ask mode so untrusted commands/writes prompt instead of silently running in workspace-write.
       const approvalPolicy =
-        input.mode === "auto" ? "never" : input.mode === "plan" ? "on-request" : "untrusted";
-      const sandbox = input.mode === "plan" ? "read-only" : "workspace-write";
+        input.mode === "auto" || input.mode === "full"
+          ? "never"
+          : input.mode === "plan"
+            ? "on-request"
+            : "untrusted";
+      const sandbox =
+        input.mode === "full"
+          ? "danger-full-access"
+          : input.mode === "plan"
+            ? "read-only"
+            : "workspace-write";
       // Prevent thread/start or thread/resume from silently marking an untrusted repo as trusted
       // in ~/.codex/config.toml or executing repo-local .codex/config.toml MCP servers.
       const untrustedConfig = await buildCodexUntrustedConfig(state.cwd, env);
-      const threadConfig = { ...untrustedConfig, ...codexThreadConfig(run.agentTools) };
+      const threadConfig = {
+        ...untrustedConfig,
+        ...codexThreadConfig(run.agentTools),
+        // The user's own config.toml can open the sandbox or the web; only full access may.
+        ...(input.mode === "full"
+          ? {}
+          : {
+              sandbox_workspace_write: CODEX_CLOSED_WORKSPACE,
+              web_search: await codexWebSearchSetting(env),
+            }),
+      };
       const configParam = Object.keys(threadConfig).length > 0 ? { config: threadConfig } : {};
+      const accessParams = {
+        approvalPolicy,
+        sandbox,
+        // A thread keeps the writable folders of earlier turns unless they are named again.
+        ...(input.mode === "full" ? {} : { runtimeWorkspaceRoots: [state.cwd] }),
+        // The person approves, never Codex's own reviewer.
+        ...(approvalPolicy === "never" ? {} : { approvalsReviewer: "user" }),
+      };
 
       let threadRes: unknown;
       if (!execOpts.skipNativeResume && state.nativeId) {
@@ -3025,17 +3208,21 @@ export class ChatRuntimeManager {
           cwd: state.cwd,
           ...(input.model ? { model: input.model } : {}),
           ...configParam,
-          approvalPolicy,
-          sandbox,
+          ...accessParams,
         });
       } else {
         threadRes = await sendRpc("thread/start", {
           cwd: state.cwd,
           ...(input.model ? { model: input.model } : {}),
           ...configParam,
-          approvalPolicy,
-          sandbox,
+          ...accessParams,
         });
+      }
+
+      if (input.mode !== "full" && isRecord(threadRes) && (await opensSandbox(threadRes["sandbox"], state.cwd, input.mode))) {
+        throw new Error(
+          "Codex did not close its sandbox for this chat, so the message was not sent. Update Codex and try again.",
+        );
       }
 
       const threadObj =
@@ -3049,6 +3236,7 @@ export class ChatRuntimeManager {
       if (!activeThreadId) {
         throw new Error("Codex did not return a thread id");
       }
+      if (!input.model) this.keepThreadSettings(state, run, input, threadRes);
 
       const turnStartRes = await sendRpc("turn/start", {
         threadId: activeThreadId,
@@ -3070,6 +3258,24 @@ export class ChatRuntimeManager {
         run.cancelHook = undefined;
       }
     }
+  }
+
+  /** Saves the model and effort a Codex thread started with, which it keeps on every resume. */
+  private keepThreadSettings(
+    state: ChatSessionState,
+    run: ActiveTurnRun,
+    input: { reasoningEffort?: string },
+    thread: unknown,
+  ): void {
+    if (!isRecord(thread) || typeof thread["model"] !== "string") return;
+    const effort = typeof thread["reasoningEffort"] === "string" ? thread["reasoningEffort"] : undefined;
+    run.threadSettings = { model: thread["model"], reasoningEffort: effort };
+    // A choice saved while this turn was starting wins.
+    if (state.model) return;
+    state.model = thread["model"];
+    state.reasoningEffort ??= input.reasoningEffort ?? effort;
+    this.bumpRevision(state);
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
   }
 
   private async runCodexExecJsonTurn(
@@ -3096,10 +3302,22 @@ export class ChatRuntimeManager {
       }
     }
     if ((input.mode === "plan" || input.mode === "ask") && !args.includes("--sandbox") && !args.includes("-s")) {
-      // `codex exec` is non-interactive, so enforce read-only sandbox in both plan and ask modes.
-      args.push("--sandbox", "read-only");
-    } else if (input.mode === "auto" && !args.includes("--sandbox") && !args.includes("-s")) {
-      args.push("--sandbox", "workspace-write", "-c", 'approval_policy="never"');
+      // `codex exec` is non-interactive, so enforce read-only sandbox in both plan and ask modes,
+      // and ask for nothing that Codex's own reviewer could allow.
+      args.push("--sandbox", "read-only", "-c", 'approval_policy="never"');
+    } else if (!args.includes("--sandbox") && !args.includes("-s")) {
+      const sandbox = input.mode === "full" ? "danger-full-access" : "workspace-write";
+      args.push("--sandbox", sandbox, "-c", 'approval_policy="never"');
+    }
+    if (input.mode !== "full") {
+      // The user's own config.toml can open the sandbox; only full access may.
+      for (const [key, value] of Object.entries(CODEX_CLOSED_WORKSPACE)) {
+        args.push("-c", `sandbox_workspace_write.${key}=${JSON.stringify(value)}`);
+      }
+      args.push("-c", `web_search=${JSON.stringify(await codexWebSearchSetting(env))}`);
+    }
+    if (input.reasoningEffort) {
+      args.push("-c", `model_reasoning_effort=${JSON.stringify(input.reasoningEffort)}`);
     }
     if (
       !execOpts.skipNativeResume &&
@@ -3784,6 +4002,9 @@ export class ChatRuntimeManager {
           if (run.cancelled || closedError) throw err;
           modelRefused = true;
         });
+      }
+      if (modelRefused && execOpts.noOtherModelOn) {
+        throw new ModelNotOnAccountError(input.model!, execOpts.noOtherModelOn.accountLabel);
       }
 
       await sendRpc("session/prompt", {

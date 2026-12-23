@@ -140,6 +140,72 @@ describe("built-in tools", () => {
     expect(JSON.stringify(result)).toContain(resumeAt);
   });
 
+  it("never lets a chat start or drive an agent with more access than its own", async () => {
+    const created: Array<{ provider: string; mode: string }> = [];
+    let targetMode = "full";
+    const tools = registry({
+      getConfig: () => ({}),
+      workspaces: { getWorkspace: () => ({ id: "w", cwd: "/work" }) },
+      chat: {
+        peekSession: (sessionId: string) => ({
+          sessionId,
+          title: sessionId,
+          mode: targetMode,
+          status: "idle",
+          workspaceId: "w",
+        }),
+        isArchived: () => false,
+        createSession: async (request: { provider: string; mode: string }) => {
+          created.push({ provider: request.provider, mode: request.mode });
+          return { sessionId: "new", provider: request.provider, mode: request.mode };
+        },
+        sendTurn: async () => undefined,
+      },
+      notifications: {
+        isQuestion: () => false,
+        answered: async () => false,
+        watch: async () => undefined,
+        unwatchTurn: async () => undefined,
+        expectsReplyFrom: () => false,
+      } as unknown as AgentNotifications,
+    });
+    const as = (mode: "auto" | "ask" | "full") => ({ callerSessionId: "caller", mode });
+    const create = (provider: string, mode: string | undefined, caller: "auto" | "ask" | "full") =>
+      tools.call("create_agent", { provider, prompt: "go", ...(mode ? { mode } : {}) }, as(caller));
+
+    await expect(create("codex", "full", "auto")).rejects.toThrow(/cannot run in full mode/);
+    await expect(create("codex", "full", "ask")).rejects.toThrow(/cannot run in full mode/);
+    await expect(
+      tools.call("send_agent_message", { agentId: "other", prompt: "hi" }, as("auto")),
+    ).rejects.toThrow(/cannot run in full mode/);
+    expect(created).toEqual([]);
+
+    await create("codex", undefined, "full");
+    // Claude's auto mode is already unrestricted, so it has no separate full access.
+    await create("claude", undefined, "full");
+    expect(created).toEqual([
+      { provider: "codex", mode: "full" },
+      { provider: "claude", mode: "auto" },
+    ]);
+    await tools.call("send_agent_message", { agentId: "other", prompt: "hi" }, as("full"));
+    targetMode = "auto";
+    await tools.call("send_agent_message", { agentId: "other", prompt: "hi" }, as("auto"));
+  });
+
+  it("lists the access modes each provider has", async () => {
+    const tools = registry({
+      getConfig: () => ({ catalogRefreshTimeoutMs: 1 }),
+      providers: {
+        discoverAll: async () =>
+          ["claude", "codex"].map((provider) => ({ provider, available: true, models: [] })),
+      },
+    });
+    const result = JSON.parse(JSON.stringify(await tools.call("list_providers", {}, context)));
+    const text = JSON.stringify(result);
+    expect(text).toContain('["full","auto","ask","plan"]');
+    expect(text).toContain('["auto","ask","plan"]');
+  });
+
   it("says why a provider could not be listed", async () => {
     let timeout = 0;
     const tools = registry({

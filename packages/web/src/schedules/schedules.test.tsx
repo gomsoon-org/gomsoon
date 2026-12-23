@@ -21,6 +21,7 @@ import {
   toUpdate,
 } from "./form-model";
 import { ScheduleDetail, type ScheduleDetailProps } from "./ScheduleDetail";
+import { ScheduleFormDialog } from "./ScheduleFormDialog";
 import { filterSchedules, ScheduleList } from "./SchedulesScreen";
 import { LoginItemDescription } from "../settings/LoginItemRow";
 
@@ -345,6 +346,14 @@ describe("the schedule form", () => {
     );
   });
 
+  it("sends everything the form shows when it widens the access mode", () => {
+    const start = initialForm(schedule({ cron: "0 9 * * *", mode: "auto" }), workspaces, catalogs);
+    // An agent may rewrite the prompt while the form is open. Only what the user saw may run wider.
+    const widened = { ...start, mode: "full" as const };
+    expect(toUpdate(start, widened)).toEqual(toRequest(widened));
+    expect(toUpdate(start, { ...start, mode: "ask" })).toEqual({ mode: "ask" });
+  });
+
   it("sends only what the form changed, so that other edits stay", () => {
     const start = initialForm(schedule({ cron: "0 9 * * *", mode: "plan" }), workspaces, catalogs);
     expect(toUpdate(start, start)).toEqual({});
@@ -401,5 +410,35 @@ describe("opening at login", () => {
     expect(text({})).not.toContain("System Settings");
     expect(text({ needsApproval: true })).toContain("System Settings → General → Login Items");
     expect(text({ supported: false })).toContain("Available in the installed Mac app.");
+  });
+});
+
+describe("full access in the schedule form", () => {
+  const form = (provider: "codex" | "claude", mode: Schedule["mode"]) =>
+    renderToStaticMarkup(
+      <ScheduleFormDialog
+        schedule={schedule({ provider, mode, model: null })}
+        workspaces={workspaces}
+        catalogs={catalogs}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+
+  it("is offered for Codex only, and says what it does", () => {
+    expect(form("codex", "full")).toContain('<option value="full" selected="">Full access</option>');
+    expect(form("codex", "full")).toContain("Uses the network and changes files anywhere");
+    expect(form("claude", "auto")).not.toContain('value="full"');
+  });
+
+  it("is named on the schedule's details", () => {
+    const full = schedule({ provider: "codex", mode: "full", model: null });
+    expect(renderToStaticMarkup(detail({ schedule: full }))).toContain("<li>Full access mode</li>");
+  });
+
+  it("gives way to auto when the model picked belongs to another provider", () => {
+    const codex = initialForm(schedule({ provider: "codex", mode: "full" }), workspaces, catalogs);
+    expect({ ...codex, ...pickModel(codex, "claude|sonnet") }.mode).toBe("auto");
+    expect({ ...codex, ...pickModel(codex, "codex|gpt") }.mode).toBe("full");
   });
 });
