@@ -1,10 +1,34 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { startRelay } from "./index.js";
 
-const host = process.env["GOMSOON_RELAY_HOST"] ?? "0.0.0.0";
-const port = Number(process.env["GOMSOON_RELAY_PORT"] ?? "8787");
+function positiveNumber(name: string): number | undefined {
+  const raw = process.env[name];
+  if (!raw) return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) throw new Error(`${name} must be a positive number`);
+  return value;
+}
 
-const relay = await startRelay({ host, port });
+const host = process.env["GOMSOON_RELAY_HOST"] || "0.0.0.0";
+const port = Number(process.env["GOMSOON_RELAY_PORT"] || "8787");
+const stateDir = process.env["GOMSOON_RELAY_STATE_DIR"];
+const monthlyGb = positiveNumber("GOMSOON_RELAY_MONTHLY_GB");
+const dailyGb = positiveNumber("GOMSOON_RELAY_DAILY_GB_PER_ADDRESS");
+
+const relay = await startRelay({
+  host,
+  port,
+  trustProxy: process.env["GOMSOON_RELAY_TRUST_PROXY"] === "1",
+  monthlyTransferBytes: monthlyGb === undefined ? undefined : monthlyGb * 1_000_000_000,
+  usageFile: stateDir ? join(stateDir, "usage.json") : undefined,
+  limits: dailyGb === undefined ? {} : { dailyBytesPerAddress: dailyGb * 1_000_000_000 },
+  version: process.env["GOMSOON_RELAY_VERSION"],
+});
 console.log(`Gomsoon relay listening on ws://${relay.host}:${relay.port}/relay`);
+
+const pidFile = process.env["GOMSOON_RELAY_PID_FILE"];
+if (pidFile) writeFileSync(pidFile, String(process.pid));
 
 const shutdown = async () => {
   await relay.close();

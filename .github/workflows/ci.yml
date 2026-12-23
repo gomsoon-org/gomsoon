@@ -22,3 +22,24 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test
+
+  relay-stack:
+    runs-on: ubuntu-latest
+    env:
+      GOMSOON_RELAY_DOMAIN: localhost
+      GOMSOON_RELAY_VERSION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @gomsoon/relay build
+      - run: docker compose -f packages/relay/deploy/compose.yaml up -d --build --wait
+      - run: node packages/relay/deploy/smoke.mjs
+      - if: failure()
+        run: docker compose -f packages/relay/deploy/compose.yaml logs

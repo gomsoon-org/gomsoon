@@ -1,0 +1,28 @@
+{
+	admin off
+	# Without HTTP/3 the proxy needs no UDP port, and the firewall logs no dropped packets.
+	servers {
+		protocols h1 h2
+	}
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip ip_mask {
+					ipv4 24
+					ipv6 48
+				}
+				request>client_ip ip_mask {
+					ipv4 24
+					ipv6 48
+				}
+				request>headers delete
+				request>uri delete
+			}
+		}
+	}
+}
+
+{$GOMSOON_RELAY_DOMAIN} {
+	reverse_proxy 127.0.0.1:8787
+}

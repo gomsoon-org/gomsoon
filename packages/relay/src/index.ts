@@ -5,7 +5,19 @@ import {
   isPreimageRouteId,
   parseAndVerifyRelayPreimageAuth,
 } from "./route-auth.js";
+import {
+  addressDayLimit,
+  clientAddress,
+  DailyQuota,
+  DEFAULT_LIMITS,
+  quotaKey,
+  Throttle,
+  TokenBucket,
+  TransferBudget,
+  type RelayLimits,
+} from "./limits.js";
 
+export * from "./limits.js";
 export * from "./e2ee.js";
 export * from "./route-auth.js";
 
@@ -15,9 +27,26 @@ export interface RelayOptions {
   maxClientsPerRoute?: number;
   maxPayloadBytes?: number;
   maxBufferedBytes?: number;
+  /**
+   * Memory for unsent and waiting frames across all sockets, so that stalled peers and flooding
+   * senders cannot use up the server's memory.
+   */
+  maxTotalBufferedBytes?: number;
   maxTotalConnections?: number;
   maxRoutes?: number;
   heartbeatIntervalMs?: number;
+  limits?: Partial<RelayLimits>;
+  /** Set only behind a reverse proxy, so limits apply to the address the proxy saw. */
+  trustProxy?: boolean;
+  /** Bytes forwarded per UTC month before the relay stops. Keep it below the server's allowance. */
+  monthlyTransferBytes?: number;
+  /** Keeps the month's count across restarts. */
+  usageFile?: string;
+  summaryIntervalMs?: number;
+  /** Shown on the health check, so a deploy can tell that the new build is serving. */
+  version?: string;
+  /** Receives counts only. Entries never hold addresses, route IDs, tokens, or content. */
+  log?: (entry: Record<string, unknown>) => void;
 }
 
 export interface RunningRelay {
@@ -35,6 +64,8 @@ interface MultiplexedClient {
 interface RouteBucket {
   /** Multiplexed daemon control socket (channel=control). */
   controlDaemon?: WebSocket;
+  controlAddress?: string;
+  throttle: Throttle;
   /** Multiplexed 1:1 client entries keyed by connectionId. */
   multiplexedClients: Map<string, MultiplexedClient>;
 }
@@ -44,6 +75,42 @@ const MAX_CONTROL_MESSAGE_BYTES = 4096;
 const REJECT_TERMINATE_GRACE_MS = 1000;
 /** On a slow link a pong waits behind data sent before the ping, so one late pong is not a dead peer. */
 const MAX_UNANSWERED_PINGS = 3;
+/** What a frame costs on the wire beyond its payload: WebSocket, TLS, and TCP headers. */
+const FRAME_OVERHEAD_BYTES = 100;
+/** Payload share added for the TCP and TLS headers of the packets a large frame is split into. */
+const PACKET_OVERHEAD_RATIO = 0.05;
+/**
+ * Every TCP read and every fragment of an unfinished message is kept as its own buffer, which
+ * costs far more memory than its payload when they are tiny. These bound the pieces of one
+ * message; a message of maxPayloadBytes sent normally stays far below both.
+ */
+const MAX_MESSAGE_CHUNKS = 4096;
+const MAX_MESSAGE_FRAGMENTS = 256;
+/** Memory one queued frame takes beyond its payload, so that tiny frames are not free. */
+const QUEUED_FRAME_MEMORY_BYTES = 512;
+const BUFFER_SWEEP_INTERVAL_MS = 1000;
+const DEFAULT_MONTHLY_TRANSFER_BYTES = 500_000_000_000;
+const SAVE_USAGE_INTERVAL_MS = 10_000;
+
+interface AddressState {
+  connections: number;
+  attempts: TokenBucket;
+  throttle: Throttle;
+}
+
+interface Frame {
+  bytes: number;
+  throttles: Throttle[];
+  handle: () => void;
+}
+
+/** Frames of a sender that is over a limit, waiting their turn. */
+interface Held {
+  frames: Frame[];
+  /** Memory the frames take. */
+  bytes: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
 
 function createConnectionId(): string {
   return `conn_${randomBytes(12).toString("base64url")}`;
@@ -79,27 +146,258 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
   const maxClientsPerRoute = options.maxClientsPerRoute ?? 8;
   const maxPayloadBytes = options.maxPayloadBytes ?? 1024 * 1024;
   const maxBufferedBytes = options.maxBufferedBytes ?? 4 * 1024 * 1024;
-  const maxTotalConnections = options.maxTotalConnections ?? 256;
-  const maxRoutes = options.maxRoutes ?? 128;
+  // Each connection can also hold one unfinished frame of up to maxPayloadBytes, which is what
+  // bounds the number of connections a server with 1 GB of memory can take.
+  const maxTotalBufferedBytes = options.maxTotalBufferedBytes ?? 128 * 1024 * 1024;
+  const maxTotalConnections = options.maxTotalConnections ?? 512;
+  const maxRoutes = options.maxRoutes ?? 512;
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 25_000;
+  const limits: RelayLimits = { ...DEFAULT_LIMITS, ...options.limits };
+  const trustProxy = options.trustProxy ?? false;
+  const log =
+    options.log ??
+    ((entry: Record<string, unknown>) =>
+      console.log(JSON.stringify({ time: new Date().toISOString(), ...entry })));
+  const budget = new TransferBudget(
+    options.monthlyTransferBytes ?? DEFAULT_MONTHLY_TRANSFER_BYTES,
+    options.usageFile,
+  );
+  const daily = new DailyQuota();
+  /** Connections held by each IPv6 /48 (an IPv4 address counts as its own network). */
+  const networkConnections = new Map<string, number>();
+  // New Macs may fill only part of the total, so the phones of Macs already here can still connect.
+  const maxControlConnections = maxTotalConnections - Math.floor(maxTotalConnections / 4);
 
   const routes = new Map<string, RouteBucket>();
   const unansweredPings = new WeakMap<WebSocket, number>();
   const admittedSockets = new Set<WebSocket>();
+  const addresses = new Map<string, AddressState>();
+  const held = new Map<WebSocket, Held>();
+  const socketAddresses = new WeakMap<WebSocket, string>();
+  let heldBytes = 0;
+  /** Frames handed to a socket and not yet written out. */
+  const unsent = new WeakMap<WebSocket, number>();
+  const rejected: Record<string, number> = {};
+  let slowed = 0;
+  let loggedLimit = "";
+
+  const countRejection = (reason: string): void => {
+    rejected[reason] = (rejected[reason] ?? 0) + 1;
+  };
+
+  /** Logs once for each month, or day, in which forwarding stops. */
+  const logTransferLimit = (): void => {
+    const monthly = budget.isMonthSpent();
+    const event = monthly ? "monthly_transfer_limit_reached" : "daily_transfer_limit_reached";
+    const period = `${event} ${new Date().toISOString().slice(0, monthly ? 7 : 10)}`;
+    if (period === loggedLimit) return;
+    loggedLimit = period;
+    log({ event });
+  };
+
+  const frameBytes = (payloadBytes: number): number =>
+    Math.ceil(payloadBytes * (1 + PACKET_OVERHEAD_RATIO)) + FRAME_OVERHEAD_BYTES;
+
+  /** Memory a socket's unsent frames take. */
+  const unsentBytes = (ws: WebSocket): number =>
+    ws.bufferedAmount + (unsent.get(ws) ?? 0) * QUEUED_FRAME_MEMORY_BYTES;
+
+  /** Sends a frame, or cuts off a peer that has left too much unread. */
+  const write = (ws: WebSocket, bytes: number, send: (written: () => void) => void): boolean => {
+    if (unsentBytes(ws) + bytes > maxBufferedBytes) {
+      ws.terminate();
+      return false;
+    }
+    unsent.set(ws, (unsent.get(ws) ?? 0) + 1);
+    try {
+      send(() => unsent.set(ws, (unsent.get(ws) ?? 1) - 1));
+    } catch {
+      ws.terminate();
+      return false;
+    }
+    return true;
+  };
+
+  const addressLimit = () =>
+    addressDayLimit(limits.dailyBytesPerAddress, budget.dayShareBytes());
+
+  /** Counts a frame the relay is about to send. Returns why it may not, if it may not. */
+  const spendTransfer = (address: string, payloadBytes: number) => {
+    const bytes = frameBytes(payloadBytes);
+    if (!daily.spend(quotaKey(address), bytes, addressLimit())) return "address_transfer_limit";
+    if (!budget.spend(bytes)) {
+      logTransferLimit();
+      return "relay_transfer_limit";
+    }
+    return null;
+  };
+
+  const spentLimit = (address: string) => {
+    if (daily.isSpent(quotaKey(address), addressLimit())) return "address_transfer_limit";
+    if (!budget.isSpent()) return null;
+    logTransferLimit();
+    return "relay_transfer_limit";
+  };
+
+  const reject = (ws: WebSocket, code: number, reason: string): void => {
+    countRejection(reason);
+    closeWithGraceTerminate(ws, code, reason);
+  };
+
+  const addressState = (address: string): AddressState => {
+    let state = addresses.get(address);
+    if (!state) {
+      state = {
+        connections: 0,
+        attempts: new TokenBucket(limits.connectAttemptsPerSecond, limits.connectAttemptBurst),
+        throttle: new Throttle(limits.address),
+      };
+      addresses.set(address, state);
+    }
+    return state;
+  };
+
+  const routesHeldBy = (address: string): number => {
+    let held = 0;
+    for (const bucket of routes.values()) {
+      if (bucket.controlDaemon && bucket.controlAddress === address) held += 1;
+    }
+    return held;
+  };
+
+  const forget = (ws: WebSocket): void => {
+    const waiting = held.get(ws);
+    if (!waiting) return;
+    clearTimeout(waiting.timer);
+    heldBytes -= waiting.bytes;
+    held.delete(ws);
+  };
+
+  const waitMsFor = (frame: Frame): number =>
+    Math.max(...frame.throttles.map((throttle) => throttle.waitMs()));
+
+  const pass = (frame: Frame): void => {
+    for (const throttle of frame.throttles) throttle.take(frame.bytes);
+    frame.handle();
+  };
+
+  const release = (ws: WebSocket, waiting: Held): void => {
+    while (waiting.frames.length > 0 && ws.readyState === WebSocket.OPEN) {
+      const waitMs = waitMsFor(waiting.frames[0]!);
+      if (waitMs > 0) {
+        waiting.timer = setTimeout(() => release(ws, waiting), waitMs);
+        waiting.timer.unref();
+        return;
+      }
+      const frame = waiting.frames.shift()!;
+      const bytes = frame.bytes + QUEUED_FRAME_MEMORY_BYTES;
+      waiting.bytes -= bytes;
+      heldBytes -= bytes;
+      pass(frame);
+    }
+    forget(ws);
+    unansweredPings.set(ws, 0);
+    ws.resume();
+  };
+
+  const cutOffForMemory = (ws: WebSocket): void => {
+    countRejection("buffer_memory_limit");
+    forget(ws);
+    ws.terminate();
+  };
+
+  /**
+   * When waiting and unsent frames together take too much memory, cuts off connections of the
+   * address that takes the most, so that a flood does not cost other users their connections.
+   */
+  const sweepBuffers = (): void => {
+    let total = 0;
+    const byAddress = new Map<string, { bytes: number; sockets: Map<WebSocket, number> }>();
+    for (const ws of wss.clients) {
+      // A socket already cut off is about to release its memory.
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const bytes = unsentBytes(ws) + (held.get(ws)?.bytes ?? 0);
+      const address = socketAddresses.get(ws) ?? "";
+      let use = byAddress.get(address);
+      if (!use) {
+        use = { bytes: 0, sockets: new Map() };
+        byAddress.set(address, use);
+      }
+      use.bytes += bytes;
+      use.sockets.set(ws, bytes);
+      total += bytes;
+    }
+    while (total > maxTotalBufferedBytes) {
+      const heaviest = [...byAddress.values()].reduce((a, b) => (b.bytes > a.bytes ? b : a));
+      const [ws, bytes] = [...heaviest.sockets].reduce((a, b) => (b[1] > a[1] ? b : a));
+      heaviest.sockets.delete(ws);
+      heaviest.bytes -= bytes;
+      total -= bytes;
+      cutOffForMemory(ws);
+    }
+  };
+
+  /** Queues a frame of a sender that is over a limit, and cuts it off if too many are waiting. */
+  const hold = (ws: WebSocket, waiting: Held, frame: Frame): void => {
+    const bytes = frame.bytes + QUEUED_FRAME_MEMORY_BYTES;
+    waiting.frames.push(frame);
+    waiting.bytes += bytes;
+    heldBytes += bytes;
+    if (waiting.bytes > maxBufferedBytes) cutOffForMemory(ws);
+    else if (heldBytes > maxTotalBufferedBytes) sweepBuffers();
+  };
+
+  /**
+   * Handles a frame when its sender is within its limits. A sender over a limit is no longer read
+   * from, and the frames already read wait their turn, so they never count against the route or
+   * address faster than the sender may send. Only that sender waits, and nothing is dropped while
+   * its connection stays open. A sender that closes first loses what was still waiting.
+   */
+  const pace = (ws: WebSocket, frame: Frame): void => {
+    const queued = held.get(ws);
+    if (queued) {
+      hold(ws, queued, frame);
+      return;
+    }
+    if (waitMsFor(frame) === 0) {
+      pass(frame);
+      return;
+    }
+    slowed += 1;
+    ws.pause();
+    const waiting: Held = { frames: [], bytes: 0 };
+    held.set(ws, waiting);
+    hold(ws, waiting, frame);
+    if (held.has(ws)) release(ws, waiting);
+  };
+
+  const logSummary = (): void => {
+    log({
+      event: "summary",
+      routes: routes.size,
+      connections: admittedSockets.size,
+      monthBytes: budget.usedBytes(),
+      slowed,
+      rejected: { ...rejected },
+    });
+    slowed = 0;
+    for (const reason of Object.keys(rejected)) delete rejected[reason];
+  };
+
+  const saveUsage = (): void => {
+    try {
+      budget.save();
+    } catch (error) {
+      log({ event: "usage_save_failed", code: (error as NodeJS.ErrnoException).code ?? "unknown" });
+    }
+  };
 
   const sendJsonSafe = (ws: WebSocket | undefined, payload: Record<string, unknown>): void => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const serialized = JSON.stringify(payload);
     const bytes = Buffer.byteLength(serialized);
-    if (ws.bufferedAmount + bytes > maxBufferedBytes) {
-      ws.terminate();
-      return;
-    }
-    try {
-      ws.send(serialized);
-    } catch {
-      ws.terminate();
-    }
+    if (!budget.spend(frameBytes(bytes))) logTransferLimit();
+    write(ws, bytes, (written) => ws.send(serialized, written));
   };
 
   const getOrCreateRoute = (routeId: string): RouteBucket | null => {
@@ -108,7 +406,7 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
       if (routes.size >= maxRoutes) {
         return null;
       }
-      bucket = { multiplexedClients: new Map() };
+      bucket = { multiplexedClients: new Map(), throttle: new Throttle(limits.route) };
       routes.set(routeId, bucket);
     }
     return bucket;
@@ -126,21 +424,22 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     sourceWs: WebSocket,
     data: Parameters<WebSocket["send"]>[0],
     isBinary: boolean,
+    sourceAddress: string,
   ) => {
     if (!targetWs || targetWs.readyState !== WebSocket.OPEN) return;
     const incomingBytes = rawDataByteLength(data);
-    if (targetWs.bufferedAmount + incomingBytes > maxBufferedBytes) {
-      // Immediately terminate stalled target to reclaim send buffer memory, and notify source
-      targetWs.terminate();
-      if (sourceWs.readyState === WebSocket.OPEN) {
-        closeWithGraceTerminate(sourceWs, 1013, "backpressure_limit_exceeded");
-      }
+    const refusal = spendTransfer(sourceAddress, incomingBytes);
+    if (refusal) {
+      reject(sourceWs, 1013, refusal);
+      closeWithGraceTerminate(targetWs, 1013, refusal);
       return;
     }
-    try {
-      targetWs.send(data, { binary: isBinary });
-    } catch {
-      targetWs.terminate();
+    // A stalled target is terminated at once to reclaim its send buffer, and the source is told.
+    const sent = write(targetWs, incomingBytes, (written) =>
+      targetWs.send(data, { binary: isBinary }, written),
+    );
+    if (!sent && sourceWs.readyState === WebSocket.OPEN) {
+      closeWithGraceTerminate(sourceWs, 1013, "backpressure_limit_exceeded");
     }
   };
 
@@ -151,6 +450,9 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
         JSON.stringify({
           ok: true,
           service: "gomsoon-relay",
+          version: options.version,
+          // False once a transfer limit has stopped forwarding, so a monitor can tell.
+          forwarding: !budget.isSpent(),
           activeRoutes: routes.size,
         }),
       );
@@ -164,13 +466,18 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     server,
     path: "/relay",
     maxPayload: maxPayloadBytes,
+    maxBufferedChunks: MAX_MESSAGE_CHUNKS,
+    maxFragments: MAX_MESSAGE_FRAGMENTS,
+    // Pongs are sent by hand, so that pings count against the limits like other frames.
+    autoPong: false,
   });
 
   const heartbeatTimer =
     heartbeatIntervalMs > 0
       ? setInterval(() => {
           for (const ws of wss.clients) {
-            if (ws.readyState !== WebSocket.OPEN) continue;
+            // A paused socket cannot read its pong yet.
+            if (ws.readyState !== WebSocket.OPEN || ws.isPaused) continue;
             const unanswered = unansweredPings.get(ws) ?? 0;
             if (unanswered >= MAX_UNANSWERED_PINGS) {
               ws.terminate();
@@ -187,16 +494,53 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
       : null;
   heartbeatTimer?.unref();
 
+  const sweepTimer = setInterval(sweepBuffers, BUFFER_SWEEP_INTERVAL_MS);
+  sweepTimer.unref();
+
+  const saveTimer = setInterval(saveUsage, SAVE_USAGE_INTERVAL_MS);
+  saveTimer.unref();
+  const summaryTimer = setInterval(
+    () => {
+      logSummary();
+      for (const [address, state] of addresses) {
+        if (state.connections === 0 && state.attempts.isFull() && state.throttle.isIdle()) {
+          addresses.delete(address);
+        }
+      }
+    },
+    options.summaryIntervalMs ?? 10 * 60_000,
+  );
+  summaryTimer.unref();
+
   wss.on("connection", (ws, req) => {
     // Prevent uncaught error events (e.g. oversized frame RangeError) from crashing the relay process
     ws.on("error", () => {
       // ws automatically closes offending sockets; ignore process-level unhandled error
     });
 
-    if (admittedSockets.size >= maxTotalConnections) {
-      closeWithGraceTerminate(ws, 1013, "relay_capacity_exceeded");
+    const address = clientAddress(req, trustProxy);
+    socketAddresses.set(ws, address);
+    const source = addressState(address);
+    if (!source.attempts.tryTake(1)) {
+      reject(ws, 1013, "rate_limited");
       return;
     }
+    if (admittedSockets.size >= maxTotalConnections) {
+      reject(ws, 1013, "relay_capacity_exceeded");
+      return;
+    }
+    if (source.connections >= limits.connectionsPerAddress) {
+      reject(ws, 1013, "address_connection_limit");
+      return;
+    }
+    const network = quotaKey(address);
+    if ((networkConnections.get(network) ?? 0) >= limits.connectionsPerNetwork) {
+      reject(ws, 1013, "network_connection_limit");
+      return;
+    }
+    const socketThrottle = new Throttle(limits.socket);
+    const paced = (bucket: RouteBucket, bytes: number, handle: () => void) =>
+      pace(ws, { bytes, handle, throttles: [socketThrottle, bucket.throttle, source.throttle] });
 
     const parsedUrl = new URL(req.url ?? "/relay", "http://localhost");
     const routeId = parsedUrl.searchParams.get("route") ?? "";
@@ -205,19 +549,34 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     const connectionIdParam = parsedUrl.searchParams.get("connectionId") ?? "";
 
     if (!isPreimageRouteId(routeId) || (role !== "daemon" && role !== "client")) {
-      closeWithGraceTerminate(ws, 1008, "invalid_route_or_role");
+      reject(ws, 1008, "invalid_route_or_role");
       return;
     }
 
-    const admit = () => {
+    const admit = (bucket: RouteBucket) => {
       admittedSockets.add(ws);
+      source.connections += 1;
+      networkConnections.set(network, (networkConnections.get(network) ?? 0) + 1);
       unansweredPings.set(ws, 0);
       // Only protocol-level pong proves TCP read/write liveness (never reset in on("message"))
-      ws.on("pong", () => {
+      ws.on("pong", (payload) => {
         unansweredPings.set(ws, 0);
+        paced(bucket, payload.length, () => {});
+      });
+      ws.on("ping", (payload) => {
+        paced(bucket, payload.length, () => {
+          if (ws.readyState === WebSocket.OPEN && !spendTransfer(address, payload.length)) {
+            write(ws, payload.length, (written) => ws.pong(payload, false, written));
+          }
+        });
       });
       ws.once("close", () => {
         admittedSockets.delete(ws);
+        source.connections -= 1;
+        const left = (networkConnections.get(network) ?? 1) - 1;
+        if (left > 0) networkConnections.set(network, left);
+        else networkConnections.delete(network);
+        forget(ws);
       });
     };
 
@@ -225,22 +584,38 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
       const authHeader = req.headers.authorization;
       const authResult = parseAndVerifyRelayPreimageAuth(routeId, authHeader);
       if (!authResult.ok) {
-        closeWithGraceTerminate(ws, 1008, authResult.reason);
+        reject(ws, 1008, authResult.reason);
         return;
       }
 
       // 1) Multiplexed daemon control channel
       if (channel === "control") {
-        const bucket = getOrCreateRoute(routeId);
-        if (!bucket) {
-          closeWithGraceTerminate(ws, 1013, "relay_route_limit_exceeded");
+        const existing = routes.get(routeId);
+        const alreadyHeld = existing?.controlDaemon && existing.controlAddress === address;
+        if (!alreadyHeld && routesHeldBy(address) >= limits.routesPerAddress) {
+          reject(ws, 1013, "address_route_limit");
           return;
         }
-        admit();
+        if (admittedSockets.size >= maxControlConnections) {
+          reject(ws, 1013, "relay_capacity_exceeded");
+          return;
+        }
+        const spent = spentLimit(address);
+        if (spent) {
+          reject(ws, 1013, spent);
+          return;
+        }
+        const bucket = getOrCreateRoute(routeId);
+        if (!bucket) {
+          reject(ws, 1013, "relay_route_limit_exceeded");
+          return;
+        }
+        admit(bucket);
         if (bucket.controlDaemon && bucket.controlDaemon.readyState === WebSocket.OPEN) {
           closeWithGraceTerminate(bucket.controlDaemon, 1012, "replaced_by_new_daemon");
         }
         bucket.controlDaemon = ws;
+        bucket.controlAddress = address;
 
         // Send active client connectionIds so daemon opens 1:1 data sockets
         sendJsonSafe(ws, {
@@ -248,7 +623,7 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
           connectionIds: Array.from(bucket.multiplexedClients.keys()),
         });
 
-        ws.on("message", (data) => {
+        const onControlMessage = (data: Parameters<WebSocket["send"]>[0]) => {
           if (rawDataByteLength(data) > MAX_CONTROL_MESSAGE_BYTES) {
             closeWithGraceTerminate(ws, 1009, "control_frame_too_large");
             return;
@@ -266,6 +641,9 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
           } catch {
             // ignore non-control messages on control channel
           }
+        };
+        ws.on("message", (data) => {
+          paced(bucket, rawDataByteLength(data), () => onControlMessage(data));
         });
 
         ws.on("close", () => {
@@ -280,24 +658,34 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
       // 2) Multiplexed daemon 1:1 data socket for a specific client connectionId
       if (connectionIdParam.length > 0) {
         if (!CONNECTION_ID_PATTERN.test(connectionIdParam)) {
-          closeWithGraceTerminate(ws, 1008, "invalid_connection_id");
+          reject(ws, 1008, "invalid_connection_id");
           return;
         }
         const bucket = routes.get(routeId);
         const entry = bucket?.multiplexedClients.get(connectionIdParam);
         if (!bucket || !entry || entry.clientWs.readyState !== WebSocket.OPEN) {
-          closeWithGraceTerminate(ws, 1001, "client_not_connected");
+          reject(ws, 1001, "client_not_connected");
           cleanupRoute(routeId);
           return;
         }
-        admit();
+        const spent = spentLimit(address);
+        if (spent) {
+          reject(ws, 1013, spent);
+          // The phone is waiting for this socket; tell it why instead of letting it time out.
+          bucket.multiplexedClients.delete(connectionIdParam);
+          closeWithGraceTerminate(entry.clientWs, 1013, spent);
+          return;
+        }
+        admit(bucket);
         if (entry.daemonDataWs && entry.daemonDataWs.readyState === WebSocket.OPEN) {
           closeWithGraceTerminate(entry.daemonDataWs, 1012, "replaced_by_new_data_socket");
         }
         entry.daemonDataWs = ws;
 
         ws.on("message", (data, isBinary) => {
-          forwardWithBackpressure(entry.clientWs, ws, data, isBinary);
+          paced(bucket, rawDataByteLength(data), () =>
+            forwardWithBackpressure(entry.clientWs, ws, data, isBinary, address),
+          );
         });
 
         ws.on("close", (code, reason) => {
@@ -315,7 +703,7 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
         return;
       }
 
-      closeWithGraceTerminate(ws, 1008, "control_channel_required");
+      reject(ws, 1008, "control_channel_required");
       return;
     }
 
@@ -323,15 +711,22 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     // unauthenticated clients can never allocate or exhaust global route buckets
     const bucket = routes.get(routeId);
     if (!bucket || !bucket.controlDaemon || bucket.controlDaemon.readyState !== WebSocket.OPEN) {
-      closeWithGraceTerminate(ws, 1001, "daemon_offline");
+      reject(ws, 1001, "daemon_offline");
       return;
     }
     if (bucket.multiplexedClients.size >= maxClientsPerRoute) {
-      closeWithGraceTerminate(ws, 1013, "route_client_limit_reached");
+      reject(ws, 1013, "route_client_limit_reached");
+      return;
+    }
+    // The Mac's address is checked too, since its data socket would be refused.
+    const spent =
+      spentLimit(address) ?? (bucket.controlAddress ? spentLimit(bucket.controlAddress) : null);
+    if (spent) {
+      reject(ws, 1013, spent);
       return;
     }
 
-    admit();
+    admit(bucket);
     const connectionId = createConnectionId();
     const entry: MultiplexedClient = { connectionId, clientWs: ws };
     bucket.multiplexedClients.set(connectionId, entry);
@@ -339,7 +734,9 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     sendJsonSafe(bucket.controlDaemon, { type: "connected", connectionId });
 
     ws.on("message", (data, isBinary) => {
-      forwardWithBackpressure(entry.daemonDataWs, ws, data, isBinary);
+      paced(bucket, rawDataByteLength(data), () =>
+        forwardWithBackpressure(entry.daemonDataWs, ws, data, isBinary, address),
+      );
     });
 
     ws.on("close", () => {
@@ -362,6 +759,9 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     });
   });
 
+  if (budget.damaged) log({ event: "usage_file_damaged" });
+  if (budget.isSpent()) logTransferLimit();
+
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : port;
 
@@ -372,20 +772,24 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
       if (heartbeatTimer !== null) {
         clearInterval(heartbeatTimer);
       }
+      clearInterval(sweepTimer);
+      clearInterval(saveTimer);
+      clearInterval(summaryTimer);
+      logSummary();
+      // Saved first as well, in case the server is stopped before every connection has closed.
+      saveUsage();
+      const serverClosed = new Promise<void>((resolve) => server.close(() => resolve()));
+      // Plain HTTP connections would hold the server open; upgraded sockets are not affected.
+      server.closeAllConnections();
+      // Peers that hear the relay is restarting reconnect with their usual backoff.
       for (const client of wss.clients) {
-        client.terminate();
+        forget(client);
+        client.resume();
+        closeWithGraceTerminate(client, 1012, "relay_restarting");
       }
       await new Promise<void>((resolve) => wss.close(() => resolve()));
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await serverClosed;
+      saveUsage();
     },
   };
-}
-
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const host = process.env["GOMSOON_RELAY_HOST"] ?? "127.0.0.1";
-  const port = Number(process.env["GOMSOON_RELAY_PORT"] ?? "8787");
-  void startRelay({ host, port }).then((relay) => {
-    // eslint-disable-next-line no-console
-    console.log(`gomsoon-relay listening on ws://${relay.host}:${relay.port}/relay`);
-  });
 }

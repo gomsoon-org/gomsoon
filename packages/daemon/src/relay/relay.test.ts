@@ -640,7 +640,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(body.pairedDevices).toEqual([]);
   });
 
-  it("automatically reconnects after the relay server drops and comes back", async () => {
+  it("automatically reconnects after the relay server restarts, without pairing again", async () => {
     const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-relay-drop-"));
     tempDirs.push(homeDir);
 
@@ -654,17 +654,35 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     });
     await waitUntil(() => daemon!.getRelayStatus().status === "connected");
 
-    // Simulate relay outage (network/sleep drop)
+    const offer = parsePairingUri(daemon.createPairingOffer().uri);
+    const target = {
+      relayUrl: offer.relayUrl,
+      routeId: offer.routeId,
+      daemonPublicKey: offer.daemonPublicKey,
+    };
+    const paired = await connectEncryptedClient(target);
+    await paired.channel.send(
+      JSON.stringify({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" }),
+    );
+    const { deviceToken } = (await paired.waitForMessage((m) => m.type === "auth_ok")) as {
+      deviceToken: string;
+    };
+
+    // The relay restarts, as it does on every deploy
     await relay.close();
     relay = undefined;
+    expect((await paired.closedPromise).code).toBe(1012);
     await waitUntil(() => daemon!.getRelayStatus().status !== "connected");
 
-    // Relay returns on same port; daemon automatically reconnects
     relay = await startRelay({ host: "127.0.0.1", port: relayPort });
-    daemon.reconnectRelayNow();
-    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
-    expect(daemon.getRelayStatus().status).toBe("connected");
-  });
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected", 10_000);
+
+    const again = await connectEncryptedClient(target);
+    await again.channel.send(JSON.stringify({ type: "device_auth", deviceToken }));
+    const authOk = await again.waitForMessage((m) => m.type === "auth_ok");
+    expect(authOk.type).toBe("auth_ok");
+    again.channel.close();
+  }, 20_000);
 
   it("rotates relay route on POST /api/relay/rotate-route, disconnects active clients, and revokes old devices", async () => {
     const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-relay-rotate-"));

@@ -8,7 +8,7 @@ Desktop and mobile client for running local AI coding agents (Claude Code, Codex
 | --- | --- |
 | `packages/protocol` | Shared TypeScript types and Zod schemas |
 | `packages/daemon` | Local HTTP and WebSocket daemon for agent providers, sessions, terminals, and state sync |
-| `packages/relay` | Stateless WebSocket relay for encrypted remote connections |
+| `packages/relay` | WebSocket relay for encrypted remote connections |
 | `packages/web` | Shared React UI built with Vite |
 | `packages/desktop` | Electron macOS app |
 | `packages/mobile` | Capacitor mobile wrapper |

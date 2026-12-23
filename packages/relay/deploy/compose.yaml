@@ -1,0 +1,44 @@
+# Both services use the host network, so the relay sees each client's real address. With Docker's
+# port publishing, IPv6 clients would all appear to come from one address and share one limit.
+name: gomsoon-relay
+services:
+  relay:
+    build:
+      context: ../../..
+      dockerfile: packages/relay/deploy/Dockerfile
+      args:
+        GOMSOON_RELAY_VERSION: ${GOMSOON_RELAY_VERSION:-unknown}
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    mem_limit: 800m
+    environment:
+      # Only Caddy can reach the relay.
+      GOMSOON_RELAY_HOST: 127.0.0.1
+      GOMSOON_RELAY_TRUST_PROXY: "1"
+      GOMSOON_RELAY_MONTHLY_GB: ${GOMSOON_RELAY_MONTHLY_GB:-500}
+      GOMSOON_RELAY_DAILY_GB_PER_ADDRESS: ${GOMSOON_RELAY_DAILY_GB_PER_ADDRESS:-5}
+    volumes:
+      - usage:/var/lib/gomsoon-relay
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      GOMSOON_RELAY_DOMAIN: ${GOMSOON_RELAY_DOMAIN:?set GOMSOON_RELAY_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging: *logging
+
+volumes:
+  usage:
+  caddy-data:
+  caddy-config:
