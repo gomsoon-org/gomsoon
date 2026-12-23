@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import type { ModelDescriptor, ProviderCatalogSnapshot } from "@gomsoon/protocol";
+import { installedProviders, modelOptions } from "./providers";
+
+const catalog = (
+  provider: ProviderCatalogSnapshot["provider"],
+  code?: "binary_not_found" | "disabled" | "process_exit",
+): ProviderCatalogSnapshot => ({
+  provider,
+  enabled: code !== "disabled",
+  available: !code,
+  binaryPath: code ? null : `/bin/${provider}`,
+  models: [],
+  discoveredAt: "2026-12-23T00:00:00.000Z",
+  ...(code ? { error: { code, message: code } } : {}),
+});
+
+describe("installedProviders", () => {
+  it("leaves out only the CLIs that are not installed", () => {
+    expect(
+      installedProviders([
+        catalog("claude"),
+        catalog("codex", "process_exit"),
+        catalog("gemini", "binary_not_found"),
+        catalog("antigravity"),
+      ]),
+    ).toEqual(["claude", "codex", "antigravity"]);
+  });
+
+  it("offers every provider before the catalogs arrive or when none is installed", () => {
+    const all = ["claude", "codex", "gemini", "antigravity"];
+    expect(installedProviders([])).toEqual(all);
+    expect(
+      installedProviders(
+        (["claude", "codex", "gemini", "antigravity"] as const).map((id) =>
+          catalog(id, "binary_not_found"),
+        ),
+      ),
+    ).toEqual(all);
+  });
+});
+
+const model = (id: string, label: string, reasoningLevels: string[]): ModelDescriptor => ({
+  id,
+  label,
+  provider: "antigravity",
+  isDefault: false,
+  supportsReasoningEffort: reasoningLevels.length > 0,
+  reasoningLevels,
+});
+
+describe("modelOptions", () => {
+  it("offers each Antigravity effort as its own choice, named as agy names it", () => {
+    expect(
+      modelOptions("antigravity", [
+        model("gemini-4-neon", "Gemini Neon", ["low", "xhigh"]),
+        model("gemini-pro-orchestrator", "Orchestrator (Carbon)", []),
+      ]),
+    ).toMatchObject([
+      { id: "gemini-4-neon-low", label: "Gemini Neon (Low)" },
+      { id: "gemini-4-neon-xhigh", label: "Gemini Neon (XHigh)" },
+      { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)" },
+    ]);
+  });
+
+  it("leaves other providers' models alone", () => {
+    const models = [model("gpt", "GPT", ["low"])];
+    expect(modelOptions("codex", models)).toBe(models);
+  });
+
+  it("keeps a chat's model selectable when it names no effort", () => {
+    const models = [model("gemini-4-neon", "Gemini Neon", ["low", "high"])];
+    expect(
+      modelOptions("antigravity", models, "gemini-4-neon").map((m) => [m.id, m.label]),
+    ).toEqual([
+      ["gemini-4-neon", "Gemini Neon"],
+      ["gemini-4-neon-low", "Gemini Neon (Low)"],
+      ["gemini-4-neon-high", "Gemini Neon (High)"],
+    ]);
+  });
+});

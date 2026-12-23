@@ -1,4 +1,4 @@
-import type { ProviderId } from "@gomsoon/protocol";
+import type { ChatSessionProvider } from "@gomsoon/protocol";
 
 export type SettingsSectionId =
   | "sidebar"
@@ -69,7 +69,7 @@ export interface SettingsCatalogEntry {
   /** Unique DOM data-control-id for scroll-and-highlight jump. Null for a section page itself. */
   controlId: string | null;
   /** Provider tab to open before jumping to the control. */
-  providerId?: ProviderId;
+  providerId?: ChatSessionProvider;
   /** English-only hidden keywords (synonyms, option values, CLI names). Never contains secret env values. */
   keywords: readonly string[];
 }
@@ -165,9 +165,9 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     id: "providers.models",
     section: "providers",
     title: "CLI model discovery",
-    description: "Refresh available models from installed Claude Code, Codex, and Gemini CLIs.",
+    description: "Refresh available models from the installed Claude Code, Codex, Gemini, and agy CLIs.",
     controlId: "ctrl-providers-refresh",
-    keywords: ["models", "catalog", "discover", "refresh", "claude", "codex", "gemini", "cli"],
+    keywords: ["models", "catalog", "discover", "refresh", "claude", "codex", "gemini", "antigravity", "cli"],
   },
   {
     id: "providers.claude.enabled",
@@ -249,6 +249,34 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     controlId: "ctrl-provider-gemini-env",
     providerId: "gemini",
     keywords: ["gemini", "env", "environment", "api key", "token", "secret", "unsetEnv"],
+  },
+
+  {
+    id: "providers.antigravity.enabled",
+    section: "providers",
+    title: "Antigravity enabled",
+    description: "Allow the daemon to discover models and run Antigravity sessions.",
+    controlId: "ctrl-provider-antigravity-enabled",
+    providerId: "antigravity",
+    keywords: ["antigravity", "agy", "provider", "enable", "disable", "toggle"],
+  },
+  {
+    id: "providers.antigravity.command",
+    section: "providers",
+    title: "Antigravity CLI command override",
+    description: "Custom binary path or flags for launching agy.",
+    controlId: "ctrl-provider-antigravity-command",
+    providerId: "antigravity",
+    keywords: ["antigravity", "agy", "binary", "path", "executable", "command", "override"],
+  },
+  {
+    id: "providers.antigravity.env",
+    section: "providers",
+    title: "Antigravity environment variables",
+    description: "Extra env vars and unset variables for Antigravity (sensitive keys masked).",
+    controlId: "ctrl-provider-antigravity-env",
+    providerId: "antigravity",
+    keywords: ["antigravity", "agy", "env", "environment", "api key", "token", "secret", "unsetEnv"],
   },
 
   // Agent profiles

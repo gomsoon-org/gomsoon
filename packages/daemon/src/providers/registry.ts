@@ -1,11 +1,12 @@
 import {
-  PROVIDER_IDS,
+  CHAT_PROVIDER_IDS,
   ProviderCatalogSnapshotSchema,
   type AgentProfile,
   type DaemonConfig,
   type ProviderCatalogSnapshot,
-  type ProviderId,
+  type ChatSessionProvider,
 } from "@gomsoon/protocol";
+import { AntigravityProviderAdapter } from "./antigravity.js";
 import { ClaudeProviderAdapter } from "./claude.js";
 import { CodexProviderAdapter } from "./codex.js";
 import { toProviderStatusError } from "./errors.js";
@@ -21,7 +22,7 @@ import type {
 } from "./types.js";
 
 export interface ProviderRegistryOptions {
-  adapters?: Partial<Record<ProviderId, ProviderAdapter>>;
+  adapters?: Partial<Record<ChatSessionProvider, ProviderAdapter>>;
   baseEnv?: NodeJS.ProcessEnv;
   now?: () => Date;
 }
@@ -34,11 +35,11 @@ export interface DiscoverProviderOptions {
 
 export class ProviderRegistry {
   private readonly getConfig: () => DaemonConfig;
-  private readonly adapters: Record<ProviderId, ProviderAdapter>;
+  private readonly adapters: Record<ChatSessionProvider, ProviderAdapter>;
   private readonly baseEnv: NodeJS.ProcessEnv | undefined;
   private readonly now: () => Date;
-  private readonly cache = new Map<ProviderId, ProviderCatalogSnapshot>();
-  private readonly inFlight = new Map<ProviderId, Promise<ProviderCatalogSnapshot>>();
+  private readonly cache = new Map<ChatSessionProvider, ProviderCatalogSnapshot>();
+  private readonly inFlight = new Map<ChatSessionProvider, Promise<ProviderCatalogSnapshot>>();
   private readonly activeControllers = new Set<AbortController>();
   private disposed = false;
 
@@ -53,11 +54,12 @@ export class ProviderRegistry {
       claude: options.adapters?.claude ?? new ClaudeProviderAdapter(),
       codex: options.adapters?.codex ?? new CodexProviderAdapter(),
       gemini: options.adapters?.gemini ?? new GeminiProviderAdapter(),
+      antigravity: options.adapters?.antigravity ?? new AntigravityProviderAdapter(),
     };
   }
 
   async discoverProvider(
-    provider: ProviderId,
+    provider: ChatSessionProvider,
     options: DiscoverProviderOptions = {},
   ): Promise<ProviderCatalogSnapshot> {
     if (!options.refresh) {
@@ -89,7 +91,7 @@ export class ProviderRegistry {
   }
 
   private async runDiscovery(
-    provider: ProviderId,
+    provider: ChatSessionProvider,
     options: DiscoverProviderOptions,
   ): Promise<ProviderCatalogSnapshot> {
     const config = this.getConfig();
@@ -164,12 +166,12 @@ export class ProviderRegistry {
     options: DiscoverProviderOptions = {},
   ): Promise<ProviderCatalogSnapshot[]> {
     return Promise.all(
-      PROVIDER_IDS.map((provider) => this.discoverProvider(provider, options)),
+      CHAT_PROVIDER_IDS.map((provider) => this.discoverProvider(provider, options)),
     );
   }
 
   buildLaunchSpec(
-    provider: ProviderId,
+    provider: ChatSessionProvider,
     options: Omit<BuildProviderLaunchOptions, "config"> = {},
   ): ProviderLaunchSpec {
     return this.adapters[provider].buildLaunchSpec({
@@ -194,7 +196,7 @@ export class ProviderRegistry {
     });
   }
 
-  invalidateCache(provider?: ProviderId): void {
+  invalidateCache(provider?: ChatSessionProvider): void {
     if (provider) {
       this.cache.delete(provider);
       return;

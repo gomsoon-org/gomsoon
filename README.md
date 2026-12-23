@@ -1,6 +1,6 @@
 # Gomsoon
 
-Desktop and mobile client for running local AI coding agents (Claude Code, Codex, and Gemini CLI) from macOS and Android.
+Desktop and mobile client for running local AI coding agents (Claude Code, Codex, Gemini CLI, and Antigravity) from macOS and Android.
 
 ## Packages
 

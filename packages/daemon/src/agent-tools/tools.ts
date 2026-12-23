@@ -1,13 +1,17 @@
 /** The built-in tools. Later features add their own through `AgentToolRegistry.register`. */
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import type { ChatSessionState, DaemonConfig, PermissionMode } from "@gomsoon/protocol";
+import {
+  CHAT_PROVIDER_IDS,
+  type ChatSessionState,
+  type DaemonConfig,
+  type PermissionMode,
+} from "@gomsoon/protocol";
 import {
   ChatTurnConflictError,
   PermissionNotFoundError,
   type ChatRuntimeManager,
 } from "../chat/chat-runtime.js";
-import { resolveExecutablePath } from "../providers/launch-config.js";
 import type { ProviderRegistry } from "../providers/registry.js";
 import { WorkspaceMismatchError, type SessionImportService } from "../sessions/session-importer.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
@@ -21,12 +25,10 @@ export interface AgentToolDeps {
   terminals: PtyTerminalManager;
   notifications: AgentNotifications;
   getConfig: () => DaemonConfig;
-  baseEnv: NodeJS.ProcessEnv;
   /** Ends every token of a chat. */
   revoke: (sessionId: string) => void;
 }
 
-const AGENT_PROVIDERS = ["claude", "codex", "gemini", "antigravity"] as const;
 const MODE_RANK: Record<PermissionMode, number> = { plan: 0, ask: 1, auto: 2 };
 const ACCESS_MODES = [
   { id: "auto", description: "Runs tools without asking" },
@@ -202,7 +204,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         "Start a new agent in its own chat with a first task. It can use another provider. It does not see this conversation, so put everything it needs in the prompt. See list_providers for models and efforts.",
       inputSchema: object(
         {
-          provider: text("Provider to run it on", AGENT_PROVIDERS),
+          provider: text("Provider to run it on", CHAT_PROVIDER_IDS),
           prompt: text("The task, with all the context the agent needs"),
           title: text("Short chat title"),
           model: text("Model ID. Leave out for the provider's default"),
@@ -216,8 +218,8 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       check: (args, context) => {
         checkCeiling((args["mode"] as PermissionMode | undefined) ?? context.mode, context);
         if (!String(args["prompt"]).trim()) throw new AgentToolError("'prompt' is empty");
-        const provider = args["provider"] as (typeof AGENT_PROVIDERS)[number];
-        if (provider !== "antigravity" && deps.getConfig().providers?.[provider]?.enabled === false) {
+        const provider = args["provider"] as (typeof CHAT_PROVIDER_IDS)[number];
+        if (deps.getConfig().providers?.[provider]?.enabled === false) {
           throw new AgentToolError(`${provider} is turned off in Gomsoon`);
         }
         chosenWorkspace(args, context);
@@ -232,7 +234,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         const state = await chat.createSession(
           {
             workspaceId: chosenWorkspace(args, context).id,
-            provider: args["provider"] as (typeof AGENT_PROVIDERS)[number],
+            provider: args["provider"] as (typeof CHAT_PROVIDER_IDS)[number],
             title: (args["title"] as string | undefined)?.trim().slice(0, 160) || undefined,
             model: (args["model"] as string | undefined)?.trim() || undefined,
             mode: (args["mode"] as PermissionMode | undefined) ?? context.mode,
@@ -240,18 +242,22 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
           { parentSessionId: context.callerSessionId },
         );
         const effort = (args["effort"] as string | undefined)?.trim() || undefined;
-        const takesEffort = state.provider === "claude" || state.provider === "codex";
+        // Gemini CLI has no effort setting, and Antigravity names the effort in the model ID.
+        const noEffort =
+          state.provider === "gemini"
+            ? "gemini takes no reasoning effort, so it was not applied"
+            : state.provider === "antigravity" && !state.model
+              ? "antigravity applies an effort only with a model, so it was not applied"
+              : undefined;
         await startTurn(context, state, {
           prompt: String(args["prompt"]),
-          effort: takesEffort ? effort : undefined,
+          effort: noEffort ? undefined : effort,
           notify,
         });
         return {
           agentId: state.sessionId,
           next: nextStep(notify),
-          ...(effort && !takesEffort
-            ? { warning: `${state.provider} takes no reasoning effort, so it was not applied` }
-            : {}),
+          ...(effort && noEffort ? { warning: noEffort } : {}),
         };
       },
     },
@@ -596,30 +602,21 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       access: "read",
       inputSchema: object({}),
       handler: async () => {
-        const [catalogs, agy] = await Promise.all([
-          deps.providers.discoverAll({ timeoutMs: deps.getConfig().catalogRefreshTimeoutMs }),
-          resolveExecutablePath("agy", deps.baseEnv),
-        ]);
+        const catalogs = await deps.providers.discoverAll({
+          timeoutMs: deps.getConfig().catalogRefreshTimeoutMs,
+        });
         return {
-          providers: [
-            ...catalogs.map((catalog) => ({
-              id: catalog.provider,
-              available: catalog.available,
-              error: catalog.error?.message,
-              models: catalog.models.map((model) => ({
-                id: model.id,
-                isDefault: model.isDefault,
-                efforts: model.reasoningLevels,
-                defaultEffort: model.defaultReasoningLevel,
-              })),
+          providers: catalogs.map((catalog) => ({
+            id: catalog.provider,
+            available: catalog.available,
+            error: catalog.error?.message,
+            models: catalog.models.map((model) => ({
+              id: model.id,
+              isDefault: model.isDefault,
+              efforts: model.reasoningLevels,
+              defaultEffort: model.defaultReasoningLevel,
             })),
-            {
-              id: "antigravity",
-              available: agy !== null,
-              models: [],
-              note: "Its models cannot be listed. Leave out model and effort",
-            },
-          ],
+          })),
           accessModes: ACCESS_MODES,
         };
       },

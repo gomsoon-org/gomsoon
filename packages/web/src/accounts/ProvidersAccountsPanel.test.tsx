@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AccountOnboardingSession, AccountsState } from "@gomsoon/protocol";
@@ -99,10 +100,11 @@ function buildSampleState(): AccountsState {
 }
 
 function renderPanel(overrides?: {
-  activeProvider?: "claude" | "codex" | "gemini";
+  activeProvider?: "claude" | "codex" | "gemini" | "antigravity";
   onboardingSessions?: AccountOnboardingSession[];
   error?: string | null;
   unavailableReason?: string | null;
+  cliSettingsNode?: ReactNode;
 }) {
   return renderToStaticMarkup(
     <ProvidersAccountsPanel
@@ -116,7 +118,7 @@ function renderPanel(overrides?: {
       notice={null}
       nowMs={NOW}
       highlightedControlId={null}
-      cliSettingsNode={<div data-testid="cli-slot">CLI slot</div>}
+      cliSettingsNode={overrides?.cliSettingsNode ?? <div data-testid="cli-slot">CLI slot</div>}
       cliSummaryBadge="4 models"
       cliOpen={false}
       onCliOpenChange={vi.fn()}
@@ -149,6 +151,20 @@ describe("ProvidersAccountsPanel rendering", () => {
     expect(html.match(/<button[^>]*aria-selected="true"[^>]*>/g)).toEqual([
       expect.stringContaining('id="pa-tab-codex"'),
     ]);
+  });
+
+  it("shows Antigravity as a tab with its CLI settings and no account list", () => {
+    const html = renderPanel({
+      activeProvider: "antigravity",
+      cliSettingsNode: <p>agy settings</p>,
+    });
+    expect(html.match(/<button[^>]*aria-selected="true"[^>]*>/g)).toEqual([
+      expect.stringContaining('id="pa-tab-antigravity"'),
+    ]);
+    expect(html).toContain("agy settings");
+    expect(html).toContain("signed in with <code");
+    expect(html).not.toContain("account</span>");
+    expect(html).not.toContain("Auto-fallback on quota limit");
   });
 
   it("renders Active, Cooldown with countdown and Retry, Re-login needed with Re-auth, and Disabled badges", () => {

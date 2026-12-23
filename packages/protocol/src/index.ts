@@ -7,15 +7,22 @@ import {
 
 export * from "./attachments.js";
 
+/** Providers with managed accounts. */
 export const ProviderIdSchema = z.enum(["claude", "codex", "gemini"]);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
 
 export const PROVIDER_IDS: readonly ProviderId[] = ProviderIdSchema.options;
 
+/** Every CLI that can run a chat. Antigravity signs in only through its own CLI. */
+export const ChatSessionProviderSchema = z.enum([...ProviderIdSchema.options, "antigravity"]);
+export type ChatSessionProvider = z.infer<typeof ChatSessionProviderSchema>;
+
+export const CHAT_PROVIDER_IDS: readonly ChatSessionProvider[] = ChatSessionProviderSchema.options;
+
 export const ModelDescriptorSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
-  provider: ProviderIdSchema,
+  provider: ChatSessionProviderSchema,
   description: z.string().optional(),
   isDefault: z.boolean().default(false),
   supportsReasoningEffort: z.boolean().default(false),
@@ -54,7 +61,7 @@ export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
 export const AgentProfileSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
-  provider: ProviderIdSchema,
+  provider: ChatSessionProviderSchema,
   model: z.string().min(1).optional(),
   modeId: z.string().min(1).optional(),
   reasoningEffort: z.string().min(1).optional(),
@@ -87,7 +94,7 @@ export const ProviderStatusErrorSchema = z.object({
 export type ProviderStatusError = z.infer<typeof ProviderStatusErrorSchema>;
 
 export const ProviderCatalogSnapshotSchema = z.object({
-  provider: ProviderIdSchema,
+  provider: ChatSessionProviderSchema,
   enabled: z.boolean(),
   available: z.boolean(),
   binaryPath: z.string().nullable(),
@@ -414,22 +421,14 @@ export const DaemonConfigSchema = z.object({
   appendSystemPrompt: z.string().default(""),
   relayUrl: RelayUrlSchema.optional(),
   providerEnv: z
-    .record(ProviderIdSchema, z.record(z.string(), z.string()))
+    .record(ChatSessionProviderSchema, z.record(z.string(), z.string()))
     .default({}),
-  providers: z.record(ProviderIdSchema, ProviderConfigSchema).default({}),
+  providers: z.record(ChatSessionProviderSchema, ProviderConfigSchema).default({}),
   agentProfiles: z.array(AgentProfileSchema).default([]),
   catalogRefreshTimeoutMs: z.number().int().positive().default(15_000),
   agentTools: AgentToolsConfigSchema.default({}),
 });
 export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;
-
-export const ChatSessionProviderSchema = z.enum([
-  "claude",
-  "codex",
-  "gemini",
-  "antigravity",
-]);
-export type ChatSessionProvider = z.infer<typeof ChatSessionProviderSchema>;
 
 export const PermissionModeSchema = z.enum(["auto", "ask", "plan"]);
 export type PermissionMode = z.infer<typeof PermissionModeSchema>;
@@ -557,7 +556,7 @@ export type QuotaWaitCancelReason = z.infer<typeof QuotaWaitCancelReasonSchema>;
 export const ChatQuotaWaitStateSchema = z.object({
   waitToken: z.string().min(1),
   turnId: z.string().min(1),
-  provider: ProviderIdSchema,
+  provider: ChatSessionProviderSchema,
   targetAccountId: AccountIdSchema,
   targetAccountLabel: z.string().min(1),
   resumeAt: z.string().datetime(),
@@ -599,7 +598,7 @@ export const QuotaWaitStartedWsEventSchema = z.object({
   type: z.literal("quota_wait_started"),
   sessionId: z.string().min(1),
   turnId: z.string().min(1),
-  provider: ProviderIdSchema,
+  provider: ChatSessionProviderSchema,
   targetAccountId: AccountIdSchema,
   targetAccountLabel: z.string().min(1),
   resumeAt: z.string().datetime(),
@@ -787,7 +786,7 @@ export const RedactedDaemonConfigSchema = z.object({
   host: z.string().min(1),
   appendSystemPrompt: z.string(),
   relayUrl: RelayUrlSchema.optional(),
-  providers: z.record(ProviderIdSchema, RedactedProviderConfigSchema).default({}),
+  providers: z.record(ChatSessionProviderSchema, RedactedProviderConfigSchema).default({}),
   agentProfiles: z.array(AgentProfileSchema).default([]),
   catalogRefreshTimeoutMs: z.number().int().positive(),
   agentTools: AgentToolsConfigSchema.default({}),
@@ -810,12 +809,12 @@ export const DaemonConfigPatchSchema = z.object({
   appendSystemPrompt: z.string().optional(),
   relayUrl: RelayUrlSchema.nullable().optional(),
   catalogRefreshTimeoutMs: z.number().int().positive().optional(),
-  providers: z.record(ProviderIdSchema, ProviderConfigPatchSchema).optional(),
+  providers: z.record(ChatSessionProviderSchema, ProviderConfigPatchSchema).optional(),
 });
 export type DaemonConfigPatch = z.infer<typeof DaemonConfigPatchSchema>;
 
 export const RevealEnvRequestSchema = z.object({
-  provider: ProviderIdSchema,
+  provider: ChatSessionProviderSchema,
   key: z.string().min(1),
 });
 export type RevealEnvRequest = z.infer<typeof RevealEnvRequestSchema>;

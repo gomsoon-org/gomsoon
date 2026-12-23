@@ -1,13 +1,13 @@
 import {
   ConnectionProfileSchema,
-  PROVIDER_IDS,
+  CHAT_PROVIDER_IDS,
   normalizeRelayWebSocketBaseUrl,
   type ConnectionMode,
   type ConnectionProfile,
   type DaemonConfigPatch,
   type ProviderCommandOverride,
   type ProviderConfigPatch,
-  type ProviderId,
+  type ChatSessionProvider,
   type RedactedDaemonConfig,
 } from "@gomsoon/protocol";
 
@@ -106,7 +106,7 @@ export interface AgentProfileDraftErrors {
 export function validateAgentProfileDraft(input: {
   id: string;
   name: string;
-  provider: ProviderId;
+  provider: ChatSessionProvider;
 }): AgentProfileDraftErrors {
   const errors: AgentProfileDraftErrors = {};
   if (!input.id.trim()) errors.id = "Profile ID is required";
@@ -234,10 +234,10 @@ export interface BuildConfigDiffPatchInput {
   agentToolsEnabled: boolean;
   catalogRefreshTimeoutMs: number;
   relayUrl: string;
-  providerEnabled: Record<ProviderId, boolean>;
-  providerCommand: Record<ProviderId, string>;
-  providerEnvChanges: Record<ProviderId, Record<string, string | null>>;
-  providerUnsetEnv: Record<ProviderId, string[]>;
+  providerEnabled: Record<ChatSessionProvider, boolean>;
+  providerCommand: Record<ChatSessionProvider, string>;
+  providerEnvChanges: Record<ChatSessionProvider, Record<string, string | null>>;
+  providerUnsetEnv: Record<ChatSessionProvider, string[]>;
   baseline: RedactedDaemonConfig;
 }
 
@@ -266,8 +266,8 @@ export function buildConfigDiffPatch(input: BuildConfigDiffPatchInput): DaemonCo
     patch.relayUrl = trimmedRelay ? trimmedRelay : null;
   }
 
-  const providersPatch: Partial<Record<ProviderId, ProviderConfigPatch>> = {};
-  for (const pid of PROVIDER_IDS) {
+  const providersPatch: Partial<Record<ChatSessionProvider, ProviderConfigPatch>> = {};
+  for (const pid of CHAT_PROVIDER_IDS) {
     const baseProv = input.baseline.providers[pid];
     const baseEnabled = baseProv?.enabled ?? true;
     const baseCmd = formatCommandOverride(baseProv?.command);

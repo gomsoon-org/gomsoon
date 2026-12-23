@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import type { ProviderId } from "@gomsoon/protocol";
+import type { ChatSessionProvider } from "@gomsoon/protocol";
 import { ProviderAdapterError } from "./errors.js";
 
 const MAX_STDOUT_LINE_BYTES = 16 * 1024 * 1024;
@@ -8,7 +8,7 @@ const GRACEFUL_EXIT_MS = 400;
 const FORCE_KILL_WAIT_MS = 400;
 
 export interface NdjsonProcessOptions {
-  provider: ProviderId;
+  provider: ChatSessionProvider;
   command: string;
   args: string[];
   cwd: string;
@@ -106,7 +106,7 @@ export function createTimeoutSignal(
 
 export class NdjsonProcessClient {
   readonly child: ChildProcessWithoutNullStreams;
-  private readonly provider: ProviderId;
+  private readonly provider: ChatSessionProvider;
   private readonly pendingRpc = new Map<number, PendingRpc>();
   private readonly messageWaiters: MessageWaiter[] = [];
   private readonly bufferedMessages: Record<string, unknown>[] = [];

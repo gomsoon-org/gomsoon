@@ -11,14 +11,14 @@
 
 ## v0.1 scope
 
-1. Local daemon and provider adapters for Claude Code, Codex, and Gemini CLI, with dynamic model listing from each CLI, per-provider environment variables, `appendSystemPrompt`, and agent profiles.
+1. Local daemon and provider adapters for Claude Code, Codex, Gemini CLI, and Antigravity (`agy`), with dynamic model listing from each CLI, per-provider environment variables, `appendSystemPrompt`, and agent profiles.
 2. Native session discovery and bulk import of active sessions from `~/.claude`, `~/.codex`, and `~/.gemini/antigravity-cli`.
 3. Server-synced sidebar state (project order, workspace order, pinned workspaces, and visibility toggles) shared across desktop and mobile.
 4. Workspace chat view with streaming output, tool call display, permission prompts, git diff viewer, and an embedded PTY terminal.
 5. Settings page with keyword search.
 6. End-to-end encrypted relay pairing via QR code with automatic reconnect after sleep or reboot. Paired devices run agents, approve permissions, read diffs, and use terminals; API keys, provider accounts, profiles, daemon settings, and pairing are managed only on the Mac.
 7. macOS DMG and Android APK release builds.
-8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider.
+8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider. Antigravity is the exception: it uses the one sign-in of `agy`, and a turn always waits for its quota to reset.
 
 ## Agent tools
 

@@ -86,6 +86,9 @@ describe("ProviderRegistry", () => {
         gemini: {
           enabled: false,
         },
+        antigravity: {
+          command: join(tempDir, "missing-agy"),
+        },
       },
       agentProfiles: [
         {
@@ -108,7 +111,8 @@ describe("ProviderRegistry", () => {
     });
 
     const first = await registry.discoverAll();
-    expect(first).toHaveLength(3);
+    expect(first).toHaveLength(4);
+    expect(first.find((s) => s.provider === "antigravity")?.error?.code).toBe("binary_not_found");
 
     const claudeSnap = first.find((s) => s.provider === "claude");
     const codexSnap = first.find((s) => s.provider === "codex");

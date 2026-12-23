@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
-  PROVIDER_IDS,
+  CHAT_PROVIDER_IDS,
   SUPPORTED_OAUTH_LOGIN_MODES,
   type AccountOnboardingSession,
   type AccountsState,
+  type ChatSessionProvider,
   type OAuthLoginMode,
   type ProviderAccount,
   type ProviderAccountPolicy,
@@ -25,7 +26,7 @@ import {
 import "./accounts.css";
 
 const PROVIDER_TABS: Record<
-  ProviderId,
+  ChatSessionProvider,
   { label: string; shortLabel: string; accent: string; defaultPath: string }
 > = {
   claude: {
@@ -46,6 +47,12 @@ const PROVIDER_TABS: Record<
     accent: "#7ea8f8",
     defaultPath: "~/.gemini",
   },
+  antigravity: {
+    label: "Antigravity",
+    shortLabel: "Antigravity",
+    accent: "#34d399",
+    defaultPath: "~/.gemini/antigravity-cli",
+  },
 };
 
 const LOGIN_MODE_LABELS: Record<OAuthLoginMode, string> = {
@@ -61,7 +68,7 @@ export interface ProvidersAccountsPanelProps {
   accountsState: AccountsState;
   onboardingSessions: readonly AccountOnboardingSession[];
   removingAccountIds: ReadonlySet<string>;
-  activeProvider: ProviderId;
+  activeProvider: ChatSessionProvider;
   /** Set when the accounts cannot be managed from here, such as while viewing a paired Mac. */
   unavailableReason: string | null;
   loading: boolean;
@@ -74,7 +81,7 @@ export interface ProvidersAccountsPanelProps {
   cliSummaryBadge: ReactNode;
   cliOpen: boolean;
   onCliOpenChange: (open: boolean) => void;
-  onSelectProvider: (provider: ProviderId) => void;
+  onSelectProvider: (provider: ChatSessionProvider) => void;
   onUpdatePolicy: (provider: ProviderId, patch: Partial<ProviderAccountPolicy>) => Result;
   onReorder: (provider: ProviderId, orderedIds: string[]) => Result;
   onToggleEnabled: (provider: ProviderId, accountId: string, enabled: boolean) => Result;
@@ -91,6 +98,41 @@ export interface ProvidersAccountsPanelProps {
 }
 
 export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
+  const { activeProvider } = props;
+  if (activeProvider !== "antigravity") {
+    return <AccountsPanel {...props} activeProvider={activeProvider} />;
+  }
+  // Antigravity has no managed accounts, only the sign-in of its own CLI.
+  return (
+    <div>
+      <ProviderTabs {...props} />
+      <div role="tabpanel" id="pa-tabpanel" aria-labelledby={`pa-tab-${activeProvider}`}>
+        <div className="gm-empty-well" role="note">
+          Antigravity uses the account signed in with <code className="gm-mono">agy</code>.
+        </div>
+        <CliDisclosure {...props} />
+      </div>
+    </div>
+  );
+}
+
+function CliDisclosure(props: ProvidersAccountsPanelProps) {
+  return (
+    <details
+      className="pa-cli"
+      open={props.cliOpen}
+      onToggle={(event) => props.onCliOpenChange(event.currentTarget.open)}
+    >
+      <summary>
+        <span>CLI binary, models &amp; environment</span>
+        {props.cliSummaryBadge}
+      </summary>
+      <div className="pa-cli-body">{props.cliSettingsNode}</div>
+    </details>
+  );
+}
+
+function AccountsPanel(props: ProvidersAccountsPanelProps & { activeProvider: ProviderId }) {
   const { accountsState, activeProvider, highlightedControlId, nowMs } = props;
   const tab = PROVIDER_TABS[activeProvider];
   const { accounts, policy } = accountsState.providers[activeProvider];
@@ -305,17 +347,7 @@ export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
           </>
         )}
 
-        <details
-          className="pa-cli"
-          open={props.cliOpen}
-          onToggle={(event) => props.onCliOpenChange(event.currentTarget.open)}
-        >
-          <summary>
-            <span>CLI binary, models &amp; environment</span>
-            {props.cliSummaryBadge}
-          </summary>
-          <div className="pa-cli-body">{props.cliSettingsNode}</div>
-        </details>
+        <CliDisclosure {...props} />
       </div>
     </div>
   );
@@ -338,11 +370,11 @@ function ProviderTabs({
   nowMs,
   onSelectProvider,
 }: ProvidersAccountsPanelProps) {
-  const tabRefs = useRef<Partial<Record<ProviderId, HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<ChatSessionProvider, HTMLButtonElement | null>>>({});
 
   const onKeyDown = (event: KeyboardEvent) => {
-    const current = PROVIDER_IDS.indexOf(activeProvider);
-    const last = PROVIDER_IDS.length - 1;
+    const current = CHAT_PROVIDER_IDS.indexOf(activeProvider);
+    const last = CHAT_PROVIDER_IDS.length - 1;
     const target = {
       ArrowRight: current === last ? 0 : current + 1,
       ArrowLeft: current === 0 ? last : current - 1,
@@ -351,15 +383,15 @@ function ProviderTabs({
     }[event.key];
     if (target === undefined) return;
     event.preventDefault();
-    const next = PROVIDER_IDS[target]!;
+    const next = CHAT_PROVIDER_IDS[target]!;
     onSelectProvider(next);
     tabRefs.current[next]?.focus();
   };
 
   return (
     <div className="pa-tabs" role="tablist" aria-label="Providers" onKeyDown={onKeyDown}>
-      {PROVIDER_IDS.map((id) => {
-        const { accounts } = accountsState.providers[id];
+      {CHAT_PROVIDER_IDS.map((id) => {
+        const accounts = id === "antigravity" ? [] : accountsState.providers[id].accounts;
         const usable = accounts.filter((account) => isAccountUsable(account, nowMs)).length;
         const controlId = `ctrl-providers-tab-${id}`;
         const selected = id === activeProvider;
@@ -385,7 +417,7 @@ function ProviderTabs({
               aria-hidden="true"
             />
             <span>{PROVIDER_TABS[id].label}</span>
-            {!loading && unavailableReason === null && (
+            {id !== "antigravity" && !loading && unavailableReason === null && (
               <span
                 className="pa-tab-count"
                 aria-label={`${usable} of ${accounts.length} accounts ready`}

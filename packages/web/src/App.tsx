@@ -54,6 +54,8 @@ import type { CommandCenterSessionSummary } from "./command-center/search";
 import { BulkImportDialog } from "./components/BulkImportDialog";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
+import { installedProviders, modelOptions } from "./lib/providers";
+import { PROVIDER_LABELS } from "./lib/provider-labels";
 import { SettingsScreen, type SettingsJumpTarget } from "./settings/SettingsScreen";
 import {
   buildSettingsSearchItems,
@@ -164,6 +166,11 @@ export function App() {
   const [newWsPath, setNewWsPath] = useState("");
   const [newWsError, setNewWsError] = useState<string | null>(null);
   const [newChatProvider, setNewChatProvider] = useState<ChatSessionProvider>("claude");
+  const providerChoices = installedProviders(providerCatalogs);
+  // A provider that turns out not to be installed gives way to the first one that is.
+  const chatProvider = providerChoices.includes(newChatProvider)
+    ? newChatProvider
+    : providerChoices[0]!;
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [nativeListing, setNativeListing] = useState<NativeSessionsListResponse | null>(null);
@@ -698,7 +705,7 @@ export function App() {
       const { workspace } = await createWorkspace({ cwd });
       const createdChat = await createChatSession({
         workspaceId: workspace.id,
-        provider: newChatProvider,
+        provider: chatProvider,
         mode: "auto",
       });
       setChatSessionsMap((prev) => ({ ...prev, [createdChat.sessionId]: createdChat }));
@@ -710,14 +717,14 @@ export function App() {
     } catch (err) {
       setNewWsError(err instanceof Error ? err.message : String(err));
     }
-  }, [newWsPath, newChatProvider, loadStateFromHttp, sidebarController]);
+  }, [newWsPath, chatProvider, loadStateFromHttp, sidebarController]);
 
   const handleNewChatInWorkspace = useCallback(
     async (workspaceId: string) => {
       try {
         const created = await createChatSession({
           workspaceId,
-          provider: newChatProvider,
+          provider: chatProvider,
           mode: "auto",
         });
         setChatSessionsMap((prev) => ({ ...prev, [created.sessionId]: created }));
@@ -730,7 +737,7 @@ export function App() {
         });
       }
     },
-    [newChatProvider, sidebarController],
+    [chatProvider, sidebarController],
   );
 
   const handleSendTurn = useCallback(
@@ -893,9 +900,9 @@ export function App() {
 
   const activeModels = useMemo(() => {
     if (!selectedLiveSession) return [];
-    // Antigravity uses its own model catalog; avoid feeding Gemini CLI model IDs into agy.
-    if (selectedLiveSession.provider === "antigravity") return [];
-    return providerCatalogs.find((p) => p.provider === selectedLiveSession.provider)?.models ?? [];
+    const { provider, model } = selectedLiveSession;
+    const models = providerCatalogs.find((p) => p.provider === provider)?.models ?? [];
+    return modelOptions(provider, models, model);
   }, [providerCatalogs, selectedLiveSession]);
 
   const sidebarNode = (
@@ -1198,13 +1205,14 @@ export function App() {
               <select
                 aria-label="Default provider for new chats"
                 className="gm-input"
-                value={newChatProvider}
+                value={chatProvider}
                 onChange={(e) => setNewChatProvider(e.target.value as ChatSessionProvider)}
               >
-                <option value="claude">Claude Code</option>
-                <option value="codex">Codex</option>
-                <option value="gemini">Gemini CLI</option>
-                <option value="antigravity">Antigravity</option>
+                {providerChoices.map((id) => (
+                  <option key={id} value={id}>
+                    {PROVIDER_LABELS[id]}
+                  </option>
+                ))}
               </select>
               <button type="submit" className="gm-primary-btn" style={{ padding: "8px 14px" }}>
                 Add workspace

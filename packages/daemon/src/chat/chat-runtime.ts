@@ -60,6 +60,8 @@ import {
   type GeminiFailureDetails,
   type TurnRouterOptions,
 } from "../accounts/index.js";
+import { AgyQuotaError, AgyQuotaGate, runAntigravityTurn } from "./antigravity-turn.js";
+import { agyModelId, isAgySignedOut } from "../providers/antigravity.js";
 import {
   acpAcceptsDirectories,
   acpPrompt,
@@ -224,6 +226,7 @@ interface ActiveTurnRun {
   child?: ChildProcessWithoutNullStreams;
   cancelHook?: () => Promise<void> | void;
   agentTools?: AgentToolsConnection | null;
+  retryQuota?: () => void;
   promise: Promise<void>;
   attachments?: TurnAttachments;
 }
@@ -242,6 +245,7 @@ interface ProviderTurnExecutionOptions {
   skipNativeResume?: boolean;
   claudeCrossAccountResume?: ClaudeCrossAccountResumeOptions;
   onFirstOutput?: () => void;
+  quotaGate?: AgyQuotaGate;
 }
 
 function classifyProviderFailureForFallback(
@@ -800,8 +804,7 @@ export class ChatRuntimeManager {
   }
 
   private getSecretsForProvider(provider: ChatSessionProvider): string[] {
-    const target: ProviderId = provider === "antigravity" ? "gemini" : provider;
-    return collectProviderSecretValues(target, this.options.getConfig(), this.options.baseEnv);
+    return collectProviderSecretValues(provider, this.options.getConfig(), this.options.baseEnv);
   }
 
   private sanitizeErrorText(provider: ChatSessionProvider, message: string): string {
@@ -1166,7 +1169,9 @@ export class ChatRuntimeManager {
     };
 
     state.mode = mode;
-    state.model = model;
+    // Antigravity names the effort in the model ID, which is also what the composer lists.
+    state.model =
+      state.provider === "antigravity" ? agyModelId(model, request.reasoningEffort) : model;
     state.reasoningEffort = request.reasoningEffort;
     state.status = "running";
     state.activeTurnId = turnId;
@@ -1373,6 +1378,13 @@ export class ChatRuntimeManager {
     return true;
   }
 
+  /** Ends the Antigravity quota wait of a chat at once. False when it is not waiting. */
+  retryQuotaWait(sessionId: string): boolean {
+    const retry = this.activeTurns.get(sessionId)?.retryQuota;
+    retry?.();
+    return Boolean(retry);
+  }
+
   async waitForIdle(sessionId: string): Promise<void> {
     const run = this.activeTurns.get(sessionId);
     if (run) {
@@ -1559,7 +1571,7 @@ export class ChatRuntimeManager {
             await this.runAcpTurn("gemini", state, assistantMessage, run, input);
             break;
           case "antigravity":
-            await this.runAcpTurn("antigravity", state, assistantMessage, run, input);
+            await this.executeAntigravityTurn(state, assistantMessage, run, input);
             break;
         }
       }
@@ -1697,68 +1709,7 @@ export class ChatRuntimeManager {
         });
         this.emit({ type: "chat_session_updated", session: cloneState(state) });
       },
-      onQuotaWaitStarted: (ev) => {
-        run.waitingForQuota = true;
-        state.status = "waiting_for_quota";
-        state.quotaWait = {
-          waitToken: ev.waitToken,
-          turnId: run.turnId,
-          provider,
-          targetAccountId: ev.targetAccount.id,
-          targetAccountLabel: ev.targetAccount.label,
-          resumeAt: ev.resumeAt,
-          startedAt: ev.startedAt,
-        };
-        const rev = this.bumpRevision(state);
-        void this.persistSession(state).catch(() => undefined);
-        this.emit({
-          type: "quota_wait_started",
-          sessionId: state.sessionId,
-          turnId: run.turnId,
-          provider,
-          targetAccountId: ev.targetAccount.id,
-          targetAccountLabel: ev.targetAccount.label,
-          resumeAt: ev.resumeAt,
-          waitToken: ev.waitToken,
-          revision: rev,
-        });
-        this.emit({ type: "chat_session_updated", session: cloneState(state) });
-      },
-      onQuotaWaitCancelled: (ev) => {
-        run.waitingForQuota = false;
-        state.quotaWait = null;
-        if (state.status === "waiting_for_quota") {
-          state.status = run.cancelled ? "idle" : "running";
-        }
-        const rev = this.bumpRevision(state);
-        void this.persistSession(state).catch(() => undefined);
-        this.emit({
-          type: "quota_wait_cancelled",
-          sessionId: state.sessionId,
-          turnId: run.turnId,
-          waitToken: ev.waitToken,
-          reason: ev.reason,
-          revision: rev,
-        });
-      },
-      onQuotaWaitResumed: (ev) => {
-        run.waitingForQuota = false;
-        state.quotaWait = null;
-        state.status = "running";
-        state.activeAccountId = ev.account.id;
-        const rev = this.bumpRevision(state);
-        void this.persistSession(state).catch(() => undefined);
-        this.emit({
-          type: "quota_wait_resumed",
-          sessionId: state.sessionId,
-          turnId: run.turnId,
-          waitToken: ev.waitToken,
-          accountId: ev.account.id,
-          accountLabel: ev.account.label,
-          revision: rev,
-        });
-        this.emit({ type: "chat_session_updated", session: cloneState(state) });
-      },
+      ...this.quotaWaitHandlers(state, run, provider),
       runAttempt: async ({
         account,
         previousAccount,
@@ -1826,6 +1777,121 @@ export class ChatRuntimeManager {
           this.clearSessionPendingPermissions(state.sessionId, state);
         }
       },
+    });
+  }
+
+  /** What a chat shows while a turn waits for a quota to reset. */
+  private quotaWaitHandlers(
+    state: ChatSessionState,
+    run: ActiveTurnRun,
+    provider: ChatSessionProvider,
+  ) {
+    return {
+      onQuotaWaitStarted: (ev: {
+        waitToken: string;
+        targetAccount: { id: string; label: string };
+        resumeAt: string;
+        startedAt: string;
+      }) => {
+        run.waitingForQuota = true;
+        state.status = "waiting_for_quota";
+        state.quotaWait = {
+          waitToken: ev.waitToken,
+          turnId: run.turnId,
+          provider,
+          targetAccountId: ev.targetAccount.id,
+          targetAccountLabel: ev.targetAccount.label,
+          resumeAt: ev.resumeAt,
+          startedAt: ev.startedAt,
+        };
+        const rev = this.bumpRevision(state);
+        void this.persistSession(state).catch(() => undefined);
+        this.emit({
+          type: "quota_wait_started",
+          sessionId: state.sessionId,
+          turnId: run.turnId,
+          provider,
+          targetAccountId: ev.targetAccount.id,
+          targetAccountLabel: ev.targetAccount.label,
+          resumeAt: ev.resumeAt,
+          waitToken: ev.waitToken,
+          revision: rev,
+        });
+        this.emit({ type: "chat_session_updated", session: cloneState(state) });
+      },
+      onQuotaWaitCancelled: (ev: { waitToken: string; reason: QuotaWaitCancelReason }) => {
+        run.waitingForQuota = false;
+        state.quotaWait = null;
+        if (state.status === "waiting_for_quota") {
+          state.status = run.cancelled ? "idle" : "running";
+        }
+        const rev = this.bumpRevision(state);
+        void this.persistSession(state).catch(() => undefined);
+        this.emit({
+          type: "quota_wait_cancelled",
+          sessionId: state.sessionId,
+          turnId: run.turnId,
+          waitToken: ev.waitToken,
+          reason: ev.reason,
+          revision: rev,
+        });
+      },
+      onQuotaWaitResumed: (ev: { waitToken: string; account: { id: string; label: string } }) => {
+        run.waitingForQuota = false;
+        state.quotaWait = null;
+        state.status = "running";
+        // Antigravity has no accounts, so there is none to name as active.
+        if (provider !== "antigravity") state.activeAccountId = ev.account.id;
+        const rev = this.bumpRevision(state);
+        void this.persistSession(state).catch(() => undefined);
+        this.emit({
+          type: "quota_wait_resumed",
+          sessionId: state.sessionId,
+          turnId: run.turnId,
+          waitToken: ev.waitToken,
+          accountId: ev.account.id,
+          accountLabel: ev.account.label,
+          revision: rev,
+        });
+        this.emit({ type: "chat_session_updated", session: cloneState(state) });
+      },
+    };
+  }
+
+  private executeAntigravityTurn(
+    state: ChatSessionState,
+    assistantMessage: ChatMessage,
+    run: ActiveTurnRun,
+    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+  ): Promise<void> {
+    const model = agyModelId(input.model, input.reasoningEffort);
+    return runAntigravityTurn({
+      model,
+      signal: run.abortController.signal,
+      cancelReason: () => run.cancelReason,
+      setRetry: (retry) => {
+        run.retryQuota = retry ?? undefined;
+      },
+      attempt: (isRetry) => {
+        const madeProgress =
+          assistantMessage.text.trim().length > 0 || assistantMessage.toolCalls.length > 0;
+        return this.runAcpTurn(
+          "antigravity",
+          state,
+          assistantMessage,
+          run,
+          { ...input, model },
+          {
+            quotaGate: new AgyQuotaGate(),
+            ...(isRetry && madeProgress
+              ? {
+                  promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
+                }
+              : {}),
+          },
+        );
+      },
+      ...this.quotaWaitHandlers(state, run, "antigravity"),
     });
   }
 
@@ -2122,15 +2188,6 @@ export class ChatRuntimeManager {
     accountOverride?: ProviderAccountLaunchOverride,
   ): Promise<{ binaryPath: string; prefixArgs: string[]; env: Record<string, string> }> {
     const config = this.options.getConfig();
-    if (provider === "antigravity") {
-      const env = createProviderEnv("gemini", config, { baseEnv: this.options.baseEnv });
-      const binaryPath = await resolveExecutablePath("agy", env);
-      if (!binaryPath) {
-        throw new Error("Executable 'agy' not found in PATH");
-      }
-      return { binaryPath, prefixArgs: [], env };
-    }
-
     const resolved = resolveProviderCommand(provider, config);
     const env = createProviderEnv(provider, config, {
       baseEnv: this.options.baseEnv,
@@ -3300,6 +3357,11 @@ export class ChatRuntimeManager {
     let closedError: Error | null = null;
     let loadingHistory = false;
     let sawToolSinceLastText = false;
+    const appendText = (text: string) => {
+      const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
+      sawToolSinceLastText = false;
+      this.appendDelta(state, assistantMessage, run.turnId, needsBreak ? `\n\n${text}` : text);
+    };
     let geminiStreamJsonError: string | undefined;
     const pendingRpc = new Map<
       number,
@@ -3534,18 +3596,13 @@ export class ChatRuntimeManager {
           ) {
             commitAcpNativeId();
             execOpts.onFirstOutput?.();
-            const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
-            sawToolSinceLastText = false;
-            this.appendDelta(
-              state,
-              assistantMessage,
-              run.turnId,
-              needsBreak ? `\n\n${update["content"]["text"]}` : update["content"]["text"],
-            );
+            const text = update["content"]["text"];
+            for (const shown of execOpts.quotaGate?.push(text) ?? [text]) appendText(shown);
           } else if (kind === "tool_call" || kind === "tool_call_update") {
             commitAcpNativeId();
             execOpts.onFirstOutput?.();
             const isUpdate = kind === "tool_call_update";
+            for (const held of execOpts.quotaGate?.release() ?? []) appendText(held);
             if (!isUpdate) {
               sawToolSinceLastText = true;
             }
@@ -3665,6 +3722,7 @@ export class ChatRuntimeManager {
           if (
             run.cancelled ||
             closedError ||
+            (provider === "antigravity" && isAgySignedOut(loadErr)) ||
             (provider === "gemini" && classifyProviderFailureForFallback("gemini", loadErr) !== "other")
           ) {
             throw loadErr;
@@ -3746,6 +3804,8 @@ export class ChatRuntimeManager {
         );
       }
       commitAcpNativeId();
+      const refused = execOpts.quotaGate?.take();
+      if (refused) throw new AgyQuotaError(refused);
     } finally {
       await terminateProcessGroup(child, 300);
       if (run.child === child) {

@@ -7,15 +7,16 @@ import {
   type DaemonConfig,
   type ModelDescriptor,
   type ProviderConfig,
-  type ProviderId,
+  type ChatSessionProvider,
   type ProviderProfileModel,
 } from "@gomsoon/protocol";
 import type { ProviderAccountLaunchOverride } from "./types.js";
 
-export const DEFAULT_PROVIDER_BINARIES: Readonly<Record<ProviderId, string>> = {
+export const DEFAULT_PROVIDER_BINARIES: Readonly<Record<ChatSessionProvider, string>> = {
   claude: "claude",
   codex: "codex",
   gemini: "gemini",
+  antigravity: "agy",
 };
 
 // Parent session identifiers that must not leak into spawned provider CLIs.
@@ -31,7 +32,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function collectProviderSecretValues(
-  provider: ProviderId,
+  provider: ChatSessionProvider,
   config: Pick<DaemonConfig, "providerEnv" | "providers">,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): string[] {
@@ -63,7 +64,7 @@ export interface ResolvedProviderCommand {
 }
 
 export function resolveProviderCommand(
-  provider: ProviderId,
+  provider: ChatSessionProvider,
   config: Pick<DaemonConfig, "providers">,
 ): ResolvedProviderCommand {
   const override = config.providers?.[provider]?.command;
@@ -153,7 +154,7 @@ export interface CreateProviderEnvOptions {
 }
 
 export function createProviderEnv(
-  provider: ProviderId,
+  provider: ChatSessionProvider,
   config: Pick<DaemonConfig, "providerEnv" | "providers">,
   options: CreateProviderEnvOptions = {},
 ): Record<string, string> {
@@ -248,7 +249,7 @@ export function composeAgentSystemPrompt(
 }
 
 function toModelDescriptor(
-  provider: ProviderId,
+  provider: ChatSessionProvider,
   entry: ProviderProfileModel,
 ): ModelDescriptor {
   const reasoningLevels = entry.reasoningLevels ?? [];
@@ -267,7 +268,7 @@ function toModelDescriptor(
 }
 
 export function applyConfiguredModels(
-  provider: ProviderId,
+  provider: ChatSessionProvider,
   discovered: ModelDescriptor[],
   providerConfig?: ProviderConfig,
 ): ModelDescriptor[] {

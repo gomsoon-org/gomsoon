@@ -72,18 +72,20 @@ describe("settings validation & diff helpers", () => {
       appendSystemPrompt: "Updated prompt",
       catalogRefreshTimeoutMs: 15000,
       relayUrl: "",
-      providerEnabled: { claude: false, codex: true, gemini: true },
-      providerCommand: { claude: "/opt/bin/claude", codex: "", gemini: "" },
+      providerEnabled: { claude: false, codex: true, gemini: true, antigravity: true },
+      providerCommand: { claude: "/opt/bin/claude", codex: "", gemini: "", antigravity: "/opt/bin/agy" },
       providerEnvChanges: {
         claude: { NEW_VAR: "hello", DELETED_VAR: null },
         codex: {},
         gemini: {},
+        antigravity: {},
       },
       agentToolsEnabled: false,
       providerUnsetEnv: {
         claude: ["CLAUDECODE"],
         codex: [],
         gemini: [],
+        antigravity: [],
       },
       baseline: {
         host: "127.0.0.1",
@@ -114,6 +116,7 @@ describe("settings validation & diff helpers", () => {
     expect(patch.providers?.claude?.env).toEqual({ NEW_VAR: "hello", DELETED_VAR: null });
     expect(patch.providers?.claude?.env?.["ANTHROPIC_API_KEY"]).toBeUndefined();
     expect(patch.providers?.codex).toBeUndefined();
+    expect(patch.providers?.antigravity).toEqual({ command: "/opt/bin/agy" });
   });
 
   it("round-trips array command overrides including quoted paths without flattening to one binary string", () => {

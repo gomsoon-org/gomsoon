@@ -1,12 +1,12 @@
 import type {
   ProviderErrorCode,
-  ProviderId,
+  ChatSessionProvider,
   ProviderStatusError,
 } from "@gomsoon/protocol";
 
 export interface ProviderAdapterErrorOptions {
   code: ProviderErrorCode;
-  provider: ProviderId;
+  provider: ChatSessionProvider;
   message: string;
   exitCode?: number | null;
   stderr?: string;
@@ -15,7 +15,7 @@ export interface ProviderAdapterErrorOptions {
 
 export class ProviderAdapterError extends Error {
   readonly code: ProviderErrorCode;
-  readonly provider: ProviderId;
+  readonly provider: ChatSessionProvider;
   readonly exitCode: number | null | undefined;
   readonly stderr: string | undefined;
 
@@ -67,7 +67,7 @@ export function redactSecrets(
 }
 
 export function toProviderStatusError(
-  provider: ProviderId,
+  provider: ChatSessionProvider,
   error: unknown,
   secretValues: readonly string[] = [],
 ): ProviderStatusError {

@@ -401,6 +401,13 @@ describe("@gomsoon/daemon", () => {
             enabled: true,
             additionalModels: [],
           },
+          antigravity: {
+            command: join(tempHome, "missing-agy"),
+            env: {},
+            unsetEnv: [],
+            enabled: true,
+            additionalModels: [],
+          },
           gemini: {
             env: {},
             unsetEnv: [],
@@ -413,7 +420,7 @@ describe("@gomsoon/daemon", () => {
 
     const baseUrl = `http://${daemon.host}:${daemon.port}`;
 
-    // GET /api/providers returns all 3 snapshots without leaking secret env values
+    // GET /api/providers returns every snapshot without leaking secret env values
     const providersRes = await fetch(`${baseUrl}/api/providers`);
     expect(providersRes.status).toBe(200);
     const providersRaw = await providersRes.text();
@@ -421,7 +428,10 @@ describe("@gomsoon/daemon", () => {
     const { providers } = JSON.parse(providersRaw) as {
       providers: ProviderCatalogSnapshot[];
     };
-    expect(providers).toHaveLength(3);
+    expect(providers).toHaveLength(4);
+    expect(providers.find((p) => p.provider === "antigravity")?.error?.code).toBe(
+      "binary_not_found",
+    );
     expect(providers.find((p) => p.provider === "claude")?.models[0]?.id).toBe(
       "claude-opus-5-6",
     );

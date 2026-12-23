@@ -1,12 +1,15 @@
 import { useState } from "react";
-import type { ChatQuotaWaitState, ProviderId } from "@gomsoon/protocol";
+import type { ChatQuotaWaitState, ChatSessionProvider } from "@gomsoon/protocol";
 import { formatRemainingCooldown } from "../accounts/accounts-state";
 import { formatMessageTimestamp } from "../lib/format-timestamp";
 import { useNow } from "../lib/use-now";
 import "../accounts/chat-accounts.css";
 
 /** Resolves to an error message, or null when the account is ready again. */
-export type RetryAccount = (provider: ProviderId, accountId: string) => Promise<string | null>;
+export type RetryAccount = (
+  provider: ChatSessionProvider,
+  accountId: string,
+) => Promise<string | null>;
 
 /** Leaves out the countdown, which a screen reader would read out every second. */
 export function announceQuotaWait(wait: ChatQuotaWaitState): string {

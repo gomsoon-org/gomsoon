@@ -3,7 +3,7 @@ import type {
   AgentProfile,
   DaemonConfig,
   ModelDescriptor,
-  ProviderId,
+  ChatSessionProvider,
 } from "@gomsoon/protocol";
 
 export interface ProviderAccountLaunchOverride {
@@ -46,7 +46,7 @@ export type SystemPromptDelivery =
   | "prepend_first_prompt";
 
 export interface ProviderLaunchSpec {
-  provider: ProviderId;
+  provider: ChatSessionProvider;
   accountId?: string;
   command: string;
   args: string[];
@@ -62,7 +62,7 @@ export interface ProviderLaunchSpec {
 }
 
 export interface ProviderAdapter {
-  readonly id: ProviderId;
+  readonly id: ChatSessionProvider;
   discoverModels(options: ProviderDiscoveryOptions): Promise<ProviderDiscoveryResult>;
   buildLaunchSpec(options: BuildProviderLaunchOptions): ProviderLaunchSpec;
   dispose?(): Promise<void>;

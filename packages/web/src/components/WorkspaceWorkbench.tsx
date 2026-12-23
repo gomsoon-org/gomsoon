@@ -14,6 +14,7 @@ import {
   createTerminal,
   deleteTerminal,
   fetchWorkspaceDiff,
+  retryQuotaWait,
   type DaemonWsClient,
   type TerminalWsEvent,
 } from "../api";
@@ -335,7 +336,14 @@ export function WorkspaceWorkbench({
               onSendTurn={onSendTurn}
               onCancelTurn={onCancelTurn}
               onRespondPermission={onRespondPermission}
-              onRetryAccount={(provider, id) => retryAccount(accountsStore, provider, id)}
+              onRetryAccount={(provider, id) =>
+                provider === "antigravity"
+                  ? retryQuotaWait(session.sessionId).then(
+                      () => null,
+                      (err) => (err instanceof Error ? err.message : String(err)),
+                    )
+                  : retryAccount(accountsStore, provider, id)
+              }
             />
           </section>
 

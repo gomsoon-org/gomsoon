@@ -7,12 +7,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
-  PROVIDER_IDS,
+  CHAT_PROVIDER_IDS,
   isSensitiveEnvEntry,
   type AgentProfile,
   type PairedDevice,
   type ProviderCatalogSnapshot,
-  type ProviderId,
+  type ChatSessionProvider,
   type RedactedDaemonConfig,
   type RelayStatusSnapshot,
   type SidebarState,
@@ -71,10 +71,14 @@ interface SettingsScreenProps {
   onOpenCommandCenter: () => void;
 }
 
-const PROVIDER_META: Record<ProviderId, { label: string; accent: string }> = {
-  claude: { label: "Claude Code", accent: "#e59a4b" },
-  codex: { label: "Codex", accent: "#58b795" },
-  gemini: { label: "Gemini CLI", accent: "#7ea8f8" },
+const PROVIDER_META: Record<
+  ChatSessionProvider,
+  { label: string; accent: string; binary: string }
+> = {
+  claude: { label: "Claude Code", accent: "#e59a4b", binary: "claude" },
+  codex: { label: "Codex", accent: "#58b795", binary: "codex" },
+  gemini: { label: "Gemini CLI", accent: "#7ea8f8", binary: "gemini" },
+  antigravity: { label: "Antigravity", accent: "#34d399", binary: "agy" },
 };
 
 /** CLI controls sit inside a disclosure that must be open before a search jump can reach them. */
@@ -99,7 +103,7 @@ interface ProfileEditorDraft {
   isNew: boolean;
   id: string;
   name: string;
-  provider: ProviderId;
+  provider: ChatSessionProvider;
   model: string;
   modeId: string;
   reasoningEffort: string;
@@ -141,7 +145,7 @@ export function SettingsScreen({
   const [mobilePane, setMobilePane] = useState<"list" | "detail">(
     jumpTarget || (nativeMobile && !getActiveRemoteHost()) ? "detail" : "list",
   );
-  const [activeProvider, setActiveProvider] = useState<ProviderId>("claude");
+  const [activeProvider, setActiveProvider] = useState<ChatSessionProvider>("claude");
   const [cliOpen, setCliOpen] = useState(false);
   // The accounts store only ever holds this machine's accounts, so never show it as a remote host's.
   const remoteHost = getActiveRemoteHost();
@@ -180,23 +184,26 @@ export function SettingsScreen({
   const [agentToolsEnabled, setAgentToolsEnabled] = useState(true);
   const [catalogRefreshTimeoutMs, setCatalogRefreshTimeoutMs] = useState("15000");
   const [relayUrl, setRelayUrl] = useState("");
-  const [providerEnabled, setProviderEnabled] = useState<Record<ProviderId, boolean>>({
+  const [providerEnabled, setProviderEnabled] = useState<Record<ChatSessionProvider, boolean>>({
     claude: true,
     codex: true,
     gemini: true,
+    antigravity: true,
   });
-  const [providerCommand, setProviderCommand] = useState<Record<ProviderId, string>>({
+  const [providerCommand, setProviderCommand] = useState<Record<ChatSessionProvider, string>>({
     claude: "",
     codex: "",
     gemini: "",
+    antigravity: "",
   });
   const [providerEnvChanges, setProviderEnvChanges] = useState<
-    Record<ProviderId, Record<string, string | null>>
-  >({ claude: {}, codex: {}, gemini: {} });
-  const [providerUnsetEnvText, setProviderUnsetEnvText] = useState<Record<ProviderId, string>>({
+    Record<ChatSessionProvider, Record<string, string | null>>
+  >({ claude: {}, codex: {}, gemini: {}, antigravity: {} });
+  const [providerUnsetEnvText, setProviderUnsetEnvText] = useState<Record<ChatSessionProvider, string>>({
     claude: "",
     codex: "",
     gemini: "",
+    antigravity: "",
   });
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
   const [revealingKey, setRevealingKey] = useState<string | null>(null);
@@ -206,11 +213,12 @@ export function SettingsScreen({
   } | null>(null);
   const [loadingProviders, setLoadingProviders] = useState(false);
   const [newEnvDraft, setNewEnvDraft] = useState<
-    Record<ProviderId, { key: string; value: string; error?: string }>
+    Record<ChatSessionProvider, { key: string; value: string; error?: string }>
   >({
     claude: { key: "", value: "" },
     codex: { key: "", value: "" },
     gemini: { key: "", value: "" },
+    antigravity: { key: "", value: "" },
   });
   const [savingConfig, setSavingConfig] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<DaemonDraftErrors>({});
@@ -232,7 +240,7 @@ export function SettingsScreen({
   const highlightTimerRef = useRef<number | null>(null);
   const claimedJumpNonceRef = useRef<number | null>(null);
 
-  const parsedUnsetEnv = useMemo<Record<ProviderId, string[]>>(
+  const parsedUnsetEnv = useMemo<Record<ChatSessionProvider, string[]>>(
     () => ({
       claude: providerUnsetEnvText.claude
         .split(",")
@@ -243,6 +251,10 @@ export function SettingsScreen({
         .map((s) => s.trim())
         .filter(Boolean),
       gemini: providerUnsetEnvText.gemini
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      antigravity: providerUnsetEnvText.antigravity
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean),
@@ -262,18 +274,21 @@ export function SettingsScreen({
       claude: cfg.providers.claude?.enabled ?? true,
       codex: cfg.providers.codex?.enabled ?? true,
       gemini: cfg.providers.gemini?.enabled ?? true,
+      antigravity: cfg.providers.antigravity?.enabled ?? true,
     });
     setProviderCommand({
       claude: formatCommandOverride(cfg.providers.claude?.command),
       codex: formatCommandOverride(cfg.providers.codex?.command),
       gemini: formatCommandOverride(cfg.providers.gemini?.command),
+      antigravity: formatCommandOverride(cfg.providers.antigravity?.command),
     });
     setProviderUnsetEnvText({
       claude: (cfg.providers.claude?.unsetEnv ?? []).join(", "),
       codex: (cfg.providers.codex?.unsetEnv ?? []).join(", "),
       gemini: (cfg.providers.gemini?.unsetEnv ?? []).join(", "),
+      antigravity: (cfg.providers.antigravity?.unsetEnv ?? []).join(", "),
     });
-    setProviderEnvChanges({ claude: {}, codex: {}, gemini: {} });
+    setProviderEnvChanges({ claude: {}, codex: {}, gemini: {}, antigravity: {} });
     setRevealedSecrets({});
     setFieldErrors({});
   }, []);
@@ -285,14 +300,15 @@ export function SettingsScreen({
     setAppendSystemPrompt("");
     setCatalogRefreshTimeoutMs("15000");
     setRelayUrl("");
-    setProviderEnabled({ claude: true, codex: true, gemini: true });
-    setProviderCommand({ claude: "", codex: "", gemini: "" });
-    setProviderEnvChanges({ claude: {}, codex: {}, gemini: {} });
-    setProviderUnsetEnvText({ claude: "", codex: "", gemini: "" });
+    setProviderEnabled({ claude: true, codex: true, gemini: true, antigravity: true });
+    setProviderCommand({ claude: "", codex: "", gemini: "", antigravity: "" });
+    setProviderEnvChanges({ claude: {}, codex: {}, gemini: {}, antigravity: {} });
+    setProviderUnsetEnvText({ claude: "", codex: "", gemini: "", antigravity: "" });
     setNewEnvDraft({
       claude: { key: "", value: "" },
       codex: { key: "", value: "" },
       gemini: { key: "", value: "" },
+      antigravity: { key: "", value: "" },
     });
     setRevealedSecrets({});
     setProfiles([]);
@@ -433,7 +449,7 @@ export function SettingsScreen({
     (target: {
       section: SettingsSectionId;
       controlId: string | null;
-      providerId?: ProviderId;
+      providerId?: ChatSessionProvider;
       title?: string;
     }) => {
       setSection(target.section);
@@ -602,7 +618,7 @@ export function SettingsScreen({
   };
 
   const handleRevealEnv = async (
-    providerId: ProviderId,
+    providerId: ChatSessionProvider,
     key: string,
     pendingValue?: string | null,
   ) => {
@@ -633,7 +649,7 @@ export function SettingsScreen({
     }
   };
 
-  const handleAddEnv = (providerId: ProviderId) => {
+  const handleAddEnv = (providerId: ChatSessionProvider) => {
     const draft = newEnvDraft[providerId];
     const key = draft.key.trim();
     const keyErr = validateEnvKey(key);
@@ -648,7 +664,7 @@ export function SettingsScreen({
     setNewEnvDraft((prev) => ({ ...prev, [providerId]: { key: "", value: "" } }));
   };
 
-  const handleRemoveEnv = (providerId: ProviderId, key: string) => {
+  const handleRemoveEnv = (providerId: ChatSessionProvider, key: string) => {
     setProviderEnvChanges((prev) => {
       const baselineHas = Boolean(
         configBaseline?.providers[providerId]?.env.some((e) => e.key === key),
@@ -776,7 +792,7 @@ export function SettingsScreen({
     );
   }, [profileDraft, providersCatalog]);
 
-  const renderCliBadge = (pid: ProviderId) => {
+  const renderCliBadge = (pid: ChatSessionProvider) => {
     const snapshot = providersCatalog.find((p) => p.provider === pid);
     if (!snapshot) return null;
     return (
@@ -790,7 +806,7 @@ export function SettingsScreen({
     );
   };
 
-  const renderCliSettings = (pid: ProviderId) => {
+  const renderCliSettings = (pid: ChatSessionProvider) => {
     const meta = PROVIDER_META[pid];
     const snapshot = providersCatalog.find((p) => p.provider === pid);
     const baseEnv = configBaseline?.providers[pid]?.env ?? [];
@@ -837,7 +853,7 @@ export function SettingsScreen({
               {loadingProviders && <span className="gm-pill">Scanning…</span>}
             </div>
             <div className="gm-setting-desc">
-              Probe installed Claude Code, Codex, and Gemini CLI binaries for available models.
+              Probe installed Claude Code, Codex, Gemini CLI, and Antigravity binaries for models.
             </div>
           </div>
           <button
@@ -861,7 +877,7 @@ export function SettingsScreen({
             <div className="gm-setting-desc gm-mono">
               {snapshot?.binaryPath ??
                 snapshot?.error?.message ??
-                `Uses '${pid}' from PATH`}
+                `Uses '${meta.binary}' from PATH`}
             </div>
             {snapshot && snapshot.models.length > 0 && (
               <div className="gm-model-chips">
@@ -897,7 +913,7 @@ export function SettingsScreen({
               {meta.label} CLI command override
             </label>
             <div className="gm-setting-desc">
-              Leave blank to resolve <code className="gm-mono">{pid}</code> from PATH.
+              Leave blank to resolve <code className="gm-mono">{meta.binary}</code> from PATH.
               Quote paths with spaces to pass arguments.
             </div>
           </div>
@@ -905,7 +921,7 @@ export function SettingsScreen({
             id={`cmd-${pid}`}
             type="text"
             className="gm-input gm-mono"
-            placeholder={`/opt/homebrew/bin/${pid}`}
+            placeholder={`/opt/homebrew/bin/${meta.binary}`}
             value={providerCommand[pid]}
             onChange={(e) =>
               setProviderCommand((prev) => ({ ...prev, [pid]: e.target.value }))
@@ -1546,11 +1562,11 @@ export function SettingsScreen({
                           value={profileDraft.provider}
                           onChange={(e) =>
                             setProfileDraft((prev) =>
-                              prev ? { ...prev, provider: e.target.value as ProviderId } : null,
+                              prev ? { ...prev, provider: e.target.value as ChatSessionProvider } : null,
                             )
                           }
                         >
-                          {PROVIDER_IDS.map((pid) => (
+                          {CHAT_PROVIDER_IDS.map((pid) => (
                             <option key={pid} value={pid}>
                               {PROVIDER_META[pid].label}
                             </option>

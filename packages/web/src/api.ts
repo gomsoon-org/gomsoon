@@ -296,6 +296,14 @@ export async function cancelChatTurn(
   return res.cancelled;
 }
 
+/** Ends the Antigravity quota wait of a chat, so it tries again at once. */
+export async function retryQuotaWait(sessionId: string): Promise<void> {
+  await requestJson<{ retried: boolean }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/retry-quota`,
+    { method: "POST" },
+  );
+}
+
 export async function respondToPermission(
   sessionId: string,
   permissionId: string,
@@ -365,7 +373,7 @@ export async function patchDaemonConfig(
 }
 
 export async function revealProviderEnv(
-  provider: ProviderId,
+  provider: ChatSessionProvider,
   key: string,
 ): Promise<string> {
   const res = await requestJson<{ value: string }>("/api/config/reveal-env", {

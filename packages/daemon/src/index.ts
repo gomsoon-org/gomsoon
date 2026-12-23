@@ -20,6 +20,8 @@ import {
   ImportAllActiveSessionsRequestSchema,
   ImportSessionRequestSchema,
   NativeSessionProviderSchema,
+  CHAT_PROVIDER_IDS,
+  ChatSessionProviderSchema,
   PROVIDER_IDS,
   MAX_RELAY_WIRE_BYTES,
   PROTOCOL_VERSION,
@@ -67,6 +69,7 @@ import {
   type ProviderAccount,
   type ProviderAccountPolicy,
   type ProviderCatalogSnapshot,
+  type ChatSessionProvider,
   type ProviderId,
   type RedactedDaemonConfig,
   type RedactedProviderConfig,
@@ -175,7 +178,7 @@ const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
 export interface DaemonOptions {
   homeDir?: string;
   config?: Partial<DaemonConfig>;
-  providerAdapters?: Partial<Record<ProviderId, ProviderAdapter>>;
+  providerAdapters?: Partial<Record<ChatSessionProvider, ProviderAdapter>>;
   baseEnv?: NodeJS.ProcessEnv;
   scannerRoots?: ScannerRoots;
   accountRoots?: Partial<AccountRoots>;
@@ -194,7 +197,7 @@ export interface RunningDaemon {
   getConfig(): DaemonConfig;
   getRedactedConfig(): RedactedDaemonConfig;
   updateConfig(patch: DaemonConfigPatch): Promise<RedactedDaemonConfig>;
-  revealProviderEnv(provider: ProviderId, key: string): string | null;
+  revealProviderEnv(provider: ChatSessionProvider, key: string): string | null;
   getSidebarState(): SidebarState;
   updateSidebarState(next: SidebarStatePatch): Promise<SidebarState>;
   getCatalog(): SidebarCatalog;
@@ -620,8 +623,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   });
 
   const buildRedactedConfig = (source: DaemonConfig): RedactedDaemonConfig => {
-    const providers: Partial<Record<ProviderId, RedactedProviderConfig>> = {};
-    for (const providerId of PROVIDER_IDS) {
+    const providers: Partial<Record<ChatSessionProvider, RedactedProviderConfig>> = {};
+    for (const providerId of CHAT_PROVIDER_IDS) {
       const providerCfg = source.providers?.[providerId];
       const legacyEnv = source.providerEnv?.[providerId] ?? {};
       const mergedEnv: Record<string, string> = {
@@ -660,7 +663,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     });
   };
 
-  const revealProviderEnv = (provider: ProviderId, key: string): string | null => {
+  const revealProviderEnv = (provider: ChatSessionProvider, key: string): string | null => {
     const providerEnv = config.providers?.[provider]?.env;
     if (providerEnv && Object.prototype.hasOwnProperty.call(providerEnv, key)) {
       return providerEnv[key] ?? null;
@@ -967,6 +970,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       return { status: 200, body: { cancelled } };
     }
 
+    // Antigravity has no accounts to reset, so "Retry now" wakes the chat's own wait.
+    const chatRetryQuotaMatch = /^\/api\/chat\/sessions\/([^/]+)\/retry-quota$/.exec(pathname);
+    if (method === "POST" && chatRetryQuotaMatch) {
+      const sessionId = safeDecodePathParam(chatRetryQuotaMatch[1]!);
+      return { status: 200, body: { retried: chatRuntime.retryQuotaWait(sessionId) } };
+    }
+
     const chatPermMatch = /^\/api\/chat\/sessions\/([^/]+)\/permissions\/([^/]+)$/.exec(
       pathname,
     );
@@ -1124,7 +1134,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     const providerModelsMatch = /^\/api\/providers\/([^/]+)\/models$/.exec(pathname);
     if (method === "GET" && providerModelsMatch) {
       const decodedProvider = safeDecodePathParam(providerModelsMatch[1]!);
-      const parsedId = ProviderIdSchema.safeParse(decodedProvider);
+      const parsedId = ChatSessionProviderSchema.safeParse(decodedProvider);
       if (!parsedId.success) {
         return { status: 404, body: { error: "provider_not_found" } };
       }
@@ -1680,7 +1690,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     workspaces: sessionImportService,
     providers: providerRegistry,
     terminals: ptyManager,
-    baseEnv: options.baseEnv ?? process.env,
     serverVersion: "0.1.0",
     getUrl: () => agentToolsUrl(server.address()),
   });
@@ -1802,7 +1811,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       let providersChanged = false;
 
       if (patch.providers) {
-        for (const providerId of PROVIDER_IDS) {
+        for (const providerId of CHAT_PROVIDER_IDS) {
           const providerPatch = patch.providers[providerId];
           if (!providerPatch) continue;
           providersChanged = true;
@@ -2320,7 +2329,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     const providerModelsMatch = /^\/api\/providers\/([^/]+)\/models$/.exec(pathname);
     if (method === "GET" && providerModelsMatch) {
       const decodedProvider = safeDecodePathParam(providerModelsMatch[1]!);
-      const parsedId = ProviderIdSchema.safeParse(decodedProvider);
+      const parsedId = ChatSessionProviderSchema.safeParse(decodedProvider);
       if (!parsedId.success) {
         sendJson(req, res, 404, { error: "provider_not_found" });
         return;

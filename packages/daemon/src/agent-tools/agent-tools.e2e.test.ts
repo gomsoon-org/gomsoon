@@ -121,6 +121,10 @@ import readline from "node:readline";
 const out = (m) => console.log(JSON.stringify({ jsonrpc: "2.0", ...m }));
 const record = (entry) => appendFileSync(process.env.FAKE_LOG, JSON.stringify({ cli: "agy", ...entry }) + "\\n");
 ${MCP_CLIENT}
+if (process.argv[2] === "models") {
+  console.log("gemini-4-neon-high\\tGemini Neon (High)\\ngemini-4-neon-low\\tGemini Neon (Low)");
+  process.exit(0);
+}
 let server;
 readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
@@ -134,6 +138,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     return out({ id: msg.id, result: { sessionId: "agy-1" } });
   }
   if (msg.method === "session/set_model") {
+    record({ method: msg.method, params: msg.params });
     return out({ id: msg.id, error: { code: -32602, message: "no such model" } });
   }
   if (msg.method === "session/prompt") {
@@ -759,11 +764,37 @@ describe("built-in agent tools", () => {
     expect((await answered).isError).toBe(false);
   });
 
-  it("says so when a provider takes no reasoning effort", async () => {
+  it("passes the effort to Antigravity as part of the model ID", async () => {
     const h = await start();
     const caller = await chat(h, "claude");
     const created = await callTool(h, caller, "create_agent", {
       provider: "antigravity",
+      model: "gemini-4-neon",
+      effort: "low",
+      prompt: "work",
+    });
+    expect(created.data.warning).toBeUndefined();
+    await idle(h, created.data.agentId);
+    const asked = (await h.log()).find((r) => r["method"] === "session/set_model")!;
+    expect(asked.params.modelId).toBe("gemini-4-neon-low");
+  });
+
+  it("says that Antigravity applies an effort only with a model", async () => {
+    const h = await start();
+    const caller = await chat(h, "claude");
+    const created = await callTool(h, caller, "create_agent", {
+      provider: "antigravity",
+      effort: "high",
+      prompt: "work",
+    });
+    expect(created.data.warning).toContain("model");
+  });
+
+  it("says so when a provider takes no reasoning effort", async () => {
+    const h = await start();
+    const caller = await chat(h, "claude");
+    const created = await callTool(h, caller, "create_agent", {
+      provider: "gemini",
       effort: "high",
       prompt: "work",
     });
@@ -978,6 +1009,10 @@ describe("built-in agent tools", () => {
       "codex",
       "gemini",
       "antigravity",
+    ]);
+    const antigravity = providers.data.providers.at(-1);
+    expect(antigravity.models).toEqual([
+      expect.objectContaining({ id: "gemini-4-neon", efforts: ["low", "high"] }),
     ]);
     expect(providers.data.accessModes).toHaveLength(3);
 

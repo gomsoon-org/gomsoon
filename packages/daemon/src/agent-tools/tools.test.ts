@@ -143,7 +143,6 @@ describe("built-in tools", () => {
   it("says why a provider could not be listed", async () => {
     let timeout = 0;
     const tools = registry({
-      baseEnv: { PATH: "" },
       getConfig: () => ({ catalogRefreshTimeoutMs: 1234 }),
       providers: {
         discoverAll: async (options: { timeoutMs: number }) => {

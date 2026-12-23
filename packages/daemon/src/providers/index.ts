@@ -9,6 +9,7 @@ export {
   readCodexModelPages,
   type CodexConfiguredDefaults,
 } from "./codex.js";
+export { AntigravityProviderAdapter, agyModelId, parseAgyModels } from "./antigravity.js";
 export {
   ProviderAdapterError,
   redactSecrets,

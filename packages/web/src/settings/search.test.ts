@@ -77,6 +77,17 @@ describe("settings search engine", () => {
     expect(gptHits.some((i) => i.providerId === "codex")).toBe(true);
   });
 
+  it("finds the Antigravity provider controls", () => {
+    const targets = searchSettings(items, "antigravity").map((item) => item.controlId);
+    expect(targets).toEqual(
+      expect.arrayContaining([
+        "ctrl-provider-antigravity-enabled",
+        "ctrl-provider-antigravity-command",
+        "ctrl-provider-antigravity-env",
+      ]),
+    );
+  });
+
   it("supports extensible catalog entries (for #12 multi-account integration)", () => {
     const extended = buildSettingsSearchItems([
       {
