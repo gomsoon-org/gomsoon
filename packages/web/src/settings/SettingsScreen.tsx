@@ -34,6 +34,7 @@ import {
 } from "../api";
 import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
 import type { AccountsStore } from "../accounts/accounts-store";
+import { LoginItemRow } from "./LoginItemRow";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./catalog";
 import { ArrowLeftIcon, PlusIcon, RefreshIcon, SearchIcon, SectionIcon } from "./icons";
@@ -1863,6 +1864,8 @@ export function SettingsScreen({
                     onChange={(e) => setCatalogRefreshTimeoutMs(e.target.value)}
                   />
                 </div>
+
+                <LoginItemRow className={rowClass("ctrl-daemon-login")} />
               </div>
             )}
 

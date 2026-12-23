@@ -25,6 +25,7 @@ const LOCAL_ONLY_PATH_PREFIXES = [
   "/api/profiles",
   "/api/pairing",
   "/api/relay",
+  "/api/login-item",
 ];
 
 // Everything else, such as account or daemon config updates, describes this Mac and must not come
@@ -43,6 +44,7 @@ const REMOTE_MESSAGE_TYPES = new Set([
   "chat_permission_requested",
   "chat_permission_resolved",
   "chat_turn_finished",
+  "schedules_updated",
 ]);
 
 /** Fields of the local hello that must not be filled in by another machine. */

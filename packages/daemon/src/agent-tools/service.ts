@@ -116,6 +116,26 @@ export class AgentToolsService {
     return this.chat?.isArchived(context.callerSessionId) ? null : context;
   }
 
+  /** Whether the chat still waits to hear from agents it started. */
+  isAwaiting(sessionId: string): boolean {
+    // With the tools off nothing is delivered, so there is nothing to wait for.
+    return this.enabled() && (this.notifications?.isAwaiting(sessionId) ?? false);
+  }
+
+  /** Ends what a chat still waits to hear from agents it started. */
+  async stopWaiting(sessionId: string): Promise<void> {
+    await this.notifications?.stop(sessionId);
+  }
+
+  /** Removes a chat the daemon is done with from the lists, as the archive tool does. */
+  async archiveChat(sessionId: string): Promise<void> {
+    this.revoke(sessionId);
+    await this.chat!.archiveSession(sessionId);
+    await this.options.workspaces.archiveSession(sessionId);
+    await this.notifications?.archived(sessionId);
+    void this.flush();
+  }
+
   private revoke(sessionId: string): void {
     for (const [token, context] of this.tokens) {
       if (context.callerSessionId === sessionId) this.tokens.delete(token);

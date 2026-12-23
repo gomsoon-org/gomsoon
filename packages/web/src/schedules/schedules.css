@@ -1,0 +1,480 @@
+.sch-screen {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sch-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 16px;
+  min-height: 52px;
+  border-bottom: 1px solid var(--gm-border);
+}
+
+.sch-top h1 {
+  flex: 1;
+  margin: 0;
+  font-size: 15px;
+}
+
+.sch-back {
+  font-size: 20px;
+}
+
+.sch-filter {
+  display: inline-flex;
+  border: 1px solid var(--gm-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.sch-filter button {
+  background: none;
+  border: 0;
+  color: var(--gm-muted);
+  padding: 6px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sch-filter button:focus-visible {
+  outline-offset: -2px;
+}
+
+.sch-filter button[aria-pressed="true"] {
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+}
+
+.sch-split {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.sch-list-pane {
+  width: 360px;
+  flex: none;
+  overflow: auto;
+  padding: 12px;
+  border-right: 1px solid var(--gm-border);
+}
+
+.sch-list,
+.sch-runs,
+.sch-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 2px;
+  color: var(--gm-ink);
+  cursor: pointer;
+}
+
+.sch-row:hover {
+  background: var(--gm-surface);
+}
+
+.sch-row[aria-current="true"] {
+  background: var(--gm-elevated);
+  border-color: var(--gm-border-strong);
+}
+
+.sch-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sch-row b {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* One line; the run history has the whole of it. */
+.sch-row-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.sch-row-note.failed {
+  color: var(--status-danger-ink);
+}
+
+.sch-row-note.waiting {
+  color: var(--gm-amber);
+}
+
+.sch-muted {
+  margin: 0;
+  color: var(--gm-muted);
+  font-size: 12px;
+}
+
+.sch-empty {
+  margin: auto;
+  padding: 24px;
+  max-width: 36ch;
+  text-align: center;
+  font-size: 13px;
+}
+
+.sch-load-error {
+  margin: 10px 14px 0;
+}
+
+.sch-badge {
+  flex: none;
+  font-size: 11px;
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.sch-badge.active,
+.sch-badge.succeeded {
+  background: var(--gm-success-soft);
+  color: var(--gm-success);
+}
+
+.sch-badge.paused {
+  background: var(--gm-amber-soft);
+  color: var(--gm-amber);
+}
+
+.sch-badge.ended {
+  background: var(--gm-elevated);
+  color: var(--gm-muted);
+}
+
+.sch-badge.running {
+  background: var(--gm-accent-soft);
+  color: var(--gm-accent-ink);
+}
+
+.sch-badge.failed {
+  background: var(--gm-danger-soft);
+  /* The plain danger red is too dim to read at this size. */
+  color: #fca5a5;
+}
+
+.sch-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 20px 28px;
+}
+
+.sch-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.sch-title h2 {
+  margin: 0;
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+
+.sch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+}
+
+.sch-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 14px 0 0;
+}
+
+.sch-chips li {
+  border: 1px solid var(--gm-border);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--gm-ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.sch-heading {
+  margin: 18px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gm-muted);
+}
+
+.sch-prompt {
+  background: var(--gm-surface);
+  border: 1px solid var(--gm-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--gm-ink-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sch-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--gm-accent-ink);
+  cursor: pointer;
+}
+
+.sch-prompt-toggle {
+  text-decoration: underline;
+}
+
+.sch-run {
+  display: grid;
+  /* A fixed last column, so that rows without a chat line up with the rest. */
+  grid-template-columns: minmax(130px, 1fr) 90px minmax(0, 2fr) 90px;
+  grid-template-areas: "time length result chat";
+  align-items: center;
+  gap: 10px;
+  padding: 9px 4px;
+  border-bottom: 1px solid var(--gm-border);
+  font-size: 12.5px;
+}
+
+.sch-run-time {
+  grid-area: time;
+}
+
+.sch-run-length {
+  grid-area: length;
+  color: var(--gm-muted);
+}
+
+.sch-run-result {
+  grid-area: result;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sch-run-chat {
+  grid-area: chat;
+  white-space: nowrap;
+  min-height: 24px;
+}
+
+/* Both classes, to win over the ghost button's own color. */
+.gm-ghost-btn.sch-danger {
+  color: #fca5a5;
+  border-color: var(--gm-danger);
+}
+
+.sch-confirm {
+  padding: 18px 20px;
+  gap: 10px;
+}
+
+.sch-confirm h2 {
+  margin: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.sch-confirm p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--gm-ink-soft);
+}
+
+.sch-confirm-actions,
+.sch-form-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+dialog.gm-dialog.sch-dialog {
+  width: min(640px, calc(100vw - 24px));
+}
+
+.sch-dialog .sch-form {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+}
+
+.sch-form h2 {
+  margin: 0;
+  padding: 16px 20px;
+  font-size: 15px;
+  border-bottom: 1px solid var(--gm-border);
+}
+
+.sch-form-body {
+  display: grid;
+  gap: 12px;
+  padding: 14px 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+
+.sch-field {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+  min-width: 0;
+}
+
+.sch-field > span {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gm-muted);
+}
+
+.sch-field small {
+  font-size: 11.5px;
+  color: var(--gm-muted);
+}
+
+.sch-field textarea {
+  resize: vertical;
+}
+
+.sch-timing {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 12px;
+  min-width: 0;
+  border: 1px solid var(--gm-accent);
+  border-radius: 10px;
+  background: var(--gm-surface-deep);
+}
+
+.sch-preview {
+  margin: 0;
+  font-size: 12px;
+  color: var(--gm-accent-ink);
+}
+
+.sch-preview.error {
+  color: var(--gm-danger);
+}
+
+.sch-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.sch-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.sch-form-error {
+  margin: 0 20px 10px;
+}
+
+.sch-form-footer {
+  padding: 12px 20px;
+  border-top: 1px solid var(--gm-border);
+}
+
+@media (max-width: 860px) {
+  .app-shell.on-schedules .app-mobile-bar {
+    display: none;
+  }
+
+  .sch-top {
+    padding: 8px;
+    gap: 6px;
+  }
+
+  /* Tight enough to keep the list's header on one line. */
+  .sch-filter button {
+    padding-inline: 8px;
+  }
+
+  .sch-top .gm-primary-btn {
+    padding-inline: 10px;
+  }
+
+  .sch-list-pane {
+    width: 100%;
+    border-right: 0;
+  }
+
+  .sch-detail {
+    padding: 14px 16px;
+  }
+
+  .sch-run {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "time length"
+      "result chat";
+    row-gap: 4px;
+  }
+
+  .sch-run-length {
+    justify-self: end;
+  }
+
+  .sch-two {
+    grid-template-columns: 1fr;
+  }
+
+  .sch-screen button,
+  .sch-screen .gm-input {
+    min-height: 44px;
+  }
+
+  .sch-screen .sb-icon-btn {
+    min-width: 44px;
+  }
+
+  /* Smaller text in a field makes a phone zoom in on it. */
+  .sch-screen .gm-input {
+    font-size: 16px;
+  }
+
+  .sch-screen textarea.gm-input {
+    min-height: 120px;
+  }
+
+  .sch-screen .sch-check {
+    min-height: 44px;
+  }
+}

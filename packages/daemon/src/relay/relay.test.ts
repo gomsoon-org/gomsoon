@@ -466,6 +466,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       ["POST", "/api/accounts/onboarding", { provider: "claude" }],
       ["PATCH", "/api/accounts/claude/policy", { autoFallbackEnabled: false }],
       ["GET", "/api/config"],
+      ["GET", "/api/login-item"],
+      ["PUT", "/api/login-item", { openAtLogin: true }],
       ["GET", "/api/profiles"],
       ["POST", "/api/pairing/offer"],
       ["GET", "/api/relay/status"],
@@ -485,6 +487,28 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const diff = await rpc("GET", `/api/workspaces/${workspaceId}/diff?scope=uncommitted`);
     expect(diff.status).toBe(200);
     expect(JSON.stringify(diff.body)).toContain("+after");
+
+    // Schedules: a paired device can set one up, see it, pause it and run it.
+    const planned = await rpc("POST", "/api/schedules", {
+      prompt: "hang",
+      cwd: workDir,
+      provider: "claude",
+      cron: "0 9 1 * *",
+      timeZone: "UTC",
+    });
+    expect(planned.status).toBe(201);
+    const scheduleId = (planned.body as { schedule: { id: string } }).schedule.id;
+    const paused = await rpc("POST", `/api/schedules/${scheduleId}/pause`);
+    expect(paused.body).toMatchObject({ schedule: { status: "paused" } });
+    expect((await rpc("GET", "/api/schedules")).body).toMatchObject({
+      schedules: [{ id: scheduleId, status: "paused" }],
+    });
+    expect((await rpc("POST", `/api/schedules/${scheduleId}/run`)).status).toBe(200);
+    await client.waitForMessage((m) => m.type === "schedules_updated");
+    expect((await rpc("GET", `/api/schedules/${scheduleId}`)).body).toMatchObject({
+      schedule: { runs: [{ trigger: "manual", status: "running" }] },
+    });
+    expect((await rpc("DELETE", `/api/schedules/${scheduleId}`)).body).toEqual({ deleted: true });
 
     // Chat: the same request ID never starts the CLI twice.
     const created = await rpc("POST", "/api/chat/sessions", { workspaceId, provider: "claude" });
@@ -595,6 +619,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       "chat_turn_finished",
       "hello",
       "rpc_response",
+      "schedules_updated",
       "sessions_updated",
       "sidebar_state_updated",
       "terminal_output",

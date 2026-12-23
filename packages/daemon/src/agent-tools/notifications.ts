@@ -231,6 +231,11 @@ export class AgentNotifications {
     this.held.delete(sessionId);
   }
 
+  /** Whether the chat will still be told about agents it started, and so has more to do. */
+  isAwaiting(sessionId: string): boolean {
+    return this.isWatching(sessionId) && !this.held.has(sessionId);
+  }
+
   private isWatching(sessionId: string): boolean {
     return (
       this.watches.some((watch) => watch.watcherId === sessionId) ||

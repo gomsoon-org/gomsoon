@@ -20,7 +20,7 @@ import { readyToSend } from "./attachments/summary";
 import { MarkdownContent } from "./MarkdownContent";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
 
-const AUTO_MODE_META: Record<
+export const AUTO_MODE_META: Record<
   ChatSessionProvider,
   { label: string; description: string }
 > = {
@@ -42,7 +42,7 @@ const AUTO_MODE_META: Record<
   },
 };
 
-function getModeDescription(provider: ChatSessionProvider, mode: PermissionMode): string {
+export function getModeDescription(provider: ChatSessionProvider, mode: PermissionMode): string {
   if (mode === "auto") return AUTO_MODE_META[provider].description;
   if (mode === "plan") return "Plan mode: analyze and plan without modifying files";
   return "Ask mode: prompt for approval before running tools or edits";

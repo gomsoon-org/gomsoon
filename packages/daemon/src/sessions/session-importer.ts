@@ -18,6 +18,7 @@ import {
   type SessionTranscript,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
+import { parseJsonFile } from "../json-file.js";
 import {
   extractAntigravityTranscript,
   scanAntigravitySessions,
@@ -128,8 +129,7 @@ async function readJsonOrFallback<T>(
 ): Promise<T> {
   try {
     const raw = await readFile(filePath, "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    return parse(parsed);
+    return parse(parseJsonFile(raw, filePath));
   } catch (error) {
     if (isMissingFileError(error)) return fallback;
     throw error;

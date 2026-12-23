@@ -29,6 +29,7 @@ import {
   type UpdateProviderAccountPatch,
   type UpdateProviderAccountPolicyPatch,
 } from "@gomsoon/protocol";
+import { parseJsonFile } from "../json-file.js";
 import {
   collectProviderSecretValues,
   createProviderEnv,
@@ -420,7 +421,7 @@ export class AccountManager {
 
     try {
       const raw = await readFile(filePath, "utf8");
-      const parsed: unknown = JSON.parse(raw);
+      const parsed = parseJsonFile(raw, filePath);
       if (!isRecord(parsed)) {
         throw new Error(`Expected JSON object in ${filePath}`);
       }

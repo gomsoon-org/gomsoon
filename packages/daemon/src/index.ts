@@ -2,6 +2,13 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP, type AddressInfo } from "node:net";
+import { installCli } from "./cli/install.js";
+import { holdHome } from "./home-lock.js";
+import { parseJsonFile } from "./json-file.js";
+import { loginItemStatus, setLoginItem, type LoginItemHost } from "./login-item.js";
+import { createSchedules, type ScheduleTiming } from "./schedules/index.js";
+
+export type { LoginItemHost } from "./login-item.js";
 import { AgentToolsService } from "./agent-tools/service.js";
 import { homedir, hostname } from "node:os";
 import { extname, join, resolve } from "node:path";
@@ -183,6 +190,11 @@ export interface DaemonOptions {
   scannerRoots?: ScannerRoots;
   accountRoots?: Partial<AccountRoots>;
   autoDiscoverDefaultAccounts?: boolean;
+  scheduleTiming?: ScheduleTiming;
+  /** Tests shorten the wait for another daemon on the same folder. */
+  lockWaitMs?: number;
+  /** Lets the app settings turn opening at login on and off. */
+  loginItem?: LoginItemHost;
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   staticDir?: string;
   allowedOrigins?: string[];
@@ -315,7 +327,7 @@ async function readConfigObjectStrict(filePath: string): Promise<Record<string, 
     throw err;
   }
 
-  const parsed: unknown = JSON.parse(raw);
+  const parsed = parseJsonFile(raw, filePath);
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error(`Expected JSON object in ${filePath}`);
   }
@@ -605,8 +617,26 @@ function safeDecodePathParam(raw: string): string {
   }
 }
 
+/** How long a start waits for a daemon on the same data folder to finish quitting. */
+const DEFAULT_LOCK_WAIT_MS = 5_000;
+
 export async function startDaemon(options: DaemonOptions = {}): Promise<RunningDaemon> {
   const homeDir = resolveGomsoonHome(options.homeDir);
+  // Taken before anything is read, and given up after the last write.
+  const release = await holdHome(homeDir, options.lockWaitMs ?? DEFAULT_LOCK_WAIT_MS);
+  try {
+    const daemon = await runDaemon(options, homeDir);
+    const close = daemon.close.bind(daemon);
+    let closed: Promise<void> | null = null;
+    daemon.close = () => (closed ??= close().finally(release));
+    return daemon;
+  } catch (error) {
+    await release();
+    throw error;
+  }
+}
+
+async function runDaemon(options: DaemonOptions, homeDir: string): Promise<RunningDaemon> {
   await mkdir(homeDir, { recursive: true });
 
   const configPath = join(homeDir, "config.json");
@@ -817,6 +847,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     const viewSession = options.viewSession ?? ((session: ChatSessionState) => session);
     const pathname = url.pathname;
 
+    const scheduleResponse = await schedules!.handleApi(method, pathname, readBody);
+    if (scheduleResponse) return scheduleResponse;
+
     if (method === "GET" && pathname === "/api/workspaces") {
       return { status: 200, body: { workspaces: sessionImportService.listWorkspaces() } };
     }
@@ -913,6 +946,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         return { status: 404, body: { error: "chat_session_not_found" } };
       }
       return { status: 200, body: { session: viewSession(session) } };
+    }
+
+    // An archived chat, such as a finished schedule run, that the user opens and continues.
+    const chatRestoreMatch = /^\/api\/chat\/sessions\/([^/]+)\/unarchive$/.exec(pathname);
+    if (method === "POST" && chatRestoreMatch) {
+      const sessionId = safeDecodePathParam(chatRestoreMatch[1]!);
+      if (!chatRuntime.peekSession(sessionId)) {
+        return { status: 404, body: { error: "chat_session_not_found" } };
+      }
+      await chatRuntime.unarchiveSession(sessionId);
+      return { status: 200, body: { session: viewSession(chatRuntime.peekSession(sessionId)!) } };
     }
 
     const attachmentResponse = await handleAttachmentApi(method, url, readBody, chatRuntime);
@@ -1078,7 +1122,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       pathname.startsWith("/api/profiles/") ||
       pathname.startsWith("/api/accounts") ||
       pathname.startsWith("/api/pairing") ||
-      pathname.startsWith("/api/relay")
+      pathname.startsWith("/api/relay") ||
+      pathname === "/api/login-item"
     ) {
       return {
         status: 403,
@@ -1694,6 +1739,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     getUrl: () => agentToolsUrl(server.address()),
   });
 
+  // Made after the runtime, which reports to it.
+  let schedules: ReturnType<typeof createSchedules> | undefined;
+
   const chatRuntime = await ChatRuntimeManager.create({
     agentTools,
     homeDir,
@@ -1709,6 +1757,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     loadImportedTranscript: (sessionId) => sessionImportService.getTranscript(sessionId),
     onEvent: (event) => {
       agentTools.onChatEvent(event);
+      schedules?.onChatEvent(event);
       broadcast(event);
       if (authenticatedRemoteChannels.size === 0) return;
       const remoteEvent = toRemoteChatEvent(event);
@@ -1717,6 +1766,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   });
 
   await agentTools.attach(chatRuntime);
+  schedules = createSchedules({
+    homeDir,
+    chat: chatRuntime,
+    workspaces: sessionImportService,
+    getConfig: () => config,
+    agentTools,
+    onChange: () => broadcastEverywhere({ type: "schedules_updated" }),
+    timing: options.scheduleTiming,
+  });
 
   const updateSidebarState = (nextPatch: SidebarStatePatch): Promise<SidebarState> => {
     const parsedPatch = SidebarStatePatchSchema.parse(nextPatch);
@@ -2457,6 +2515,23 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       return;
     }
 
+    // Only for this Mac: it changes what macOS starts at login.
+    if (pathname === "/api/login-item") {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, { error: "forbidden", message: "Only this Mac can change this" });
+        return;
+      }
+      if (method === "GET") {
+        sendJson(req, res, 200, loginItemStatus(options.loginItem));
+        return;
+      }
+      if (method === "PUT") {
+        const result = setLoginItem(options.loginItem, await readJsonBody(req));
+        sendJson(req, res, result.status, result.body);
+        return;
+      }
+    }
+
     if (pathname.startsWith("/api/accounts") && !isLocalLoopbackAuthorized(req, originOptions)) {
       sendJson(req, res, 403, {
         error: "forbidden",
@@ -2950,6 +3025,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       terminals.dispose();
     });
   });
+  // `ws` hands the HTTP server's errors to this object; unheard, a taken port is thrown past
+  // the `reject` below and the start never ends.
+  wss.on("error", (error) => console.error("[gomsoon] server error:", error.message));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(config.port, config.host, () => {
@@ -2959,12 +3037,18 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   });
 
   await syncRelayRuntime();
+  await schedules.start().catch((err) => {
+    console.error("[gomsoon] the schedules could not be read:", err);
+  });
   await agentTools.start().catch((err) => {
     console.error("Could not restore agent notifications:", err);
   });
 
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : config.port;
+  await installCli({ homeDir, port: actualPort }).catch((err) => {
+    console.warn("[gomsoon] could not set up the gomsoon command:", err);
+  });
 
   return {
     host: config.host,
@@ -3067,10 +3151,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         server.closeIdleConnections?.();
         ptyManager.disposeAll();
         agentTools.beginClose();
+        const schedulesClosed = schedules!.close();
         // Dispose chatRuntime and providerRegistry BEFORE accountManager so in-flight turns can
         // persist quota_wait_cancelled / cooldowns cleanly before AccountManager rejects writes.
         await Promise.allSettled([
           relayStop,
+          schedulesClosed,
           mutationQueue,
           configWriteQueue,
           chatRuntime.dispose(),

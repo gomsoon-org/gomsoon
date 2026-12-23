@@ -47,6 +47,7 @@ import {
   type DaemonWsClient,
   type StoredRemoteHost,
   type TerminalWsEvent,
+  restoreChatSession,
 } from "./api";
 import { subscribePairingDeepLinks } from "./pairing-deeplink";
 import { CommandCenterModal } from "./command-center/CommandCenterModal";
@@ -72,6 +73,7 @@ import {
   replaceSessionsForBootChange,
 } from "./workspace-state";
 import { FailedSends } from "./failed-sends";
+import { SchedulesScreen } from "./schedules/SchedulesScreen";
 import "./styles.css";
 import "./sidebar/sidebar.css";
 
@@ -131,7 +133,11 @@ export function filterSettings(
 }
 
 export function App() {
-  const [activeView, setActiveView] = useState<"workspace" | "settings">("workspace");
+  const [activeView, setActiveView] = useState<"workspace" | "settings" | "schedules">("workspace");
+  const [schedulesRevision, setSchedulesRevision] = useState(0);
+  const [openScheduleId, setOpenScheduleId] = useState<string | null>(null);
+  // A chat opened from a run history, which may be archived and so in no list.
+  const [openedRunChatId, setOpenedRunChatId] = useState<string | null>(null);
   const [settingsJumpTarget, setSettingsJumpTarget] = useState<SettingsJumpTarget | null>(null);
   const [commandCenterOpen, setCommandCenterOpen] = useState(false);
   const [liveConfig, setLiveConfig] = useState<RedactedDaemonConfig | null>(null);
@@ -307,15 +313,26 @@ export function App() {
     return importedSessions.find((s) => s.id === selectedSessionId) ?? null;
   }, [importedSessions, selectedSessionId]);
 
-  const selectedWorkspace = useMemo(() => {
-    const wsId = selectedUnified?.workspaceId ?? selectedImportedRecord?.workspaceId ?? null;
-    if (!wsId) return null;
-    return workspaces.find((w) => w.id === wsId) ?? null;
-  }, [selectedUnified, selectedImportedRecord, workspaces]);
-
   const selectedLiveSession = selectedSessionId
     ? chatSessionsMap[selectedSessionId] ?? null
     : null;
+
+  // An archived chat stays on screen while it is selected, such as a run that just finished.
+  const unlistedChatId =
+    selectedSessionId &&
+    (openedRunChatId === selectedSessionId || selectedLiveSession?.archivedAt)
+      ? selectedSessionId
+      : null;
+
+  const selectedWorkspace = useMemo(() => {
+    const wsId =
+      selectedUnified?.workspaceId ??
+      selectedImportedRecord?.workspaceId ??
+      (unlistedChatId ? selectedLiveSession?.workspaceId : null) ??
+      null;
+    if (!wsId) return null;
+    return workspaces.find((w) => w.id === wsId) ?? null;
+  }, [selectedUnified, selectedImportedRecord, unlistedChatId, selectedLiveSession, workspaces]);
 
   const activeCatalogWorkspace = useMemo(
     () =>
@@ -372,6 +389,8 @@ export function App() {
       setChatSessionsMap({});
       setTerminals([]);
       setLastArchived(null);
+      setOpenScheduleId(null);
+      setOpenedRunChatId(null);
       setProviderCatalogs([]);
       scanSeqRef.current += 1;
       setNativeLoading(false);
@@ -442,6 +461,7 @@ export function App() {
         }
       },
       onSidebarState: sidebarController.applyExternalSidebarState,
+      onSchedulesUpdated: () => setSchedulesRevision((n) => n + 1),
       onConfigUpdated: setLiveConfig,
       onRelayStatusUpdated: setLiveRelayStatus,
       onPairedDevicesInit: (devices) => {
@@ -606,7 +626,8 @@ export function App() {
     }
   }, [addWsOpen]);
 
-  const hydratableSessionId = selectedUnified?.id ?? selectedImportedRecord?.id ?? null;
+  const hydratableSessionId =
+    selectedUnified?.id ?? selectedImportedRecord?.id ?? unlistedChatId;
 
   // Hydrate selected session (including imported sessions with saved transcript) via daemon chat API
   useEffect(() => {
@@ -849,6 +870,32 @@ export function App() {
 
   const handleCloseMobile = useCallback(() => setMobileOpen(false), []);
   const handleSelectWorkspace = useCallback(() => setActiveView("workspace"), []);
+
+  const handleOpenSchedules = useCallback(() => {
+    setMobileOpen(false);
+    setActiveView("schedules");
+  }, []);
+
+  const handleOpenRunChat = useCallback(
+    (sessionId: string) => {
+      setOpenedRunChatId(sessionId);
+      sidebarController.selectWorkspace(sessionId);
+      setActiveView("workspace");
+    },
+    [sidebarController],
+  );
+
+  const handleRestoreChat = useCallback(async (sessionId: string) => {
+    try {
+      const restored = await restoreChatSession(sessionId);
+      setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, restored));
+    } catch (err) {
+      setBanner({
+        kind: "error",
+        text: `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }, []);
   const handleOpenSettings = useCallback(() => {
     setSettingsJumpTarget(null);
     setActiveView("settings");
@@ -914,6 +961,8 @@ export function App() {
       onAddWorkspace={() => setAddWsOpen(true)}
       onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
       onRestoreWorkspace={(workspaceId) => void handleRestoreSession(workspaceId)}
+      onOpenSchedules={handleOpenSchedules}
+      schedulesActive={activeView === "schedules"}
       mobileOpen={isMobileViewport && mobileOpen}
       onCloseMobile={handleCloseMobile}
     />
@@ -955,7 +1004,11 @@ export function App() {
           onOpenCommandCenter={() => setCommandCenterOpen(true)}
         />
       ) : (
-        <div className={`app-shell${desktopSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+        <div
+          className={`app-shell${desktopSidebarCollapsed ? " sidebar-collapsed" : ""}${
+            activeView === "schedules" ? " on-schedules" : ""
+          }`}
+        >
           <div className="app-mobile-bar">
             <button
               type="button"
@@ -1020,7 +1073,7 @@ export function App() {
               </div>
             )}
 
-            {selectedImportedRecord?.archivedAt && (
+            {activeView !== "schedules" && selectedImportedRecord?.archivedAt && (
               <div
                 className="gm-banner info"
                 role="status"
@@ -1037,7 +1090,43 @@ export function App() {
               </div>
             )}
 
-            {selectedWorkspace && selectedLiveSession ? (
+            {activeView !== "schedules" &&
+              selectedLiveSession?.archivedAt &&
+              !selectedImportedRecord && (
+                <div
+                  className="gm-banner info"
+                  role="status"
+                  style={{ margin: "10px 14px 0" }}
+                >
+                  <span>This chat is archived.</span>
+                  <button
+                    type="button"
+                    className="gm-ghost-btn"
+                    onClick={() => void handleRestoreChat(selectedLiveSession.sessionId)}
+                  >
+                    Restore
+                  </button>
+                </div>
+              )}
+
+            {activeView === "schedules" ? (
+              <SchedulesScreen
+                key={activeRemoteHost?.deviceId ?? "local"}
+                revision={schedulesRevision}
+                openId={openScheduleId}
+                onOpenIdChange={setOpenScheduleId}
+                narrow={isMobileViewport}
+                sidebarHidden={desktopSidebarCollapsed}
+                onShowSidebar={() => {
+                  if (isMobileViewport) setMobileOpen(true);
+                  else setDesktopSidebarCollapsed(false);
+                }}
+                workspaces={workspaces}
+                catalogs={providerCatalogs}
+                chats={chatSessionsMap}
+                onOpenChat={handleOpenRunChat}
+              />
+            ) : selectedWorkspace && selectedLiveSession ? (
               <WorkspaceWorkbench
                 workspace={selectedWorkspace}
                 session={selectedLiveSession}

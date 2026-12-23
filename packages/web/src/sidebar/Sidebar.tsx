@@ -5,6 +5,7 @@ import {
   ArchiveIcon,
   CheckIcon,
   ChevronIcon,
+  ClockIcon,
   CloseIcon,
   FolderIcon,
   MoreIcon,
@@ -41,6 +42,8 @@ export function Sidebar({
   onAddWorkspace,
   onNewChatInProject,
   onRestoreWorkspace,
+  onOpenSchedules,
+  schedulesActive,
   mobileOpen,
   onCloseMobile,
 }: {
@@ -51,6 +54,8 @@ export function Sidebar({
   onAddWorkspace?: () => void;
   onNewChatInProject?: (projectId: string) => void;
   onRestoreWorkspace?: (workspaceId: string) => void;
+  onOpenSchedules?: () => void;
+  schedulesActive?: boolean;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
@@ -113,7 +118,7 @@ export function Sidebar({
     scope: "pinned" | string,
     canReorder: boolean,
   ) => {
-    const selected = controller.selectedWorkspaceId === ws.id;
+    const selected = !schedulesActive && controller.selectedWorkspaceId === ws.id;
     const pinned = controller.isPinned(ws.id);
     const menuKey = `${scope}:${ws.id}`;
     const isMenuOpen = openRowMenu === menuKey;
@@ -380,6 +385,23 @@ export function Sidebar({
           <span>{errorMessage}</span>
           <button type="button" className="sb-alert-btn" onClick={controller.dismissError}>
             Dismiss
+          </button>
+        </div>
+      )}
+
+      {onOpenSchedules && (
+        <div className="sb-destinations">
+          <button
+            type="button"
+            className="sb-destination"
+            aria-current={schedulesActive ? "page" : undefined}
+            onClick={() => {
+              onOpenSchedules();
+              onCloseMobile?.();
+            }}
+          >
+            <ClockIcon size={14} />
+            <span>Schedules</span>
           </button>
         </div>
       )}

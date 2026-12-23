@@ -341,6 +341,15 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     keywords: ["timeout", "ms", "15000", "refresh", "probe", "catalog", "milliseconds"],
   },
 
+  {
+    id: "daemon.openAtLogin",
+    section: "daemon",
+    title: "Open Gomsoon at login",
+    description: "Start the Mac app at login so that schedules run without opening it.",
+    controlId: "ctrl-daemon-login",
+    keywords: ["login", "startup", "autostart", "boot", "schedule", "background"],
+  },
+
   // Remote access
   {
     id: "remote.relayUrl",

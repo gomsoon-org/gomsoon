@@ -5,10 +5,12 @@ import type {
   AgentProfile,
   ChatSessionProvider,
   ChatSessionState,
+  CreateScheduleRequest,
   DaemonConfigPatch,
   GitDiffScope,
   ImportAllActiveSessionsResponse,
   ImportedSessionRecord,
+  LoginItemStatus,
   NativeSessionProvider,
   NativeSessionsListResponse,
   PairedDevice,
@@ -22,10 +24,13 @@ import type {
   RedactedDaemonConfig,
   RelayStatusSnapshot,
   RemoveProviderAccountResponse,
+  Schedule,
+  ScheduleSummary,
   SessionTranscript,
   SidebarState,
   SidebarStatePatch,
   TerminalSessionSummary,
+  UpdateScheduleRequest,
   WorkspaceDiffResponse,
   WorkspaceRecord,
   WsClientMessage,
@@ -572,6 +577,8 @@ export interface DaemonWsCallbacks {
   onTerminalsUpdated?: (terminals: TerminalSessionSummary[]) => void;
   onTerminalEvent?: (event: TerminalWsEvent) => void;
   onSidebarState?: (sidebarState: SidebarState) => void;
+  /** A schedule changed, or the connection came back and may have missed a change. */
+  onSchedulesUpdated?: () => void;
   onConfigUpdated?: (config: RedactedDaemonConfig) => void;
   onRelayStatusUpdated?: (relayStatus: RelayStatusSnapshot) => void;
   onPairedDevicesInit?: (devices: PairedDevice[]) => void;
@@ -616,6 +623,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
   /** Handles one daemon message, from the local socket or a paired Mac. */
   const dispatch = (msg: Record<string, unknown>) => {
     const type = msg["type"];
+    if (type === "hello" || type === "schedules_updated") callbacks.onSchedulesUpdated?.();
     if (
       (type === "hello" || type === "sidebar_state_updated") &&
       msg["sidebarState"] &&
@@ -776,4 +784,51 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
       stopLocalSocket();
     },
   };
+}
+
+/** A chat that was archived, such as a finished schedule run, takes turns again. */
+export async function restoreChatSession(sessionId: string): Promise<ChatSessionState> {
+  const path = `/api/chat/sessions/${encodeURIComponent(sessionId)}/unarchive`;
+  return (await requestJson<{ session: ChatSessionState }>(path, { method: "POST" })).session;
+}
+
+const schedulePath = (id: string) => `/api/schedules/${encodeURIComponent(id)}`;
+
+export async function fetchSchedules(): Promise<ScheduleSummary[]> {
+  return (await requestJson<{ schedules: ScheduleSummary[] }>("/api/schedules")).schedules;
+}
+
+export async function fetchSchedule(id: string): Promise<Schedule> {
+  return (await requestJson<{ schedule: Schedule }>(schedulePath(id))).schedule;
+}
+
+export async function createSchedule(input: CreateScheduleRequest): Promise<Schedule> {
+  const init = { method: "POST", body: JSON.stringify(input) };
+  return (await requestJson<{ schedule: Schedule }>("/api/schedules", init)).schedule;
+}
+
+export async function updateSchedule(id: string, input: UpdateScheduleRequest): Promise<Schedule> {
+  const init = { method: "PATCH", body: JSON.stringify(input) };
+  return (await requestJson<{ schedule: Schedule }>(schedulePath(id), init)).schedule;
+}
+
+export async function actOnSchedule(
+  id: string,
+  action: "pause" | "resume" | "run",
+): Promise<Schedule> {
+  const path = `${schedulePath(id)}/${action}`;
+  return (await requestJson<{ schedule: Schedule }>(path, { method: "POST" })).schedule;
+}
+
+export async function deleteSchedule(id: string): Promise<void> {
+  await requestJson<unknown>(schedulePath(id), { method: "DELETE" });
+}
+
+export function fetchLoginItem(): Promise<LoginItemStatus> {
+  return requestJson<LoginItemStatus>("/api/login-item");
+}
+
+export function setLoginItem(openAtLogin: boolean): Promise<LoginItemStatus> {
+  const init = { method: "PUT", body: JSON.stringify({ openAtLogin }) };
+  return requestJson<LoginItemStatus>("/api/login-item", init);
 }

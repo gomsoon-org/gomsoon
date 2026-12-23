@@ -1,0 +1,272 @@
+/** The schedule tools agents get, next to the built-in ones. */
+import {
+  CHAT_PROVIDER_IDS,
+  type PermissionMode,
+  type Schedule,
+  type ScheduleSummary,
+} from "@gomsoon/protocol";
+import { clip } from "../agent-tools/notifications.js";
+import {
+  AgentToolError,
+  exceedsMode,
+  type AgentToolDefinition,
+  type JsonSchema,
+  type ToolContext,
+} from "../agent-tools/registry.js";
+import type { ChatRuntimeManager } from "../chat/chat-runtime.js";
+import type { SessionImportService } from "../sessions/session-importer.js";
+import { ScheduleError, type ScheduleService } from "./service.js";
+
+const MAX_TEXT_CHARS = 4_000;
+const MAX_PROMPT_CHARS = 16_000;
+const RUNS_SHOWN = 20;
+
+const text = (description: string, values?: readonly string[]): JsonSchema => ({
+  type: "string",
+  description,
+  ...(values ? { enum: [...values] } : {}),
+});
+
+const FIELDS: Record<string, JsonSchema> = {
+  name: text("Short name"),
+  prompt: text("What each run is asked to do. The run does not see this conversation"),
+  cron: text("Five fields: minute hour day-of-month month day-of-week, for example 0 9 * * 1-5"),
+  timeZone: text("IANA time zone, for example Europe/Paris. Defaults to this computer's"),
+  provider: text("Provider to run on. Defaults to yours", CHAT_PROVIDER_IDS),
+  model: text("Model ID. Leave out for the provider's default"),
+  effort: text("Reasoning effort. Gemini takes none, and Antigravity only with a model"),
+  mode: text("Access mode of the runs, at most your own. Defaults to yours", [
+    "auto",
+    "ask",
+    "plan",
+  ]),
+  workspaceId: text("Workspace the runs work in. Defaults to yours"),
+  maxRuns: { type: "integer", description: "End after this many runs" },
+  endDate: text("Last date a scheduled run may fall on, as YYYY-MM-DD"),
+  archiveOnFinish: {
+    type: "boolean",
+    description: "Remove each run's chat from the lists when it ends. Defaults to true",
+  },
+};
+const ID = { scheduleId: text("ID of the schedule, as returned by list_schedules") };
+
+const object = (properties: Record<string, JsonSchema>, required: string[] = []): JsonSchema => ({
+  type: "object",
+  properties,
+  required,
+});
+
+export interface ScheduleToolDeps {
+  service: ScheduleService;
+  chat: ChatRuntimeManager;
+  workspaces: SessionImportService;
+}
+
+export function scheduleTools({
+  service,
+  chat,
+  workspaces,
+}: ScheduleToolDeps): AgentToolDefinition[] {
+  const found = (args: Record<string, unknown>): Schedule => {
+    try {
+      return service.get(String(args["scheduleId"]));
+    } catch (error) {
+      throw asToolError(error);
+    }
+  };
+  /** A schedule must not let an agent do later what it may not do now. */
+  const checkCeiling = (mode: PermissionMode, context: ToolContext): void => {
+    if (exceedsMode(mode, context.mode)) {
+      throw new AgentToolError(
+        `A schedule in ${mode} mode cannot be set up or started from a chat in ${context.mode} mode`,
+      );
+    }
+  };
+  const caller = (context: ToolContext) => {
+    const state = chat.peekSession(context.callerSessionId);
+    if (!state) throw new AgentToolError("Your chat was not found");
+    return state;
+  };
+  const folderOf = (workspaceId: unknown): string => {
+    const record = workspaces.getWorkspace(String(workspaceId));
+    if (!record || record.archivedAt) {
+      throw new AgentToolError(`Workspace not found: ${String(workspaceId)}`);
+    }
+    return record.cwd;
+  };
+
+  /** The request fields the arguments name. `""` and `0` clear an optional one. */
+  const fields = (args: Record<string, unknown>) => {
+    const out: Record<string, unknown> = {};
+    for (const key of ["prompt", "cron", "timeZone", "provider", "mode", "archiveOnFinish"]) {
+      if (args[key] !== undefined) out[key] = args[key];
+    }
+    for (const key of ["name", "model", "endDate"]) {
+      if (args[key] !== undefined) out[key] = String(args[key]).trim() || null;
+    }
+    if (args["effort"] !== undefined) {
+      out["reasoningEffort"] = String(args["effort"]).trim() || null;
+    }
+    if (args["maxRuns"] !== undefined) out["maxRuns"] = args["maxRuns"] || null;
+    if (args["workspaceId"] !== undefined) out["cwd"] = folderOf(args["workspaceId"]);
+    return out;
+  };
+  const call = async (work: () => Promise<Schedule>) => {
+    try {
+      return { schedule: view(await work()) };
+    } catch (error) {
+      throw asToolError(error);
+    }
+  };
+  const about = (verb: string) => (args: Record<string, unknown>) => {
+    const schedule = found(args);
+    return {
+      summary: `${verb} the schedule "${label(schedule)}" (${schedule.mode} mode)`,
+      command: clip(schedule.prompt, MAX_TEXT_CHARS),
+      cwd: schedule.cwd,
+    };
+  };
+
+  return [
+    {
+      name: "list_schedules",
+      description: "List the saved schedules: prompts that run on a cron schedule.",
+      access: "read",
+      inputSchema: object({}),
+      handler: () => ({ schedules: service.list().map(view) }),
+    },
+    {
+      name: "get_schedule",
+      description: "Get one schedule with its whole prompt and its latest runs.",
+      access: "read",
+      inputSchema: object(ID, ["scheduleId"]),
+      handler: (args) => {
+        const schedule = found(args);
+        return {
+          schedule: view(schedule),
+          prompt: clip(schedule.prompt, MAX_PROMPT_CHARS),
+          runs: schedule.runs
+            .slice(-RUNS_SHOWN)
+            .reverse()
+            .map(({ sessionId, ...run }) => ({ ...run, agentId: sessionId })),
+        };
+      },
+    },
+    {
+      name: "create_schedule",
+      description:
+        "Save a prompt that starts a new agent chat on a cron schedule. See list_providers for models and efforts.",
+      inputSchema: object(FIELDS, ["prompt", "cron"]),
+      check: (args, context) => {
+        checkCeiling((args["mode"] as PermissionMode | undefined) ?? context.mode, context);
+        fields(args);
+      },
+      preview: (args, context) => ({
+        summary: `Schedule a ${String(args["provider"] ?? caller(context).provider)} agent in ${String(args["mode"] ?? context.mode)} mode at "${String(args["cron"])}"`,
+        command: clip(String(args["prompt"]), MAX_TEXT_CHARS),
+        cwd: args["workspaceId"] ? folderOf(args["workspaceId"]) : caller(context).cwd,
+      }),
+      handler: (args, context) =>
+        call(() =>
+          service.create({
+            provider: caller(context).provider,
+            mode: context.mode,
+            cwd: caller(context).cwd,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            ...fields(args),
+          }),
+        ),
+    },
+    {
+      name: "update_schedule",
+      description:
+        'Change a schedule. Only what you pass changes; send "" or 0 to clear an optional setting.',
+      inputSchema: object({ ...ID, ...FIELDS }, ["scheduleId"]),
+      check: (args, context) => {
+        checkCeiling((args["mode"] as PermissionMode | undefined) ?? found(args).mode, context);
+        fields(args);
+      },
+      preview: (args) => {
+        const { scheduleId: _, ...changes } = args;
+        const schedule = found(args);
+        const moved = args["workspaceId"] !== undefined;
+        return {
+          summary: `Change the schedule "${label(schedule)}" (${String(args["mode"] ?? schedule.mode)} mode)`,
+          command: clip(JSON.stringify(changes, null, 2), MAX_TEXT_CHARS),
+          cwd: moved ? folderOf(args["workspaceId"]) : schedule.cwd,
+        };
+      },
+      handler: (args, context) =>
+        call(() =>
+          service.update(String(args["scheduleId"]), fields(args), (mode) =>
+            checkCeiling(mode, context),
+          ),
+        ),
+    },
+    {
+      name: "pause_schedule",
+      description: "Stop a schedule from starting runs until it is resumed.",
+      inputSchema: object(ID, ["scheduleId"]),
+      check: (args) => void found(args),
+      preview: about("Pause"),
+      handler: (args) => call(() => service.pause(String(args["scheduleId"]))),
+    },
+    {
+      name: "resume_schedule",
+      description: "Let a paused schedule run again, from its next time.",
+      inputSchema: object(ID, ["scheduleId"]),
+      check: (args, context) => checkCeiling(found(args).mode, context),
+      preview: about("Resume"),
+      handler: (args, context) =>
+        call(() =>
+          service.resume(String(args["scheduleId"]), (mode) => checkCeiling(mode, context)),
+        ),
+    },
+    {
+      name: "run_schedule_once",
+      description:
+        "Start a run now, also when the schedule is paused. Returns at once; get_schedule shows the result.",
+      inputSchema: object(ID, ["scheduleId"]),
+      check: (args, context) => checkCeiling(found(args).mode, context),
+      preview: about("Run"),
+      handler: (args, context) =>
+        call(() =>
+          service.runOnce(String(args["scheduleId"]), (mode) => checkCeiling(mode, context)),
+        ),
+    },
+    {
+      name: "delete_schedule",
+      description: "Delete a schedule and its run history. The chats it made are kept.",
+      inputSchema: object(ID, ["scheduleId"]),
+      check: (args) => void found(args),
+      preview: about("Delete"),
+      handler: async (args) => {
+        try {
+          await service.delete(String(args["scheduleId"]));
+          return { deleted: true };
+        } catch (error) {
+          throw asToolError(error);
+        }
+      },
+    },
+  ];
+}
+
+const label = (schedule: Schedule) =>
+  (schedule.name ?? schedule.prompt.split("\n", 1)[0]!).replace(/\s+/g, " ").slice(0, 60);
+
+/** Without the prompt and the history, which `get_schedule` gives. Fields are named one by one. */
+function view(schedule: Schedule | ScheduleSummary) {
+  const { id, name, cwd, provider, model, reasoningEffort, mode, cron, timeZone } = schedule;
+  const { status, nextRunAt, runCount, maxRuns, endDate, archiveOnFinish } = schedule;
+  return {
+    ...{ id, name, cwd, provider, model, effort: reasoningEffort, mode, cron, timeZone },
+    ...{ status, nextRunAt, runCount, maxRuns, endDate, archiveOnFinish },
+    lastRun: "runs" in schedule ? (schedule.runs.at(-1) ?? null) : schedule.lastRun,
+    ...("running" in schedule ? { running: schedule.running } : {}),
+  };
+}
+
+function asToolError(error: unknown): unknown {
+  return error instanceof ScheduleError ? new AgentToolError(error.message) : error;
+}

@@ -294,6 +294,12 @@ export function useDaemonSidebarSync(
   const projectedRef = useRef(projected);
   projectedRef.current = projected;
 
+  // A chosen chat is never replaced by the automatic pick, even one that no list holds.
+  const selectWorkspace = useCallback((id: string | null) => {
+    if (id) hasAutoSelectedRef.current = true;
+    setSelectedWorkspaceId(id);
+  }, []);
+
   // Auto-select the first available workspace once when catalog first populates
   useEffect(() => {
     if (selectedWorkspaceId && mergedCatalog.workspaces.some((w) => w.id === selectedWorkspaceId)) {
@@ -485,7 +491,7 @@ export function useDaemonSidebarSync(
     catalog: mergedCatalog,
     projected,
     selectedWorkspaceId,
-    selectWorkspace: setSelectedWorkspaceId,
+    selectWorkspace,
     togglePin,
     isPinned: (id) => pinnedSet.has(id),
     setWorkspaceSort,

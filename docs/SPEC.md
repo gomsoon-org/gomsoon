@@ -34,6 +34,19 @@ Every agent that Gomsoon starts gets an MCP server with tools for agents, worksp
 - Reading another chat or a terminal needs no approval in any access mode.
 - An additional Claude account gets the user's own MCP servers without the secrets Gomsoon can recognise. A server with one in its arguments is left out.
 
+## Schedules
+
+A schedule is a saved prompt with its folder, provider, model, effort, and access mode, run on a cron expression in a chosen time zone. Each run is a new chat.
+
+- An optional run limit and end date complete a schedule. A completed schedule cannot be edited, paused, resumed, or run.
+- Run once also works while a schedule is paused, counts toward the run limit, and leaves the next scheduled time where it is. One schedule never has two runs at the same time.
+- A run's chat is archived when the run ends, unless the schedule turns that off.
+- The history keeps each run's start, end, result, and chat.
+- Paired devices can do everything with schedules that the Mac can.
+- The app has a Schedules screen with the active and ended schedules, their settings, and their run history. The list adds one line to a schedule whose last run failed, or is waiting for an answer or an account quota. A run opens its chat, and an archived chat can be restored there.
+- The time is picked from a few common patterns or written as a cron expression, with the next runs shown while editing.
+- The Mac app can be set to open at login. It then runs schedules without opening a window. Quitting the app stops them until it is opened again.
+
 ## Later milestones
 
 - Local Wi-Fi (LAN) and direct HTTPS/WSS URL connections without relay

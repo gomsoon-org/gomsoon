@@ -16,7 +16,13 @@ import type { ProviderRegistry } from "../providers/registry.js";
 import { WorkspaceMismatchError, type SessionImportService } from "../sessions/session-importer.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
 import { clip, clipStart, oneLine, tagged, type AgentNotifications } from "./notifications.js";
-import { AgentToolError, type AgentToolDefinition, type JsonSchema, type ToolContext } from "./registry.js";
+import {
+  AgentToolError,
+  exceedsMode,
+  type AgentToolDefinition,
+  type JsonSchema,
+  type ToolContext,
+} from "./registry.js";
 
 export interface AgentToolDeps {
   chat: ChatRuntimeManager;
@@ -29,7 +35,6 @@ export interface AgentToolDeps {
   revoke: (sessionId: string) => void;
 }
 
-const MODE_RANK: Record<PermissionMode, number> = { plan: 0, ask: 1, auto: 2 };
 const ACCESS_MODES = [
   { id: "auto", description: "Runs tools without asking" },
   { id: "ask", description: "Asks before it changes anything" },
@@ -115,7 +120,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
     return false;
   };
   const checkCeiling = (mode: PermissionMode, context: ToolContext): void => {
-    if (MODE_RANK[mode] > MODE_RANK[context.mode]) {
+    if (exceedsMode(mode, context.mode)) {
       throw new AgentToolError(
         `An agent cannot run in ${mode} mode when it is driven from a chat in ${context.mode} mode`,
       );

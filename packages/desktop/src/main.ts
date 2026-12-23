@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, powerMonitor } from "electron";
+import { app, BrowserWindow, dialog, powerMonitor } from "electron";
 import { startDaemon, type RunningDaemon } from "@gomsoon/daemon";
+import { loginItemFor, startedAtLogin } from "./login-item.js";
 import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
 
@@ -87,9 +88,18 @@ app.on("open-url", (event, url) => {
 app.whenReady().then(async () => {
   hydrateGuiProcessPath();
   const staticDir = resolveWebDistDir();
-  runningDaemon = await startDaemon({ staticDir });
+  try {
+    runningDaemon = await startDaemon({ staticDir, loginItem: loginItemFor(app) });
+  } catch (error) {
+    // Such as another daemon on the same data folder, or its port being taken.
+    const reason = error instanceof Error ? error.message : String(error);
+    dialog.showErrorBox("Gomsoon could not start", reason);
+    app.quit();
+    return;
+  }
   detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon);
-  await createMainWindow(runningDaemon.port);
+  // Started at login, the app only runs schedules until someone opens it or follows a link.
+  if (!startedAtLogin(app) || pendingDeepLinkUrl) await createMainWindow(runningDaemon.port);
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0 && runningDaemon) {

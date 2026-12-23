@@ -24,7 +24,7 @@ Shared wire types and Zod schemas for daemon RPC, provider model catalogs, sideb
 
 ### `packages/daemon`
 
-Runs locally on `127.0.0.1:7420` by default and stores state in `~/.gomsoon`. Manages CLI processes (`claude`, `codex`, `gemini`, `agy`), scans local CLI session folders for import, runs PTY terminals, persists sidebar order and settings atomically, and keeps an outbound WebSocket connection to the relay while a device is paired or a pairing QR code is open. It uses the hosted relay unless another address is saved.
+Runs locally on `127.0.0.1:7420` by default and stores state in `~/.gomsoon`. Manages CLI processes (`claude`, `codex`, `gemini`, `agy`), scans local CLI session folders for import, runs PTY terminals, persists sidebar order and settings atomically, and keeps an outbound WebSocket connection to the relay while a device is paired or a pairing QR code is open. It uses the hosted relay unless another address is saved. One daemon at a time uses a data folder: it listens on a local socket there, and a second daemon waits a few seconds for it to quit and then refuses to start. To run a second one, give it another `GOMSOON_HOME` and `GOMSOON_PORT`.
 
 #### Agent tools
 
@@ -36,6 +36,14 @@ Which chat waits for which turn, and the messages not yet sent, are saved in `ag
 
 Only `create_agent` and `send_agent_message` make one chat wait for another. A turn that a delivered message started can finish a task that is still open, but it adds no wait of its own, which is why two agents cannot keep waking each other without one of them sending something. A task that is still open survives a failed turn, so such a failure is reported only when the turn was not started by a delivered message.
 
+#### Schedules
+
+`src/schedules` keeps one private JSON file per schedule in `~/.gomsoon/schedules` and looks at the clock once a second. A run is recorded, with the next time already moved on, before anything starts, so a daemon that dies part way does not run that time again; after a restart the run shows as interrupted, and reports from other agents no longer wake its chat. A run is an ordinary chat turn, so it follows account fallback and quota waits like any other turn.
+
+The cron reader is in `packages/protocol`, so the daemon and the form's preview of the next runs share it. Cron times are local to the schedule's time zone. A time the clocks skip runs once, right after the gap, and a time that comes twice runs once, except for expressions whose minute or hour starts with `*`, which follow real time. While the Mac sleeps the daemon stays alive, and one run covers every time that passed. The same holds for times that pass while the schedule's last run is still going. Times that pass while the daemon is not running are not made up.
+
+The app and paired devices use `/api/schedules`, agents use the schedule tools, and scripts use `~/.gomsoon/bin/gomsoon schedule list` and `schedule run-once <id>`, which the daemon writes at every start together with its port in `daemon.json`. An agent cannot create, change, resume, or run a schedule whose access mode is looser than its own.
+
 ### `packages/relay`
 
 WebSocket relay that forwards encrypted frames between a daemon `route` and paired clients, and keeps no messages. Clients and daemons encrypt payloads end to end using X25519 and ChaCha20-Poly1305 with the daemon public key from the pairing QR code. It enforces per-route client limits and max payload sizes, limits connections, message rate, and bandwidth per route and address, and stops forwarding when a day's or month's transfer limit is reached. [`packages/relay/README.md`](../packages/relay/README.md) covers deploying it.
@@ -44,7 +52,7 @@ A paired device uses the same workspace, chat, diff, and terminal handlers as th
 
 ### `packages/web`, `packages/desktop`, `packages/mobile`
 
-`packages/web` builds the shared React app to `packages/web/dist`. `packages/desktop` loads that build inside Electron and manages the local daemon process. `packages/mobile` bundles the same `packages/web/dist` directory inside Capacitor. On Android 15 and later the app insets the page from the system bars and the keyboard itself.
+`packages/web` builds the shared React app to `packages/web/dist`. `packages/desktop` loads that build inside Electron and manages the local daemon process. It also hands the daemon the macOS login item, which `/api/login-item` reads and sets from this Mac only; a packaged app that macOS starts at login opens no window. `packages/mobile` bundles the same `packages/web/dist` directory inside Capacitor. On Android 15 and later the app insets the page from the system bars and the keyboard itself.
 
 ## Chat attachments
 
