@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { TerminalSessionSummary } from "@gomsoon/protocol";
 import type { DaemonWsClient, TerminalWsEvent } from "../api";
+import { TerminalReplay } from "../lib/terminal-replay";
 
 export interface PtyTerminalProps {
   workspaceId: string;
@@ -52,6 +53,7 @@ export function PtyTerminal({
   const wsClientRef = useRef<DaemonWsClient | null>(wsClient);
   const [ctrlArmed, setCtrlArmed] = useState(false);
   const ctrlArmedRef = useRef(false);
+  const replayRef = useRef(new TerminalReplay());
   const touchStartYRef = useRef<number | null>(null);
   const [exitedCode, setExitedCode] = useState<number | null>(
     terminal?.status === "exited" ? (terminal.exitCode ?? 0) : null,
@@ -117,7 +119,7 @@ export function PtyTerminal({
 
     const dataDisp = xterm.onData((raw) => {
       const tid = terminalIdRef.current;
-      if (!tid) return;
+      if (!tid || replayRef.current.active) return;
       let data = raw;
       if (ctrlArmedRef.current && raw.length === 1) {
         const code = raw.toUpperCase().charCodeAt(0);
@@ -158,12 +160,13 @@ export function PtyTerminal({
       if (ev.terminalId !== tid) return;
       if (ev.type === "terminal_snapshot") {
         xterm.reset();
-        if (ev.data) xterm.write(ev.data);
+        if (ev.data) replayRef.current.write(xterm, ev.data);
         if (ev.status === "exited") {
           setExitedCode(ev.exitCode ?? 0);
         }
       } else if (ev.type === "terminal_output") {
-        xterm.write(ev.data);
+        if (ev.replay) replayRef.current.write(xterm, ev.data);
+        else xterm.write(ev.data);
       } else if (ev.type === "terminal_exit") {
         setExitedCode(ev.exitCode ?? 0);
         xterm.write(`\r\n\x1b[90m[Process exited with code ${ev.exitCode ?? 0}]\x1b[0m\r\n`);

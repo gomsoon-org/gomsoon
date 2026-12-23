@@ -278,8 +278,10 @@ export function RemoteAccessSection({
       setConfirmRevokeId(null);
       onBanner({
         kind: "info",
-        text: `Revoked "${device.name}" and closed its active session.`,
+        text: `Revoked "${device.name}" and closed its connection. Terminals and turns it started keep running on this Mac.`,
       });
+      // Revoking also cancels unused pairing links, including the one on screen.
+      if (offerRes) await handleGenerateOffer(false);
     } catch (err) {
       onBanner({
         kind: "error",
@@ -661,8 +663,8 @@ export function RemoteAccessSection({
             <div>
               <div className="gm-setting-label">Paired devices ({pairedDevices.length})</div>
               <div className="gm-setting-desc">
-                Paired devices can view workspaces, sessions, and sidebar state only — never daemon
-                configuration or API keys.
+                Paired devices can run agents and terminals on this Mac, so pair only devices you
+                trust. API keys, provider accounts, and daemon settings can only be changed here.
               </div>
             </div>
           </div>

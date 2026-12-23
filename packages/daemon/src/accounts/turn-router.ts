@@ -407,7 +407,7 @@ export class TurnRouter {
             provider,
             earliestResetAt: earliest.resumeAt,
             reason: "all_cooldown",
-            message: `All eligible '${provider}' accounts are rate-limited. Earliest reset at ${earliest.resumeAt} (${earliest.account.label})`,
+            message: `All eligible '${provider}' accounts are rate-limited. Earliest reset at ${earliest.resumeAt}`,
           });
         }
 

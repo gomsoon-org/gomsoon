@@ -1,14 +1,13 @@
 import {
   DAEMON_KEY_FINGERPRINT_PATTERN,
+  MAX_RELAY_WIRE_BYTES,
   RELAY_ROUTE_ID_PATTERN,
   RemoteServerFrameSchema,
   normalizeRelayWebSocketBaseUrl,
   parsePairingUri,
-  type ImportedSessionRecord,
   type RemoteServerFrame,
   type RpcMethod,
-  type SidebarState,
-  type WorkspaceRecord,
+  type WsClientMessage,
 } from "@gomsoon/protocol";
 import {
   computePublicKeyFingerprint,
@@ -26,8 +25,33 @@ const LOCAL_ONLY_PATH_PREFIXES = [
   "/api/profiles",
   "/api/pairing",
   "/api/relay",
-  "/api/terminals",
 ];
+
+// Everything else, such as account or daemon config updates, describes this Mac and must not come
+// from another machine.
+const REMOTE_MESSAGE_TYPES = new Set([
+  "hello",
+  "sessions_updated",
+  "sidebar_state_updated",
+  "terminals_updated",
+  "terminal_snapshot",
+  "terminal_output",
+  "terminal_exit",
+  "chat_session_updated",
+  "chat_turn_delta",
+  "chat_tool_call",
+  "chat_permission_requested",
+  "chat_permission_resolved",
+  "chat_turn_finished",
+]);
+
+/** Fields of the local hello that must not be filled in by another machine. */
+const LOCAL_ONLY_MESSAGE_KEYS = ["accounts", "onboardingSessions", "pairedDevices"];
+
+const LIVENESS_CHECK_INTERVAL_MS = 10_000;
+const QUIET_BEFORE_PROBE_MS = 20_000;
+/** How many timeouts in a row a request may wait while other messages keep arriving. */
+const MAX_RPC_TIMEOUT_WINDOWS = 4;
 
 /** Returns true when a daemon API path is strictly local-only and must never be sent over remote E2EE RPC. */
 export function isLocalOnlyDaemonPath(rawPath: string): boolean {
@@ -68,11 +92,8 @@ export interface StorageLike {
 
 export interface RemoteClientCallbacks {
   onStatusChange?: (connected: boolean) => void;
-  onSessionsSnapshot?: (snapshot: {
-    workspaces: WorkspaceRecord[];
-    importedSessions: ImportedSessionRecord[];
-  }) => void;
-  onSidebarState?: (sidebarState: SidebarState) => void;
+  /** Session, chat, terminal, and sidebar messages from the paired Mac. */
+  onDaemonMessage?: (message: Record<string, unknown>) => void;
   onHostChange?: (host: StoredRemoteHost | null) => void;
 }
 
@@ -250,6 +271,7 @@ export class RemoteRelayClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelayMs = 1000;
   private rpcSeq = 0;
+  private lastReceivedAt = 0;
 
   private readonly pendingRpcs = new Map<
     string,
@@ -265,7 +287,7 @@ export class RemoteRelayClient {
   constructor(options: RemoteRelayClientOptions = {}) {
     this.storage = options.storage !== undefined ? options.storage : defaultStorage();
     this.createTransport = options.createTransport ?? createBrowserWebSocketTransport;
-    this.rpcTimeoutMs = options.rpcTimeoutMs ?? 15_000;
+    this.rpcTimeoutMs = options.rpcTimeoutMs ?? 30_000;
     this.storedHost = parseStoredRemoteHost(
       this.storage?.getItem(REMOTE_HOST_STORAGE_KEY) ?? null,
     );
@@ -282,7 +304,7 @@ export class RemoteRelayClient {
         void this.connectStoredHost();
       } else {
         // Probe an existing connection on wake/online so half-open sockets are torn down promptly
-        void this.probeConnectionLiveness();
+        void this.probeConnectionLiveness(15_000);
       }
     };
     window.addEventListener("online", handleResume);
@@ -292,13 +314,20 @@ export class RemoteRelayClient {
           handleResume();
         }
       });
+      // A mobile network can drop a connection without closing the socket. Without this check the
+      // chat would look live while nothing arrives.
+      setInterval(() => {
+        const quietMs = Date.now() - this.lastReceivedAt;
+        if (document.visibilityState !== "visible" || quietMs < QUIET_BEFORE_PROBE_MS) return;
+        void this.probeConnectionLiveness();
+      }, LIVENESS_CHECK_INTERVAL_MS);
     }
   }
 
-  private async probeConnectionLiveness(): Promise<void> {
+  private async probeConnectionLiveness(timeoutMs = this.rpcTimeoutMs): Promise<void> {
     if (!this.isConnected()) return;
     try {
-      await this.requestJson("/api/sidebar", { timeoutMs: 5_000 });
+      await this.requestJson("/api/sidebar", { timeoutMs });
     } catch {
       if (this.storedHost && !this.isConnected()) {
         this.clearReconnect();
@@ -370,6 +399,7 @@ export class RemoteRelayClient {
   }
 
   private handleIncomingJson(msg: Record<string, unknown>): void {
+    this.lastReceivedAt = Date.now();
     if (msg["type"] === "rpc_response" && typeof msg["id"] === "string") {
       const entry = this.pendingRpcs.get(msg["id"]);
       if (entry) {
@@ -383,25 +413,23 @@ export class RemoteRelayClient {
       return;
     }
 
+    const type = msg["type"];
+    if (typeof type !== "string" || !REMOTE_MESSAGE_TYPES.has(type)) return;
+    for (const key of LOCAL_ONLY_MESSAGE_KEYS) delete msg[key];
     if (
-      (msg["type"] === "hello" || msg["type"] === "sessions_updated") &&
-      Array.isArray(msg["workspaces"]) &&
-      Array.isArray(msg["importedSessions"])
+      (type === "terminal_snapshot" || type === "terminal_output") &&
+      typeof msg["data"] === "string" &&
+      msg["data"].length > 0
     ) {
-      const snapshot = {
-        workspaces: msg["workspaces"] as WorkspaceRecord[],
-        importedSessions: msg["importedSessions"] as ImportedSessionRecord[],
-      };
-      for (const cb of this.listeners) {
-        cb.onSessionsSnapshot?.(snapshot);
-      }
+      // The daemon pauses a terminal until the text it already sent is acknowledged.
+      this.sendFrame({
+        type: "terminal_ack",
+        terminalId: msg["terminalId"],
+        chars: msg["data"].length,
+      });
     }
-
-    if ((msg["type"] === "hello" || msg["type"] === "sidebar_state_updated") && msg["sidebarState"]) {
-      const sb = msg["sidebarState"] as SidebarState;
-      for (const cb of this.listeners) {
-        cb.onSidebarState?.(sb);
-      }
+    for (const cb of this.listeners) {
+      cb.onDaemonMessage?.(msg);
     }
   }
 
@@ -716,6 +744,17 @@ export class RemoteRelayClient {
     this.emitStatus(false);
   }
 
+  /** Sends terminal input and control frames. Returns false while the Mac is unreachable. */
+  send(message: WsClientMessage): boolean {
+    return this.sendFrame(message);
+  }
+
+  private sendFrame(frame: object): boolean {
+    if (!this.channel || !this.isConnected()) return false;
+    void this.channel.send(JSON.stringify(frame)).catch(() => undefined);
+    return true;
+  }
+
   async requestJson<T>(
     path: string,
     init?: { method?: string; body?: string; timeoutMs?: number },
@@ -745,13 +784,34 @@ export class RemoteRelayClient {
       parsedBody = JSON.parse(init.body) as unknown;
     }
 
+    const frame = JSON.stringify({
+      type: "rpc_request",
+      id,
+      method,
+      path,
+      ...(parsedBody !== undefined ? { body: parsedBody } : {}),
+    });
+    if (this.channel.outboundWireByteLength(frame) > MAX_RELAY_WIRE_BYTES) {
+      throw new Error("This message is too large to send to the paired Mac (limit 1 MB)");
+    }
+
     const timeoutMs = init?.timeoutMs ?? this.rpcTimeoutMs;
     const response = await new Promise<{ status: number; body: unknown }>((resolve, reject) => {
       const currentChannel = this.channel!;
-      const timer = setTimeout(() => {
+      let windowStart = Date.now();
+      let windowsLeft = MAX_RPC_TIMEOUT_WINDOWS;
+      const onTimeout = () => {
+        const silent = this.lastReceivedAt < windowStart;
+        windowsLeft -= 1;
+        // On a slow link the answer waits behind other messages. Keep waiting while they arrive.
+        if (!silent && windowsLeft > 0) {
+          windowStart = Date.now();
+          entry.timer = setTimeout(onTimeout, timeoutMs);
+          return;
+        }
         this.pendingRpcs.delete(id);
-        // Treat RPC timeout as a potentially dead half-open relay socket and fail all in-flight RPCs promptly
-        if (this.channel === currentChannel) {
+        // Nothing arrived at all: the socket is probably dead, so reconnect.
+        if (this.channel === currentChannel && silent) {
           this.channel = null;
           this.authenticated = false;
           this.failPendingRpcs("Remote relay connection timed out");
@@ -764,21 +824,14 @@ export class RemoteRelayClient {
           this.scheduleReconnect();
         }
         reject(new Error(`Remote request timed out (${method} ${path})`));
-      }, timeoutMs);
-      this.pendingRpcs.set(id, { resolve, reject, timer });
+      };
+      const entry = { resolve, reject, timer: setTimeout(onTimeout, timeoutMs) };
+      this.pendingRpcs.set(id, entry);
 
       void currentChannel
-        .send(
-          JSON.stringify({
-            type: "rpc_request",
-            id,
-            method,
-            path,
-            ...(parsedBody !== undefined ? { body: parsedBody } : {}),
-          }),
-        )
+        .send(frame)
         .catch((err: unknown) => {
-          clearTimeout(timer);
+          clearTimeout(entry.timer);
           this.pendingRpcs.delete(id);
           reject(err instanceof Error ? err : new Error(String(err)));
         });

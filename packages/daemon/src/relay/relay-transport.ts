@@ -1,5 +1,6 @@
 import { WebSocket } from "ws";
 import {
+  MAX_RELAY_WIRE_BYTES,
   normalizeRelayWebSocketBaseUrl,
   type RelayConnectionStatus,
   type RelayStatusSnapshot,
@@ -41,11 +42,18 @@ const DEFAULT_READY_TIMEOUT_MS = 8_000;
 const DEFAULT_INITIAL_RECONNECT_MS = 1_000;
 const DEFAULT_MAX_RECONNECT_MS = 30_000;
 
+const MAX_BUFFERED_BYTES = 4 * MAX_RELAY_WIRE_BYTES;
+
 function wsToTransport(ws: WebSocket): Transport {
   const transport: Transport = {
     send(data) {
       if (ws.readyState !== WebSocket.OPEN) {
         throw new Error("Relay data socket is not open");
+      }
+      // A relay that stops reading must not fill the daemon's memory.
+      if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+        ws.terminate();
+        throw new Error("Relay data socket is not reading");
       }
       if (typeof data === "string") {
         ws.send(data);
@@ -176,7 +184,7 @@ export function startDaemonRelayTransport(
     const ws = new WebSocket(buildUrl({ connectionId }), {
       headers: { Authorization: authHeader },
       handshakeTimeout: 10_000,
-      maxPayload: 1024 * 1024,
+      maxPayload: MAX_RELAY_WIRE_BYTES,
       perMessageDeflate: false,
     });
     dataSockets.set(connectionId, ws);

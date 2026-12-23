@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -365,140 +366,229 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     client3.channel.close();
   });
 
-  it("keeps accounts, terminals, chat control, and diffs off the relay while imported transcripts stay readable", async () => {
-    const root = await mkdtemp(join(tmpdir(), "gomsoon-remote-boundary-"));
+  it("runs chats, approvals, diffs, and terminals from a paired device and keeps accounts and daemon settings on the Mac", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-remote-control-"));
     tempDirs.push(root);
-    const claudeDir = join(root, "claude");
     const workDir = join(root, "repo");
-    const slowCli = join(root, "slow-cli");
-    await writeFile(slowCli, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
-    const nativeId = "11111111-2222-4333-8444-555555555555";
-    const projectDir = join(claudeDir, "projects", workDir.replace(/[^a-zA-Z0-9]/g, "-"));
-    await mkdir(projectDir, { recursive: true });
+    const runLog = join(root, "runs.log");
     await mkdir(workDir, { recursive: true });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+        cwd: workDir,
+      });
+    git("init", "-q");
+    await writeFile(join(workDir, "note.txt"), "before\n");
+    git("add", ".");
+    git("commit", "-qm", "test: add note");
+    await writeFile(join(workDir, "note.txt"), "after\n");
+
+    // Logs every start, asks for one approval, then answers. "hang" waits for an interrupt.
+    const cli = join(root, "fake-claude.mjs");
     await writeFile(
-      join(projectDir, `${nativeId}.jsonl`),
-      `${[
-        { type: "user", message: { role: "user", content: "Remote boundary question" } },
-        {
-          type: "assistant",
-          message: { role: "assistant", content: [{ type: "text", text: "Remote boundary answer" }] },
-        },
-      ]
-        .map((entry, i) =>
-          JSON.stringify({
-            ...entry,
-            uuid: `m${i}`,
-            sessionId: nativeId,
-            cwd: workDir,
-            timestamp: `2026-12-23T01:0${i}:00.000Z`,
-          }),
-        )
-        .join("\n")}\n`,
+      cli,
+      `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import readline from "node:readline";
+const out = (m) => console.log(JSON.stringify(m));
+const text = (t) => out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: t } } });
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    appendFileSync(${JSON.stringify(runLog)}, "run\\n");
+    if (JSON.stringify(msg).includes("hang")) return text("Working");
+    out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" } } });
+  } else if (msg.type === "control_response") {
+    text("Answer after " + msg.response?.response?.behavior);
+    out({ type: "result", subtype: "success", is_error: false });
+    process.exit(0);
+  } else if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {
+    out({ type: "result", subtype: "interrupted", is_error: false });
+    process.exit(0);
+  }
+});
+`,
+      { mode: 0o755 },
     );
 
     relay = await startRelay({ host: "127.0.0.1", port: 0 });
-    const relayUrl = `ws://${relay.host}:${relay.port}/relay`;
     daemon = await startDaemon({
       homeDir: join(root, "home"),
       config: {
         host: "127.0.0.1",
         port: 0,
-        relayUrl,
-        providers: { claude: { command: slowCli } } as never,
+        relayUrl: `ws://${relay.host}:${relay.port}/relay`,
+        providers: { claude: { command: cli } } as never,
       },
-      scannerRoots: { claudeDir, codexDir: join(root, "codex"), geminiDir: join(root, "gemini") },
+      scannerRoots: {
+        claudeDir: join(root, "claude"),
+        codexDir: join(root, "codex"),
+        geminiDir: join(root, "gemini"),
+      },
       autoDiscoverDefaultAccounts: false,
     });
-    const base = `http://127.0.0.1:${daemon.port}`;
-    await daemon.importAllActiveSessions({});
-    const imported = daemon.listImportedSessions()[0]!;
-    expect(imported).toBeDefined();
-    const liveRes = await fetch(`${base}/api/chat/sessions`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ workspaceId: imported.workspaceId, provider: "claude" }),
-    });
-    expect(liveRes.status).toBe(201);
-    const live = ((await liveRes.json()) as { session: { sessionId: string } }).session;
-
     await waitUntil(() => daemon!.getRelayStatus().status === "connected");
     const offer = parsePairingUri(daemon.createPairingOffer().uri);
-    const client = await connectEncryptedClient(offer);
-    await client.channel.send(
-      JSON.stringify({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" }),
+
+    // Nothing but authentication is accepted before pairing.
+    const stranger = await connectEncryptedClient(offer);
+    await stranger.channel.send(
+      JSON.stringify({ type: "terminal_input", terminalId: "term-x", data: "id\n" }),
     );
+    expect((await stranger.waitForMessage((m) => m.type === "auth_error")).code).toBe(
+      "invalid_token",
+    );
+    await stranger.closedPromise;
+
+    const client = await connectEncryptedClient(offer);
+    const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+    await send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+    const authOk = await client.waitForMessage((m) => m.type === "auth_ok");
     const hello = await client.waitForMessage((m) => m.type === "hello");
-    for (const key of ["accounts", "onboardingSessions", "chatSessions", "terminals", "pairedDevices"]) {
+    expect(hello).toMatchObject({ chatSessions: [], terminals: [] });
+    expect(hello.daemonBootId).toEqual(expect.any(String));
+    for (const key of ["accounts", "onboardingSessions", "pairedDevices", "relayStatus"]) {
       expect(hello).not.toHaveProperty(key);
     }
 
     let seq = 0;
     const rpc = async (method: string, path: string, body?: unknown) => {
       const id = `rpc-${(seq += 1)}`;
-      await client.channel.send(JSON.stringify({ type: "rpc_request", id, method, path, body }));
-      return client.waitForMessage((m) => m.type === "rpc_response" && m.id === id);
+      await send({ type: "rpc_request", id, method, path, body });
+      const res = await client.waitForMessage((m) => m.type === "rpc_response" && m.id === id);
+      return res as unknown as { status: number; body: never };
     };
     const denied: Array<[string, string, unknown?]> = [
       ["GET", "/api/accounts"],
       ["POST", "/api/accounts/onboarding", { provider: "claude" }],
-      ["GET", "/api/terminals"],
-      ["POST", "/api/terminals", { workspaceId: imported.workspaceId }],
-      ["GET", "/api/chat/sessions"],
-      ["POST", "/api/chat/sessions", { workspaceId: imported.workspaceId, provider: "claude" }],
-      ["POST", `/api/chat/sessions/${imported.id}/turns`, { prompt: "run" }],
-      ["POST", `/api/chat/sessions/${imported.id}/cancel`],
-      ["POST", `/api/chat/sessions/${imported.id}/permissions/p1`, { decision: "allow_once" }],
-      ["POST", "/api/workspaces", { cwd: workDir }],
-      ["GET", `/api/workspaces/${imported.workspaceId}/diff`],
+      ["PATCH", "/api/accounts/claude/policy", { autoFallbackEnabled: false }],
+      ["GET", "/api/config"],
+      ["GET", "/api/profiles"],
+      ["POST", "/api/pairing/offer"],
+      ["GET", "/api/relay/status"],
     ];
     for (const [method, path, body] of denied) {
       expect((await rpc(method, path, body)).status, `${method} ${path}`).toBe(403);
     }
-    expect(daemon.listTerminals()).toEqual([]);
 
-    // Continue both chats on the Mac so they hold live state.
-    const localStatus = async (id: string) => {
-      const res = await fetch(`${base}/api/chat/sessions/${id}`);
-      return ((await res.json()) as { session: { status: string } }).session.status;
-    };
-    for (const id of [imported.id, live.sessionId]) {
-      const turn = await fetch(`${base}/api/chat/sessions/${id}/turns`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ prompt: "local-only live prompt" }),
-      });
-      expect(turn.status).toBe(202);
-      expect(await localStatus(id)).toBe("running");
+    // Workspace and diff
+    const added = await rpc("POST", "/api/workspaces", { cwd: workDir });
+    expect(added.status).toBe(201);
+    const workspaceId = (added.body as { workspace: { id: string } }).workspace.id;
+    const diff = await rpc("GET", `/api/workspaces/${workspaceId}/diff?scope=uncommitted`);
+    expect(diff.status).toBe(200);
+    expect(JSON.stringify(diff.body)).toContain("+after");
+
+    // Chat: the same request ID never starts the CLI twice.
+    const created = await rpc("POST", "/api/chat/sessions", { workspaceId, provider: "claude" });
+    expect(created.status).toBe(201);
+    const { sessionId } = (created.body as { session: { sessionId: string } }).session;
+    const chat = `/api/chat/sessions/${sessionId}`;
+    const turn = { prompt: "Run it", mode: "ask", clientRequestId: "a".repeat(32) };
+    const first = await rpc("POST", `${chat}/turns`, turn);
+    const repeated = await rpc("POST", `${chat}/turns`, turn);
+    expect([first.status, repeated.status]).toEqual([202, 202]);
+    const { turnId } = first.body as { turnId: string };
+    expect((repeated.body as { turnId: string }).turnId).toBe(turnId);
+    expect((await rpc("POST", `${chat}/turns`, { prompt: "other" })).status).toBe(409);
+
+    // Approval
+    const asked = await client.waitForMessage((m) => m.type === "chat_permission_requested");
+    const permissionId = (asked.permission as { id: string }).id;
+    const approval = `${chat}/permissions/${permissionId}`;
+    expect((await rpc("POST", approval, { decision: "allow_once" })).status).toBe(200);
+    expect((await rpc("POST", approval, { decision: "deny" })).status).toBe(404);
+    await client.waitForMessage((m) => m.type === "chat_turn_finished" && m.turnId === turnId);
+    expect(client.messages.some((m) => m.includes("chat_turn_delta"))).toBe(true);
+    expect(JSON.stringify((await rpc("GET", chat)).body)).toContain("Answer after allow");
+    expect(((await rpc("POST", `${chat}/turns`, turn)).body as { turnId: string }).turnId).toBe(
+      turnId,
+    );
+    expect(await readFile(runLog, "utf8")).toBe("run\n");
+
+    // Stop: a late request for the finished turn leaves the running one alone.
+    const hanging = await rpc("POST", `${chat}/turns`, { prompt: "hang" });
+    const hangingTurn = (hanging.body as { turnId: string }).turnId;
+    expect((await rpc("POST", `${chat}/cancel`, { turnId })).body).toEqual({ cancelled: false });
+    expect((await rpc("POST", `${chat}/cancel`, { turnId: hangingTurn })).body).toEqual({
+      cancelled: true,
+    });
+
+    // A transcript over the remote size budget still opens, without its oldest part.
+    const long = { prompt: `hang ${"x".repeat(300_000)}` };
+    const answers = [
+      await rpc("POST", `${chat}/turns`, long),
+      await rpc("GET", chat),
+      await rpc("GET", "/api/chat/sessions"),
+    ];
+    expect(answers.map((a) => a.status)).toEqual([202, 200, 200]);
+    for (const { body } of answers) {
+      expect(JSON.stringify(body)).toContain('"transcriptTruncated":true');
     }
-    // Archiving over the relay must not stop a chat the device cannot see.
-    expect((await rpc("POST", `/api/sessions/${live.sessionId}/archive`)).status).toBe(404);
-    expect(await localStatus(live.sessionId)).toBe("running");
+    // Only imported sessions can be archived, and trying must not stop the running turn.
+    expect((await rpc("POST", `/api/sessions/${sessionId}/archive`)).status).toBe(404);
+    expect(JSON.stringify((await rpc("GET", chat)).body)).toContain('"status":"running"');
 
-    const transcript = await rpc("GET", `/api/chat/sessions/${imported.id}`);
-    expect(JSON.stringify(transcript.body)).not.toContain("local-only live prompt");
-    expect((transcript.body as { session: { status: string } }).session.status).toBe("idle");
-    expect(transcript.status).toBe(200);
-    expect(JSON.stringify(transcript.body)).toContain("Remote boundary answer");
-    // A chat that was started on the Mac and never imported is not disclosed.
-    expect((await rpc("GET", `/api/chat/sessions/${live.sessionId}`)).status).toBe(404);
+    // So does a diff that would not fit a frame.
+    for (let i = 0; i < 20; i += 1) {
+      await writeFile(join(workDir, `big-${i}.txt`), `${"quoted \"text\"\n".repeat(7_000)}`);
+    }
+    const bigDiff = await rpc("GET", `/api/workspaces/${workspaceId}/diff?scope=uncommitted`);
+    expect(bigDiff.status).toBe(200);
+    expect(bigDiff.body).toMatchObject({ truncated: true });
 
-    // Session and sidebar updates still reach the paired device; account and terminal events do not.
+    // Terminal
+    const term = await rpc("POST", "/api/terminals", { workspaceId, cols: 80, rows: 24 });
+    expect(term.status).toBe(201);
+    const terminalId = (term.body as { terminal: { id: string } }).terminal.id;
+    await client.waitForMessage((m) => m.type === "terminals_updated");
+    await send({ type: "terminal_attach", terminalId });
+    await client.waitForMessage((m) => m.type === "terminal_snapshot");
+    await send({ type: "terminal_input", terminalId, data: "echo remote-$((40 + 2))\n" });
+    await client.waitForMessage(
+      (m) => m.type === "terminal_output" && String(m.data).includes("remote-42"),
+      10_000,
+    );
+
+    // Account events stay on the Mac.
     await daemon.updateProviderAccountPolicy("claude", { autoFallbackEnabled: false });
     await daemon.updateSidebarState({ visibility: { compactMode: true } });
     await client.waitForMessage((m) => m.type === "sidebar_state_updated");
-    await daemon.archiveSession(imported.id);
-    await client.waitForMessage((m) => m.type === "sessions_updated");
     const types = new Set(client.messages.map((raw) => (JSON.parse(raw) as { type: string }).type));
     expect([...types].sort()).toEqual([
       "auth_ok",
+      "chat_permission_requested",
+      "chat_permission_resolved",
+      "chat_session_updated",
+      "chat_turn_delta",
+      "chat_turn_finished",
       "hello",
       "rpc_response",
       "sessions_updated",
       "sidebar_state_updated",
+      "terminal_output",
+      "terminal_snapshot",
+      "terminals_updated",
     ]);
-    client.channel.close();
-  });
+
+    // An invite made through the terminal must not let the device back in after it is revoked.
+    const heldInvite = parsePairingUri(daemon.createPairingOffer().uri);
+
+    // Revoking cuts the device off; the terminal keeps running on the Mac but takes no more input.
+    const written = join(workDir, "after-revoke");
+    const revoked = daemon.revokePairedDevice((authOk.device as { id: string }).id);
+    await send({ type: "terminal_input", terminalId, data: `touch ${written}\n` }).catch(() => {});
+    expect(await revoked).toBe(true);
+    await client.closedPromise;
+    await new Promise((r) => setTimeout(r, 300));
+    await expect(stat(written)).rejects.toThrow();
+    expect(daemon.listTerminals()).toHaveLength(1);
+    const back = await connectEncryptedClient(heldInvite);
+    await back.channel.send(
+      JSON.stringify({ type: "pair_redeem", inviteToken: heldInvite.inviteToken, deviceName: "P" }),
+    );
+    expect((await back.waitForMessage((m) => m.type === "auth_error")).code).toBe("invalid_invite");
+  }, 30_000);
 
   it("does not restart the relay from a config write that is still queued at shutdown", async () => {
     const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-relay-close-"));

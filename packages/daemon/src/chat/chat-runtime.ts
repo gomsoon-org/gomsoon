@@ -173,6 +173,8 @@ interface ActiveTurnRun {
   turnId: string;
   cancelled: boolean;
   cancelReason: QuotaWaitCancelReason;
+  /** Stop and archive requests, counted so that a message waiting for this turn notices them. */
+  stopRequests: number;
   waitingForQuota: boolean;
   abortController: AbortController;
   child?: ChildProcessWithoutNullStreams;
@@ -404,6 +406,15 @@ async function buildCodexUntrustedConfig(
     return undefined;
   }
   return { projects };
+}
+
+/** Text for the chat, which paired devices see too: file errors keep only their code, not the path. */
+function turnErrorMessage(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const { code, path, syscall } = err as NodeJS.ErrnoException;
+  // A failed spawn names the CLI that is missing, which the user needs to see.
+  if (!code || !path || syscall?.startsWith("spawn")) return err.message;
+  return `Could not read or write a file on the Mac (${code})`;
 }
 
 function truncateText(raw: string, max = MAX_TOOL_TEXT_CHARS): string {
@@ -851,11 +862,7 @@ export class ChatRuntimeManager {
     return work;
   }
 
-  /**
-   * Builds a chat view from the saved import only. Unlike getSession, it never includes live
-   * account, quota, permission, or tool state, so it is safe to send to paired devices.
-   */
-  async buildImportedTranscriptState(sessionId: string): Promise<ChatSessionState | null> {
+  private async buildImportedTranscriptState(sessionId: string): Promise<ChatSessionState | null> {
     const imported = this.options.resolveImportedSession?.(sessionId);
     if (!imported) return null;
 
@@ -949,10 +956,13 @@ export class ChatRuntimeManager {
     if (!state) {
       throw new ChatSessionNotFoundError(sessionId);
     }
+    const alreadySent = this.findSentTurn(state, request.clientRequestId);
+    if (alreadySent) return alreadySent;
     const existingRun = this.activeTurns.get(sessionId);
     if (existingRun) {
       // Clients already see this turn as finished; it is only being saved.
       const finished = state.status === "idle" || state.status === "error";
+      const stopsBefore = existingRun.stopRequests;
       if (existingRun.waitingForQuota || existingRun.cancelled || finished) {
         if (existingRun.waitingForQuota && !existingRun.cancelled) {
           // Sending a new user message while waiting_for_quota cancels the wait immediately.
@@ -962,7 +972,11 @@ export class ChatRuntimeManager {
         if (this.disposed) {
           throw new Error("Chat runtime is shutting down");
         }
-        if (this.activeTurns.has(sessionId)) {
+        const sentMeanwhile = this.findSentTurn(state, request.clientRequestId);
+        if (sentMeanwhile) return sentMeanwhile;
+        // A stop or archive that arrived while this message waited stops the message too.
+        const stoppedMeanwhile = existingRun.stopRequests > stopsBefore;
+        if (stoppedMeanwhile || this.activeTurns.has(sessionId)) {
           throw new ChatTurnConflictError(sessionId);
         }
       } else {
@@ -985,14 +999,16 @@ export class ChatRuntimeManager {
           : state.model;
 
     const now = new Date().toISOString();
-    const turnId = `turn-${randomUUID()}`;
+    // Both IDs derive from the request, so the saved transcript itself marks a request as handled.
+    const requestId = request.clientRequestId ?? randomUUID();
+    const turnId = `turn-${requestId}`;
 
     if (state.messages.length === 0 && state.title === "New chat") {
       state.title = deriveTitle(request.prompt);
     }
 
     const userMessage: ChatMessage = {
-      id: `msg-${randomUUID()}`,
+      id: `msg-${requestId}`,
       role: "user",
       text: request.prompt,
       timestamp: now,
@@ -1027,6 +1043,7 @@ export class ChatRuntimeManager {
     const run: ActiveTurnRun = {
       turnId,
       cancelled: false,
+      stopRequests: 0,
       cancelReason: "user_cancel",
       waitingForQuota: false,
       abortController: new AbortController(),
@@ -1043,7 +1060,8 @@ export class ChatRuntimeManager {
       state.status = "error";
       state.activeTurnId = null;
       state.quotaWait = null;
-      assistantMessage.streaming = false;
+      // The turn never ran. Drop its messages so a retry with the same ID starts it.
+      state.messages = state.messages.filter((m) => m !== userMessage && m !== assistantMessage);
       this.bumpRevision(state);
       resolveRunDeferred();
       throw err;
@@ -1102,6 +1120,16 @@ export class ChatRuntimeManager {
     return { session: cloneState(state), turnId };
   }
 
+  private findSentTurn(
+    state: ChatSessionState,
+    clientRequestId: string | undefined,
+  ): { session: ChatSessionState; turnId: string } | null {
+    if (!clientRequestId || !state.messages.some((m) => m.id === `msg-${clientRequestId}`)) {
+      return null;
+    }
+    return { session: cloneState(state), turnId: `turn-${clientRequestId}` };
+  }
+
   async respondPermission(
     sessionId: string,
     permissionId: string,
@@ -1152,14 +1180,16 @@ export class ChatRuntimeManager {
   async cancelTurn(
     sessionId: string,
     reason: QuotaWaitCancelReason = "user_cancel",
+    turnId?: string,
   ): Promise<boolean> {
     const run = this.activeTurns.get(sessionId);
-    if (!run) return false;
+    if (!run || (turnId !== undefined && run.turnId !== turnId)) return false;
     // Preserve the first cancelReason if concurrent cancel calls arrive.
     if (!run.cancelled) {
       run.cancelled = true;
       run.cancelReason = reason;
     }
+    if (reason !== "new_message") run.stopRequests += 1;
     run.abortController.abort();
 
     const state = this.sessions.get(sessionId);
@@ -1408,7 +1438,7 @@ export class ChatRuntimeManager {
         });
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = turnErrorMessage(err);
       if (run.cancelled) {
         if (
           run.cancelReason === "user_cancel" &&
@@ -1430,6 +1460,8 @@ export class ChatRuntimeManager {
         return;
       }
       const safeMessage = this.sanitizeErrorText(state.provider, message);
+      const cause = err instanceof Error ? (err.cause ?? err) : err;
+      console.error("Chat turn failed:", this.sanitizeErrorText(state.provider, String(cause)));
       state.status = "error";
       state.quotaWait = null;
       state.error = safeMessage;

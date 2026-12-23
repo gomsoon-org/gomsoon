@@ -69,6 +69,7 @@ import {
   mergeSidebarSessions,
   replaceSessionsForBootChange,
 } from "./workspace-state";
+import { FailedSends } from "./failed-sends";
 import "./styles.css";
 import "./sidebar/sidebar.css";
 
@@ -189,6 +190,7 @@ export function App() {
   const scanSeqRef = useRef(0);
   const jumpNonceRef = useRef(0);
   const wsClientRef = useRef<DaemonWsClient | null>(null);
+  const [failedSends] = useState(() => new FailedSends());
   const daemonBootIdRef = useRef<string | null>(null);
   const activeHostKeyRef = useRef<string | null>(activeRemoteHost?.deviceId ?? null);
   const hostGenerationRef = useRef(0);
@@ -735,22 +737,38 @@ export function App() {
       if (!hydratableSessionId) return;
       const targetId = hydratableSessionId;
       setSendError(null);
+      const clientRequestId = failedSends.requestId(targetId, input);
       try {
-        const { session } = await sendChatTurn(targetId, input);
+        const { session } = await sendChatTurn(targetId, { ...input, clientRequestId });
+        failedSends.succeeded(targetId);
         setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
       } catch (err) {
+        failedSends.failed(targetId, input, clientRequestId);
         setSendError(err instanceof Error ? err.message : String(err));
         throw err;
       }
     },
-    [hydratableSessionId],
+    [failedSends, hydratableSessionId],
   );
 
+  // The failed send did reach the daemon: drop its error and the draft left for a retry.
+  useEffect(() => {
+    if (!selectedLiveSession) return;
+    const prompt = failedSends.takeRecorded(selectedLiveSession);
+    if (prompt === null) return;
+    const { sessionId } = selectedLiveSession;
+    setSendError(null);
+    setDraftsBySession((prev) =>
+      prev[sessionId]?.trim() === prompt ? { ...prev, [sessionId]: "" } : prev,
+    );
+  }, [failedSends, selectedLiveSession]);
+
+  const activeTurnId = selectedLiveSession?.activeTurnId;
   const handleCancelTurn = useCallback(async () => {
     if (!hydratableSessionId) return;
     const targetId = hydratableSessionId;
     try {
-      const cancelled = await cancelChatTurn(targetId);
+      const cancelled = await cancelChatTurn(targetId, activeTurnId);
       if (!cancelled) {
         const latest = await fetchChatSession(targetId);
         setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, latest));
@@ -758,7 +776,7 @@ export function App() {
     } catch (err) {
       setSendError(err instanceof Error ? err.message : String(err));
     }
-  }, [hydratableSessionId]);
+  }, [activeTurnId, hydratableSessionId]);
 
   const handleRespondPermission = useCallback(
     async (permissionId: string, decision: PermissionDecision) => {

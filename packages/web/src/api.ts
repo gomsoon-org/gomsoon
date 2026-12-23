@@ -201,7 +201,7 @@ export async function fetchProviderCatalogs(): Promise<ProviderCatalogSnapshot[]
 }
 
 export async function fetchChatSessions(): Promise<ChatSessionState[]> {
-  // Paired devices see imported sessions only; the daemon does not list live chats over the relay.
+  // A paired Mac sends summaries in its hello; full transcripts of every chat would not fit a frame.
   if (sharedRemoteClient.isRemoteMode()) return [];
   const res = await requestJson<{ sessions: ChatSessionState[] }>("/api/chat/sessions");
   return res.sessions;
@@ -235,6 +235,7 @@ export async function sendChatTurn(
     mode?: PermissionMode;
     model?: string | null;
     reasoningEffort?: string;
+    clientRequestId?: string;
   },
 ): Promise<{ session: ChatSessionState; turnId: string }> {
   return requestJson<{ session: ChatSessionState; turnId: string }>(
@@ -246,10 +247,13 @@ export async function sendChatTurn(
   );
 }
 
-export async function cancelChatTurn(sessionId: string): Promise<boolean> {
+export async function cancelChatTurn(
+  sessionId: string,
+  turnId?: string | null,
+): Promise<boolean> {
   const res = await requestJson<{ cancelled: boolean }>(
     `/api/chat/sessions/${encodeURIComponent(sessionId)}/cancel`,
-    { method: "POST" },
+    { method: "POST", body: JSON.stringify(turnId ? { turnId } : {}) },
   );
   return res.cancelled;
 }
@@ -270,8 +274,6 @@ export async function respondToPermission(
 }
 
 export async function fetchTerminals(workspaceId?: string): Promise<TerminalSessionSummary[]> {
-  // Terminals are local-only on the Mac.
-  if (sharedRemoteClient.isRemoteMode()) return [];
   const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
   const res = await requestJson<{ terminals: TerminalSessionSummary[] }>(`/api/terminals${qs}`);
   return res.terminals;
@@ -305,7 +307,8 @@ export type TerminalWsEvent =
       status: "running" | "exited";
       exitCode?: number | null;
     }
-  | { type: "terminal_output"; terminalId: string; data: string }
+  /** `replay` marks the rest of a snapshot that was sent in pieces. */
+  | { type: "terminal_output"; terminalId: string; data: string; replay?: boolean }
   | { type: "terminal_exit"; terminalId: string; exitCode: number | null; signal?: number };
 
 export async function fetchDaemonConfig(): Promise<RedactedDaemonConfig> {
@@ -564,6 +567,92 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
     }, retryDelayMs);
   };
 
+  /** Handles one daemon message, from the local socket or a paired Mac. */
+  const dispatch = (msg: Record<string, unknown>) => {
+    const type = msg["type"];
+    if (
+      (type === "hello" || type === "sidebar_state_updated") &&
+      msg["sidebarState"] &&
+      typeof msg["sidebarState"] === "object"
+    ) {
+      callbacks.onSidebarState?.(msg["sidebarState"] as SidebarState);
+    }
+    if (type === "config_updated" && msg["config"] && typeof msg["config"] === "object") {
+      callbacks.onConfigUpdated?.(msg["config"] as RedactedDaemonConfig);
+    }
+    if (
+      type === "relay_status_updated" &&
+      msg["relayStatus"] &&
+      typeof msg["relayStatus"] === "object"
+    ) {
+      callbacks.onRelayStatusUpdated?.(msg["relayStatus"] as RelayStatusSnapshot);
+    }
+    // Runs before the hello branch below, which returns early.
+    if (Array.isArray(msg["pairedDevices"])) {
+      const devices = msg["pairedDevices"] as PairedDevice[];
+      if (type === "hello") callbacks.onPairedDevicesInit?.(devices);
+      if (type === "paired_devices_updated") callbacks.onPairedDevicesUpdated?.(devices);
+    }
+    if (
+      type === "hello" &&
+      msg["accounts"] &&
+      typeof msg["accounts"] === "object" &&
+      Array.isArray(msg["onboardingSessions"])
+    ) {
+      callbacks.onAccountsHello?.(msg as unknown as AccountsSnapshotResponse);
+    }
+    if (type === "accounts_updated" && msg["accounts"] && typeof msg["accounts"] === "object") {
+      callbacks.onAccountsUpdated?.(msg["accounts"] as AccountsState);
+      return;
+    }
+    if (type === "account_auth_updated" && msg["session"] && typeof msg["session"] === "object") {
+      callbacks.onAccountAuthUpdated?.(msg["session"] as AccountOnboardingSession);
+      return;
+    }
+    if (
+      (type === "hello" || type === "sessions_updated") &&
+      Array.isArray(msg["workspaces"]) &&
+      Array.isArray(msg["importedSessions"])
+    ) {
+      callbacks.onSessionsSnapshot({
+        daemonBootId:
+          typeof msg["daemonBootId"] === "string" ? msg["daemonBootId"] : undefined,
+        isHello: type === "hello",
+        workspaces: msg["workspaces"] as WorkspaceRecord[],
+        importedSessions: msg["importedSessions"] as ImportedSessionRecord[],
+        chatSessions: Array.isArray(msg["chatSessions"])
+          ? (msg["chatSessions"] as ChatSessionState[])
+          : undefined,
+        terminals: Array.isArray(msg["terminals"])
+          ? (msg["terminals"] as TerminalSessionSummary[])
+          : undefined,
+      });
+      return;
+    }
+    if (type === "terminals_updated" && Array.isArray(msg["terminals"])) {
+      callbacks.onTerminalsUpdated?.(msg["terminals"] as TerminalSessionSummary[]);
+      return;
+    }
+    if (
+      type === "terminal_snapshot" ||
+      type === "terminal_output" ||
+      type === "terminal_exit"
+    ) {
+      callbacks.onTerminalEvent?.(msg as unknown as TerminalWsEvent);
+      return;
+    }
+    if (
+      type === "chat_session_updated" ||
+      type === "chat_turn_delta" ||
+      type === "chat_tool_call" ||
+      type === "chat_permission_requested" ||
+      type === "chat_permission_resolved" ||
+      type === "chat_turn_finished"
+    ) {
+      callbacks.onChatEvent?.(msg as unknown as ChatWsEvent);
+    }
+  };
+
   const connectLocal = () => {
     if (closed || socket || sharedRemoteClient.isRemoteMode()) return;
     try {
@@ -584,92 +673,9 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
       if (socket !== current) return;
       try {
         const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
-        const type = msg["type"];
-        if (
-          (type === "hello" || type === "sidebar_state_updated") &&
-          msg["sidebarState"] &&
-          typeof msg["sidebarState"] === "object"
-        ) {
-          callbacks.onSidebarState?.(msg["sidebarState"] as SidebarState);
-        }
-        if (type === "config_updated" && msg["config"] && typeof msg["config"] === "object") {
-          callbacks.onConfigUpdated?.(msg["config"] as RedactedDaemonConfig);
-        }
-        if (
-          type === "relay_status_updated" &&
-          msg["relayStatus"] &&
-          typeof msg["relayStatus"] === "object"
-        ) {
-          callbacks.onRelayStatusUpdated?.(msg["relayStatus"] as RelayStatusSnapshot);
-        }
-        // Runs before the hello branch below, which returns early.
-        if (Array.isArray(msg["pairedDevices"])) {
-          const devices = msg["pairedDevices"] as PairedDevice[];
-          if (type === "hello") callbacks.onPairedDevicesInit?.(devices);
-          if (type === "paired_devices_updated") callbacks.onPairedDevicesUpdated?.(devices);
-        }
-        if (
-          type === "hello" &&
-          msg["accounts"] &&
-          typeof msg["accounts"] === "object" &&
-          Array.isArray(msg["onboardingSessions"])
-        ) {
-          callbacks.onAccountsHello?.(msg as unknown as AccountsSnapshotResponse);
-        }
-        if (type === "accounts_updated" && msg["accounts"] && typeof msg["accounts"] === "object") {
-          callbacks.onAccountsUpdated?.(msg["accounts"] as AccountsState);
-          return;
-        }
-        if (type === "account_auth_updated" && msg["session"] && typeof msg["session"] === "object") {
-          callbacks.onAccountAuthUpdated?.(msg["session"] as AccountOnboardingSession);
-          return;
-        }
-        if (
-          (type === "hello" || type === "sessions_updated") &&
-          Array.isArray(msg["workspaces"]) &&
-          Array.isArray(msg["importedSessions"])
-        ) {
-          if (type === "hello") {
-            // Reset reconnect backoff only after hello arrives cleanly.
-            retryDelayMs = 1000;
-          }
-          callbacks.onSessionsSnapshot({
-            daemonBootId:
-              typeof msg["daemonBootId"] === "string" ? msg["daemonBootId"] : undefined,
-            isHello: type === "hello",
-            workspaces: msg["workspaces"] as WorkspaceRecord[],
-            importedSessions: msg["importedSessions"] as ImportedSessionRecord[],
-            chatSessions: Array.isArray(msg["chatSessions"])
-              ? (msg["chatSessions"] as ChatSessionState[])
-              : undefined,
-            terminals: Array.isArray(msg["terminals"])
-              ? (msg["terminals"] as TerminalSessionSummary[])
-              : undefined,
-          });
-          return;
-        }
-        if (type === "terminals_updated" && Array.isArray(msg["terminals"])) {
-          callbacks.onTerminalsUpdated?.(msg["terminals"] as TerminalSessionSummary[]);
-          return;
-        }
-        if (
-          type === "terminal_snapshot" ||
-          type === "terminal_output" ||
-          type === "terminal_exit"
-        ) {
-          callbacks.onTerminalEvent?.(msg as unknown as TerminalWsEvent);
-          return;
-        }
-        if (
-          type === "chat_session_updated" ||
-          type === "chat_turn_delta" ||
-          type === "chat_tool_call" ||
-          type === "chat_permission_requested" ||
-          type === "chat_permission_resolved" ||
-          type === "chat_turn_finished"
-        ) {
-          callbacks.onChatEvent?.(msg as unknown as ChatWsEvent);
-        }
+        // Reset reconnect backoff only after hello arrives cleanly.
+        if (msg["type"] === "hello") retryDelayMs = 1000;
+        dispatch(msg);
       } catch {
         // Ignore malformed WS payloads
       }
@@ -695,15 +701,8 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
         callbacks.onStatusChange(connected);
       }
     },
-    onSessionsSnapshot: (snapshot) => {
-      if (sharedRemoteClient.isRemoteMode()) {
-        callbacks.onSessionsSnapshot(snapshot);
-      }
-    },
-    onSidebarState: (sb) => {
-      if (sharedRemoteClient.isRemoteMode()) {
-        callbacks.onSidebarState?.(sb);
-      }
+    onDaemonMessage: (message) => {
+      if (sharedRemoteClient.isRemoteMode()) dispatch(message);
     },
     onHostChange: (host) => {
       if (closed) return;
@@ -718,6 +717,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
 
   return {
     send(message: WsClientMessage): boolean {
+      if (sharedRemoteClient.isRemoteMode()) return sharedRemoteClient.send(message);
       if (!socket || socket.readyState !== WebSocket.OPEN) {
         return false;
       }

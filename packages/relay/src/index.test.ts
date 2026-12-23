@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { computePublicKeyFingerprint, exportPublicKey, generateKeyPair } from "./e2ee.js";
 import { startRelay, type RunningRelay } from "./index.js";
@@ -217,6 +217,24 @@ describe("@gomsoon/relay", () => {
     controlWs.close();
     const healthRes = await fetch(`http://${relay.host}:${relay.port}/healthz`);
     expect(healthRes.status).toBe(200);
+  });
+
+  it("keeps a client whose pong is late", async () => {
+    relay = await startRelay({ host: "127.0.0.1", port: 0, heartbeatIntervalMs: 60 });
+    const secret = generateRelayRouteSecret();
+    const ws = new WebSocket(
+      `ws://${relay.host}:${relay.port}/relay?route=${deriveRelayRouteId(secret)}&role=daemon&channel=control`,
+      { headers: { Authorization: formatRelayPreimageAuthHeader(secret) }, autoPong: false },
+    );
+    let pings = 0;
+    ws.on("ping", () => {
+      pings += 1;
+      if (pings % 2 === 0) ws.pong();
+    });
+    await waitForOpen(ws);
+    await vi.waitFor(() => expect(pings).toBeGreaterThanOrEqual(8), 5000);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    ws.close();
   });
 
   it("terminates stalled socket pair immediately when backpressure limit is exceeded", async () => {

@@ -225,6 +225,8 @@ export class PairingStore {
       const previous = this.devices;
       const next = previous.filter((d) => d.id !== deviceId);
       if (next.length === previous.length) return false;
+      // The device could have made an invite through a terminal and paired again with it.
+      this.invites.clear();
       this.devices = next;
       try {
         await this.persist();

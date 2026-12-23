@@ -440,6 +440,15 @@ describe("AccountManager", () => {
     const isolatedClaudeId = claudeIds[1]!;
     const isolatedDir = manager.getIsolatedAccountDir("claude", isolatedClaudeId);
     expect((await lstat(isolatedDir)).isDirectory()).toBe(true);
+    // A folder where a file belongs: the launch error must not carry the path to paired devices.
+    const blocked = join(isolatedDir, "settings.json");
+    await rm(blocked, { force: true });
+    await mkdir(blocked);
+    await writeFile(join(claudeDir, "settings.json"), "{}");
+    await expect(manager.prepareLaunchOverride("claude", isolatedClaudeId)).rejects.toThrow(
+      /^Could not prepare the account folder \(E[A-Z]+\)$/,
+    );
+    await rm(blocked, { recursive: true });
     const removeIsolated = await manager.removeAccount("claude", isolatedClaudeId);
     expect(removeIsolated.removed).toBe(true);
     expect(removeIsolated.kind).toBe("isolated");

@@ -265,8 +265,8 @@ export function ChatTimeline({
               <span>
                 {session.importedAt
                   ? `History imported ${formatMessageTimestamp(session.importedAt)}. Later terminal turns are not shown`
-                  : "Showing the latest imported snapshot messages"}
-                {session.transcriptTruncated ? " (older turns were trimmed during import)" : ""}.
+                  : "Showing the latest messages"}
+                {session.transcriptTruncated ? " (older turns are not shown)" : ""}.
                 {" "}Sending a prompt continues the full native session.
               </span>
             </div>

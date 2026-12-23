@@ -7,6 +7,7 @@ import { extname, join, resolve } from "node:path";
 import {
   ACCOUNT_ID_PATTERN,
   AgentProfileSchema,
+  CancelTurnRequestSchema,
   CreateChatSessionRequestSchema,
   CreateTerminalRequestSchema,
   CreateWorkspaceRequestSchema,
@@ -19,6 +20,7 @@ import {
   ImportSessionRequestSchema,
   NativeSessionProviderSchema,
   PROVIDER_IDS,
+  MAX_RELAY_WIRE_BYTES,
   PROTOCOL_VERSION,
   ProjectSummarySchema,
   ProviderConfigSchema,
@@ -116,6 +118,13 @@ import {
   type DaemonRelayTransportController,
 } from "./relay/index.js";
 import {
+  REMOTE_DIFF_PATCH_BYTES,
+  toRemoteChatEvent,
+  toRemoteChatSummaries,
+  toRemoteImportedSessions,
+  toRemoteSession,
+} from "./relay/remote-view.js";
+import {
   ProviderScanError,
   SessionAlreadyImportedError,
   SessionImportService,
@@ -126,6 +135,7 @@ import {
   type SingleImportResult,
 } from "./sessions/index.js";
 import { PtyTerminalManager } from "./terminal/pty-manager.js";
+import { REMOTE_TERMINAL_WINDOW_CHARS, TerminalStreams } from "./terminal/terminal-streams.js";
 
 export * from "./accounts/index.js";
 export * from "./chat/chat-runtime.js";
@@ -136,7 +146,6 @@ export * from "./sessions/index.js";
 export * from "./terminal/pty-manager.js";
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
-const MAX_RELAY_WIRE_BYTES = 1024 * 1024;
 const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
 const WS_HEARTBEAT_INTERVAL_MS = 25_000;
@@ -691,8 +700,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     }
   };
 
+  const daemonBootId = randomUUID();
   const authenticatedRemoteChannels = new Map<SecureChannel, { deviceId: string }>();
-  const broadcastRemote = (message: Record<string, unknown>) => {
+  const broadcastRemote = (message: object) => {
+    if (authenticatedRemoteChannels.size === 0) return;
     const payload = JSON.stringify(message);
     for (const channel of authenticatedRemoteChannels.keys()) {
       if (!channel.isOpen()) continue;
@@ -702,7 +713,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       });
     }
   };
-  // Only session lists and sidebar state reach paired devices; everything else stays on local /ws.
+  // Accounts, daemon config, relay status, and pairing events use broadcast() and stay on local /ws.
   const broadcastEverywhere = (message: Record<string, unknown>) => {
     broadcast(message);
     broadcastRemote(message);
@@ -717,10 +728,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     homeDir,
     scannerRoots: options.scannerRoots,
     onStateChanged: (snapshot) => {
-      broadcastEverywhere({
-        type: "sessions_updated",
-        workspaces: snapshot.workspaces,
-        importedSessions: snapshot.importedSessions,
+      const message = { type: "sessions_updated", workspaces: snapshot.workspaces };
+      broadcast({ ...message, importedSessions: snapshot.importedSessions });
+      if (authenticatedRemoteChannels.size === 0) return;
+      broadcastRemote({
+        ...message,
+        importedSessions: toRemoteImportedSessions(snapshot.importedSessions),
       });
     },
   });
@@ -758,6 +771,250 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     };
   };
 
+  /** Workspaces, chat, diffs, and terminals: the same routes for local HTTP and paired devices. */
+  const handleAgentApi = async (
+    method: string,
+    url: URL,
+    readBody: (options?: { allowEmpty?: boolean }) => Promise<unknown>,
+    options: {
+      maxDiffPatchBytes?: number;
+      viewSession?: (session: ChatSessionState) => ChatSessionState;
+    } = {},
+  ): Promise<{ status: number; body: unknown } | null> => {
+    const viewSession = options.viewSession ?? ((session: ChatSessionState) => session);
+    const pathname = url.pathname;
+
+    if (method === "GET" && pathname === "/api/workspaces") {
+      return { status: 200, body: { workspaces: sessionImportService.listWorkspaces() } };
+    }
+
+    if (method === "POST" && pathname === "/api/workspaces") {
+      const body = await readBody();
+      const parsed = CreateWorkspaceRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_workspace_request",
+            message: parsed.error.issues[0]?.message ?? "Invalid workspace request",
+          },
+        };
+      }
+      try {
+        const result = await sessionImportService.createWorkspace(parsed.data);
+        return { status: result.created ? 201 : 200, body: result };
+      } catch (err) {
+        if (err instanceof WorkspaceMismatchError) {
+          return { status: 400, body: { error: "invalid_workspace_cwd", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
+    const wsDiffMatch = /^\/api\/workspaces\/([^/]+)\/diff$/.exec(pathname);
+    if (method === "GET" && wsDiffMatch) {
+      const workspaceId = safeDecodePathParam(wsDiffMatch[1]!);
+      const workspace = sessionImportService.getWorkspace(workspaceId);
+      if (!workspace) {
+        return { status: 404, body: { error: "workspace_not_found" } };
+      }
+      const rawScope = url.searchParams.get("scope") ?? "uncommitted";
+      const parsedScope = GitDiffScopeSchema.safeParse(rawScope);
+      if (!parsedScope.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_diff_scope",
+            message: "Query parameter 'scope' must be 'uncommitted' or 'branch'",
+          },
+        };
+      }
+      try {
+        const diff = await computeWorkspaceGitDiff({
+          workspaceId: workspace.id,
+          cwd: workspace.cwd,
+          scope: parsedScope.data,
+          maxTotalPatchBytes: options.maxDiffPatchBytes,
+        });
+        return { status: 200, body: diff };
+      } catch (err) {
+        if (err instanceof GitDiffError) {
+          return { status: 502, body: { error: "git_diff_failed", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
+    if (method === "GET" && pathname === "/api/chat/sessions") {
+      return { status: 200, body: { sessions: chatRuntime.listSessions().map(viewSession) } };
+    }
+
+    if (method === "POST" && pathname === "/api/chat/sessions") {
+      const body = await readBody();
+      const parsed = CreateChatSessionRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_chat_session",
+            message: parsed.error.issues[0]?.message ?? "Invalid chat session request",
+          },
+        };
+      }
+      try {
+        const session = await chatRuntime.createSession(parsed.data);
+        return { status: 201, body: { session: viewSession(session) } };
+      } catch (err) {
+        if (err instanceof ChatWorkspaceNotFoundError) {
+          return { status: 404, body: { error: "workspace_not_found", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
+    const chatSessionMatch = /^\/api\/chat\/sessions\/([^/]+)$/.exec(pathname);
+    if (method === "GET" && chatSessionMatch) {
+      const sessionId = safeDecodePathParam(chatSessionMatch[1]!);
+      const session = await chatRuntime.getSession(sessionId);
+      if (!session) {
+        return { status: 404, body: { error: "chat_session_not_found" } };
+      }
+      return { status: 200, body: { session: viewSession(session) } };
+    }
+
+    const chatTurnMatch = /^\/api\/chat\/sessions\/([^/]+)\/turns$/.exec(pathname);
+    if (method === "POST" && chatTurnMatch) {
+      const sessionId = safeDecodePathParam(chatTurnMatch[1]!);
+      const body = await readBody();
+      const parsed = SendTurnRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_turn_request",
+            message: parsed.error.issues[0]?.message ?? "Invalid turn request",
+          },
+        };
+      }
+      try {
+        const result = await chatRuntime.sendTurn(sessionId, parsed.data);
+        return {
+          status: 202,
+          body: { session: viewSession(result.session), turnId: result.turnId },
+        };
+      } catch (err) {
+        if (err instanceof ChatSessionNotFoundError) {
+          return { status: 404, body: { error: "chat_session_not_found", message: err.message } };
+        }
+        if (err instanceof ChatTurnConflictError) {
+          return { status: 409, body: { error: "turn_already_running", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
+    const chatCancelMatch = /^\/api\/chat\/sessions\/([^/]+)\/cancel$/.exec(pathname);
+    if (method === "POST" && chatCancelMatch) {
+      const sessionId = safeDecodePathParam(chatCancelMatch[1]!);
+      const parsed = CancelTurnRequestSchema.safeParse(await readBody({ allowEmpty: true }));
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_cancel_request",
+            message: parsed.error.issues[0]?.message ?? "Invalid cancel request",
+          },
+        };
+      }
+      const cancelled = await chatRuntime.cancelTurn(sessionId, "user_cancel", parsed.data.turnId);
+      return { status: 200, body: { cancelled } };
+    }
+
+    const chatPermMatch = /^\/api\/chat\/sessions\/([^/]+)\/permissions\/([^/]+)$/.exec(
+      pathname,
+    );
+    if (method === "POST" && chatPermMatch) {
+      const sessionId = safeDecodePathParam(chatPermMatch[1]!);
+      const permissionId = safeDecodePathParam(chatPermMatch[2]!);
+      const body = await readBody();
+      const parsed = RespondPermissionRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_permission_decision",
+            message: parsed.error.issues[0]?.message ?? "Invalid permission decision",
+          },
+        };
+      }
+      try {
+        const permission = await chatRuntime.respondPermission(
+          sessionId,
+          permissionId,
+          parsed.data.decision,
+        );
+        return { status: 200, body: { permission } };
+      } catch (err) {
+        if (err instanceof PermissionNotFoundError) {
+          return { status: 404, body: { error: "permission_not_found", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
+    if (method === "GET" && pathname === "/api/terminals") {
+      const workspaceId = url.searchParams.get("workspaceId") ?? undefined;
+      return { status: 200, body: { terminals: ptyManager.list(workspaceId) } };
+    }
+
+    if (method === "POST" && pathname === "/api/terminals") {
+      const body = await readBody();
+      const parsed = CreateTerminalRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_terminal_request",
+            message: parsed.error.issues[0]?.message ?? "Invalid terminal request",
+          },
+        };
+      }
+      const workspace = sessionImportService.getWorkspace(parsed.data.workspaceId);
+      if (!workspace) {
+        return { status: 404, body: { error: "workspace_not_found" } };
+      }
+      try {
+        const terminal = ptyManager.create({
+          workspaceId: workspace.id,
+          cwd: workspace.cwd,
+          cols: parsed.data.cols,
+          rows: parsed.data.rows,
+        });
+        return { status: 201, body: { terminal } };
+      } catch (err) {
+        return {
+          status: 400,
+          body: {
+            error: "terminal_spawn_failed",
+            message: err instanceof Error ? err.message : String(err),
+          },
+        };
+      }
+    }
+
+    const termDeleteMatch = /^\/api\/terminals\/([^/]+)$/.exec(pathname);
+    if (method === "DELETE" && termDeleteMatch) {
+      const terminalId = safeDecodePathParam(termDeleteMatch[1]!);
+      const killed = ptyManager.kill(terminalId);
+      if (!killed) {
+        return { status: 404, body: { error: "terminal_not_found" } };
+      }
+      return { status: 200, body: { deleted: true } };
+    }
+
+    return null;
+  };
+
   const handleRemoteRpc = async (
     method: string,
     rawPath: string,
@@ -766,8 +1023,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     const url = new URL(rawPath, "http://127.0.0.1");
     const pathname = url.pathname;
 
-    // Q1: A — strict local-only isolation for config, secrets, agent profiles, provider accounts,
-    // terminals, and relay/pairing admin
+    // Config, secrets, agent profiles, provider accounts, and relay/pairing admin stay on the Mac.
     if (
       pathname === "/api/config" ||
       pathname.startsWith("/api/config/") ||
@@ -775,14 +1031,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       pathname.startsWith("/api/profiles/") ||
       pathname.startsWith("/api/accounts") ||
       pathname.startsWith("/api/pairing") ||
-      pathname.startsWith("/api/relay") ||
-      pathname.startsWith("/api/terminals")
+      pathname.startsWith("/api/relay")
     ) {
       return {
         status: 403,
         body: {
           error: "local_only",
-          message: "Daemon configuration, API keys, profiles, accounts, terminals, and pairing controls are restricted to the local Mac",
+          message: "Daemon configuration, API keys, profiles, accounts, and pairing controls are restricted to the local Mac",
         },
       };
     }
@@ -840,10 +1095,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         refresh: parseRefreshParam(url),
       });
       return { status: 200, body: snapshot };
-    }
-
-    if (method === "GET" && pathname === "/api/workspaces") {
-      return { status: 200, body: { workspaces: sessionImportService.listWorkspaces() } };
     }
 
     if (method === "GET" && pathname === "/api/sessions/native") {
@@ -923,7 +1174,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         url.searchParams.get("includeArchived") === "true";
       return {
         status: 200,
-        body: { sessions: sessionImportService.listImportedSessions({ includeArchived }) },
+        body: {
+          sessions: toRemoteImportedSessions(
+            sessionImportService.listImportedSessions({ includeArchived }),
+          ),
+        },
       };
     }
 
@@ -941,7 +1196,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     if (method === "POST" && archiveMatch) {
       const sessionId = safeDecodePathParam(archiveMatch[1]!);
       const action = archiveMatch[2];
-      // Paired devices must not reach live chats, so check before cancelling anything.
+      // Only imported sessions can be archived, so check before cancelling anything.
       const isImported = sessionImportService
         .listImportedSessions({ includeArchived: true })
         .some((s) => s.id === sessionId);
@@ -962,30 +1217,35 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       return { status: 200, body: { session: updated } };
     }
 
-    // The workbench reads transcripts through the chat API. Expose that read for imported sessions
-    // only, built from the saved import that /api/sessions/:id/transcript already returns.
-    const chatSessionMatch = /^\/api\/chat\/sessions\/([^/]+)$/.exec(pathname);
-    if (method === "GET" && chatSessionMatch) {
-      const sessionId = safeDecodePathParam(chatSessionMatch[1]!);
-      const session = await chatRuntime.buildImportedTranscriptState(sessionId);
-      if (!session) {
-        return { status: 404, body: { error: "chat_session_not_found" } };
-      }
-      return { status: 200, body: { session } };
-    }
-
-    // Anything that runs an agent, writes a workspace, or reads repository contents stays on the Mac.
-    if (pathname.startsWith("/api/chat/") || pathname.startsWith("/api/workspaces")) {
-      return {
-        status: 403,
-        body: {
-          error: "remote_read_only",
-          message: "Paired devices can view imported sessions only. Do this on your Mac.",
-        },
-      };
-    }
+    const agentResponse = await handleAgentApi(
+      method,
+      url,
+      async (bodyOptions) => {
+        if (body === undefined && !bodyOptions?.allowEmpty) {
+          throw new HttpRequestError(400, "Empty JSON request body", "empty_body");
+        }
+        return body ?? {};
+      },
+      { maxDiffPatchBytes: REMOTE_DIFF_PATCH_BYTES, viewSession: toRemoteSession },
+    );
+    if (agentResponse) return agentResponse;
 
     return { status: 404, body: { error: "not_found" } };
+  };
+
+  // Accounts and paired devices are left out on purpose; see remote-view.ts for session state.
+  const buildRemoteHelloPayload = () => {
+    const importedSessions = sessionImportService.listImportedSessions({ includeArchived: true });
+    return {
+      type: "hello" as const,
+      daemonBootId,
+      protocolVersion: PROTOCOL_VERSION,
+      sidebarState,
+      workspaces: sessionImportService.listWorkspaces(),
+      importedSessions: toRemoteImportedSessions(importedSessions),
+      chatSessions: toRemoteChatSummaries(chatRuntime.listSessionSummaries(), importedSessions),
+      terminals: ptyManager.list(),
+    };
   };
 
   const attachRemoteSecureChannel = (channel: SecureChannel) => {
@@ -1021,8 +1281,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       });
     };
 
+    const terminals = new TerminalStreams(ptyManager, sendFrame, {
+      windowChars: REMOTE_TERMINAL_WINDOW_CHARS,
+    });
+
     channel.onClose(() => {
       clearTimeout(authTimer);
+      terminals.dispose();
       authenticatedRemoteChannels.delete(channel);
     });
 
@@ -1056,11 +1321,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         if (authInFlight) {
           return;
         }
-        if (frame.type === "rpc_request") {
+        if (frame.type !== "pair_redeem" && frame.type !== "device_auth") {
           sendFrame({
             type: "auth_error",
             code: "invalid_token",
-            message: "Authenticate before sending RPC requests",
+            message: "Authenticate before sending requests",
           });
           channel.close(1008, "unauthenticated");
           return;
@@ -1102,15 +1367,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
                   keyFingerprint: daemonKeyPairBundle.keyFingerprint,
                 },
               });
-              sendFrame({
-                type: "hello",
-                protocolVersion: PROTOCOL_VERSION,
-                sidebarState,
-                workspaces: sessionImportService.listWorkspaces(),
-                importedSessions: sessionImportService.listImportedSessions({
-                  includeArchived: true,
-                }),
-              });
+              sendFrame(buildRemoteHelloPayload());
               broadcastPairedDevices(pairingStore.listDevices());
             })
             .catch(() => {
@@ -1150,15 +1407,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
                   keyFingerprint: daemonKeyPairBundle.keyFingerprint,
                 },
               });
-              sendFrame({
-                type: "hello",
-                protocolVersion: PROTOCOL_VERSION,
-                sidebarState,
-                workspaces: sessionImportService.listWorkspaces(),
-                importedSessions: sessionImportService.listImportedSessions({
-                  includeArchived: true,
-                }),
-              });
+              sendFrame(buildRemoteHelloPayload());
               broadcastPairedDevices(pairingStore.listDevices());
             })
             .catch(() => {
@@ -1172,7 +1421,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         return;
       }
 
+      if (frame.type === "pair_redeem" || frame.type === "device_auth") return;
       if (frame.type !== "rpc_request") {
+        terminals.handle(frame);
         return;
       }
 
@@ -1376,7 +1627,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
   const ptyManager = new PtyTerminalManager({
     onListChanged: (terminals) => {
-      broadcast({
+      broadcastEverywhere({
         type: "terminals_updated",
         terminals,
       });
@@ -1397,6 +1648,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     loadImportedTranscript: (sessionId) => sessionImportService.getTranscript(sessionId),
     onEvent: (event) => {
       broadcast(event);
+      if (authenticatedRemoteChannels.size === 0) return;
+      const remoteEvent = toRemoteChatEvent(event);
+      if (remoteEvent) broadcastRemote(remoteEvent);
     },
   });
 
@@ -1649,7 +1903,6 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const resolvedStaticRoot = options.staticDir
     ? await realpath(resolve(options.staticDir)).catch(() => null)
     : null;
-  const daemonBootId = randomUUID();
 
   const buildHelloPayload = () => ({
     type: "hello" as const,
@@ -2009,224 +2262,11 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       return;
     }
 
-    if (method === "GET" && pathname === "/api/workspaces") {
-      sendJson(req, res, 200, { workspaces: sessionImportService.listWorkspaces() });
-      return;
-    }
-
-    if (method === "POST" && pathname === "/api/workspaces") {
-      const body = await readJsonBody(req);
-      const parsed = CreateWorkspaceRequestSchema.safeParse(body);
-      if (!parsed.success) {
-        sendJson(req, res, 400, {
-          error: "invalid_workspace_request",
-          message: parsed.error.issues[0]?.message ?? "Invalid workspace request",
-        });
-        return;
-      }
-      try {
-        const result = await sessionImportService.createWorkspace(parsed.data);
-        sendJson(req, res, result.created ? 201 : 200, result);
-      } catch (err) {
-        if (err instanceof WorkspaceMismatchError) {
-          sendJson(req, res, 400, { error: "invalid_workspace_cwd", message: err.message });
-          return;
-        }
-        throw err;
-      }
-      return;
-    }
-
-    const wsDiffMatch = /^\/api\/workspaces\/([^/]+)\/diff$/.exec(pathname);
-    if (method === "GET" && wsDiffMatch) {
-      const workspaceId = safeDecodePathParam(wsDiffMatch[1]!);
-      const workspace = sessionImportService.getWorkspace(workspaceId);
-      if (!workspace) {
-        sendJson(req, res, 404, { error: "workspace_not_found" });
-        return;
-      }
-      const rawScope = url.searchParams.get("scope") ?? "uncommitted";
-      const parsedScope = GitDiffScopeSchema.safeParse(rawScope);
-      if (!parsedScope.success) {
-        sendJson(req, res, 400, {
-          error: "invalid_diff_scope",
-          message: "Query parameter 'scope' must be 'uncommitted' or 'branch'",
-        });
-        return;
-      }
-      try {
-        const diff = await computeWorkspaceGitDiff({
-          workspaceId: workspace.id,
-          cwd: workspace.cwd,
-          scope: parsedScope.data,
-        });
-        sendJson(req, res, 200, diff);
-      } catch (err) {
-        if (err instanceof GitDiffError) {
-          sendJson(req, res, 502, { error: "git_diff_failed", message: err.message });
-          return;
-        }
-        throw err;
-      }
-      return;
-    }
-
-    if (method === "GET" && pathname === "/api/chat/sessions") {
-      sendJson(req, res, 200, { sessions: chatRuntime.listSessions() });
-      return;
-    }
-
-    if (method === "POST" && pathname === "/api/chat/sessions") {
-      const body = await readJsonBody(req);
-      const parsed = CreateChatSessionRequestSchema.safeParse(body);
-      if (!parsed.success) {
-        sendJson(req, res, 400, {
-          error: "invalid_chat_session",
-          message: parsed.error.issues[0]?.message ?? "Invalid chat session request",
-        });
-        return;
-      }
-      try {
-        const session = await chatRuntime.createSession(parsed.data);
-        sendJson(req, res, 201, { session });
-      } catch (err) {
-        if (err instanceof ChatWorkspaceNotFoundError) {
-          sendJson(req, res, 404, { error: "workspace_not_found", message: err.message });
-          return;
-        }
-        throw err;
-      }
-      return;
-    }
-
-    const chatSessionMatch = /^\/api\/chat\/sessions\/([^/]+)$/.exec(pathname);
-    if (method === "GET" && chatSessionMatch) {
-      const sessionId = safeDecodePathParam(chatSessionMatch[1]!);
-      const session = await chatRuntime.getSession(sessionId);
-      if (!session) {
-        sendJson(req, res, 404, { error: "chat_session_not_found" });
-        return;
-      }
-      sendJson(req, res, 200, { session });
-      return;
-    }
-
-    const chatTurnMatch = /^\/api\/chat\/sessions\/([^/]+)\/turns$/.exec(pathname);
-    if (method === "POST" && chatTurnMatch) {
-      const sessionId = safeDecodePathParam(chatTurnMatch[1]!);
-      const body = await readJsonBody(req);
-      const parsed = SendTurnRequestSchema.safeParse(body);
-      if (!parsed.success) {
-        sendJson(req, res, 400, {
-          error: "invalid_turn_request",
-          message: parsed.error.issues[0]?.message ?? "Invalid turn request",
-        });
-        return;
-      }
-      try {
-        const result = await chatRuntime.sendTurn(sessionId, parsed.data);
-        sendJson(req, res, 202, result);
-      } catch (err) {
-        if (err instanceof ChatSessionNotFoundError) {
-          sendJson(req, res, 404, { error: "chat_session_not_found", message: err.message });
-          return;
-        }
-        if (err instanceof ChatTurnConflictError) {
-          sendJson(req, res, 409, { error: "turn_already_running", message: err.message });
-          return;
-        }
-        throw err;
-      }
-      return;
-    }
-
-    const chatCancelMatch = /^\/api\/chat\/sessions\/([^/]+)\/cancel$/.exec(pathname);
-    if (method === "POST" && chatCancelMatch) {
-      const sessionId = safeDecodePathParam(chatCancelMatch[1]!);
-      const cancelled = await chatRuntime.cancelTurn(sessionId);
-      sendJson(req, res, 200, { cancelled });
-      return;
-    }
-
-    const chatPermMatch = /^\/api\/chat\/sessions\/([^/]+)\/permissions\/([^/]+)$/.exec(
-      pathname,
+    const agentResponse = await handleAgentApi(method, url, (bodyOptions) =>
+      readJsonBody(req, bodyOptions),
     );
-    if (method === "POST" && chatPermMatch) {
-      const sessionId = safeDecodePathParam(chatPermMatch[1]!);
-      const permissionId = safeDecodePathParam(chatPermMatch[2]!);
-      const body = await readJsonBody(req);
-      const parsed = RespondPermissionRequestSchema.safeParse(body);
-      if (!parsed.success) {
-        sendJson(req, res, 400, {
-          error: "invalid_permission_decision",
-          message: parsed.error.issues[0]?.message ?? "Invalid permission decision",
-        });
-        return;
-      }
-      try {
-        const permission = await chatRuntime.respondPermission(
-          sessionId,
-          permissionId,
-          parsed.data.decision,
-        );
-        sendJson(req, res, 200, { permission });
-      } catch (err) {
-        if (err instanceof PermissionNotFoundError) {
-          sendJson(req, res, 404, { error: "permission_not_found", message: err.message });
-          return;
-        }
-        throw err;
-      }
-      return;
-    }
-
-    if (method === "GET" && pathname === "/api/terminals") {
-      const workspaceId = url.searchParams.get("workspaceId") ?? undefined;
-      sendJson(req, res, 200, { terminals: ptyManager.list(workspaceId) });
-      return;
-    }
-
-    if (method === "POST" && pathname === "/api/terminals") {
-      const body = await readJsonBody(req);
-      const parsed = CreateTerminalRequestSchema.safeParse(body);
-      if (!parsed.success) {
-        sendJson(req, res, 400, {
-          error: "invalid_terminal_request",
-          message: parsed.error.issues[0]?.message ?? "Invalid terminal request",
-        });
-        return;
-      }
-      const workspace = sessionImportService.getWorkspace(parsed.data.workspaceId);
-      if (!workspace) {
-        sendJson(req, res, 404, { error: "workspace_not_found" });
-        return;
-      }
-      try {
-        const terminal = ptyManager.create({
-          workspaceId: workspace.id,
-          cwd: workspace.cwd,
-          cols: parsed.data.cols,
-          rows: parsed.data.rows,
-        });
-        sendJson(req, res, 201, { terminal });
-      } catch (err) {
-        sendJson(req, res, 400, {
-          error: "terminal_spawn_failed",
-          message: err instanceof Error ? err.message : String(err),
-        });
-      }
-      return;
-    }
-
-    const termDeleteMatch = /^\/api\/terminals\/([^/]+)$/.exec(pathname);
-    if (method === "DELETE" && termDeleteMatch) {
-      const terminalId = safeDecodePathParam(termDeleteMatch[1]!);
-      const killed = ptyManager.kill(terminalId);
-      if (!killed) {
-        sendJson(req, res, 404, { error: "terminal_not_found" });
-        return;
-      }
-      sendJson(req, res, 200, { deleted: true });
+    if (agentResponse) {
+      sendJson(req, res, agentResponse.status, agentResponse.body);
       return;
     }
 
@@ -2773,7 +2813,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
   wss.on("connection", (socket) => {
     aliveSockets.set(socket, true);
-    const termUnsubs = new Map<string, () => void>();
+    const terminals = new TerminalStreams(ptyManager, (message) => sendWs(socket, message));
 
     socket.on("pong", () => {
       aliveSockets.set(socket, true);
@@ -2828,48 +2868,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
           return;
         }
 
-        const msg = parsed.data;
-        if (msg.type === "terminal_attach") {
-          termUnsubs.get(msg.terminalId)?.();
-          const snapshot = ptyManager.getSnapshot(msg.terminalId);
-          if (!snapshot) return;
-          sendWs(socket, {
-            type: "terminal_snapshot",
-            terminalId: msg.terminalId,
-            data: snapshot.data,
-            status: snapshot.status,
-            exitCode: snapshot.exitCode,
-          });
-          const unsub = ptyManager.subscribe(msg.terminalId, {
-            onData: (data) =>
-              sendWs(socket, { type: "terminal_output", terminalId: msg.terminalId, data }),
-            onExit: ({ exitCode, signal }) =>
-              sendWs(socket, {
-                type: "terminal_exit",
-                terminalId: msg.terminalId,
-                exitCode,
-                signal,
-              }),
-          });
-          termUnsubs.set(msg.terminalId, unsub);
-        } else if (msg.type === "terminal_detach") {
-          termUnsubs.get(msg.terminalId)?.();
-          termUnsubs.delete(msg.terminalId);
-        } else if (msg.type === "terminal_input") {
-          ptyManager.write(msg.terminalId, msg.data);
-        } else if (msg.type === "terminal_resize") {
-          ptyManager.resize(msg.terminalId, msg.cols, msg.rows);
-        }
+        terminals.handle(parsed.data);
       } catch {
         sendWs(socket, { type: "ws_error", error: "internal_error" });
       }
     });
 
     socket.once("close", () => {
-      for (const unsub of termUnsubs.values()) {
-        unsub();
-      }
-      termUnsubs.clear();
+      terminals.dispose();
     });
   });
   await new Promise<void>((resolve, reject) => {

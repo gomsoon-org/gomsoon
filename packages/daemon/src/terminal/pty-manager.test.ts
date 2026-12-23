@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PtyTerminalManager } from "./pty-manager.js";
 
 const managers: PtyTerminalManager[] = [];
@@ -70,6 +70,32 @@ describe("PtyTerminalManager", () => {
     unsubscribe();
     expect(manager.kill(term.id)).toBe(true);
     expect(manager.list()).toHaveLength(0);
+  });
+
+  it("makes the program repaint only after old output was dropped", async () => {
+    const manager = new PtyTerminalManager();
+    managers.push(manager);
+    const { id } = manager.create({ workspaceId: "w", cwd: tmpdir(), cols: 90, rows: 26, shell: "/bin/sh" });
+    let received = "";
+    manager.subscribe(id, { onData: (chunk) => (received += chunk) });
+    const sizes = () => received.match(/size=\d+ \d+/g) ?? [];
+    const program = `
+      const o = process.stdout;
+      o.on("resize", () => o.write("size=" + o.rows + " " + o.columns + "\\n"));
+      o.write("rea" + "dy");
+      process.stdin.once("data", () => o.write("x".repeat(140000) + "fil" + "led"));
+    `;
+    manager.write(id, `'${process.execPath}' -e '${program.replace(/\n\s*/g, " ")}'\n`);
+    await vi.waitFor(() => expect(received).toContain("ready"), 5000);
+    manager.redrawIfCut(id);
+    manager.write(id, "\n");
+    await vi.waitFor(() => expect(received).toContain("filled"), 5000);
+    expect(sizes()).toEqual([]);
+
+    manager.redrawIfCut(id);
+    // A client that attaches also sends its size at once; that must not cut the redraw short.
+    manager.resize(id, 91, 26);
+    await vi.waitFor(() => expect(sizes()).toEqual(["size=25 90", "size=26 91"]), 5000);
   });
 
   it("rejects creating a PTY for a non-existent directory", () => {

@@ -7,6 +7,8 @@ import type { TerminalSessionSummary } from "@gomsoon/protocol";
 
 const require = createRequire(import.meta.url);
 const MAX_SCROLLBACK_CHARS = 128_000;
+/** How long the changed height stays, so that programs such as top notice it. */
+const REDRAW_MS = 200;
 const MIN_COLS = 20;
 const MAX_COLS = 400;
 const MIN_ROWS = 5;
@@ -32,6 +34,9 @@ interface ActiveTerminal {
   summary: TerminalSessionSummary;
   proc: pty.IPty;
   scrollback: string;
+  /** Older output was dropped, so the scrollback alone may not rebuild a full-screen program. */
+  scrollbackCut: boolean;
+  redrawTimer?: ReturnType<typeof setTimeout>;
   subscribers: Set<TerminalSubscriber>;
 }
 
@@ -178,11 +183,13 @@ export class PtyTerminalManager {
       summary,
       proc,
       scrollback: "",
+      scrollbackCut: false,
       subscribers: new Set(),
     };
 
     proc.onData((chunk: string) => {
       const next = active.scrollback + chunk;
+      active.scrollbackCut ||= next.length > MAX_SCROLLBACK_CHARS;
       active.scrollback =
         next.length > MAX_SCROLLBACK_CHARS
           ? next.slice(next.length - MAX_SCROLLBACK_CHARS)
@@ -236,14 +243,36 @@ export class PtyTerminalManager {
       return null;
     }
     const clamped = clampTerminalSize(cols, rows);
-    try {
-      entry.proc.resize(clamped.cols, clamped.rows);
-    } catch {
-      return null;
+    // During a redraw the timer applies the new size.
+    if (!entry.redrawTimer) {
+      try {
+        entry.proc.resize(clamped.cols, clamped.rows);
+      } catch {
+        return null;
+      }
     }
     entry.summary.cols = clamped.cols;
     entry.summary.rows = clamped.rows;
     return { ...entry.summary };
+  }
+
+  /** Makes the running program repaint when the scrollback no longer holds its whole screen. */
+  redrawIfCut(terminalId: string): void {
+    const entry = this.terminals.get(terminalId);
+    if (!entry?.scrollbackCut || entry.redrawTimer || entry.summary.status !== "running") return;
+    const applySize = (rows: number) => {
+      try {
+        entry.proc.resize(entry.summary.cols, rows);
+      } catch {
+        // Process already exited.
+      }
+    };
+    applySize(entry.summary.rows - 1);
+    entry.redrawTimer = setTimeout(() => {
+      entry.redrawTimer = undefined;
+      if (entry.summary.status === "running") applySize(entry.summary.rows);
+    }, REDRAW_MS);
+    entry.redrawTimer.unref();
   }
 
   private terminatePty(entry: ActiveTerminal): void {

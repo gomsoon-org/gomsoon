@@ -30,6 +30,8 @@ Runs locally on `127.0.0.1:7420` by default and stores state in `~/.gomsoon`. Ma
 
 Stateless WebSocket relay that forwards encrypted frames between a daemon `route` and paired clients. Clients and daemons encrypt payloads end to end using X25519 and ChaCha20-Poly1305 with the daemon public key from the pairing QR code. Enforces per-route client limits and max payload sizes.
 
+A paired device uses the same workspace, chat, diff, and terminal handlers as the local web app, so pairing a device lets it run code on the Mac. The daemon answers 403 for config, profiles, accounts, relay, and pairing routes, leaves provider accounts out of remote session state, trims transcripts and diffs to one relay frame, and pauses terminal output until the device acknowledges it.
+
 ### `packages/web`, `packages/desktop`, `packages/mobile`
 
 `packages/web` builds the shared React app to `packages/web/dist`. `packages/desktop` loads that build inside Electron and manages the local daemon process. `packages/mobile` bundles the same `packages/web/dist` directory inside Capacitor.

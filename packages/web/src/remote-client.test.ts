@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   encodePairingUri,
   type PairingOffer,
@@ -151,6 +151,145 @@ describe("RemoteRelayClient", () => {
     expect(client.getStoredHost()).toBeNull();
   });
 
+  it("forwards chat and terminal messages, acknowledges terminal text, and drops messages about the Mac's own settings", async () => {
+    const daemonKeys = generateKeyPair();
+    const daemonPublicKey = exportPublicKey(daemonKeys.publicKey);
+    const offer: PairingOffer = {
+      v: 1,
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"d".repeat(52)}`,
+      daemonPublicKey,
+      hostName: "Mac",
+      inviteToken: "inv_test_12345678",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const { clientTransport, daemonTransport } = createInMemoryLinkedTransports();
+    const received: Record<string, unknown>[] = [];
+    void openDaemonSecureChannel(daemonTransport, { daemonKeyPair: daemonKeys }).then((ch) => {
+      ch.onMessage((raw) => {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        if (msg["type"] !== "pair_redeem") {
+          received.push(msg);
+          return;
+        }
+        const now = "2026-12-23T01:00:00.000Z";
+        for (const frame of [
+          {
+            type: "auth_ok",
+            device: { id: "dev", name: "Phone", pairedAt: now, lastSeenAt: now },
+            deviceToken: "devtok_issued_xyz",
+            daemonInfo: {
+              hostName: "Mac",
+              protocolVersion: 1,
+              keyFingerprint: computePublicKeyFingerprint(daemonPublicKey),
+            },
+          },
+          { type: "accounts_updated", accounts: {} },
+          { type: "hello", workspaces: [], accounts: {}, onboardingSessions: [], pairedDevices: [] },
+          { type: "config_updated", config: {} },
+          { type: "paired_devices_updated", pairedDevices: [] },
+          { type: "chat_turn_delta", sessionId: "s1", delta: "hi" },
+          { type: "terminal_output", terminalId: "t1", data: "12345" },
+        ]) {
+          void ch.send(JSON.stringify(frame));
+        }
+      });
+    });
+    const client = new RemoteRelayClient({
+      storage: null,
+      createTransport: () => Promise.resolve(clientTransport),
+    });
+    const messages: unknown[] = [];
+    client.subscribe({ onDaemonMessage: (m) => messages.push(m) });
+    expect(client.send({ type: "terminal_attach", terminalId: "t1" })).toBe(false);
+    await client.pairWithOfferUri(encodePairingUri(offer), "Phone");
+    expect(client.send({ type: "terminal_input", terminalId: "t1", data: "ls" })).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Rejected at once, instead of timing out and dropping the connection.
+    await expect(
+      client.requestJson("/api/chat/sessions/s1/turns", {
+        method: "POST",
+        body: JSON.stringify({ prompt: "\uD55C".repeat(400_000) }),
+      }),
+    ).rejects.toThrow("too large");
+    expect(client.isConnected()).toBe(true);
+
+    expect(messages).toEqual([
+      { type: "hello", workspaces: [] },
+      { type: "chat_turn_delta", sessionId: "s1", delta: "hi" },
+      { type: "terminal_output", terminalId: "t1", data: "12345" },
+    ]);
+    expect(received).toContainEqual({ type: "terminal_ack", terminalId: "t1", chars: 5 });
+    expect(received).toContainEqual({ type: "terminal_input", terminalId: "t1", data: "ls" });
+    client.disconnectAndForget();
+  });
+
+  it("keeps a slow connection that still delivers and notices one that went silent", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { addEventListener: () => {} });
+    vi.stubGlobal("document", { visibilityState: "visible", addEventListener: () => {} });
+    try {
+      const daemonKeys = generateKeyPair();
+      const daemonPublicKey = exportPublicKey(daemonKeys.publicKey);
+      const offer: PairingOffer = {
+        v: 1,
+        relayUrl: "wss://relay.gomsoon.dev/relay",
+        routeId: `rt-${"e".repeat(52)}`,
+        daemonPublicKey,
+        hostName: "Mac",
+        inviteToken: "inv_test_12345678",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+      const { clientTransport, daemonTransport } = createInMemoryLinkedTransports();
+      let push: (frame: unknown) => void = () => {};
+      const requestIds: string[] = [];
+      void openDaemonSecureChannel(daemonTransport, { daemonKeyPair: daemonKeys }).then((ch) => {
+        push = (frame) => void ch.send(JSON.stringify(frame));
+        ch.onMessage((raw) => {
+          const frame = JSON.parse(String(raw)) as { type: string; id: string };
+          requestIds.push(frame.id);
+          if (frame.type !== "pair_redeem") return;
+          const now = new Date().toISOString();
+          push({
+            type: "auth_ok",
+            device: { id: "dev", name: "Phone", pairedAt: now, lastSeenAt: now },
+            deviceToken: "devtok_issued_xyz",
+            daemonInfo: {
+              hostName: "Mac",
+              protocolVersion: 1,
+              keyFingerprint: computePublicKeyFingerprint(daemonPublicKey),
+            },
+          });
+        });
+      });
+      const client = new RemoteRelayClient({
+        storage: null,
+        createTransport: () => Promise.resolve(clientTransport),
+      });
+      await client.pairWithOfferUri(encodePairingUri(offer), "Phone");
+
+      // The answer arrives after two timeouts, behind other messages.
+      const slow = client.requestJson("/api/workspaces");
+      await vi.advanceTimersByTimeAsync(1);
+      const requestId = requestIds.at(-1);
+      for (let i = 0; i < 3; i += 1) {
+        await vi.advanceTimersByTimeAsync(25_000);
+        push({ type: "chat_turn_delta", sessionId: "s1", delta: "hi" });
+      }
+      push({ type: "rpc_response", id: requestId, status: 200, body: { workspaces: [] } });
+      await expect(slow).resolves.toEqual({ workspaces: [] });
+      expect(client.isConnected()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(client.isConnected()).toBe(false);
+      client.disconnectAndForget();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("closes dead channel on RPC timeout and does not leak old host reconnect on re-pairing", async () => {
     const daemonKeys = generateKeyPair();
     const daemonPublicKey = exportPublicKey(daemonKeys.publicKey);
@@ -217,7 +356,7 @@ describe("RemoteRelayClient", () => {
     expect(isLocalOnlyDaemonPath("/api/pairing/offer")).toBe(true);
     expect(isLocalOnlyDaemonPath("/api/relay/status")).toBe(true);
     expect(isLocalOnlyDaemonPath("/api/accounts/claude/policy")).toBe(true);
-    expect(isLocalOnlyDaemonPath("/api/terminals")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api/terminals")).toBe(false);
     expect(isLocalOnlyDaemonPath("/api/chat/sessions/s1")).toBe(false);
     expect(isLocalOnlyDaemonPath("/api/workspaces")).toBe(false);
     expect(isLocalOnlyDaemonPath("/api/sidebar")).toBe(false);
@@ -318,7 +457,7 @@ describe("RemoteRelayClient", () => {
       storage: null,
       createTransport: () => Promise.resolve(transportIdx++ === 0 ? pair1.clientTransport : pair2.clientTransport),
     });
-    client.subscribe({ onSessionsSnapshot: (s) => receivedSnapshots.push(s) });
+    client.subscribe({ onDaemonMessage: (m) => receivedSnapshots.push(m) });
 
     await client.pairWithOfferUri(encodePairingUri(offer1), "Phone");
     expect(client.isConnected()).toBe(true);

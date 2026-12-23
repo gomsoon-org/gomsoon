@@ -1,9 +1,16 @@
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonConfigSchema } from "@gomsoon/protocol";
-import { buildPermissionScopeKey, ChatRuntimeManager, type ChatRuntimeEvent } from "./chat-runtime.js";
+import type { AccountManager } from "../accounts/manager.js";
+import {
+  buildPermissionScopeKey,
+  ChatRuntimeManager,
+  ChatTurnConflictError,
+  type ChatRuntimeEvent,
+} from "./chat-runtime.js";
 
 const tempDirs: string[] = [];
 const runtimes: ChatRuntimeManager[] = [];
@@ -122,6 +129,64 @@ rl.on("line", (line) => {
     expect(workDir).toBeTruthy();
   });
 
+  it("runs a repeated request once, also after a restart, and lets a retry start a turn that could not be saved", async () => {
+    const dir = await makeTempDir("gomsoon-chat-retry-");
+    const homeDir = join(dir, "home");
+    const runLog = join(dir, "runs.log");
+    const cli = await writeFakeCli(
+      dir,
+      "fake-claude-retry.mjs",
+      `
+import { appendFileSync } from "node:fs";
+import readline from "node:readline";
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (JSON.parse(line).type !== "user") return;
+  appendFileSync(${JSON.stringify(runLog)}, "run\\n");
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false }));
+  process.exit(0);
+});
+`,
+    );
+    const start = async () => {
+      const runtime = await ChatRuntimeManager.create({
+        homeDir,
+        getConfig: () => DaemonConfigSchema.parse({ providers: { claude: { command: cli } } }),
+        resolveWorkspace: (id) => ({
+          id,
+          name: "repo",
+          cwd: dir,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }),
+      });
+      runtimes.push(runtime);
+      return runtime;
+    };
+    const runtime = await start();
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    const request = { prompt: "Once", clientRequestId: "b".repeat(32) };
+
+    const persist = vi
+      .spyOn(runtime as unknown as { persistSession: () => Promise<void> }, "persistSession")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(runtime.sendTurn(sessionId, request)).rejects.toThrow("disk full");
+    expect((await runtime.getSession(sessionId))?.messages).toEqual([]);
+    persist.mockRestore();
+
+    const [a, b] = await Promise.all([
+      runtime.sendTurn(sessionId, request),
+      runtime.sendTurn(sessionId, request),
+    ]);
+    expect(b.turnId).toBe(a.turnId);
+    await runtime.waitForIdle(sessionId);
+    await runtime.dispose();
+
+    const restarted = await start();
+    expect((await restarted.sendTurn(sessionId, request)).turnId).toBe(a.turnId);
+    expect((await restarted.getSession(sessionId))?.messages).toHaveLength(2);
+    expect(await readFile(runLog, "utf8")).toBe("run\n");
+  });
+
   it("accepts the next message as soon as a turn is reported finished", async () => {
     const dir = await makeTempDir("gomsoon-chat-next-");
     const cli = await writeFakeCli(
@@ -161,6 +226,121 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await runtime.waitForIdle(sessionId);
     const prompts = (await runtime.getSession(sessionId))?.messages.filter((m) => m.role === "user");
     expect(prompts?.map((m) => m.text)).toEqual(["First", "Second"]);
+  });
+
+  it("drops a message that waits for the save when the chat is stopped", async () => {
+    const dir = await makeTempDir("gomsoon-chat-stop-next-");
+    const cli = await writeFakeCli(
+      dir,
+      "fake-claude-next.mjs",
+      `
+import readline from "node:readline";
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (JSON.parse(line).type !== "user") return;
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false }));
+  process.exit(0);
+});
+`,
+    );
+    let next: Promise<unknown> | undefined;
+    const runtime: ChatRuntimeManager = await ChatRuntimeManager.create({
+      homeDir: join(dir, "home"),
+      getConfig: () => DaemonConfigSchema.parse({ providers: { claude: { command: cli } } }),
+      resolveWorkspace: (id) => ({
+        id,
+        name: "repo",
+        cwd: dir,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+      onEvent: (event) => {
+        if (event.type !== "chat_turn_finished") return;
+        next ??= runtime.sendTurn(event.sessionId, { prompt: "Second" });
+        next.catch(() => {});
+        // Let the send reach its wait before the stop arrives.
+        queueMicrotask(() => void runtime.cancelTurn(event.sessionId));
+      },
+    });
+    runtimes.push(runtime);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "First" });
+    await vi.waitFor(() => expect(next).toBeDefined(), 5000);
+    await expect(next).rejects.toBeInstanceOf(ChatTurnConflictError);
+    await runtime.waitForIdle(sessionId);
+    const prompts = (await runtime.getSession(sessionId))?.messages.filter((m) => m.role === "user");
+    expect(prompts?.map((m) => m.text)).toEqual(["First"]);
+  });
+
+  it("drops a waiting message when a stopped chat is stopped again", async () => {
+    const dir = await makeTempDir("gomsoon-chat-stop-twice-");
+    const cli = await writeFakeCli(
+      dir,
+      "fake-claude-next.mjs",
+      `
+import readline from "node:readline";
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (JSON.parse(line).type !== "user") return;
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false }));
+  process.exit(0);
+});
+`,
+    );
+    let next: Promise<unknown> | undefined;
+    const runtime: ChatRuntimeManager = await ChatRuntimeManager.create({
+      homeDir: join(dir, "home"),
+      getConfig: () => DaemonConfigSchema.parse({ providers: { claude: { command: cli } } }),
+      resolveWorkspace: (id) => ({
+        id,
+        name: "repo",
+        cwd: dir,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+      onEvent: (event) => {
+        if (event.type !== "chat_turn_finished") return;
+        void runtime.cancelTurn(event.sessionId);
+        next ??= runtime.sendTurn(event.sessionId, { prompt: "Second" });
+        next.catch(() => {});
+        // Let the send reach its wait before the stop arrives.
+        queueMicrotask(() => void runtime.cancelTurn(event.sessionId));
+      },
+    });
+    runtimes.push(runtime);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "First" });
+    await vi.waitFor(() => expect(next).toBeDefined(), 5000);
+    await expect(next).rejects.toBeInstanceOf(ChatTurnConflictError);
+    await runtime.waitForIdle(sessionId);
+    const prompts = (await runtime.getSession(sessionId))?.messages.filter((m) => m.role === "user");
+    expect(prompts?.map((m) => m.text)).toEqual(["First"]);
+  });
+
+  it("keeps file paths out of the error a chat shows", async () => {
+    const dir = await makeTempDir("gomsoon-chat-path-");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const runtime = await ChatRuntimeManager.create({
+      homeDir: join(dir, "home"),
+      getConfig: () => DaemonConfigSchema.parse({}),
+      resolveWorkspace: (id) => ({
+        id,
+        name: "repo",
+        cwd: dir,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+      accountManager: {
+        getState: () => readFileSync(join(dir, "missing.json")),
+      } as unknown as AccountManager,
+    });
+    runtimes.push(runtime);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "First" });
+    await runtime.waitForIdle(sessionId);
+    const session = await runtime.getSession(sessionId);
+    expect(session?.error).toBe("Could not read or write a file on the Mac (ENOENT)");
+    expect(JSON.stringify(session?.messages)).not.toContain("missing.json");
+    expect(logged.mock.calls.flat().join(" ")).toContain("missing.json");
+    logged.mockRestore();
   });
 
   it("handles permission prompts in ask mode (allow_once, allow_session, deny) and turn cancellation", async () => {

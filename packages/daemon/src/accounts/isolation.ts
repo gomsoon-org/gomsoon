@@ -124,7 +124,7 @@ async function ensurePrivateDir(dirPath: string): Promise<void> {
   }
   const info = await lstat(dirPath);
   if (info.isSymbolicLink() || !info.isDirectory()) {
-    throw new Error(`Expected real directory at '${dirPath}', refusing symlink or non-directory`);
+    throw new Error("Expected a real account directory, refusing symlink or non-directory");
   }
   await chmod(dirPath, 0o700);
 }
@@ -161,10 +161,10 @@ export async function ensureIsolatedAccountDir(
   const existing = await statIfPresent(accountDir);
   if (existing) {
     if (existing.isSymbolicLink()) {
-      throw new Error(`Isolated account directory '${accountDir}' must not be a symlink`);
+      throw new Error("Isolated account directory must not be a symlink");
     }
     if (!existing.isDirectory()) {
-      throw new Error(`Isolated account path '${accountDir}' exists and is not a directory`);
+      throw new Error("Isolated account path exists and is not a directory");
     }
     await chmod(accountDir, 0o700);
   } else {
@@ -176,7 +176,7 @@ export async function ensureIsolatedAccountDir(
       }
       const raced = await lstat(accountDir);
       if (raced.isSymbolicLink() || !raced.isDirectory()) {
-        throw new Error(`Isolated account directory '${accountDir}' must not be a symlink`);
+        throw new Error("Isolated account directory must not be a symlink");
       }
     }
     await chmod(accountDir, 0o700);
@@ -184,11 +184,11 @@ export async function ensureIsolatedAccountDir(
 
   const realAccountDir = await realpath(accountDir);
   if (!isAbsolute(realAccountDir)) {
-    throw new Error(`Isolated account directory '${realAccountDir}' is not absolute`);
+    throw new Error("Isolated account directory is not absolute");
   }
   const rel = path.relative(providerDir, realAccountDir);
   if (rel.startsWith("..") || isAbsolute(rel)) {
-    throw new Error(`Isolated account directory '${realAccountDir}' escapes provider root`);
+    throw new Error("Isolated account directory escapes provider root");
   }
 
   return realAccountDir;

@@ -42,6 +42,8 @@ interface RouteBucket {
 const CONNECTION_ID_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
 const MAX_CONTROL_MESSAGE_BYTES = 4096;
 const REJECT_TERMINATE_GRACE_MS = 1000;
+/** On a slow link a pong waits behind data sent before the ping, so one late pong is not a dead peer. */
+const MAX_UNANSWERED_PINGS = 3;
 
 function createConnectionId(): string {
   return `conn_${randomBytes(12).toString("base64url")}`;
@@ -82,7 +84,7 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 25_000;
 
   const routes = new Map<string, RouteBucket>();
-  const socketAlive = new WeakMap<WebSocket, boolean>();
+  const unansweredPings = new WeakMap<WebSocket, number>();
   const admittedSockets = new Set<WebSocket>();
 
   const sendJsonSafe = (ws: WebSocket | undefined, payload: Record<string, unknown>): void => {
@@ -169,11 +171,12 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
       ? setInterval(() => {
           for (const ws of wss.clients) {
             if (ws.readyState !== WebSocket.OPEN) continue;
-            if (socketAlive.get(ws) === false) {
+            const unanswered = unansweredPings.get(ws) ?? 0;
+            if (unanswered >= MAX_UNANSWERED_PINGS) {
               ws.terminate();
               continue;
             }
-            socketAlive.set(ws, false);
+            unansweredPings.set(ws, unanswered + 1);
             try {
               ws.ping();
             } catch {
@@ -208,10 +211,10 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
 
     const admit = () => {
       admittedSockets.add(ws);
-      socketAlive.set(ws, true);
+      unansweredPings.set(ws, 0);
       // Only protocol-level pong proves TCP read/write liveness (never reset in on("message"))
       ws.on("pong", () => {
-        socketAlive.set(ws, true);
+        unansweredPings.set(ws, 0);
       });
       ws.once("close", () => {
         admittedSockets.delete(ws);

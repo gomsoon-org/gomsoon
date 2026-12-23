@@ -16,7 +16,8 @@
 3. Server-synced sidebar state (project order, workspace order, pinned workspaces, and visibility toggles) shared across desktop and mobile.
 4. Workspace chat view with streaming output, tool call display, permission prompts, git diff viewer, and an embedded PTY terminal.
 5. Settings page with keyword search.
-6. End-to-end encrypted relay pairing via QR code with automatic reconnect after sleep or reboot, plus macOS DMG and Android APK release builds.
+6. End-to-end encrypted relay pairing via QR code with automatic reconnect after sleep or reboot. Paired devices run agents, approve permissions, read diffs, and use terminals; API keys, provider accounts, profiles, daemon settings, and pairing are managed only on the Mac.
+7. macOS DMG and Android APK release builds.
 
 ## Later milestones
 

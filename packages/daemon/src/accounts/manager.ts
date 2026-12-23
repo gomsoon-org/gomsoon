@@ -975,12 +975,12 @@ export class AccountManager {
     assertValidAccountId(accountId);
     const key = accountKey(provider, accountId);
     if (this.removingAccounts.has(key)) {
-      throw new AccountConflictError(`Account '${accountId}' is currently being removed`);
+      throw new AccountConflictError("This account is currently being removed");
     }
     return this.withAccountLock(key, async () => {
       this.assertNotDisposed();
       if (this.removingAccounts.has(key)) {
-        throw new AccountConflictError(`Account '${accountId}' is currently being removed`);
+        throw new AccountConflictError("This account is currently being removed");
       }
       const account = this.state.providers[provider].accounts.find((a) => a.id === accountId);
       if (!account) {
@@ -988,16 +988,24 @@ export class AccountManager {
       }
 
       if (account.kind === "isolated") {
-        const isolatedDir = await ensureIsolatedAccountDir(
-          this.accountsRootDir,
-          provider,
-          account.id,
-        );
-        await syncIsolatedAccountConfig({
-          provider,
-          isolatedDir,
-          roots: this.roots,
-        });
+        let isolatedDir: string;
+        try {
+          isolatedDir = await ensureIsolatedAccountDir(
+            this.accountsRootDir,
+            provider,
+            account.id,
+          );
+          await syncIsolatedAccountConfig({
+            provider,
+            isolatedDir,
+            roots: this.roots,
+          });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code ?? "";
+          if (!/^E[A-Z]+$/.test(code)) throw err;
+          // The chat shows this text on paired devices too, so leave out the folder path.
+          throw new Error(`Could not prepare the account folder (${code})`, { cause: err });
+        }
         return buildAccountLaunchOverride({
           accountId: account.id,
           provider,
@@ -1147,7 +1155,7 @@ export class AccountManager {
 
     const key = accountKey(provider, accountId);
     if (this.removingAccounts.has(key)) {
-      throw new AccountConflictError(`Account '${accountId}' is currently being removed`);
+      throw new AccountConflictError("This account is currently being removed");
     }
     if (this.inFlightAccountAuth.has(key)) {
       throw new AccountConflictError(
@@ -1175,7 +1183,7 @@ export class AccountManager {
         try {
           this.assertNotDisposed();
           if (this.removingAccounts.has(key)) {
-            throw new AccountConflictError(`Account '${accountId}' is currently being removed`);
+            throw new AccountConflictError("This account is currently being removed");
           }
           const existing = this.state.providers[provider].accounts.find((a) => a.id === accountId);
           if (!existing) {

@@ -330,6 +330,9 @@ export type ImportAllActiveSessionsResponse = z.infer<
   typeof ImportAllActiveSessionsResponseSchema
 >;
 
+/** Largest encrypted frame the relay forwards. */
+export const MAX_RELAY_WIRE_BYTES = 1024 * 1024;
+
 export const RELAY_ROUTE_ID_PATTERN = /^rt-[a-z2-7]{52}$/;
 export const DAEMON_KEY_FINGERPRINT_PATTERN = /^sha256:[a-f0-9]{64}$/;
 export const PAIRING_URI_SCHEME = "gomsoon://pair";
@@ -439,8 +442,19 @@ export const SendTurnRequestSchema = z.object({
   mode: PermissionModeSchema.optional(),
   model: z.string().trim().min(1).nullable().optional(),
   reasoningEffort: z.string().trim().min(1).optional(),
+  /** Same ID on a retry returns the turn that is already recorded instead of starting another. */
+  clientRequestId: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{16,64}$/)
+    .optional(),
 });
 export type SendTurnRequest = z.infer<typeof SendTurnRequestSchema>;
+
+export const CancelTurnRequestSchema = z.object({
+  /** Cancel only this turn, so a late request cannot stop a newer one. */
+  turnId: z.string().min(1).optional(),
+});
+export type CancelTurnRequest = z.infer<typeof CancelTurnRequestSchema>;
 
 export const RespondPermissionRequestSchema = z.object({
   decision: PermissionDecisionSchema,
@@ -1147,6 +1161,13 @@ export const RemoteClientFrameSchema = z.discriminatedUnion("type", [
     method: RpcMethodSchema,
     path: z.string().startsWith("/").max(2048),
     body: z.unknown().optional(),
+  }),
+  ...WsClientMessageSchema.options,
+  // Reports terminal text the client has received, so the daemon never floods a slow relay link.
+  z.object({
+    type: z.literal("terminal_ack"),
+    terminalId: z.string().min(1),
+    chars: z.number().int().positive(),
   }),
 ]);
 export type RemoteClientFrame = z.infer<typeof RemoteClientFrameSchema>;
