@@ -987,3 +987,32 @@ describe("@gomsoon/protocol sidebar ordering helpers", () => {
     expect(waitResumedEv.accountId).toBe("default-claude");
   });
 });
+
+describe("notification settings", () => {
+  it("leaves finish notifications off and failure and permission ones on", () => {
+    expect(DaemonConfigSchema.parse({}).notifications).toEqual({
+      enabled: true,
+      finished: false,
+      failed: true,
+      permission: true,
+      agentMessages: true,
+    });
+  });
+
+  it("changes only the switches a patch names", () => {
+    const patch = DaemonConfigPatchSchema.parse({ notifications: { finished: true } });
+    expect(patch.notifications).toEqual({ finished: true });
+    const agent = DaemonConfigPatchSchema.parse({ notifications: { agentMessages: false } });
+    expect(agent.notifications).toEqual({ agentMessages: false });
+  });
+});
+
+describe("client presence", () => {
+  const schema = WsClientMessageSchema;
+
+  it("accepts the chat on screen, or none", () => {
+    expect(schema.safeParse({ type: "client_presence", chatId: "chat-1" }).success).toBe(true);
+    expect(schema.safeParse({ type: "client_presence", chatId: null }).success).toBe(true);
+    expect(schema.safeParse({ type: "client_presence" }).success).toBe(false);
+  });
+});

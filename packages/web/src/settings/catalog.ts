@@ -6,6 +6,7 @@ export type SettingsSectionId =
   | "profiles"
   | "tools"
   | "daemon"
+  | "notifications"
   | "remote";
 
 export interface SettingsSectionMeta {
@@ -51,6 +52,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "Daemon config",
     description: "Local HTTP/WebSocket bind settings and discovery timeout.",
     keywords: ["daemon", "server", "host", "port", "config"],
+  },
+  {
+    id: "notifications",
+    group: "Host & Agents",
+    label: "Notifications",
+    description: "What this Mac tells you about while you are away from a chat.",
+    keywords: ["notifications", "alerts", "banner", "notify"],
   },
   {
     id: "remote",
@@ -348,6 +356,56 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     description: "Start the Mac app at login so that schedules run without opening it.",
     controlId: "ctrl-daemon-login",
     keywords: ["login", "startup", "autostart", "boot", "schedule", "background"],
+  },
+
+  // Notifications
+  {
+    id: "notifications.enabled",
+    section: "notifications",
+    title: "Notifications on this Mac",
+    description: "Turning this off silences every notification.",
+    controlId: "ctrl-notifications-all",
+    keywords: ["notifications", "mute", "silence", "do not disturb", "off"],
+  },
+  {
+    id: "notifications.finished",
+    section: "notifications",
+    title: "Finished",
+    description: "Notify when an agent you started completes its work.",
+    controlId: "ctrl-notifications-finished",
+    keywords: ["finished", "done", "complete", "notification"],
+  },
+  {
+    id: "notifications.failed",
+    section: "notifications",
+    title: "Failed",
+    description: "Notify when an agent or a scheduled run stops with an error.",
+    controlId: "ctrl-notifications-failed",
+    keywords: ["failed", "error", "notification"],
+  },
+  {
+    id: "notifications.permission",
+    section: "notifications",
+    title: "Waiting for permission",
+    description: "Notify when an agent cannot go on until you allow something.",
+    controlId: "ctrl-notifications-permission",
+    keywords: ["permission", "approval", "allow", "notification"],
+  },
+  {
+    id: "notifications.agentMessages",
+    section: "notifications",
+    title: "Agent messages",
+    description: "Titles and text that an agent sends itself.",
+    controlId: "ctrl-notifications-agent",
+    keywords: ["notify_user", "agent", "message", "notification"],
+  },
+  {
+    id: "notifications.test",
+    section: "notifications",
+    title: "Test notification",
+    description: "Show one notification now.",
+    controlId: "ctrl-notifications-test",
+    keywords: ["test", "try", "check", "notification"],
   },
 
   // Remote access

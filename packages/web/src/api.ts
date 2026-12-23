@@ -1,4 +1,5 @@
 import type {
+  NotificationDelivery,
   AccountOnboardingSession,
   AccountsSnapshotResponse,
   AccountsState,
@@ -826,6 +827,11 @@ export async function deleteSchedule(id: string): Promise<void> {
 
 export function fetchLoginItem(): Promise<LoginItemStatus> {
   return requestJson<LoginItemStatus>("/api/login-item");
+}
+
+export function sendTestNotification(): Promise<NotificationDelivery> {
+  // The daemon waits up to five seconds for macOS to answer.
+  return requestJson<NotificationDelivery>("/api/notifications/test", { method: "POST" }, 15_000);
 }
 
 export function setLoginItem(openAtLogin: boolean): Promise<LoginItemStatus> {

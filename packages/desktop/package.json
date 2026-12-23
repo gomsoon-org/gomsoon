@@ -6,7 +6,7 @@
   "type": "module",
   "main": "./dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/build-native.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",
     "dist:mac": "electron-builder --config electron-builder.yml --mac --publish never",
@@ -16,7 +16,7 @@
     "@gomsoon/daemon": "workspace:*"
   },
   "devDependencies": {
-    "electron": "^35.2.1",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
   }
 }

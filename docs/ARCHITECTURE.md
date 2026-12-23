@@ -44,6 +44,12 @@ The cron reader is in `packages/protocol`, so the daemon and the form's preview 
 
 The app and paired devices use `/api/schedules`, agents use the schedule tools, and scripts use `~/.gomsoon/bin/gomsoon schedule list` and `schedule run-once <id>`, which the daemon writes at every start together with its port in `daemon.json`. An agent cannot create, change, resume, or run a schedule whose access mode is looser than its own.
 
+#### Notifications
+
+`src/notifications` decides what the user is told and hands it to channels. A channel says which kinds it wants and whether it delivered; the Mac app is the only one so far, passed to the daemon as `notificationSender`, and a daemon started on its own has none. Clients report the chat on screen with a `client_presence` message, which is forgotten when the connection closes.
+
+Electron reports a notification as shown even when the user has not allowed them, so `packages/desktop/native` holds a small helper that reads the permission from macOS. The build compiles it on macOS only. macOS also refuses notifications from an app that is not signed or that runs from a temporary folder.
+
 ### `packages/relay`
 
 WebSocket relay that forwards encrypted frames between a daemon `route` and paired clients, and keeps no messages. Clients and daemons encrypt payloads end to end using X25519 and ChaCha20-Poly1305 with the daemon public key from the pairing QR code. It enforces per-route client limits and max payload sizes, limits connections, message rate, and bandwidth per route and address, and stops forwarding when a day's or month's transfer limit is reached. [`packages/relay/README.md`](../packages/relay/README.md) covers deploying it.
@@ -52,7 +58,7 @@ A paired device uses the same workspace, chat, diff, and terminal handlers as th
 
 ### `packages/web`, `packages/desktop`, `packages/mobile`
 
-`packages/web` builds the shared React app to `packages/web/dist`. `packages/desktop` loads that build inside Electron and manages the local daemon process. It also hands the daemon the macOS login item, which `/api/login-item` reads and sets from this Mac only; a packaged app that macOS starts at login opens no window. `packages/mobile` bundles the same `packages/web/dist` directory inside Capacitor. On Android 15 and later the app insets the page from the system bars and the keyboard itself.
+`packages/web` builds the shared React app to `packages/web/dist`. `packages/desktop` loads that build inside Electron and manages the local daemon process. It shows the daemon's notifications, and hands the daemon the macOS login item, which `/api/login-item` reads and sets from this Mac only; a packaged app that macOS starts at login opens no window. `packages/mobile` bundles the same `packages/web/dist` directory inside Capacitor. On Android 15 and later the app insets the page from the system bars and the keyboard itself.
 
 ## Chat attachments
 

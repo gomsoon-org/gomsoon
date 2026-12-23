@@ -47,6 +47,21 @@ A schedule is a saved prompt with its folder, provider, model, effort, and acces
 - The time is picked from a few common patterns or written as a cron expression, with the next runs shown while editing.
 - The Mac app can be set to open at login. It then runs schedules without opening a window. Quitting the app stops them until it is opened again.
 
+## Notifications
+
+The Mac app notifies when an agent finishes, fails, or waits for permission, and when an agent sends its own message with the `notify_user` tool. Picking a notification opens its chat.
+
+- Settings has a Notifications page with one switch for all of them, one for each event, one for agent messages, and a test button. Finished starts off; the others start on. Turning an event off does not affect `notify_user`.
+- Nothing is said about a chat that is on screen: its window is visible and focused, and there was input in the last three minutes.
+- A chat another agent started is reported to that agent. The user hears about it only when a permission request is still open after a minute.
+- A permission request that arrives while its chat is on screen is reported later if it is still open once the chat has been left.
+- A turn that waits for an account quota is not reported while it waits; it is reported when it finishes or fails.
+- A scheduled run is reported once, by its result. A run that failed before it had a chat opens its schedule. A run the user stopped is not reported.
+- Notifications carry the start of the reply or the command that waits for permission, so they can show on a locked screen. macOS can hide previews there.
+- `notify_user` takes a title of up to 160 characters and a body of up to 500, needs no approval, and works once a minute for each chat. It answers `sent`, or `suppressed` with a reason. When the notification could not be delivered it returns an error, including when macOS has not allowed Gomsoon to send notifications and when the daemon runs without the Mac app.
+- Quitting the app removes its notifications from Notification Center.
+- Paired devices do not get notifications yet and cannot change these settings. While the Mac app shows another host, picking a notification only brings the app forward.
+
 ## Later milestones
 
 - Local Wi-Fi (LAN) and direct HTTPS/WSS URL connections without relay

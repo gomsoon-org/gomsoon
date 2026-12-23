@@ -178,6 +178,13 @@ export class ScheduleService {
     });
   }
 
+  /** Whether the chat carries a run that has not ended. */
+  isRunChat(sessionId: string): boolean {
+    return [...this.schedules.values()].some((schedule) =>
+      schedule.runs.some((run) => run.status === "running" && run.sessionId === sessionId),
+    );
+  }
+
   list(): ScheduleSummary[] {
     return [...this.schedules.values()]
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))

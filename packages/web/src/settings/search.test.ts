@@ -7,7 +7,15 @@ describe("settings search engine", () => {
 
   it("indexes all five required domains with unique control targets", () => {
     const sectionIds = SETTINGS_SECTIONS.map((s) => s.id);
-    expect(sectionIds).toEqual(["sidebar", "providers", "profiles", "tools", "daemon", "remote"]);
+    expect(sectionIds).toEqual([
+      "sidebar",
+      "providers",
+      "profiles",
+      "tools",
+      "daemon",
+      "notifications",
+      "remote",
+    ]);
 
     const controlIds = items
       .map((item) => item.controlId)
@@ -49,6 +57,19 @@ describe("settings search engine", () => {
       "ctrl-tools-agent",
     );
     expect(searchSettings(items, "mcp").map((i) => i.controlId)).toContain("ctrl-tools-agent");
+  });
+
+  it("finds the notification switches and the test button", () => {
+    expect(searchSettings(items, "notifications")[0]?.section).toBe("notifications");
+    expect(searchSettings(items, "notify_user").map((i) => i.controlId)).toContain(
+      "ctrl-notifications-agent",
+    );
+    expect(searchSettings(items, "permission").map((i) => i.controlId)).toContain(
+      "ctrl-notifications-permission",
+    );
+    expect(searchSettings(items, "test notification")[0]?.controlId).toBe(
+      "ctrl-notifications-test",
+    );
   });
 
   it("includes section page entries and returns empty array for blank query", () => {

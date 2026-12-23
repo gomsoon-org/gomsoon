@@ -50,6 +50,8 @@ import {
   restoreChatSession,
 } from "./api";
 import { subscribePairingDeepLinks } from "./pairing-deeplink";
+import { subscribeNotificationTargets } from "./notifications/open-target";
+import { usePresence } from "./notifications/use-presence";
 import { CommandCenterModal } from "./command-center/CommandCenterModal";
 import type { CommandCenterSessionSummary } from "./command-center/search";
 import { BulkImportDialog } from "./components/BulkImportDialog";
@@ -883,6 +885,29 @@ export function App() {
       setActiveView("workspace");
     },
     [sidebarController],
+  );
+
+  usePresence(
+    activeView === "workspace" ? selectedSessionId : null,
+    (chatId) => wsClientRef.current?.send({ type: "client_presence", chatId }) ?? false,
+    syncGeneration,
+  );
+
+  useEffect(
+    () =>
+      subscribeNotificationTargets(window, (target) => {
+        // The target is on this Mac; while another host is shown there is nothing to open.
+        if (getActiveRemoteHost()) return;
+        setMobileOpen(false);
+        if (target.type === "chat") {
+          // Also reaches a chat that is archived or not listed yet.
+          handleOpenRunChat(target.chatId);
+        } else {
+          setOpenScheduleId(target.scheduleId);
+          setActiveView("schedules");
+        }
+      }),
+    [handleOpenRunChat],
   );
 
   const handleRestoreChat = useCallback(async (sessionId: string) => {

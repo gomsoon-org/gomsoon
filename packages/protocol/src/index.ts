@@ -415,6 +415,26 @@ export const AgentToolsConfigSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
+/** What the Mac notifies about. */
+export const NotificationPreferencesSchema = z.object({
+  /** Off silences everything below. */
+  enabled: z.boolean().default(true),
+  finished: z.boolean().default(false),
+  failed: z.boolean().default(true),
+  permission: z.boolean().default(true),
+  /** Messages that agents write themselves with `notify_user`. */
+  agentMessages: z.boolean().default(true),
+});
+export type NotificationPreferences = z.infer<typeof NotificationPreferencesSchema>;
+
+/** What opens when the user picks a notification. */
+export type NotificationTarget =
+  | { type: "chat"; chatId: string }
+  | { type: "schedule"; scheduleId: string };
+
+/** Whether a notification reached the user, as far as the system says. */
+export type NotificationDelivery = { sent: true } | { sent: false; reason: string };
+
 export const DaemonConfigSchema = z.object({
   port: z.number().int().min(0).max(65535).default(7420),
   host: z.string().default("127.0.0.1"),
@@ -427,6 +447,7 @@ export const DaemonConfigSchema = z.object({
   agentProfiles: z.array(AgentProfileSchema).default([]),
   catalogRefreshTimeoutMs: z.number().int().positive().default(15_000),
   agentTools: AgentToolsConfigSchema.default({}),
+  notifications: NotificationPreferencesSchema.default({}),
 });
 export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;
 
@@ -738,6 +759,11 @@ export const WsClientMessageSchema = z.discriminatedUnion("type", [
     cols: z.number().int().min(20).max(400),
     rows: z.number().int().min(5).max(160),
   }),
+  /** The chat this client has in front of the user right now, so it is not notified about. */
+  z.object({
+    type: z.literal("client_presence"),
+    chatId: z.string().min(1).max(200).nullable(),
+  }),
 ]);
 export type WsClientMessage = z.infer<typeof WsClientMessageSchema>;
 
@@ -790,6 +816,7 @@ export const RedactedDaemonConfigSchema = z.object({
   agentProfiles: z.array(AgentProfileSchema).default([]),
   catalogRefreshTimeoutMs: z.number().int().positive(),
   agentTools: AgentToolsConfigSchema.default({}),
+  notifications: NotificationPreferencesSchema.default({}),
 });
 export type RedactedDaemonConfig = z.infer<typeof RedactedDaemonConfigSchema>;
 
@@ -805,6 +832,7 @@ export type ProviderConfigPatch = z.infer<typeof ProviderConfigPatchSchema>;
 export const DaemonConfigPatchSchema = z.object({
   port: z.number().int().min(0).max(65535).optional(),
   agentTools: z.object({ enabled: z.boolean() }).optional(),
+  notifications: NotificationPreferencesSchema.partial().optional(),
   host: z.string().trim().min(1).optional(),
   appendSystemPrompt: z.string().optional(),
   relayUrl: RelayUrlSchema.nullable().optional(),

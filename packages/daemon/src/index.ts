@@ -10,6 +10,15 @@ import { createSchedules, type ScheduleTiming } from "./schedules/index.js";
 
 export type { LoginItemHost } from "./login-item.js";
 import { AgentToolsService } from "./agent-tools/service.js";
+import { NotificationCenter } from "./notifications/center.js";
+import { notifyUserTool } from "./notifications/tool.js";
+import { preferredChannel, type NotificationSender } from "./notifications/types.js";
+export type {
+  Notification,
+  NotificationDelivery,
+  NotificationSender,
+  NotificationTarget,
+} from "./notifications/types.js";
 import { homedir, hostname } from "node:os";
 import { extname, join, resolve } from "node:path";
 import {
@@ -195,6 +204,8 @@ export interface DaemonOptions {
   lockWaitMs?: number;
   /** Lets the app settings turn opening at login on and off. */
   loginItem?: LoginItemHost;
+  /** Shows notifications to the user. Without one, none are sent. */
+  notificationSender?: NotificationSender;
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   staticDir?: string;
   allowedOrigins?: string[];
@@ -690,6 +701,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       agentProfiles: source.agentProfiles,
       catalogRefreshTimeoutMs: source.catalogRefreshTimeoutMs,
       agentTools: source.agentTools,
+      notifications: source.notifications,
     });
   };
 
@@ -1123,7 +1135,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       pathname.startsWith("/api/accounts") ||
       pathname.startsWith("/api/pairing") ||
       pathname.startsWith("/api/relay") ||
-      pathname === "/api/login-item"
+      pathname === "/api/login-item" ||
+      pathname.startsWith("/api/notifications")
     ) {
       return {
         status: 403,
@@ -1372,6 +1385,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
     channel.onClose(() => {
       clearTimeout(authTimer);
+      notifications.removeClient(channel);
       terminals.dispose();
       authenticatedRemoteChannels.delete(channel);
     });
@@ -1507,6 +1521,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
 
       if (frame.type === "pair_redeem" || frame.type === "device_auth") return;
+      if (frame.type === "client_presence") {
+        notifications.setPresence(channel, frame.chatId);
+        return;
+      }
       if (frame.type !== "rpc_request") {
         terminals.handle(frame);
         return;
@@ -1741,6 +1759,16 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
   // Made after the runtime, which reports to it.
   let schedules: ReturnType<typeof createSchedules> | undefined;
+  const notifications = new NotificationCenter({
+    channels: options.notificationSender
+      ? [preferredChannel(options.notificationSender, () => config.notifications)]
+      : [],
+    // Only ever asked about a chat once the runtime below exists.
+    chat: (sessionId) => chatRuntime.peekSession(sessionId),
+    isRunChat: (sessionId) => schedules?.service.isRunChat(sessionId) ?? false,
+    isAwaiting: (sessionId) => agentTools.isAwaiting(sessionId),
+  });
+  agentTools.registry.register(notifyUserTool(notifications));
 
   const chatRuntime = await ChatRuntimeManager.create({
     agentTools,
@@ -1758,6 +1786,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     onEvent: (event) => {
       agentTools.onChatEvent(event);
       schedules?.onChatEvent(event);
+      notifications.onChatEvent(event);
       broadcast(event);
       if (authenticatedRemoteChannels.size === 0) return;
       const remoteEvent = toRemoteChatEvent(event);
@@ -1773,6 +1802,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     getConfig: () => config,
     agentTools,
     onChange: () => broadcastEverywhere({ type: "schedules_updated" }),
+    onRunFinished: (schedule, run) => notifications.onRunFinished(schedule, run),
     timing: options.scheduleTiming,
   });
 
@@ -1858,6 +1888,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         nextDiskConfig["catalogRefreshTimeoutMs"] = patch.catalogRefreshTimeoutMs;
       }
       if (patch.agentTools !== undefined) nextDiskConfig["agentTools"] = patch.agentTools;
+      if (patch.notifications !== undefined) {
+        nextDiskConfig["notifications"] = { ...baseConfig.notifications, ...patch.notifications };
+      }
       if (patch.relayUrl === null) {
         delete nextDiskConfig["relayUrl"];
       } else if (patch.relayUrl !== undefined) {
@@ -1931,6 +1964,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
       if (patch.relayUrl !== undefined) delete runtimeConfigOverrides.relayUrl;
       if (patch.agentTools !== undefined) delete runtimeConfigOverrides.agentTools;
+      if (patch.notifications !== undefined) delete runtimeConfigOverrides.notifications;
       if (patch.catalogRefreshTimeoutMs !== undefined) {
         delete runtimeConfigOverrides.catalogRefreshTimeoutMs;
       }
@@ -2515,6 +2549,16 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return;
     }
 
+    // Only for this Mac: it shows a notification here.
+    if (method === "POST" && pathname === "/api/notifications/test") {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, { error: "forbidden", message: "Only this Mac can send a test" });
+        return;
+      }
+      sendJson(req, res, 200, await notifications.sendTest());
+      return;
+    }
+
     // Only for this Mac: it changes what macOS starts at login.
     if (pathname === "/api/login-item") {
       if (!isLocalLoopbackAuthorized(req, originOptions)) {
@@ -3015,6 +3059,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           return;
         }
 
+        if (parsed.data.type === "client_presence") {
+          notifications.setPresence(socket, parsed.data.chatId);
+          return;
+        }
         terminals.handle(parsed.data);
       } catch {
         sendWs(socket, { type: "ws_error", error: "internal_error" });
@@ -3022,6 +3070,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     });
 
     socket.once("close", () => {
+      notifications.removeClient(socket);
       terminals.dispose();
     });
   });
@@ -3151,6 +3200,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         server.closeIdleConnections?.();
         ptyManager.disposeAll();
         agentTools.beginClose();
+        notifications.close();
         const schedulesClosed = schedules!.close();
         // Dispose chatRuntime and providerRegistry BEFORE accountManager so in-flight turns can
         // persist quota_wait_cancelled / cooldowns cleanly before AccountManager rejects writes.

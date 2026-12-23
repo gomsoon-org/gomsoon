@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, powerMonitor } from "electron";
-import { startDaemon, type RunningDaemon } from "@gomsoon/daemon";
+import { app, BrowserWindow, dialog, Notification, powerMonitor } from "electron";
+import { startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
 import { loginItemFor, startedAtLogin } from "./login-item.js";
+import { systemPermission } from "./notification-permission.js";
+import { macNotificationSender, targetFragment } from "./notifications.js";
 import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
 
@@ -12,6 +14,7 @@ let runningDaemon: RunningDaemon | undefined;
 let detachPowerMonitor: (() => void) | undefined;
 let mainWindow: BrowserWindow | undefined;
 let pendingDeepLinkUrl: string | undefined;
+let pendingTargetFragment: string | undefined;
 let quitting = false;
 let cleanupDone = false;
 
@@ -33,11 +36,30 @@ function forwardDeepLinkToWindow(window: BrowserWindow, rawUrl: string): void {
   const fragment = rawUrl.slice(hashIdx);
   // Only pass validated base64url offer fragment characters to the renderer hash
   if (!/^#offer=[A-Za-z0-9_-]+$/.test(fragment)) return;
+  setWindowFragment(window, fragment);
+}
+
+function setWindowFragment(window: BrowserWindow, fragment: string): void {
   void window.webContents
     .executeJavaScript(`window.location.hash = ${JSON.stringify(fragment)};`)
     .catch(() => {
       // ignore if window is closing
     });
+}
+
+/** Brings the app forward, on what the notification was about if it names something. */
+function openTarget(target: NotificationTarget | undefined): void {
+  const fragment = target && targetFragment(target);
+  app.focus({ steal: true });
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (fragment) setWindowFragment(mainWindow, fragment);
+    return;
+  }
+  pendingTargetFragment = fragment;
+  if (runningDaemon) void createMainWindow(runningDaemon.port);
 }
 
 async function createMainWindow(daemonPort: number): Promise<void> {
@@ -70,6 +92,11 @@ async function createMainWindow(daemonPort: number): Promise<void> {
     pendingDeepLinkUrl = undefined;
     forwardDeepLinkToWindow(window, url);
   }
+  if (pendingTargetFragment) {
+    const fragment = pendingTargetFragment;
+    pendingTargetFragment = undefined;
+    setWindowFragment(window, fragment);
+  }
 }
 
 app.on("open-url", (event, url) => {
@@ -89,7 +116,16 @@ app.whenReady().then(async () => {
   hydrateGuiProcessPath();
   const staticDir = resolveWebDistDir();
   try {
-    runningDaemon = await startDaemon({ staticDir, loginItem: loginItemFor(app) });
+    runningDaemon = await startDaemon({
+      staticDir,
+      loginItem: loginItemFor(app),
+      notificationSender: macNotificationSender({
+        isSupported: () => Notification.isSupported(),
+        permission: systemPermission(),
+        create: (content) => new Notification(content),
+        open: openTarget,
+      }),
+    });
   } catch (error) {
     // Such as another daemon on the same data folder, or its port being taken.
     const reason = error instanceof Error ? error.message : String(error);
@@ -99,7 +135,9 @@ app.whenReady().then(async () => {
   }
   detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon);
   // Started at login, the app only runs schedules until someone opens it or follows a link.
-  if (!startedAtLogin(app) || pendingDeepLinkUrl) await createMainWindow(runningDaemon.port);
+  if (!startedAtLogin(app) || pendingDeepLinkUrl || pendingTargetFragment) {
+    await createMainWindow(runningDaemon.port);
+  }
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0 && runningDaemon) {

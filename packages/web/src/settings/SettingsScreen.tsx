@@ -35,6 +35,7 @@ import {
 import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { LoginItemRow } from "./LoginItemRow";
+import { NotificationSettings } from "../notifications/NotificationSettings";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./catalog";
 import { ArrowLeftIcon, PlusIcon, RefreshIcon, SearchIcon, SectionIcon } from "./icons";
@@ -150,6 +151,8 @@ export function SettingsScreen({
   const [cliOpen, setCliOpen] = useState(false);
   // The accounts store only ever holds this machine's accounts, so never show it as a remote host's.
   const remoteHost = getActiveRemoteHost();
+  // What a Mac notifies about is set on that Mac, so a paired client has no such page.
+  const paired = remoteHost !== null || nativeMobile;
   const accountsUnavailableReason = remoteHost
     ? `Provider accounts for ${remoteHost.hostName} can only be managed on that Mac.`
     : nativeMobile
@@ -493,8 +496,11 @@ export function SettingsScreen({
   }, []);
 
   const searchResults = useMemo(
-    () => searchSettings(settingsItems, query),
-    [settingsItems, query],
+    () =>
+      searchSettings(settingsItems, query).filter(
+        (item) => !(paired && item.section === "notifications"),
+      ),
+    [settingsItems, query, paired],
   );
   const hasQuery = query.trim().length > 0;
 
@@ -774,7 +780,9 @@ export function SettingsScreen({
 
   const activeSectionMeta = SETTINGS_SECTIONS.find((s) => s.id === section)!;
   const workspaceSections = SETTINGS_SECTIONS.filter((s) => s.group === "Workspace");
-  const hostSections = SETTINGS_SECTIONS.filter((s) => s.group === "Host & Agents");
+  const hostSections = SETTINGS_SECTIONS.filter(
+    (s) => s.group === "Host & Agents" && !(paired && s.id === "notifications"),
+  );
 
   const rowClass = (controlId: string, opts?: { col?: boolean; stackMobile?: boolean }) =>
     `gm-setting-row${opts?.col ? " col" : ""}${opts?.stackMobile ? " stack-mobile" : ""}${
@@ -1868,6 +1876,13 @@ export function SettingsScreen({
                 <LoginItemRow className={rowClass("ctrl-daemon-login")} />
               </div>
             )}
+
+            {section === "notifications" &&
+              (paired ? (
+                <p className="gm-setting-desc">Notifications are set up on the Mac itself.</p>
+              ) : (
+                <NotificationSettings rowClass={rowClass} onConfigSynced={onConfigSynced} />
+              ))}
 
             {/* ===================== REMOTE ACCESS ===================== */}
             {section === "remote" && (

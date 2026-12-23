@@ -12,6 +12,9 @@ files:
   - dist/**/*
   - "!**/*.map"
   - "!**/*.test.*"
+# Loaded from disk, where its signature can be checked.
+asarUnpack:
+  - dist/native/*.node
 extraResources:
   - from: ../web/dist
     to: web-dist
