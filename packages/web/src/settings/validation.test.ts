@@ -88,6 +88,7 @@ describe("settings validation & diff helpers", () => {
         host: "127.0.0.1",
         port: 7420,
         appendSystemPrompt: "Old prompt",
+        agentTools: { enabled: true },
         catalogRefreshTimeoutMs: 15000,
         relayUrl: "https://relay.gomsoon.dev",
         providers: {

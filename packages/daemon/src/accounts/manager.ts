@@ -685,6 +685,11 @@ export class AccountManager {
     return getIsolatedAccountPath(this.accountsRootDir, provider, accountId);
   }
 
+  /** Claude keeps the user's own MCP servers in this file, outside its config folder. */
+  getUserClaudeConfigPath(): string {
+    return join(this.roots.homeDir, ".claude.json");
+  }
+
   getProviderDefaultDir(provider: ProviderId): string {
     return getDefaultDirForProvider(this.roots, provider);
   }

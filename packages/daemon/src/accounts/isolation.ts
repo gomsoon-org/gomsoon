@@ -316,7 +316,7 @@ function isSensitiveUrlString(raw: string): boolean {
   }
 }
 
-function sanitizeMcpServersObject(raw: unknown): Record<string, unknown> | undefined {
+export function sanitizeMcpServersObject(raw: unknown): Record<string, unknown> | undefined {
   if (!isRecord(raw)) return undefined;
   const sanitizedServers: Record<string, unknown> = {};
   for (const [serverName, serverCfg] of Object.entries(raw)) {

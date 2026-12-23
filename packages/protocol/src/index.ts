@@ -255,6 +255,7 @@ export const WorkspaceRecordSchema = z.object({
   cwd: z.string().min(1),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
+  archivedAt: z.string().datetime().optional(),
 });
 export type WorkspaceRecord = z.infer<typeof WorkspaceRecordSchema>;
 
@@ -397,6 +398,11 @@ export const RelayUrlSchema = z
     { message: "Relay URL must be a valid wss:// or https:// URL (ws:// allowed on localhost only)" },
   );
 
+/** The MCP server with tools for working with other agents, given to every agent Gomsoon starts. */
+export const AgentToolsConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+});
+
 export const DaemonConfigSchema = z.object({
   port: z.number().int().min(0).max(65535).default(7420),
   host: z.string().default("127.0.0.1"),
@@ -408,6 +414,7 @@ export const DaemonConfigSchema = z.object({
   providers: z.record(ProviderIdSchema, ProviderConfigSchema).default({}),
   agentProfiles: z.array(AgentProfileSchema).default([]),
   catalogRefreshTimeoutMs: z.number().int().positive().default(15_000),
+  agentTools: AgentToolsConfigSchema.default({}),
 });
 export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;
 
@@ -628,6 +635,12 @@ export const ChatSessionStateSchema = z.object({
   cwd: z.string().min(1),
   model: z.string().min(1).optional(),
   mode: PermissionModeSchema.default("auto"),
+  /** Effort of the latest turn, reused for turns that another agent starts. */
+  reasoningEffort: z.string().min(1).optional(),
+  /** The chat whose agent started this one. */
+  parentSessionId: z.string().min(1).optional(),
+  /** Archived chats leave the lists but keep their transcript. */
+  archivedAt: z.string().datetime().optional(),
   status: ChatSessionStatusSchema.default("idle"),
   revision: z.number().int().nonnegative().default(0),
   activeTurnId: z.string().min(1).nullable().optional(),
@@ -772,6 +785,7 @@ export const RedactedDaemonConfigSchema = z.object({
   providers: z.record(ProviderIdSchema, RedactedProviderConfigSchema).default({}),
   agentProfiles: z.array(AgentProfileSchema).default([]),
   catalogRefreshTimeoutMs: z.number().int().positive(),
+  agentTools: AgentToolsConfigSchema.default({}),
 });
 export type RedactedDaemonConfig = z.infer<typeof RedactedDaemonConfigSchema>;
 
@@ -786,6 +800,7 @@ export type ProviderConfigPatch = z.infer<typeof ProviderConfigPatchSchema>;
 
 export const DaemonConfigPatchSchema = z.object({
   port: z.number().int().min(0).max(65535).optional(),
+  agentTools: z.object({ enabled: z.boolean() }).optional(),
   host: z.string().trim().min(1).optional(),
   appendSystemPrompt: z.string().optional(),
   relayUrl: RelayUrlSchema.nullable().optional(),

@@ -201,6 +201,7 @@ describe("attachments reach the providers", () => {
       },
     ]);
     expect(call!["args"]).toContain(`--add-dir=${join(harness.homeDir, "attachments", sessionId)}`);
+    expect(call!["args"]).toContain("--mcp-config");
     expect(state.title).toBe("photo.png");
     expect(state.messages[0]?.text).toBe("");
     expect(state.messages[0]?.attachments).toEqual([
@@ -316,14 +317,16 @@ describe("attachments reach the providers", () => {
       (logFile) => `
 import { appendFileSync } from "node:fs";
 import readline from "node:readline";
+let threadConfig;
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
     console.log(JSON.stringify({ id: msg.id, result: {} }));
   } else if (msg.method === "thread/start") {
+    threadConfig = msg.params.config;
     console.log(JSON.stringify({ id: msg.id, result: { thread: { id: "thread-1" } } }));
   } else if (msg.method === "turn/start") {
-    appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(msg.params) + "\\n");
+    appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ ...msg.params, threadConfig }) + "\\n");
     console.log(JSON.stringify({ id: msg.id, result: { turn: { id: "turn-1" } } }));
     console.log(JSON.stringify({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } }));
   }
@@ -341,6 +344,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       { type: "text", text: `Describe\n\nAttached files (saved on this computer):\n- ${image}` },
       { type: "localImage", path: image },
     ]);
+    expect(JSON.stringify((await harness.calls())[0]!["threadConfig"])).toContain("gomsoon");
   });
 
   it("Codex exec gets an image argument, also when resuming", async () => {
@@ -367,7 +371,10 @@ console.log(JSON.stringify({ type: "turn.completed" }));
     const calls = await harness.calls();
     const args = calls.map((c) => c["args"] as string[]);
     expect(args[0]!.slice(-2)).toEqual([`--image=${first}`, "-"]);
-    expect(args[1]!.slice(-4)).toEqual(["resume", "thread-exec-1", `--image=${second}`, "-"]);
+    expect(args[1]!.slice(-2)).toEqual([`--image=${second}`, "-"]);
+    expect(args[1]!.join(" ")).toContain("resume thread-exec-1");
+    // The agent tools connection travels with the files.
+    expect(args[1]!.join(" ")).toContain("mcp_servers.gomsoon");
     expect(calls[0]!["prompt"]).toContain(`- ${first}`);
   });
 
@@ -384,6 +391,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     reply({ protocolVersion: 1, agentCapabilities: {
       promptCapabilities: { image: true },
       sessionCapabilities: { additionalDirectories: {} },
+      mcpCapabilities: { http: true },
     } });
   } else if (msg.method === "session/new") {
     reply({ sessionId: "acp-1" });
@@ -418,6 +426,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     ]);
     const directory = join(harness.homeDir, "attachments", sessionId);
     expect(params("session/new")["additionalDirectories"]).toEqual([directory]);
+    expect(params("session/new")["mcpServers"]).toMatchObject([{ name: "gomsoon" }]);
     const spawnArgs = calls.find((c) => c["method"] === "spawn")!["args"] as string[];
     if (provider === "gemini") {
       expect(spawnArgs).toContain(`--include-directories=${directory}`);

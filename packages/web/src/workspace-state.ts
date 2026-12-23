@@ -321,7 +321,7 @@ export function mergeSidebarSessions(
   }
 
   for (const live of liveSessions) {
-    if (archivedIds.has(live.sessionId)) continue;
+    if (archivedIds.has(live.sessionId) || live.archivedAt) continue;
     const existing = byId.get(live.sessionId);
     byId.set(live.sessionId, {
       id: live.sessionId,

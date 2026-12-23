@@ -1,0 +1,741 @@
+/** The built-in tools. Later features add their own through `AgentToolRegistry.register`. */
+import { randomUUID } from "node:crypto";
+import { isAbsolute } from "node:path";
+import type { ChatSessionState, DaemonConfig, PermissionMode } from "@gomsoon/protocol";
+import {
+  ChatTurnConflictError,
+  PermissionNotFoundError,
+  type ChatRuntimeManager,
+} from "../chat/chat-runtime.js";
+import { resolveExecutablePath } from "../providers/launch-config.js";
+import type { ProviderRegistry } from "../providers/registry.js";
+import { WorkspaceMismatchError, type SessionImportService } from "../sessions/session-importer.js";
+import type { PtyTerminalManager } from "../terminal/pty-manager.js";
+import { clip, clipStart, oneLine, tagged, type AgentNotifications } from "./notifications.js";
+import { AgentToolError, type AgentToolDefinition, type JsonSchema, type ToolContext } from "./registry.js";
+
+export interface AgentToolDeps {
+  chat: ChatRuntimeManager;
+  workspaces: SessionImportService;
+  providers: ProviderRegistry;
+  terminals: PtyTerminalManager;
+  notifications: AgentNotifications;
+  getConfig: () => DaemonConfig;
+  baseEnv: NodeJS.ProcessEnv;
+  /** Ends every token of a chat. */
+  revoke: (sessionId: string) => void;
+}
+
+const AGENT_PROVIDERS = ["claude", "codex", "gemini", "antigravity"] as const;
+const MODE_RANK: Record<PermissionMode, number> = { plan: 0, ask: 1, auto: 2 };
+const ACCESS_MODES = [
+  { id: "auto", description: "Runs tools without asking" },
+  { id: "ask", description: "Asks before it changes anything" },
+  { id: "plan", description: "Reads and plans, changes nothing" },
+];
+const KEYS: Record<string, string> = {
+  enter: "\r",
+  tab: "\t",
+  escape: "\u001b",
+  backspace: "\u007f",
+  up: "\u001b[A",
+  down: "\u001b[B",
+  right: "\u001b[C",
+  left: "\u001b[D",
+  ctrl_c: "\u0003",
+  ctrl_d: "\u0004",
+};
+// Colour, cursor and title sequences, which only make sense on a screen.
+const TERMINAL_CODES =
+  /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-?]*[ -/]*[@-~]|\u001b[@-_]|\r(?!\n)/g;
+const MAX_TEXT_CHARS = 4_000;
+const PAGE_CHARS = 16_000;
+const CONTROL_NAMES: Record<string, string> = {
+  "\r": "enter",
+  "\n": "newline",
+  "\t": "tab",
+  "\u001b": "escape",
+  "\u0003": "ctrl_c",
+  "\u0004": "ctrl_d",
+  "\u007f": "backspace",
+};
+
+/** Names the characters that would not show or would reorder a line, and keeps line breaks. */
+function visible(typed: string): string {
+  return typed
+    .replace(/\r\n|[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/gu, (c) => {
+      if (c === "\r\n") return " [enter]\n";
+      const name = CONTROL_NAMES[c] ?? `0x${c.codePointAt(0)!.toString(16).padStart(2, "0")}`;
+      return c === "\r" || c === "\n" ? ` [${name}]\n` : ` [${name}] `;
+    })
+    .trim();
+}
+const BUSY =
+  "That agent is busy. Cancel it first, or try again later. You get no message when its current task ends unless you started that task.";
+const AWAITED =
+  "That agent is busy and is waiting for your reply. End your turn with your question or result; it is sent to that agent then. If you are waiting for other agents, only your last reply is sent, after they report, so repeat it then.";
+
+function object(properties: Record<string, JsonSchema>, required: string[] = []): JsonSchema {
+  return { type: "object", properties, required };
+}
+
+function text(description: string, values?: readonly string[]): JsonSchema {
+  return { type: "string", description, ...(values ? { enum: [...values] } : {}) };
+}
+
+const AGENT_ID = text("ID of the agent, as returned by create_agent or list_agents");
+const WORKSPACE_ID = text("ID of the workspace, as returned by list_workspaces");
+const TERMINAL_ID = text("ID of the terminal, as returned by list_terminals");
+
+export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
+  const { chat, workspaces, terminals, notifications } = deps;
+
+  const agent = (agentId: unknown): ChatSessionState => {
+    const state = chat.peekSession(String(agentId));
+    if (!state) throw new AgentToolError(`Agent not found: ${String(agentId)}`);
+    return state;
+  };
+  const otherAgent = (agentId: unknown, context: ToolContext): ChatSessionState => {
+    const state = agent(agentId);
+    if (state.sessionId === context.callerSessionId) {
+      throw new AgentToolError("That is your own chat");
+    }
+    return state;
+  };
+  const isStartedBy = (agentId: string, callerId: string): boolean => {
+    const seen = new Set<string>();
+    let current = chat.peekSession(agentId)?.parentSessionId;
+    while (current && !seen.has(current)) {
+      if (current === callerId) return true;
+      seen.add(current);
+      current = chat.peekSession(current)?.parentSessionId;
+    }
+    return false;
+  };
+  const checkCeiling = (mode: PermissionMode, context: ToolContext): void => {
+    if (MODE_RANK[mode] > MODE_RANK[context.mode]) {
+      throw new AgentToolError(
+        `An agent cannot run in ${mode} mode when it is driven from a chat in ${context.mode} mode`,
+      );
+    }
+  };
+  const workspace = (workspaceId: unknown) => {
+    const record = workspaces.getWorkspace(String(workspaceId));
+    if (!record || record.archivedAt) {
+      throw new AgentToolError(`Workspace not found: ${String(workspaceId)}`);
+    }
+    return record;
+  };
+  const ownWorkspaceId = (context: ToolContext) => agent(context.callerSessionId).workspaceId;
+  const chosenWorkspace = (args: Record<string, unknown>, context: ToolContext) =>
+    workspace(args["workspaceId"] ?? ownWorkspaceId(context));
+
+  const named = (state: ChatSessionState) => `"${oneLine(state.title)}"`;
+  const about = (verb: string) => (args: Record<string, unknown>) => {
+    const state = agent(args["agentId"]);
+    return { summary: `${verb} agent ${named(state)}`, cwd: state.cwd };
+  };
+
+  const summary = (state: ChatSessionState) => ({
+    agentId: state.sessionId,
+    title: state.title,
+    provider: state.provider,
+    model: state.model,
+    effort: state.reasoningEffort,
+    mode: state.mode,
+    status: state.status,
+    workspaceId: state.workspaceId,
+    startedBy: state.parentSessionId,
+    updatedAt: state.updatedAt,
+  });
+
+  /**
+   * Starts a turn in another chat and, unless told otherwise, watches it for the caller. Returns
+   * whether the message answered that chat in place of the caller's reply.
+   */
+  const startTurn = async (
+    context: ToolContext,
+    target: { sessionId: string; mode: PermissionMode },
+    input: { prompt: string; effort?: string; notify: boolean },
+  ): Promise<boolean> => {
+    const busy = () =>
+      new AgentToolError(
+        notifications.expectsReplyFrom(target.sessionId, context.callerSessionId) ? AWAITED : BUSY,
+      );
+    const clientRequestId = `agent-${randomUUID()}`;
+    const turnId = `turn-${clientRequestId}`;
+    if (input.notify) {
+      await notifications.watch({
+        watcherId: context.callerSessionId,
+        agentId: target.sessionId,
+        turnId,
+      });
+    }
+    try {
+      // Sending now would cancel the wait, and the task with it.
+      if (chat.peekSession(target.sessionId)?.status === "waiting_for_quota") {
+        throw busy();
+      }
+      await chat.sendTurn(target.sessionId, {
+        prompt: input.prompt,
+        mode: target.mode,
+        reasoningEffort: input.effort,
+        clientRequestId,
+      });
+    } catch (err) {
+      await notifications.unwatchTurn(turnId);
+      if (err instanceof ChatTurnConflictError) throw busy();
+      throw err;
+    }
+    return notifications.answered(context.callerSessionId, target.sessionId, turnId);
+  };
+
+  const nextStep = (notify: boolean) =>
+    notify
+      ? "You will get a message when it finishes, fails or needs permission. End your turn; do not poll."
+      : "You will not be told when it finishes.";
+
+  const agents: AgentToolDefinition[] = [
+    {
+      name: "create_agent",
+      description:
+        "Start a new agent in its own chat with a first task. It can use another provider. It does not see this conversation, so put everything it needs in the prompt. See list_providers for models and efforts.",
+      inputSchema: object(
+        {
+          provider: text("Provider to run it on", AGENT_PROVIDERS),
+          prompt: text("The task, with all the context the agent needs"),
+          title: text("Short chat title"),
+          model: text("Model ID. Leave out for the provider's default"),
+          effort: text("Reasoning effort. Leave out for the model's default"),
+          mode: text("Access mode, at most your own. Defaults to yours", ["auto", "ask", "plan"]),
+          workspaceId: text("Workspace to work in. Defaults to yours"),
+          notify: { type: "boolean", description: "Set false if you do not need to hear back" },
+        },
+        ["provider", "prompt"],
+      ),
+      check: (args, context) => {
+        checkCeiling((args["mode"] as PermissionMode | undefined) ?? context.mode, context);
+        if (!String(args["prompt"]).trim()) throw new AgentToolError("'prompt' is empty");
+        const provider = args["provider"] as (typeof AGENT_PROVIDERS)[number];
+        if (provider !== "antigravity" && deps.getConfig().providers?.[provider]?.enabled === false) {
+          throw new AgentToolError(`${provider} is turned off in Gomsoon`);
+        }
+        chosenWorkspace(args, context);
+      },
+      preview: (args, context) => ({
+        summary: `Start a ${String(args["provider"])} agent in ${String(args["mode"] ?? context.mode)} mode`,
+        command: clip(String(args["prompt"]), MAX_TEXT_CHARS),
+        cwd: chosenWorkspace(args, context).cwd,
+      }),
+      handler: async (args, context) => {
+        const notify = args["notify"] !== false;
+        const state = await chat.createSession(
+          {
+            workspaceId: chosenWorkspace(args, context).id,
+            provider: args["provider"] as (typeof AGENT_PROVIDERS)[number],
+            title: (args["title"] as string | undefined)?.trim().slice(0, 160) || undefined,
+            model: (args["model"] as string | undefined)?.trim() || undefined,
+            mode: (args["mode"] as PermissionMode | undefined) ?? context.mode,
+          },
+          { parentSessionId: context.callerSessionId },
+        );
+        const effort = (args["effort"] as string | undefined)?.trim() || undefined;
+        const takesEffort = state.provider === "claude" || state.provider === "codex";
+        await startTurn(context, state, {
+          prompt: String(args["prompt"]),
+          effort: takesEffort ? effort : undefined,
+          notify,
+        });
+        return {
+          agentId: state.sessionId,
+          next: nextStep(notify),
+          ...(effort && !takesEffort
+            ? { warning: `${state.provider} takes no reasoning effort, so it was not applied` }
+            : {}),
+        };
+      },
+    },
+    {
+      name: "list_agents",
+      description: "List chats with agents, newest first.",
+      access: "read",
+      inputSchema: object({ workspaceId: WORKSPACE_ID }),
+      handler: (args, context) => ({
+        yourAgentId: context.callerSessionId,
+        agents: chat
+          .listSessions()
+          .filter((s) => !chat.isArchived(s.sessionId))
+          .filter((s) => !args["workspaceId"] || s.workspaceId === args["workspaceId"])
+          .slice(0, 50)
+          .map(summary),
+      }),
+    },
+    {
+      name: "get_agent_status",
+      description: "Get one agent's status, last error and pending permission requests.",
+      access: "read",
+      inputSchema: object({ agentId: AGENT_ID }, ["agentId"]),
+      handler: async (args) => {
+        const state = await chat.getSession(String(args["agentId"]));
+        if (!state) throw new AgentToolError(`Agent not found: ${String(args["agentId"])}`);
+        return {
+          ...summary(state),
+          error: state.error,
+          resumeAt: state.quotaWait?.resumeAt,
+          pendingPermissions: state.pendingPermissions,
+        };
+      },
+    },
+    {
+      name: "get_agent_activity",
+      description:
+        "Read an agent's recent messages and the tools it used. A long message shows its end; pass its ID and an offset to read all of it.",
+      access: "read",
+      inputSchema: object(
+        {
+          agentId: AGENT_ID,
+          limit: { type: "integer", description: "Messages to return (10)" },
+          messageId: text("Read this one message in full, in pages"),
+          offset: { type: "integer", description: "Character to start the page at (0)" },
+        },
+        ["agentId"],
+      ),
+      handler: async (args) => {
+        const state = await chat.getSession(String(args["agentId"]));
+        if (!state) throw new AgentToolError(`Agent not found: ${String(args["agentId"])}`);
+        if (args["messageId"] !== undefined) {
+          const message = state.messages.find((m) => m.id === args["messageId"]);
+          if (!message) throw new AgentToolError(`Message not found: ${String(args["messageId"])}`);
+          const start = Math.max((args["offset"] as number | undefined) ?? 0, 0);
+          let end = start + PAGE_CHARS;
+          // A page must not end between the two halves of a character.
+          if (/[\ud800-\udbff]/.test(message.text.charAt(end - 1))) end -= 1;
+          return {
+            messageId: message.id,
+            length: message.text.length,
+            text: message.text.slice(start, end),
+            ...(end < message.text.length ? { nextOffset: end } : {}),
+          };
+        }
+        const limit = Math.min(Math.max((args["limit"] as number | undefined) ?? 10, 1), 50);
+        return {
+          status: state.status,
+          messages: state.messages.slice(-limit).map((message) => ({
+            id: message.id,
+            role: message.role,
+            text: clipStart(message.text, MAX_TEXT_CHARS),
+            ...(message.toolCalls.length
+              ? {
+                  tools: message.toolCalls.slice(-30).map((tool) => ({
+                    name: tool.name,
+                    status: tool.status,
+                    summary: clip(tool.summary, 200),
+                  })),
+                }
+              : {}),
+          })),
+        };
+      },
+    },
+    {
+      name: "send_agent_message",
+      description: "Send another task or follow-up to an agent that is not busy.",
+      inputSchema: object(
+        {
+          agentId: AGENT_ID,
+          prompt: text("The message"),
+          notify: { type: "boolean", description: "Set false if you do not need to hear back" },
+        },
+        ["agentId", "prompt"],
+      ),
+      check: (args, context) => {
+        const state = otherAgent(args["agentId"], context);
+        if (chat.isArchived(state.sessionId)) throw new AgentToolError("That agent is archived");
+        checkCeiling(state.mode, context);
+        if (!String(args["prompt"]).trim()) throw new AgentToolError("'prompt' is empty");
+      },
+      preview: (args) => {
+        const state = agent(args["agentId"]);
+        return {
+          summary: `Send a message to agent ${named(state)}`,
+          command: clip(String(args["prompt"]), MAX_TEXT_CHARS),
+          cwd: state.cwd,
+        };
+      },
+      handler: async (args, context) => {
+        const state = otherAgent(args["agentId"], context);
+        const notify = args["notify"] !== false;
+        const sender = agent(context.callerSessionId);
+        const asks = notifications.isQuestion(sender.sessionId, state.sessionId);
+        const replaced = await startTurn(context, state, {
+          prompt: [
+            `[Gomsoon] Message from agent ${named(sender)} (${sender.sessionId}). The user did not write it.`,
+            ...(notify
+              ? [
+                  "Your reply at the end of this turn is sent back to that agent. " +
+                    (asks
+                      ? "If you start or message another agent in this turn, only your last reply is sent, after that agent reports. To answer now, use send_agent_message; that message then counts as your answer."
+                      : "If you are still waiting for other agents then, only your last reply is sent, after they report."),
+                ]
+              : []),
+            ...tagged("agent-message", String(args["prompt"])),
+          ].join("\n"),
+          effort: state.reasoningEffort,
+          notify,
+        });
+        return {
+          agentId: state.sessionId,
+          next: nextStep(notify),
+          ...(replaced
+            ? {
+                answer:
+                  "This message counts as your answer to it, so your reply at the end of this turn will not be sent to it.",
+              }
+            : {}),
+        };
+      },
+    },
+    {
+      name: "cancel_agent",
+      description: "Stop what an agent is doing now. The chat stays, and agents it started keep running.",
+      inputSchema: object({ agentId: AGENT_ID }, ["agentId"]),
+      check: (args, context) => void otherAgent(args["agentId"], context),
+      preview: about("Stop"),
+      handler: async (args, context) => {
+        const { sessionId } = otherAgent(args["agentId"], context);
+        await notifications.forget(context.callerSessionId, sessionId);
+        const cancelled = await chat.cancelTurn(sessionId);
+        // An agent between turns may still be waiting for agents of its own.
+        const stoppedWaiting = await notifications.stop(sessionId);
+        return { cancelled, ...(stoppedWaiting ? { stoppedWaiting } : {}) };
+      },
+    },
+    {
+      name: "archive_agent",
+      description: "Stop an agent and remove its chat from the lists. Agents it started keep running.",
+      inputSchema: object({ agentId: AGENT_ID }, ["agentId"]),
+      check: (args, context) => void otherAgent(args["agentId"], context),
+      preview: about("Archive"),
+      handler: async (args, context) => {
+        const { sessionId } = otherAgent(args["agentId"], context);
+        await notifications.forget(context.callerSessionId, sessionId);
+        deps.revoke(sessionId);
+        await chat.archiveSession(sessionId);
+        await workspaces.archiveSession(sessionId);
+        await notifications.archived(sessionId);
+        return { archived: true };
+      },
+    },
+    {
+      name: "list_pending_permissions",
+      description: "List permission requests waiting on agents that you started.",
+      access: "read",
+      inputSchema: object({}),
+      handler: (_args, context) => ({
+        requests: chat
+          .listSessions()
+          .filter((s) => isStartedBy(s.sessionId, context.callerSessionId))
+          .flatMap((s) =>
+            s.pendingPermissions.map((p) => ({
+              agentId: s.sessionId,
+              requestId: p.id,
+              toolName: p.toolName,
+              summary: p.summary,
+              command: p.command,
+              input: p.input === undefined ? undefined : clip(p.input, MAX_TEXT_CHARS),
+              cwd: p.cwd,
+            })),
+          ),
+      }),
+    },
+    {
+      name: "respond_to_permission",
+      description: "Allow or deny a permission request of an agent that you started.",
+      inputSchema: object(
+        {
+          agentId: AGENT_ID,
+          requestId: text("ID of the request"),
+          decision: text("Your answer", ["allow_once", "allow_session", "deny"]),
+        },
+        ["agentId", "requestId", "decision"],
+      ),
+      check: (args, context) => {
+        if (!isStartedBy(String(args["agentId"]), context.callerSessionId)) {
+          throw new AgentToolError(
+            "You did not start this agent, so only the user can answer its requests",
+          );
+        }
+        if (!agent(args["agentId"]).pendingPermissions.some((p) => p.id === args["requestId"])) {
+          throw new AgentToolError("That request is no longer waiting for an answer");
+        }
+      },
+      preview: (args) => {
+        const state = agent(args["agentId"]);
+        const request = state.pendingPermissions.find((p) => p.id === args["requestId"]);
+        if (!request) return {};
+        const { toolName, summary, command, input, cwd } = request;
+        return {
+          summary: `Answer ${String(args["decision"])} to "${oneLine(summary)}" for agent ${named(state)}`,
+          command: command ?? summary,
+          cwd,
+          details: {
+            ...args,
+            request: {
+              toolName,
+              summary,
+              command,
+              input: input === undefined ? undefined : clip(input, MAX_TEXT_CHARS),
+              cwd,
+            },
+          },
+        };
+      },
+      handler: async (args) => {
+        try {
+          await chat.respondPermission(
+            String(args["agentId"]),
+            String(args["requestId"]),
+            args["decision"] as "allow_once" | "allow_session" | "deny",
+          );
+        } catch (err) {
+          if (err instanceof PermissionNotFoundError) {
+            throw new AgentToolError("That request is no longer waiting for an answer");
+          }
+          throw err;
+        }
+        return { answered: true };
+      },
+    },
+  ];
+
+  const places: AgentToolDefinition[] = [
+    {
+      name: "list_workspaces",
+      description: "List the folders Gomsoon works in.",
+      access: "read",
+      inputSchema: object({}),
+      handler: (_args, context) => ({
+        yourWorkspaceId: ownWorkspaceId(context),
+        workspaces: workspaces
+          .listWorkspaces()
+          .map((w) => ({ id: w.id, name: w.name, path: w.cwd })),
+      }),
+    },
+    {
+      name: "create_workspace",
+      description: "Add an existing folder as a workspace.",
+      inputSchema: object({ path: text("Absolute folder path"), name: text("Display name") }, [
+        "path",
+      ]),
+      check: (args) => {
+        if (!isAbsolute(String(args["path"]))) throw new AgentToolError("'path' must be absolute");
+      },
+      preview: (args) => ({ summary: "Add a workspace folder", cwd: String(args["path"]) }),
+      handler: async (args) => {
+        try {
+          const result = await workspaces.createWorkspace({
+            cwd: String(args["path"]),
+            name: (args["name"] as string | undefined)?.trim().slice(0, 140),
+          });
+          const { id, name, cwd } = result.workspace;
+          return { workspace: { id, name, path: cwd }, created: result.created };
+        } catch (err) {
+          if (err instanceof WorkspaceMismatchError) throw new AgentToolError(err.message);
+          throw err;
+        }
+      },
+    },
+    {
+      name: "rename_workspace",
+      description: "Change a workspace's display name.",
+      inputSchema: object({ workspaceId: WORKSPACE_ID, name: text("New name") }, [
+        "workspaceId",
+        "name",
+      ]),
+      check: (args) => {
+        workspace(args["workspaceId"]);
+        if (!String(args["name"]).trim()) throw new AgentToolError("'name' is empty");
+      },
+      preview: (args) => {
+        const { name, cwd } = workspace(args["workspaceId"]);
+        return { summary: `Rename workspace "${name}" to "${oneLine(String(args["name"]))}"`, cwd };
+      },
+      handler: async (args) => {
+        await workspaces.renameWorkspace(
+          workspace(args["workspaceId"]).id,
+          String(args["name"]).trim().slice(0, 140),
+        );
+        return { renamed: true };
+      },
+    },
+    {
+      name: "archive_workspace",
+      description: "Remove a workspace from the lists. Its folder and chats are not deleted.",
+      inputSchema: object({ workspaceId: WORKSPACE_ID }, ["workspaceId"]),
+      check: (args, context) => {
+        const { id } = workspace(args["workspaceId"]);
+        if (id === ownWorkspaceId(context)) {
+          throw new AgentToolError("You are working in that workspace");
+        }
+        if (chat.listSessions().some((s) => s.workspaceId === id && chat.isBusy(s.sessionId))) {
+          throw new AgentToolError("An agent is still running in that workspace");
+        }
+      },
+      preview: (args) => {
+        const { name, cwd } = workspace(args["workspaceId"]);
+        return { summary: `Archive workspace "${name}"`, cwd };
+      },
+      handler: async (args) => {
+        await workspaces.archiveWorkspace(workspace(args["workspaceId"]).id);
+        return { archived: true };
+      },
+    },
+    {
+      name: "list_providers",
+      description: "List the providers, their models and efforts, and the access modes.",
+      access: "read",
+      inputSchema: object({}),
+      handler: async () => {
+        const [catalogs, agy] = await Promise.all([
+          deps.providers.discoverAll({ timeoutMs: deps.getConfig().catalogRefreshTimeoutMs }),
+          resolveExecutablePath("agy", deps.baseEnv),
+        ]);
+        return {
+          providers: [
+            ...catalogs.map((catalog) => ({
+              id: catalog.provider,
+              available: catalog.available,
+              error: catalog.error?.message,
+              models: catalog.models.map((model) => ({
+                id: model.id,
+                isDefault: model.isDefault,
+                efforts: model.reasoningLevels,
+                defaultEffort: model.defaultReasoningLevel,
+              })),
+            })),
+            {
+              id: "antigravity",
+              available: agy !== null,
+              models: [],
+              note: "Its models cannot be listed. Leave out model and effort",
+            },
+          ],
+          accessModes: ACCESS_MODES,
+        };
+      },
+    },
+  ];
+
+  const terminal = (terminalId: unknown) => {
+    const found = terminals.get(String(terminalId));
+    if (!found) throw new AgentToolError(`Terminal not found: ${String(terminalId)}`);
+    return found;
+  };
+
+  const shells: AgentToolDefinition[] = [
+    {
+      name: "list_terminals",
+      description: "List open terminals.",
+      access: "read",
+      inputSchema: object({ workspaceId: WORKSPACE_ID }),
+      handler: (args) => ({
+        terminals: terminals
+          .list(args["workspaceId"] as string | undefined)
+          .map(({ id, workspaceId, cwd, status, exitCode }) => ({
+            id,
+            workspaceId,
+            cwd,
+            status,
+            exitCode,
+          })),
+      }),
+    },
+    {
+      name: "create_terminal",
+      description: "Open a shell in a workspace. The user sees it too.",
+      inputSchema: object({ workspaceId: text("Workspace to open it in. Defaults to yours") }),
+      check: (args, context) => void chosenWorkspace(args, context),
+      preview: (args, context) => ({
+        summary: "Open a terminal",
+        cwd: chosenWorkspace(args, context).cwd,
+      }),
+      handler: (args, context) => {
+        const { id, cwd } = chosenWorkspace(args, context);
+        const created = terminals.create({ workspaceId: id, cwd });
+        return { terminal: { id: created.id, cwd } };
+      },
+    },
+    {
+      name: "read_terminal",
+      description: "Read the latest output of a terminal.",
+      access: "read",
+      inputSchema: object(
+        {
+          terminalId: TERMINAL_ID,
+          maxChars: { type: "integer", description: "Characters from the end (4000)" },
+        },
+        ["terminalId"],
+      ),
+      handler: (args) => {
+        const snapshot = terminals.getSnapshot(terminal(args["terminalId"]).id)!;
+        const max = Math.min(
+          Math.max((args["maxChars"] as number | undefined) ?? MAX_TEXT_CHARS, 1),
+          50_000,
+        );
+        return {
+          output: snapshot.data.replace(TERMINAL_CODES, "").slice(-max),
+          status: snapshot.status,
+          exitCode: snapshot.exitCode,
+        };
+      },
+    },
+    {
+      name: "send_terminal_keys",
+      description: "Type into a terminal: text first, then the named keys in order.",
+      inputSchema: object(
+        {
+          terminalId: TERMINAL_ID,
+          text: text("Text to type"),
+          keys: { type: "array", items: text("Key name", Object.keys(KEYS)) },
+        },
+        ["terminalId"],
+      ),
+      check: (args) => {
+        terminal(args["terminalId"]);
+        if (!args["text"] && !(args["keys"] as string[] | undefined)?.length) {
+          throw new AgentToolError("Give 'text', 'keys', or both");
+        }
+      },
+      preview: (args) => {
+        const keys = (args["keys"] as string[] | undefined) ?? [];
+        const text = args["text"] as string | undefined;
+        const typed = [text && visible(text), ...keys.map((k) => `[${k}]`)];
+        const { cwd } = terminal(args["terminalId"]);
+        return {
+          // The shell may have moved since; this is where it was opened.
+          summary: `Type into a terminal opened in ${cwd}`,
+          command: typed.filter(Boolean).join(" "),
+          cwd,
+        };
+      },
+      handler: (args) => {
+        const keys = (args["keys"] as string[] | undefined) ?? [];
+        const input = `${(args["text"] as string | undefined) ?? ""}${keys.map((k) => KEYS[k]).join("")}`;
+        if (!terminals.write(terminal(args["terminalId"]).id, input)) {
+          throw new AgentToolError("That terminal has exited");
+        }
+        return { sent: true };
+      },
+    },
+    {
+      name: "close_terminal",
+      description: "Close a terminal and end what runs in it.",
+      inputSchema: object({ terminalId: TERMINAL_ID }, ["terminalId"]),
+      check: (args) => void terminal(args["terminalId"]),
+      preview: (args) => ({ summary: "Close a terminal", cwd: terminal(args["terminalId"]).cwd }),
+      handler: (args) => ({ closed: terminals.kill(terminal(args["terminalId"]).id) }),
+    },
+  ];
+
+  return [...agents, ...places, ...shells];
+}

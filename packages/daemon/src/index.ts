@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { isIP } from "node:net";
+import { isIP, type AddressInfo } from "node:net";
+import { AgentToolsService } from "./agent-tools/service.js";
 import { homedir, hostname } from "node:os";
 import { extname, join, resolve } from "node:path";
 import {
@@ -99,6 +100,7 @@ import { AttachmentError } from "./attachments/store.js";
 import {
   ChatRuntimeManager,
   ChatSessionNotFoundError,
+  ChatSessionArchivedError,
   ChatTurnConflictError,
   ChatWorkspaceNotFoundError,
   PermissionNotFoundError,
@@ -364,6 +366,18 @@ function isLocalLoopbackAuthorized(
     return false;
   }
   return isDaemonOriginAllowed(req.headers.origin, hostHeader, originOptions);
+}
+
+/** Where agents on this computer reach the daemon, if it listens on a loopback address. */
+function agentToolsUrl(address: AddressInfo | string | null): string | null {
+  if (!address || typeof address === "string") return null;
+  const host =
+    address.address === "0.0.0.0" || address.address === "127.0.0.1"
+      ? "127.0.0.1"
+      : address.address === "::" || address.address === "::1"
+        ? "[::1]"
+        : null;
+  return host ? `http://${host}:${address.port}/mcp` : null;
 }
 
 class HttpRequestError extends Error {
@@ -639,6 +653,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       providers,
       agentProfiles: source.agentProfiles,
       catalogRefreshTimeoutMs: source.catalogRefreshTimeoutMs,
+      agentTools: source.agentTools,
     });
   };
 
@@ -910,6 +925,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       } catch (err) {
         if (err instanceof ChatSessionNotFoundError) {
           return { status: 404, body: { error: "chat_session_not_found", message: err.message } };
+        }
+        if (err instanceof ChatSessionArchivedError) {
+          return { status: 409, body: { error: "chat_session_archived", message: err.message } };
         }
         if (err instanceof ChatTurnConflictError) {
           return { status: 409, body: { error: "turn_already_running", message: err.message } };
@@ -1209,14 +1227,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       if (!isImported) {
         return { status: 404, body: { error: "session_not_found" } };
       }
-      if (action === "archive") {
-        // Cancel any running turn before archiving so an agent cannot keep running out of sight.
-        await chatRuntime.cancelTurn(sessionId).catch(() => undefined);
-      }
-      const updated =
-        action === "archive"
-          ? await sessionImportService.archiveSession(sessionId)
-          : await sessionImportService.unarchiveSession(sessionId);
+      const updated = await agentTools.setImportedArchived(sessionId, action === "archive");
       if (!updated) {
         return { status: 404, body: { error: "session_not_found" } };
       }
@@ -1640,7 +1651,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     },
   });
 
+  // `server` is declared below; the URL is only asked for while a turn starts.
+  const agentTools = new AgentToolsService({
+    homeDir,
+    getConfig: () => config,
+    workspaces: sessionImportService,
+    providers: providerRegistry,
+    terminals: ptyManager,
+    baseEnv: options.baseEnv ?? process.env,
+    serverVersion: "0.1.0",
+    getUrl: () => agentToolsUrl(server.address()),
+  });
+
   const chatRuntime = await ChatRuntimeManager.create({
+    agentTools,
     homeDir,
     getConfig: () => config,
     baseEnv: options.baseEnv,
@@ -1653,12 +1677,15 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         .find((s) => s.id === sessionId) ?? null,
     loadImportedTranscript: (sessionId) => sessionImportService.getTranscript(sessionId),
     onEvent: (event) => {
+      agentTools.onChatEvent(event);
       broadcast(event);
       if (authenticatedRemoteChannels.size === 0) return;
       const remoteEvent = toRemoteChatEvent(event);
       if (remoteEvent) broadcastRemote(remoteEvent);
     },
   });
+
+  await agentTools.attach(chatRuntime);
 
   const updateSidebarState = (nextPatch: SidebarStatePatch): Promise<SidebarState> => {
     const parsedPatch = SidebarStatePatchSchema.parse(nextPatch);
@@ -1741,6 +1768,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       if (patch.catalogRefreshTimeoutMs !== undefined) {
         nextDiskConfig["catalogRefreshTimeoutMs"] = patch.catalogRefreshTimeoutMs;
       }
+      if (patch.agentTools !== undefined) nextDiskConfig["agentTools"] = patch.agentTools;
       if (patch.relayUrl === null) {
         delete nextDiskConfig["relayUrl"];
       } else if (patch.relayUrl !== undefined) {
@@ -1813,6 +1841,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         delete runtimeConfigOverrides.appendSystemPrompt;
       }
       if (patch.relayUrl !== undefined) delete runtimeConfigOverrides.relayUrl;
+      if (patch.agentTools !== undefined) delete runtimeConfigOverrides.agentTools;
       if (patch.catalogRefreshTimeoutMs !== undefined) {
         delete runtimeConfigOverrides.catalogRefreshTimeoutMs;
       }
@@ -1834,6 +1863,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       if (providersChanged || patch.catalogRefreshTimeoutMs !== undefined) {
         providerRegistry.invalidateCache();
       }
+      if (patch.agentTools !== undefined) void agentTools.flush();
       if (patch.relayUrl !== undefined) {
         await syncRelayRuntime(config.relayUrl);
       }
@@ -1947,6 +1977,16 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     }
     const pathname = url.pathname;
     const originOptions = { boundHost: config.host, allowedOrigins };
+
+    // Agents on this computer only: no browser page (which sends an Origin) and no other host.
+    if (pathname === "/mcp") {
+      if (req.headers.origin !== undefined || !isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, { error: "forbidden" });
+        return;
+      }
+      await agentTools.handle(req, res);
+      return;
+    }
 
     const originHeader = req.headers.origin;
     if (!isDaemonOriginAllowed(originHeader, req.headers.host, originOptions)) {
@@ -2375,14 +2415,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     if (method === "POST" && archiveMatch) {
       const sessionId = safeDecodePathParam(archiveMatch[1]!);
       const action = archiveMatch[2];
-      if (action === "archive") {
-        // Cancel any running turn before archiving so an agent cannot keep running out of sight.
-        await chatRuntime.cancelTurn(sessionId).catch(() => undefined);
-      }
-      const updated =
-        action === "archive"
-          ? await sessionImportService.archiveSession(sessionId)
-          : await sessionImportService.unarchiveSession(sessionId);
+      const updated = await agentTools.setImportedArchived(sessionId, action === "archive");
       if (!updated) {
         sendJson(req, res, 404, { error: "session_not_found" });
         return;
@@ -2895,6 +2928,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   if (config.relayUrl) {
     await syncRelayRuntime(config.relayUrl);
   }
+  await agentTools.start().catch((err) => {
+    console.error("Could not restore agent notifications:", err);
+  });
 
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : config.port;
@@ -2954,8 +2990,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     listWorkspaces: () => sessionImportService.listWorkspaces(),
     listImportedSessions: (listOptions) => sessionImportService.listImportedSessions(listOptions),
     getSessionTranscript: (sessionId) => sessionImportService.getTranscript(sessionId),
-    archiveSession: (sessionId) => sessionImportService.archiveSession(sessionId),
-    unarchiveSession: (sessionId) => sessionImportService.unarchiveSession(sessionId),
+    archiveSession: (sessionId) => agentTools.setImportedArchived(sessionId, true),
+    unarchiveSession: (sessionId) => agentTools.setImportedArchived(sessionId, false),
     getRelayStatus,
     reconnectRelayNow,
     rotateRelayRoute: rotateRelayRouteNow,
@@ -2998,6 +3034,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         const httpClose = new Promise<void>((resolve) => server.close(() => resolve()));
         server.closeIdleConnections?.();
         ptyManager.disposeAll();
+        agentTools.beginClose();
         // Dispose chatRuntime and providerRegistry BEFORE accountManager so in-flight turns can
         // persist quota_wait_cancelled / cooldowns cleanly before AccountManager rejects writes.
         await Promise.allSettled([
@@ -3007,7 +3044,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
           chatRuntime.dispose(),
           providerRegistry.dispose(),
         ]);
-        await Promise.allSettled([accountManager.dispose()]);
+        await Promise.allSettled([accountManager.dispose(), agentTools.settle()]);
         server.closeAllConnections?.();
         await Promise.allSettled([
           wsClose,

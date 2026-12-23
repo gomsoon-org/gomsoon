@@ -29,6 +29,16 @@ import {
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import {
+  acpMcpServers,
+  AGENT_TOOLS_SERVER,
+  claudeMcpArgs,
+  codexExecArgs,
+  codexThreadConfig,
+  readUserClaudeMcpServers,
+  withToolToken,
+  type AgentToolsConnection,
+} from "../agent-tools/launch.js";
+import {
   buildStructuredContextHandoff,
   classifyProviderError,
   findClaudeSessionJsonl,
@@ -168,6 +178,13 @@ export class PermissionNotFoundError extends Error {
   }
 }
 
+export class ChatSessionArchivedError extends Error {
+  constructor(sessionId: string) {
+    super(`Chat session is archived: ${sessionId}`);
+    this.name = "ChatSessionArchivedError";
+  }
+}
+
 export class ChatWorkspaceNotFoundError extends Error {
   constructor(workspaceId: string) {
     super(`Workspace not found: ${workspaceId}`);
@@ -185,6 +202,10 @@ export interface ChatRuntimeOptions {
   resolveImportedSession?: (sessionId: string) => ImportedSessionRecord | null;
   loadImportedTranscript?: (sessionId: string) => Promise<SessionTranscript | null>;
   onEvent?: (event: ChatRuntimeEvent) => void;
+  /** Gives a turn access to the built-in agent tools; null when they are off. */
+  agentTools?: {
+    open(input: { sessionId: string; mode: PermissionMode }): AgentToolsConnection | null;
+  };
 }
 
 interface PendingPermissionEntry {
@@ -202,6 +223,7 @@ interface ActiveTurnRun {
   abortController: AbortController;
   child?: ChildProcessWithoutNullStreams;
   cancelHook?: () => Promise<void> | void;
+  agentTools?: AgentToolsConnection | null;
   promise: Promise<void>;
   attachments?: TurnAttachments;
 }
@@ -843,6 +865,7 @@ export class ChatRuntimeManager {
 
   listSessions(): ChatSessionState[] {
     return [...this.sessions.values()]
+      .filter((state) => !state.archivedAt)
       .map(cloneState)
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   }
@@ -850,12 +873,70 @@ export class ChatRuntimeManager {
   // Lightweight summaries without full message bodies for WebSocket hello snapshots.
   listSessionSummaries(): ChatSessionState[] {
     return [...this.sessions.values()]
+      .filter((state) => !state.archivedAt)
       .map((state) => ({
         ...state,
         pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
         messages: [],
       }))
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  }
+
+  /** A loaded chat, without waiting for an imported one to be read from disk. */
+  peekSession(sessionId: string): ChatSessionState | null {
+    const state = this.sessions.get(sessionId);
+    return state ? cloneState(state) : null;
+  }
+
+  isBusy(sessionId: string): boolean {
+    return this.activeTurns.has(sessionId);
+  }
+
+  async archiveSession(sessionId: string): Promise<void> {
+    const state = this.sessions.get(sessionId);
+    if (!state) throw new ChatSessionNotFoundError(sessionId);
+    // Marked first, so that nothing can start a turn while the current one stops.
+    state.archivedAt = new Date().toISOString();
+    this.bumpRevision(state);
+    await this.cancelTurn(sessionId);
+    await this.persistSession(state);
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
+  }
+
+  /** Archived by an agent, or, for an imported chat, by the user. */
+  isArchived(sessionId: string): boolean {
+    return Boolean(
+      this.sessions.get(sessionId)?.archivedAt ||
+        this.options.resolveImportedSession?.(sessionId)?.archivedAt,
+    );
+  }
+
+  /** Lets a restored chat take turns again after an agent had archived it. */
+  async unarchiveSession(sessionId: string): Promise<void> {
+    const state = this.sessions.get(sessionId);
+    if (!state?.archivedAt) return;
+    state.archivedAt = undefined;
+    this.bumpRevision(state);
+    await this.persistSession(state);
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
+  }
+
+  /** Asks the user before a built-in tool changes something for a chat in ask mode. */
+  requestToolPermission(
+    sessionId: string,
+    info: {
+      toolName: string;
+      summary: string;
+      command?: string;
+      cwd?: string;
+      input: string;
+      rawInput: unknown;
+    },
+  ): Promise<PermissionDecision> {
+    const state = this.sessions.get(sessionId);
+    const run = this.activeTurns.get(sessionId);
+    if (!state || !run || run.cancelled) return Promise.resolve("deny");
+    return this.requestPermissionFromUser(state, run.turnId, "ask", info);
   }
 
   async getSession(sessionId: string): Promise<ChatSessionState | null> {
@@ -933,12 +1014,13 @@ export class ChatRuntimeManager {
 
   async createSession(
     request: Omit<CreateChatSessionRequest, "mode"> & { mode?: PermissionMode },
+    origin: { parentSessionId?: string } = {},
   ): Promise<ChatSessionState> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
     }
     const workspace = this.options.resolveWorkspace(request.workspaceId);
-    if (!workspace) {
+    if (!workspace || workspace.archivedAt) {
       throw new ChatWorkspaceNotFoundError(request.workspaceId);
     }
 
@@ -950,6 +1032,7 @@ export class ChatRuntimeManager {
       provider: request.provider,
       nativeId: null,
       title: request.title ?? "New chat",
+      parentSessionId: origin.parentSessionId,
       cwd: workspace.cwd,
       model: request.model,
       mode: request.mode ?? "auto",
@@ -990,6 +1073,7 @@ export class ChatRuntimeManager {
     }
     const alreadySent = this.findSentTurn(state, request.clientRequestId);
     if (alreadySent) return alreadySent;
+    if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
     let files: StoredAttachment[] = [];
     // Keeps the files from removal. Until the message is saved, every exit gives them back.
     let hold: AttachmentHold | undefined;
@@ -1083,6 +1167,7 @@ export class ChatRuntimeManager {
 
     state.mode = mode;
     state.model = model;
+    state.reasoningEffort = request.reasoningEffort;
     state.status = "running";
     state.activeTurnId = turnId;
     state.quotaWait = null;
@@ -1255,6 +1340,8 @@ export class ChatRuntimeManager {
     if (!run.cancelled) {
       run.cancelled = true;
       run.cancelReason = reason;
+      // The CLI takes a moment to die, and may not call tools meanwhile.
+      run.agentTools?.close();
     }
     run.abortController.abort();
 
@@ -1447,6 +1534,10 @@ export class ChatRuntimeManager {
     run: ActiveTurnRun,
     input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
   ): Promise<void> {
+    run.agentTools = this.options.agentTools?.open({
+      sessionId: state.sessionId,
+      mode: input.mode,
+    });
     try {
       const useRoutedAccounts =
         state.provider !== "antigravity" &&
@@ -1543,6 +1634,8 @@ export class ChatRuntimeManager {
         error: safeMessage,
         revision: rev,
       });
+    } finally {
+      run.agentTools?.close();
     }
   }
 
@@ -2082,6 +2175,13 @@ export class ChatRuntimeManager {
       args.push("--permission-mode", "manual", "--permission-prompt-tool", "stdio", "--setting-sources", "user");
     }
 
+    // Isolated accounts have their own config folder, so hand them the user's servers.
+    const userMcpServers =
+      execOpts.accountOverride?.kind === "isolated" && this.accountManager
+        ? await readUserClaudeMcpServers(this.accountManager.getUserClaudeConfigPath(), state.cwd)
+        : {};
+    args.push(...claudeMcpArgs(run.agentTools, userMcpServers));
+
     if (input.model) {
       args.push("--model", input.model);
     }
@@ -2107,7 +2207,7 @@ export class ChatRuntimeManager {
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
       cwd: state.cwd,
-      env,
+      env: withToolToken(env, run.agentTools),
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -2523,7 +2623,7 @@ export class ChatRuntimeManager {
 
     const child = spawn(binaryPath, args, {
       cwd: state.cwd,
-      env,
+      env: withToolToken(env, run.agentTools),
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -2707,6 +2807,32 @@ export class ChatRuntimeManager {
             return;
           }
 
+          // Codex asks before running an MCP tool through this request.
+          if (method === "mcpServer/elicitation/request") {
+            const meta = isRecord(params["_meta"]) ? params["_meta"] : {};
+            if (meta["codex_approval_kind"] === "mcp_tool_call") {
+              const server = String(params["serverName"] ?? "MCP");
+              const answer = (accept: boolean) =>
+                writeNdjson(child, {
+                  id: msg["id"],
+                  result: accept ? { action: "accept", content: {} } : { action: "decline" },
+                });
+              // The daemon applies the access mode to its own tools.
+              if (server === AGENT_TOOLS_SERVER && run.agentTools) {
+                answer(true);
+                return;
+              }
+              const summary = String(params["message"] ?? `Allow an MCP tool from ${server}`);
+              void this.requestPermissionFromUser(state, run.turnId, input.mode, {
+                toolName: `MCP ${server}`,
+                summary,
+                input: JSON.stringify(meta["tool_params"] ?? {}),
+                rawInput: { server, summary, params: meta["tool_params"] },
+              }).then((decision) => answer(decision !== "deny"));
+              return;
+            }
+          }
+
           // Never silently drop unknown server->client requests (prevents hung turns).
           writeNdjson(child, {
             id: msg["id"],
@@ -2832,6 +2958,8 @@ export class ChatRuntimeManager {
       // Prevent thread/start or thread/resume from silently marking an untrusted repo as trusted
       // in ~/.codex/config.toml or executing repo-local .codex/config.toml MCP servers.
       const untrustedConfig = await buildCodexUntrustedConfig(state.cwd, env);
+      const threadConfig = { ...untrustedConfig, ...codexThreadConfig(run.agentTools) };
+      const configParam = Object.keys(threadConfig).length > 0 ? { config: threadConfig } : {};
 
       let threadRes: unknown;
       if (!execOpts.skipNativeResume && state.nativeId) {
@@ -2839,7 +2967,7 @@ export class ChatRuntimeManager {
           threadId: state.nativeId,
           cwd: state.cwd,
           ...(input.model ? { model: input.model } : {}),
-          ...(untrustedConfig ? { config: untrustedConfig } : {}),
+          ...configParam,
           approvalPolicy,
           sandbox,
         });
@@ -2847,7 +2975,7 @@ export class ChatRuntimeManager {
         threadRes = await sendRpc("thread/start", {
           cwd: state.cwd,
           ...(input.model ? { model: input.model } : {}),
-          ...(untrustedConfig ? { config: untrustedConfig } : {}),
+          ...configParam,
           approvalPolicy,
           sandbox,
         });
@@ -2923,13 +3051,14 @@ export class ChatRuntimeManager {
     ) {
       args.push("resume", state.nativeId);
     }
+    args.push(...codexExecArgs(run.agentTools));
     // Pass prompt via stdin ("-") so large handoffs never leak into process argv or trigger flag injection.
     args.push(...imageArgs(run.attachments?.images ?? []), "-");
 
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
       cwd: state.cwd,
-      env,
+      env: withToolToken(env, run.agentTools),
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -3152,7 +3281,7 @@ export class ChatRuntimeManager {
 
     const child = spawn(binaryPath, args, {
       cwd: state.cwd,
-      env: { ...env, NO_BROWSER: "true" },
+      env: { ...withToolToken(env, null), NO_BROWSER: "true" },
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -3515,6 +3644,7 @@ export class ChatRuntimeManager {
           : null;
 
       let supportsSetMode = false;
+      const mcpServers = acpMcpServers(run.agentTools, caps);
       const extraDirectories =
         run.attachments && acpAcceptsDirectories(caps)
           ? { additionalDirectories: [run.attachments.directory] }
@@ -3526,7 +3656,7 @@ export class ChatRuntimeManager {
           const loadRes = await sendRpc("session/load", {
             sessionId: state.nativeId,
             cwd: state.cwd,
-            mcpServers: [],
+            mcpServers,
             ...extraDirectories,
           });
           acpSessionId = state.nativeId;
@@ -3554,7 +3684,7 @@ export class ChatRuntimeManager {
       if (!acpSessionId) {
         const sessRes = await sendRpc("session/new", {
           cwd: state.cwd,
-          mcpServers: [],
+          mcpServers,
           ...extraDirectories,
         });
         if (isRecord(sessRes) && typeof sessRes["sessionId"] === "string") {
@@ -3587,12 +3717,14 @@ export class ChatRuntimeManager {
         );
       }
 
+      let modelRefused = false;
       if (input.model && !run.cancelled && !closedError) {
         await sendRpc("session/set_model", {
           sessionId: acpSessionId,
           modelId: input.model,
         }).catch((err) => {
           if (run.cancelled || closedError) throw err;
+          modelRefused = true;
         });
       }
 
@@ -3604,6 +3736,15 @@ export class ChatRuntimeManager {
           caps,
         ),
       });
+      // At the end, where a clipped reply still shows it.
+      if (modelRefused) {
+        this.appendDelta(
+          state,
+          assistantMessage,
+          run.turnId,
+          `\n\n[Note: ${provider} did not accept the model ${input.model}; it used its default]`,
+        );
+      }
       commitAcpNativeId();
     } finally {
       await terminateProcessGroup(child, 300);

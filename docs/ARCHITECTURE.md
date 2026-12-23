@@ -26,6 +26,16 @@ Shared wire types and Zod schemas for daemon RPC, provider model catalogs, sideb
 
 Runs locally on `127.0.0.1:7420` by default and stores state in `~/.gomsoon`. Manages CLI processes (`claude`, `codex`, `gemini`), scans local CLI session folders for import, runs PTY terminals, persists sidebar order and settings atomically, and maintains an outbound WebSocket connection to the relay when enabled.
 
+#### Agent tools
+
+`src/agent-tools` serves MCP over Streamable HTTP at `/mcp`. The endpoint answers direct loopback requests without an `Origin` header, and it is not reachable through the relay. Each running turn gets its own token, passed to the CLI in its environment (Claude and Codex) or in the ACP session (Gemini CLI and Antigravity, when they accept HTTP servers); the token ends with the turn or when the chat is archived.
+
+Features add tools with `AgentToolRegistry.register`, which returns a function that removes the tool again. A tool is treated as changing something unless it declares `access: "read"`.
+
+Which chat waits for which turn, and the messages not yet sent, are saved in `agent-tools.json`. A message's ID is also the ID of the turn it starts, so it is delivered once across restarts, and it is never sent into a chat that is busy. Delivered means recorded in the chat: a turn that a restart interrupts is not run again, like any other turn. Messages for a chat that was stopped wait for its next turn.
+
+Only `create_agent` and `send_agent_message` make one chat wait for another. A turn that a delivered message started can finish a task that is still open, but it adds no wait of its own, which is why two agents cannot keep waking each other without one of them sending something. A task that is still open survives a failed turn, so such a failure is reported only when the turn was not started by a delivered message.
+
 ### `packages/relay`
 
 WebSocket relay that forwards encrypted frames between a daemon `route` and paired clients, and keeps no messages. Clients and daemons encrypt payloads end to end using X25519 and ChaCha20-Poly1305 with the daemon public key from the pairing QR code. It enforces per-route client limits and max payload sizes, limits connections, message rate, and bandwidth per route and address, and stops forwarding when a day's or month's transfer limit is reached. [`packages/relay/README.md`](../packages/relay/README.md) covers deploying it.

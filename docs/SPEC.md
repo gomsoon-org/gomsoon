@@ -20,11 +20,23 @@
 7. macOS DMG and Android APK release builds.
 8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider.
 
+## Agent tools
+
+Every agent that Gomsoon starts gets an MCP server with tools for agents, workspaces, providers, permission requests, and terminals. It is added next to the MCP servers the user has configured. An agent can start an agent on another provider, and gets a message in its own chat when that agent finishes, fails, or needs input.
+
+- A new agent runs in its caller's access mode or a stricter one. From a chat in ask mode, the user approves each change the tools make; from a chat in plan mode, the tools only read.
+- An agent answers permission requests of every agent below it, whoever started the turn, but not its own and not those of other agents.
+- An agent may archive any chat.
+- There is no limit on the number of turns agents start on each other. A message from Gomsoon never creates a new wait, so reports alone cannot go back and forth: a new exchange needs an agent to send a message. A failure in a turn that such a message started is not reported again while the task stays open.
+- A Codex chat in auto mode runs these tools without asking, so through them it can act outside the Codex sandbox.
+- The tools can be turned off with `agentTools.enabled` in the daemon config.
+- Reading another chat or a terminal needs no approval in any access mode.
+- An additional Claude account gets the user's own MCP servers without the secrets Gomsoon can recognise. A server with one in its arguments is left out.
+
 ## Later milestones
 
 - Local Wi-Fi (LAN) and direct HTTPS/WSS URL connections without relay
 - Extension and plugin support
-- MCP server injection for running agents
 - Multi-host connections
 - Windows and Linux desktop builds
 - Google Play and Apple App Store releases

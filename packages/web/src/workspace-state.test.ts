@@ -133,6 +133,14 @@ describe("workspace-state", () => {
     expect(merged[1]?.status).toBe("running");
   });
 
+  it("leaves an archived live chat out of the sidebar", () => {
+    const merged = mergeSidebarSessions(
+      [],
+      [makeSession({ sessionId: "chat-9", archivedAt: "2026-12-23T00:00:00.000Z" })],
+    );
+    expect(merged).toEqual([]);
+  });
+
   it("does not resurrect archived imported sessions when hydrated in live chat map", () => {
     const merged = mergeSidebarSessions(
       [

@@ -471,6 +471,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     for (const [method, path, body] of denied) {
       expect((await rpc(method, path, body)).status, `${method} ${path}`).toBe(403);
     }
+    // The agent tools server is for agents on this computer only.
+    expect((await rpc("POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" })).status).toBe(
+      404,
+    );
 
     // Workspace and diff
     const added = await rpc("POST", "/api/workspaces", { cwd: workDir });

@@ -203,7 +203,7 @@ export class SessionImportService {
   }
 
   listWorkspaces(): WorkspaceRecord[] {
-    return this.workspaces.map((w) => ({ ...w }));
+    return this.workspaces.filter((w) => !w.archivedAt).map((w) => ({ ...w }));
   }
 
   getWorkspace(workspaceId: string): WorkspaceRecord | null {
@@ -229,7 +229,11 @@ export class SessionImportService {
       const canonicalCwd = await canonicalizePath(input.cwd);
       const existing = this.workspaces.find((w) => w.cwd === canonicalCwd);
       if (existing) {
-        return { workspace: { ...existing }, created: false };
+        // Opening the folder again brings an archived workspace back.
+        const workspace = existing.archivedAt
+          ? await this.updateWorkspace(existing.id, { archivedAt: undefined })
+          : { ...existing };
+        return { workspace: workspace!, created: false };
       }
       const nowIso = new Date().toISOString();
       const workspace: WorkspaceRecord = {
@@ -245,6 +249,31 @@ export class SessionImportService {
       this.notifyChanged();
       return { workspace: { ...workspace }, created: true };
     });
+  }
+
+  private async updateWorkspace(
+    workspaceId: string,
+    patch: Partial<Pick<WorkspaceRecord, "name" | "archivedAt">>,
+  ): Promise<WorkspaceRecord | null> {
+    const idx = this.workspaces.findIndex((w) => w.id === workspaceId);
+    if (idx === -1) return null;
+    const next = this.workspaces.map((w) => ({ ...w }));
+    next[idx] = { ...next[idx]!, ...patch, updatedAt: new Date().toISOString() };
+    await writeJsonAtomic0600(this.workspacesPath, next);
+    this.workspaces = next;
+    this.notifyChanged();
+    return { ...next[idx]! };
+  }
+
+  renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceRecord | null> {
+    return this.enqueueMutation(() => this.updateWorkspace(workspaceId, { name }));
+  }
+
+  /** Hides the workspace from the lists. Its folder and chats stay as they are. */
+  archiveWorkspace(workspaceId: string): Promise<WorkspaceRecord | null> {
+    return this.enqueueMutation(() =>
+      this.updateWorkspace(workspaceId, { archivedAt: new Date().toISOString() }),
+    );
   }
 
   listImportedSessions(options: { includeArchived?: boolean } = {}): ImportedSessionRecord[] {
@@ -427,12 +456,14 @@ export class SessionImportService {
           `Session cwd (${canonicalCwd}) does not match workspace cwd (${wsCanonical})`,
         );
       }
+      delete found.archivedAt;
       return { workspace: found, created: false };
     }
 
     if (!options.newWorkspace) {
       for (const ws of workspaceList) {
         if ((await canonicalizePath(ws.cwd)) === canonicalCwd) {
+          delete ws.archivedAt;
           return { workspace: ws, created: false };
         }
       }
