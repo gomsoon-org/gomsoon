@@ -1066,6 +1066,11 @@ dialog.gm-dialog[open] {
   gap: 8px;
 }
 
+/* Rows above the input keep their height; only the attachment list may shrink. */
+.ws-composer-box > * {
+  flex-shrink: 0;
+}
+
 .ws-textarea {
   width: 100%;
   resize: none;
@@ -1084,14 +1089,35 @@ dialog.gm-dialog[open] {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
 }
 
+/* The pills give way (shrink, then wrap among themselves) so Send keeps its place on the same row. */
 .ws-composer-pills {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1;
+  min-width: 0;
   flex-wrap: wrap;
+}
+
+.ws-composer-pills > select {
+  flex: 1 1 96px;
+  min-width: 0;
+  max-width: max-content;
+}
+
+/* The permission mode keeps its whole label, since its last word is the one that matters. */
+.ws-composer-pills > select.ws-mode-pill {
+  flex: none;
+}
+
+.ws-provider-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ws-select-pill {

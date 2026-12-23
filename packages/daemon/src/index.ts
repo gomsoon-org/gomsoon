@@ -94,6 +94,8 @@ import {
   type RemoveAccountResult,
   type TurnRouterOptions,
 } from "./accounts/index.js";
+import { attachmentErrorResult, handleAttachmentApi } from "./attachments/routes.js";
+import { AttachmentError } from "./attachments/store.js";
 import {
   ChatRuntimeManager,
   ChatSessionNotFoundError,
@@ -882,6 +884,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       return { status: 200, body: { session: viewSession(session) } };
     }
 
+    const attachmentResponse = await handleAttachmentApi(method, url, readBody, chatRuntime);
+    if (attachmentResponse) return attachmentResponse;
+
     const chatTurnMatch = /^\/api\/chat\/sessions\/([^/]+)\/turns$/.exec(pathname);
     if (method === "POST" && chatTurnMatch) {
       const sessionId = safeDecodePathParam(chatTurnMatch[1]!);
@@ -909,6 +914,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         if (err instanceof ChatTurnConflictError) {
           return { status: 409, body: { error: "turn_already_running", message: err.message } };
         }
+        if (err instanceof AttachmentError) return attachmentErrorResult(err);
         throw err;
       }
     }

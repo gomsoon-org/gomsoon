@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { withAttachmentPaths } from "../attachments/prompt.js";
 import {
   buildStructuredContextHandoff,
   findClaudeSessionJsonl,
@@ -25,6 +26,69 @@ afterEach(async () => {
 });
 
 describe("continuity helpers", () => {
+  it("keeps image bytes intact when staging a transcript for another account", async () => {
+    const baseDir = await makeTempDir("gomsoon-cont-image-");
+    const source = join(baseDir, "source.jsonl");
+    // Base64 uses "/", so image data can look like the start of an OAuth code.
+    const data = `iVBORw0KGgo+4/0AAAAAAAAAAAAAAAA${"Q".repeat(640)}==`;
+    await writeFile(
+      source,
+      `${JSON.stringify({
+        type: "user",
+        message: {
+          role: "user",
+          content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }],
+        },
+        toolUseResult: { type: "image", file: { base64: data } },
+      })}\n`,
+      "utf8",
+    );
+    const { stageDir, stagedJsonlPath } = await stageClaudeForkSourceJsonl(baseDir, source);
+    const staged = JSON.parse((await readFile(stagedJsonlPath, "utf8")).trim());
+    expect(staged.message.content[0].source.data).toBe(data);
+    expect(staged.toolUseResult.file.base64).toBe(data);
+    await rm(stageDir, { recursive: true, force: true });
+  });
+
+  it("redacts a secret in a base64 block that is not an image or PDF", async () => {
+    const baseDir = await makeTempDir("gomsoon-cont-fake-image-");
+    const source = join(baseDir, "source.jsonl");
+    const secret = "SuperSecretValue1234567890";
+    await writeFile(
+      source,
+      `${JSON.stringify({ source: { type: "base64", media_type: "text/plain", data: secret } })}\n`,
+      "utf8",
+    );
+    const { stageDir, stagedJsonlPath } = await stageClaudeForkSourceJsonl(baseDir, source, [secret]);
+    expect(await readFile(stagedJsonlPath, "utf8")).not.toContain(secret);
+    await rm(stageDir, { recursive: true, force: true });
+  });
+
+  it("keeps the attachment folder with the file list when a handoff is trimmed", () => {
+    const base = { timestamp: "", streaming: false, toolCalls: [] };
+    const files = Array.from({ length: 5 }, (_, i) => ({
+      id: String(i).padStart(32, "a"),
+      name: `IMG_${i}.jpg`,
+      mimeType: "image/jpeg",
+      size: 1,
+    }));
+    const handoff = buildStructuredContextHandoff({
+      priorMessages: withAttachmentPaths(
+        [
+          { ...base, id: "u", role: "user", text: "hello", attachments: files },
+          { ...base, id: "a", role: "assistant", text: "z".repeat(11_850) },
+        ],
+        "/home/attachments/chat-1",
+      ),
+      currentUserPrompt: "now",
+      partialAssistantText: "",
+      currentTurnToolCalls: [],
+      reason: "quota_exhausted",
+    });
+    expect(handoff).toContain("IMG_4.jpg");
+    expect(handoff).toContain("/home/attachments/chat-1");
+  });
+
   it("locates Claude session JSONL inside account config dir and rejects invalid session IDs", async () => {
     const dir = await makeTempDir("gomsoon-cont-claude-");
     const cwd = join(dir, "my-repo");

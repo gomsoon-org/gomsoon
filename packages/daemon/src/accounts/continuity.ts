@@ -138,6 +138,19 @@ export async function findClaudeSessionJsonl(
 const SECRET_JSON_KEY_RE =
   /^(?:access_token|refresh_token|id_token|client_secret|authorization_code|token)$/i;
 
+// Image and file bytes are not text: a redaction rule matching inside them would only corrupt them.
+// Only the shapes Claude saves images in are kept, and a bare `base64` value only when it is too
+// long to be a token, so a secret stored under such a key is still redacted.
+const MIN_BARE_BASE64_CHARS = 512;
+const INLINE_MEDIA_RE = /^(?:image\/(?:png|jpeg|gif|webp)|application\/pdf)$/;
+function isEncodedBytes(parent: Record<string, unknown>, key: string, value: unknown): boolean {
+  if (typeof value !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) return false;
+  if (key === "data") {
+    return parent["type"] === "base64" && INLINE_MEDIA_RE.test(String(parent["media_type"]));
+  }
+  return key === "base64" && value.length >= MIN_BARE_BASE64_CHARS;
+}
+
 function redactJsonValue(value: unknown, redact: (v: string) => string): unknown {
   if (typeof value === "string") {
     return redact(value);
@@ -147,9 +160,12 @@ function redactJsonValue(value: unknown, redact: (v: string) => string): unknown
   }
   if (value !== null && typeof value === "object") {
     const out = Object.create(null) as Record<string, unknown>;
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    const record = value as Record<string, unknown>;
+    for (const [k, v] of Object.entries(record)) {
       if (SECRET_JSON_KEY_RE.test(k) && typeof v === "string" && v.length > 0) {
         out[k] = "[REDACTED]";
+      } else if (isEncodedBytes(record, k, v)) {
+        out[k] = v;
       } else {
         out[k] = redactJsonValue(v, redact);
       }

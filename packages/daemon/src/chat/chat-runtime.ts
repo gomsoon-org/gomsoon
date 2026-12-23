@@ -51,6 +51,24 @@ import {
   type TurnRouterOptions,
 } from "../accounts/index.js";
 import {
+  acpAcceptsDirectories,
+  acpPrompt,
+  claudeContent,
+  codexInput,
+  directoryArgs,
+  imageArgs,
+  toChatAttachment,
+  turnAttachments,
+  withAttachedFiles,
+  withAttachmentPaths,
+  type TurnAttachments,
+} from "../attachments/prompt.js";
+import {
+  AttachmentStore,
+  type AttachmentHold,
+  type StoredAttachment,
+} from "../attachments/store.js";
+import {
   collectProviderSecretValues,
   createProviderEnv,
   isRecord,
@@ -135,6 +153,14 @@ export class ChatTurnConflictError extends Error {
   }
 }
 
+/** Answered like a conflict, but says why: nothing is running, the user stopped the message. */
+export class ChatTurnStoppedError extends ChatTurnConflictError {
+  constructor(sessionId: string) {
+    super(sessionId);
+    this.message = "The message was stopped before it was sent";
+  }
+}
+
 export class PermissionNotFoundError extends Error {
   constructor(permissionId: string) {
     super(`Pending permission not found: ${permissionId}`);
@@ -172,12 +198,12 @@ interface ActiveTurnRun {
   cancelled: boolean;
   cancelReason: QuotaWaitCancelReason;
   /** Stop and archive requests, counted so that a message waiting for this turn notices them. */
-  stopRequests: number;
   waitingForQuota: boolean;
   abortController: AbortController;
   child?: ChildProcessWithoutNullStreams;
   cancelHook?: () => Promise<void> | void;
   promise: Promise<void>;
+  attachments?: TurnAttachments;
 }
 
 interface ClaudeCrossAccountResumeOptions {
@@ -681,6 +707,11 @@ export class ChatRuntimeManager {
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly allowedGrantsBySession = new Map<string, Set<string>>();
   private disposed = false;
+  /** Stops asked for, per chat, so a message still on its way can tell that one arrived. */
+  private readonly stopRequests = new Map<string, number>();
+
+  /** Also serves the upload routes. */
+  readonly attachments: AttachmentStore;
 
   private constructor(
     sessionsDir: string,
@@ -689,6 +720,7 @@ export class ChatRuntimeManager {
   ) {
     this.sessionsDir = sessionsDir;
     this.options = options;
+    this.attachments = new AttachmentStore(options.homeDir);
     this.accountManager = options.accountManager;
     if (options.accountManager) {
       this.turnRouter = new TurnRouter({
@@ -726,6 +758,7 @@ export class ChatRuntimeManager {
     await mkdir(sessionsDir, { recursive: true });
     // Sweep any orphaned Gemini/Claude handoff temp files left behind by a prior crash/SIGKILL.
     await sweepStaleHandoffFiles(options.homeDir).catch(() => undefined);
+    await new AttachmentStore(options.homeDir).sweep(sessionsDir).catch(() => undefined);
     const loaded: ChatSessionState[] = [];
     try {
       const entries = await readdir(sessionsDir);
@@ -943,6 +976,8 @@ export class ChatRuntimeManager {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
     }
+    // A stop or archive that arrives while this message waits stops the message too.
+    const stopsBefore = this.stopRequests.get(sessionId) ?? 0;
     let state = this.sessions.get(sessionId);
     if (!state) {
       state = (await this.hydrateImportedSessionIfPresent(sessionId)) ?? undefined;
@@ -955,30 +990,53 @@ export class ChatRuntimeManager {
     }
     const alreadySent = this.findSentTurn(state, request.clientRequestId);
     if (alreadySent) return alreadySent;
-    const existingRun = this.activeTurns.get(sessionId);
-    if (existingRun) {
-      // Clients already see this turn as finished; it is only being saved.
-      const finished = state.status === "idle" || state.status === "error";
-      const stopsBefore = existingRun.stopRequests;
-      if (existingRun.waitingForQuota || existingRun.cancelled || finished) {
-        if (existingRun.waitingForQuota && !existingRun.cancelled) {
-          // Sending a new user message while waiting_for_quota cancels the wait immediately.
-          await this.cancelTurn(sessionId, "new_message");
+    let files: StoredAttachment[] = [];
+    // Keeps the files from removal. Until the message is saved, every exit gives them back.
+    let hold: AttachmentHold | undefined;
+    try {
+      if (request.attachmentIds?.length) {
+        // Reserved before anything yields, so a remove from the composer cannot win the race.
+        hold = await this.attachments.reserve(sessionId, request.attachmentIds);
+        files = await this.attachments.resolve(sessionId, request.attachmentIds);
+        // Reading the files yields, so the same message may have gone through meanwhile.
+        const sentWhileReading = this.findSentTurn(state, request.clientRequestId);
+        if (sentWhileReading) {
+          hold.release();
+          return sentWhileReading;
         }
-        await existingRun.promise.catch(() => undefined);
-        if (this.disposed) {
-          throw new Error("Chat runtime is shutting down");
-        }
-        const sentMeanwhile = this.findSentTurn(state, request.clientRequestId);
-        if (sentMeanwhile) return sentMeanwhile;
-        // A stop or archive that arrived while this message waited stops the message too.
-        const stoppedMeanwhile = existingRun.stopRequests > stopsBefore;
-        if (stoppedMeanwhile || this.activeTurns.has(sessionId)) {
+        if (this.disposed) throw new Error("Chat runtime is shutting down");
+      }
+      const existingRun = this.activeTurns.get(sessionId);
+      if (existingRun) {
+        // Clients already see this turn as finished; it is only being saved.
+        const finished = state.status === "idle" || state.status === "error";
+        if (existingRun.waitingForQuota || existingRun.cancelled || finished) {
+          if (existingRun.waitingForQuota && !existingRun.cancelled) {
+            // Sending a new user message while waiting_for_quota cancels the wait immediately.
+            await this.cancelTurn(sessionId, "new_message");
+          }
+          await existingRun.promise.catch(() => undefined);
+          if (this.disposed) {
+            throw new Error("Chat runtime is shutting down");
+          }
+          const sentMeanwhile = this.findSentTurn(state, request.clientRequestId);
+          if (sentMeanwhile) {
+            hold?.release();
+            return sentMeanwhile;
+          }
+          if (this.activeTurns.has(sessionId)) {
+            throw new ChatTurnConflictError(sessionId);
+          }
+        } else {
           throw new ChatTurnConflictError(sessionId);
         }
-      } else {
-        throw new ChatTurnConflictError(sessionId);
       }
+      if ((this.stopRequests.get(sessionId) ?? 0) !== stopsBefore) {
+        throw new ChatTurnStoppedError(sessionId);
+      }
+    } catch (err) {
+      hold?.release();
+      throw err;
     }
 
     const prevMode = state.mode;
@@ -1001,8 +1059,9 @@ export class ChatRuntimeManager {
     const turnId = `turn-${requestId}`;
 
     if (state.messages.length === 0 && state.title === "New chat") {
-      state.title = deriveTitle(request.prompt);
+      state.title = deriveTitle(request.prompt || files[0]!.name);
     }
+    const hasFiles = files.length > 0 || state.messages.some((m) => m.attachments?.length);
 
     const userMessage: ChatMessage = {
       id: `msg-${requestId}`,
@@ -1011,6 +1070,7 @@ export class ChatRuntimeManager {
       timestamp: now,
       streaming: false,
       toolCalls: [],
+      ...(files.length ? { attachments: files.map(toChatAttachment) } : {}),
     };
     const assistantMessage: ChatMessage = {
       id: `msg-${randomUUID()}`,
@@ -1040,11 +1100,13 @@ export class ChatRuntimeManager {
     const run: ActiveTurnRun = {
       turnId,
       cancelled: false,
-      stopRequests: 0,
       cancelReason: "user_cancel",
       waitingForQuota: false,
       abortController: new AbortController(),
       promise: deferredRunPromise,
+      ...(hasFiles
+        ? { attachments: turnAttachments(this.attachments.sessionDir(sessionId), files) }
+        : {}),
     };
     this.activeTurns.set(sessionId, run);
 
@@ -1060,9 +1122,12 @@ export class ChatRuntimeManager {
       // The turn never ran. Drop its messages so a retry with the same ID starts it.
       state.messages = state.messages.filter((m) => m !== userMessage && m !== assistantMessage);
       this.bumpRevision(state);
+      hold?.release();
       resolveRunDeferred();
       throw err;
     }
+    // The saved message lists the files now. If marking fails they stay held, so nothing removes them.
+    await hold?.commit().catch(() => undefined);
 
     if (this.disposed || run.cancelled) {
       state.status = "idle";
@@ -1090,7 +1155,7 @@ export class ChatRuntimeManager {
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
 
     void this.executeTurn(state, assistantMessage, run, {
-      prompt: request.prompt,
+      prompt: withAttachedFiles(request.prompt, files.map((f) => f.path)),
       mode,
       model,
       reasoningEffort: request.reasoningEffort,
@@ -1180,13 +1245,17 @@ export class ChatRuntimeManager {
     turnId?: string,
   ): Promise<boolean> {
     const run = this.activeTurns.get(sessionId);
-    if (!run || (turnId !== undefined && run.turnId !== turnId)) return false;
+    if (turnId !== undefined && run?.turnId !== turnId) return false;
+    // Counted even with no turn running: a send may still be reading its files.
+    if (reason !== "new_message") {
+      this.stopRequests.set(sessionId, (this.stopRequests.get(sessionId) ?? 0) + 1);
+    }
+    if (!run) return false;
     // Preserve the first cancelReason if concurrent cancel calls arrive.
     if (!run.cancelled) {
       run.cancelled = true;
       run.cancelReason = reason;
     }
-    if (reason !== "new_message") run.stopRequests += 1;
     run.abortController.abort();
 
     const state = this.sessions.get(sessionId);
@@ -1487,7 +1556,10 @@ export class ChatRuntimeManager {
     const accountManager = this.accountManager!;
     const turnRouter = this.turnRouter!;
     // Snapshot prior messages BEFORE the current turn's user+assistant messages.
-    const priorMessagesSnapshot = state.messages.slice(0, Math.max(0, state.messages.length - 2));
+    const priorMessagesSnapshot = withAttachmentPaths(
+      state.messages.slice(0, Math.max(0, state.messages.length - 2)),
+      this.attachments.sessionDir(state.sessionId),
+    );
 
     await turnRouter.executeTurn({
       provider,
@@ -2016,6 +2088,7 @@ export class ChatRuntimeManager {
     if (input.reasoningEffort) {
       args.push("--effort", input.reasoningEffort);
     }
+    args.push(...directoryArgs("--add-dir", run.attachments?.directory));
     if (execOpts.claudeCrossAccountResume) {
       args.push(
         "--resume",
@@ -2026,6 +2099,10 @@ export class ChatRuntimeManager {
     } else if (!execOpts.skipNativeResume && isValidNativeSessionId(state.nativeId)) {
       args.push("--resume", state.nativeId);
     }
+    const content = await claudeContent(
+      execOpts.promptOverride ?? input.prompt,
+      run.attachments?.images ?? [],
+    );
 
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
@@ -2402,7 +2479,7 @@ export class ChatRuntimeManager {
 
       writeNdjson(child, {
         type: "user",
-        message: { role: "user", content: execOpts.promptOverride ?? input.prompt },
+        message: { role: "user", content },
       });
     }).finally(async () => {
       await terminateProcessGroup(child, 300);
@@ -2790,7 +2867,7 @@ export class ChatRuntimeManager {
 
       const turnStartRes = await sendRpc("turn/start", {
         threadId: activeThreadId,
-        input: [{ type: "text", text: execOpts.promptOverride ?? input.prompt }],
+        input: codexInput(execOpts.promptOverride ?? input.prompt, run.attachments?.images ?? []),
         ...(input.reasoningEffort ? { effort: input.reasoningEffort } : {}),
       });
       const turnObj =
@@ -2847,7 +2924,7 @@ export class ChatRuntimeManager {
       args.push("resume", state.nativeId);
     }
     // Pass prompt via stdin ("-") so large handoffs never leak into process argv or trigger flag injection.
-    args.push("-");
+    args.push(...imageArgs(run.attachments?.images ?? []), "-");
 
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
@@ -3070,6 +3147,7 @@ export class ChatRuntimeManager {
     } else {
       const hasAcp = prefixArgs.some((a) => a === "--acp" || a === "--experimental-acp");
       args = hasAcp ? [...prefixArgs] : [...prefixArgs, "--acp"];
+      args.push(...directoryArgs("--include-directories", run.attachments?.directory));
     }
 
     const child = spawn(binaryPath, args, {
@@ -3437,6 +3515,10 @@ export class ChatRuntimeManager {
           : null;
 
       let supportsSetMode = false;
+      const extraDirectories =
+        run.attachments && acpAcceptsDirectories(caps)
+          ? { additionalDirectories: [run.attachments.directory] }
+          : {};
 
       if (!execOpts.skipNativeResume && state.nativeId && caps?.["loadSession"]) {
         loadingHistory = true;
@@ -3445,6 +3527,7 @@ export class ChatRuntimeManager {
             sessionId: state.nativeId,
             cwd: state.cwd,
             mcpServers: [],
+            ...extraDirectories,
           });
           acpSessionId = state.nativeId;
           supportsSetMode = isRecord(loadRes) ? isRecord(loadRes["modes"]) : true;
@@ -3472,6 +3555,7 @@ export class ChatRuntimeManager {
         const sessRes = await sendRpc("session/new", {
           cwd: state.cwd,
           mcpServers: [],
+          ...extraDirectories,
         });
         if (isRecord(sessRes) && typeof sessRes["sessionId"] === "string") {
           acpSessionId = sessRes["sessionId"];
@@ -3514,7 +3598,11 @@ export class ChatRuntimeManager {
 
       await sendRpc("session/prompt", {
         sessionId: acpSessionId,
-        prompt: [{ type: "text", text: execOpts.promptOverride ?? input.prompt }],
+        prompt: await acpPrompt(
+          execOpts.promptOverride ?? input.prompt,
+          run.attachments?.images ?? [],
+          caps,
+        ),
       });
       commitAcpNativeId();
     } finally {

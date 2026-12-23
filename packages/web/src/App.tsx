@@ -733,7 +733,12 @@ export function App() {
   );
 
   const handleSendTurn = useCallback(
-    async (input: { prompt: string; mode: PermissionMode; model?: string | null }) => {
+    async (input: {
+      prompt: string;
+      mode: PermissionMode;
+      model?: string | null;
+      attachmentIds?: string[];
+    }) => {
       if (!hydratableSessionId) return;
       const targetId = hydratableSessionId;
       setSendError(null);

@@ -1,0 +1,325 @@
+.att-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  flex: none;
+  border: 1px solid var(--gm-border);
+  background: var(--gm-surface);
+  color: var(--gm-ink);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.att-summary.failed {
+  border-color: #ef4444;
+  background: var(--gm-danger-soft);
+  color: #fecaca;
+}
+.att-summary-text {
+  flex: 1;
+  min-width: 0;
+}
+.att-stack {
+  display: inline-flex;
+}
+.att-stack .att-thumb + .att-thumb {
+  margin-left: -12px;
+}
+.att-chevron {
+  flex: none;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--gm-muted);
+}
+.att-summary.failed .att-chevron {
+  color: inherit;
+}
+.att-head {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+}
+.att-collapse {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  font-size: 11.5px;
+  text-align: left;
+  padding: 2px;
+  cursor: pointer;
+}
+.att-head-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--gm-muted);
+}
+.att-head-status.failed {
+  color: #fca5a5;
+}
+.att-head-action,
+.att-retry-all {
+  flex: none;
+  color: var(--gm-accent-ink);
+}
+.att-retry-all {
+  border: 0;
+  background: transparent;
+  font-size: 11.5px;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.att-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  max-width: 420px;
+  margin: 4px 0 8px;
+  padding: 0;
+}
+.att-row,
+.att-more {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--gm-border);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.att-thumb {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  overflow: hidden;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 7px;
+  background: var(--gm-elevated);
+  color: var(--gm-ink-soft);
+  font-size: 9px;
+  font-weight: 700;
+}
+.att-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.att-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.att-size {
+  margin-left: auto;
+  flex: none;
+  color: var(--gm-muted);
+}
+.att-size.failed {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #fca5a5;
+}
+.att-reason {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.att-retry,
+.att-remove,
+.att-more button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.att-retry {
+  flex: none;
+  min-height: 32px;
+  padding: 0 10px;
+  margin-right: 6px;
+  color: var(--gm-accent-ink);
+}
+.att-remove {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin: -3px -6px -3px 0;
+  color: var(--gm-muted);
+  font-size: 18px;
+  line-height: 1;
+}
+.att-remove:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.att-more {
+  justify-content: center;
+  color: var(--gm-accent-ink);
+}
+.att-more {
+  padding: 0;
+}
+.att-more button {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+}
+/* Inside the user's bubble the default border nearly matches the background. */
+.ws-msg-user .att-row,
+.ws-msg-user .att-more {
+  border-color: var(--gm-border-strong);
+}
+.att-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Fingers need bigger targets than a pointer: rows, retry, remove and the list controls grow. */
+@media (pointer: coarse) {
+  .att-collapse,
+  .att-retry-all,
+  .att-more button {
+    min-height: 40px;
+  }
+  .att-row {
+    min-height: 44px;
+  }
+  .att-retry {
+    min-height: 40px;
+    margin-right: 10px;
+  }
+  .att-remove {
+    width: 44px;
+    height: 42px;
+    margin: -4px -8px -4px 0;
+  }
+}
+
+/* In the composer the list is the part that gives way, so the input and Send never leave the screen. */
+.ws-composer-wrap.att-open {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ws-composer-wrap.att-open > * {
+  flex: none;
+}
+.ws-composer-wrap.att-open > .ws-composer-box {
+  flex: 0 1 auto;
+  width: 100%;
+  min-height: 0;
+}
+.ws-composer-box > .att-list {
+  max-width: none;
+  margin: 0;
+  flex: 0 1 auto;
+  min-height: 40px;
+  max-height: 40dvh;
+  overflow-y: auto;
+}
+
+.att-add-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.att-add {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 999px;
+  background: var(--gm-surface);
+  color: var(--gm-ink);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.att-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 29;
+  border: 0;
+  background: transparent;
+}
+.att-menu {
+  position: absolute;
+  bottom: 42px;
+  left: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 10px;
+  background: var(--gm-elevated);
+}
+.att-menu button {
+  border: 0;
+  background: transparent;
+  color: var(--gm-ink);
+  padding: 10px 22px;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-chat-surface.att-drop .ws-composer-box {
+  border-color: var(--gm-accent-ink);
+  border-style: dashed;
+  background: var(--gm-accent-soft);
+}
+.att-notice {
+  font-size: 12px;
+  color: var(--gm-amber);
+}
+
+/* A short screen (small phone with the keyboard open): spend the spare spacing before Send moves off screen. */
+@media (max-height: 440px) {
+  .ws-chat-surface:has(.att-summary, .att-collapse) > .ws-scroll {
+    padding-block: 0;
+  }
+  .ws-composer-wrap:has(.att-summary, .att-collapse) {
+    padding: 4px 8px 6px;
+  }
+  .ws-composer-box:has(> .att-summary, > .att-head) {
+    padding-block: 6px;
+    gap: 4px;
+  }
+  .att-summary {
+    padding-block: 2px;
+  }
+  .att-summary .att-thumb {
+    width: 22px;
+    height: 22px;
+  }
+  .ws-composer-box > .att-list {
+    min-height: 0;
+  }
+}

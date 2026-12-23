@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  AttachmentIdSchema,
+  ChatAttachmentSchema,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+} from "./attachments.js";
+
+export * from "./attachments.js";
 
 export const ProviderIdSchema = z.enum(["claude", "codex", "gemini"]);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
@@ -437,8 +444,10 @@ export const CreateChatSessionRequestSchema = z.object({
 });
 export type CreateChatSessionRequest = z.infer<typeof CreateChatSessionRequestSchema>;
 
-export const SendTurnRequestSchema = z.object({
-  prompt: z.string().trim().min(1),
+const sendTurnFields = z.object({
+  /** May be empty when the message carries attachments. */
+  prompt: z.string().trim(),
+  attachmentIds: z.array(AttachmentIdSchema).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
   mode: PermissionModeSchema.optional(),
   model: z.string().trim().min(1).nullable().optional(),
   reasoningEffort: z.string().trim().min(1).optional(),
@@ -448,6 +457,10 @@ export const SendTurnRequestSchema = z.object({
     .regex(/^[A-Za-z0-9_-]{16,64}$/)
     .optional(),
 });
+export const SendTurnRequestSchema = sendTurnFields.refine(
+  (request) => request.prompt.length > 0 || (request.attachmentIds?.length ?? 0) > 0,
+  { message: "A message needs text or an attachment" },
+);
 export type SendTurnRequest = z.infer<typeof SendTurnRequestSchema>;
 
 export const CancelTurnRequestSchema = z.object({
@@ -478,6 +491,7 @@ export const ChatMessageSchema = z.object({
   timestamp: z.string().datetime(),
   streaming: z.boolean().default(false),
   toolCalls: z.array(ChatToolCallSchema).default([]),
+  attachments: z.array(ChatAttachmentSchema).optional(),
 });
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 

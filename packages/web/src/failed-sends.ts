@@ -1,7 +1,7 @@
 import type { ChatSessionState } from "@gomsoon/protocol";
 
 // crypto.randomUUID is missing on plain-HTTP pages; getRandomValues is not.
-function newRequestId(): string {
+export function newRequestId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
@@ -11,6 +11,7 @@ export interface TurnInput {
   prompt: string;
   mode: string;
   model?: string | null;
+  attachmentIds?: string[];
 }
 
 /**

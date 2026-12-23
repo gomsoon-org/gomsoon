@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import {
+  ATTACHMENT_CHUNK_BYTES,
   parsePairingUri,
   type RemoteServerFrame,
 } from "@gomsoon/protocol";
@@ -484,7 +485,30 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(created.status).toBe(201);
     const { sessionId } = (created.body as { session: { sessionId: string } }).session;
     const chat = `/api/chat/sessions/${sessionId}`;
-    const turn = { prompt: "Run it", mode: "ask", clientRequestId: "a".repeat(32) };
+
+    // A file larger than one chunk goes up over the relay and travels with the message.
+    const file = Buffer.alloc(ATTACHMENT_CHUNK_BYTES + 10, 7);
+    const uploadId = "paired-upload-0001";
+    const request = { uploadId, name: "scan.pdf", mimeType: "application/pdf", size: file.length };
+    expect((await rpc("POST", `${chat}/attachments`, request)).status).toBe(201);
+    for (let offset = 0; offset < file.length; offset += ATTACHMENT_CHUNK_BYTES) {
+      const data = file.subarray(offset, offset + ATTACHMENT_CHUNK_BYTES).toString("base64");
+      const sent = await rpc("PUT", `${chat}/attachments/${uploadId}/chunk`, { offset, data });
+      expect(sent.status).toBe(200);
+    }
+    expect((await rpc("GET", `${chat}/attachments/${uploadId}`)).body).toMatchObject({
+      complete: true,
+    });
+    expect(await readFile(join(root, "home", "attachments", sessionId, uploadId, "scan.pdf"))).toEqual(
+      file,
+    );
+
+    const turn = {
+      prompt: "Run it",
+      mode: "ask",
+      clientRequestId: "a".repeat(32),
+      attachmentIds: [uploadId],
+    };
     const first = await rpc("POST", `${chat}/turns`, turn);
     const repeated = await rpc("POST", `${chat}/turns`, turn);
     expect([first.status, repeated.status]).toEqual([202, 202]);
@@ -501,6 +525,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await client.waitForMessage((m) => m.type === "chat_turn_finished" && m.turnId === turnId);
     expect(client.messages.some((m) => m.includes("chat_turn_delta"))).toBe(true);
     expect(JSON.stringify((await rpc("GET", chat)).body)).toContain("Answer after allow");
+    expect(JSON.stringify((await rpc("GET", chat)).body)).toContain("scan.pdf");
     expect(((await rpc("POST", `${chat}/turns`, turn)).body as { turnId: string }).turnId).toBe(
       turnId,
     );

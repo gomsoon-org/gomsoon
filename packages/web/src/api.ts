@@ -29,6 +29,7 @@ import type {
   WorkspaceDiffResponse,
   WorkspaceRecord,
   WsClientMessage,
+  AttachmentStatus,
 } from "@gomsoon/protocol";
 import {
   isLocalOnlyDaemonPath,
@@ -36,6 +37,7 @@ import {
   type StoredRemoteHost,
 } from "./remote-client";
 import type { AccountsApi } from "./accounts/accounts-store";
+import type { UploadApi } from "./attachments/upload";
 import type { ChatWsEvent } from "./workspace-state";
 
 export type { StoredRemoteHost } from "./remote-client";
@@ -76,9 +78,9 @@ function getDaemonWsUrl(): string {
   return `${protocol}//${window.location.host}/ws`;
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
   const hostKey = getActiveRemoteHost()?.deviceId ?? null;
-  const result = await sendRequest<T>(path, init);
+  const result = await sendRequest<T>(path, init, timeoutMs);
   if ((getActiveRemoteHost()?.deviceId ?? null) !== hostKey) {
     // The caller would otherwise apply one host's data to another host's view.
     throw new Error("The connected host changed during the request");
@@ -86,7 +88,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return result;
 }
 
-async function sendRequest<T>(path: string, init?: RequestInit): Promise<T> {
+async function sendRequest<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
   if (sharedRemoteClient.isRemoteMode()) {
     if (isLocalOnlyDaemonPath(path)) {
       throw new Error(
@@ -96,6 +98,7 @@ async function sendRequest<T>(path: string, init?: RequestInit): Promise<T> {
     return sharedRemoteClient.requestJson<T>(path, {
       method: init?.method,
       body: typeof init?.body === "string" ? init.body : undefined,
+      timeoutMs,
     });
   }
   const res = await fetch(path, {
@@ -228,6 +231,40 @@ export async function fetchChatSession(sessionId: string): Promise<ChatSessionSt
   return res.session;
 }
 
+/** A chunk is about 128 KB on the wire, which a slow phone connection needs a while to send. */
+const UPLOAD_TIMEOUT_MS = 90_000;
+
+function attachmentsPath(sessionId: string, id?: string): string {
+  const base = `/api/chat/sessions/${encodeURIComponent(sessionId)}/attachments`;
+  return id ? `${base}/${encodeURIComponent(id)}` : base;
+}
+
+export const attachmentUploadApi: UploadApi = {
+  create: (sessionId, request) =>
+    requestJson<AttachmentStatus>(
+      attachmentsPath(sessionId),
+      { method: "POST", body: JSON.stringify(request) },
+      UPLOAD_TIMEOUT_MS,
+    ),
+  chunk: (sessionId, id, chunk) =>
+    requestJson<AttachmentStatus>(
+      `${attachmentsPath(sessionId, id)}/chunk`,
+      { method: "PUT", body: JSON.stringify(chunk) },
+      UPLOAD_TIMEOUT_MS,
+    ),
+};
+
+export function removeAttachment(sessionId: string, id: string): Promise<{ removed: boolean }> {
+  return requestJson<{ removed: boolean }>(attachmentsPath(sessionId, id), { method: "DELETE" });
+}
+
+export async function fetchAttachmentPreview(sessionId: string, id: string): Promise<string | null> {
+  const res = await requestJson<{ preview: string | null }>(
+    `${attachmentsPath(sessionId, id)}/preview`,
+  );
+  return res.preview;
+}
+
 export async function sendChatTurn(
   sessionId: string,
   input: {
@@ -236,6 +273,7 @@ export async function sendChatTurn(
     model?: string | null;
     reasoningEffort?: string;
     clientRequestId?: string;
+    attachmentIds?: string[];
   },
 ): Promise<{ session: ChatSessionState; turnId: string }> {
   return requestJson<{ session: ChatSessionState; turnId: string }>(

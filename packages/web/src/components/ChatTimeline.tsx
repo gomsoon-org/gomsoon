@@ -7,10 +7,16 @@ import type {
   PermissionMode,
   PermissionRequest,
 } from "@gomsoon/protocol";
+import { attachmentDrafts, carriesFiles, useAttachmentDrafts } from "../attachments/composer";
+import { rememberPreview } from "../attachments/previews";
 import { announceAccountSwitch, groupSwitchesByMessage } from "../accounts/chat-account-view";
 import { formatMessageTimestamp } from "../lib/format-timestamp";
 import { PROVIDER_LABELS } from "../lib/provider-labels";
 import { AccountSwitchNotice } from "./AccountSwitchNotice";
+import { AttachButton } from "./attachments/AttachButton";
+import { ComposerAttachments } from "./attachments/ComposerAttachments";
+import { SentAttachments } from "./attachments/SentAttachments";
+import { readyToSend } from "./attachments/summary";
 import { MarkdownContent } from "./MarkdownContent";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
 
@@ -53,6 +59,7 @@ export interface ChatTimelineProps {
     prompt: string;
     mode: PermissionMode;
     model?: string | null;
+    attachmentIds?: string[];
   }) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
@@ -152,6 +159,13 @@ export function ChatTimeline({
   const [permBusyId, setPermBusyId] = useState<string | null>(null);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
 
+  // Kept per chat, so the list does not stay open after switching to another one.
+  const [listOpenFor, setListOpenFor] = useState<string | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const { items: attachments, notice } = useAttachmentDrafts(session.sessionId);
+  const listOpen = listOpenFor === session.sessionId && attachments.length > 0;
+  const addFiles = (files: File[]) => attachmentDrafts.add(session.sessionId, files);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
 
@@ -195,6 +209,25 @@ export function ChatTimeline({
     return () => observer.disconnect();
   }, [scrollToBottom]);
 
+  // A file dropped outside the chat would otherwise replace the app with the file.
+  useEffect(() => {
+    const guard = (event: DragEvent) => {
+      if (carriesFiles(event.dataTransfer)) event.preventDefault();
+    };
+    window.addEventListener("dragover", guard);
+    window.addEventListener("drop", guard);
+    return () => {
+      window.removeEventListener("dragover", guard);
+      window.removeEventListener("drop", guard);
+    };
+  }, []);
+
+  // A send that looked failed may have arrived; its files then belong to that message.
+  useEffect(() => {
+    const sent = session.messages.flatMap((m) => m.attachments?.map((a) => a.id) ?? []);
+    if (sent.length) attachmentDrafts.release(session.sessionId, sent);
+  }, [session.sessionId, session.messages]);
+
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -208,16 +241,23 @@ export function ChatTimeline({
     session.status === "running" || session.status === "waiting_permission" || submitting;
 
   const handleSubmit = async () => {
-    const text = draft.trim();
-    if (!text || isRunning) return;
+    if (!readyToSend(draft, attachments) || isRunning) return;
+    const sending = attachments;
     setSubmitting(true);
     try {
       await onSendTurn({
-        prompt: text,
+        prompt: draft.trim(),
         mode,
         model: selectedModel ? selectedModel : null,
+        ...(sending.length ? { attachmentIds: sending.map((item) => item.id) } : {}),
       });
       onDraftChange("");
+      for (const item of sending) rememberPreview(item.id, item.preview);
+      attachmentDrafts.release(
+        session.sessionId,
+        sending.map((item) => item.id),
+      );
+      setListOpenFor(null);
       stickToBottomRef.current = true;
     } finally {
       setSubmitting(false);
@@ -252,7 +292,23 @@ export function ChatTimeline({
   );
 
   return (
-    <div className="ws-chat-surface">
+    <div
+      className={`ws-chat-surface${dropping ? " att-drop" : ""}`}
+      onDragOver={(e) => {
+        if (!carriesFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        setDropping(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+      }}
+      onDrop={(e) => {
+        if (!carriesFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        setDropping(false);
+        addFiles(Array.from(e.dataTransfer.files));
+      }}
+    >
       <div
         className="ws-scroll"
         ref={scrollRef}
@@ -307,6 +363,10 @@ export function ChatTimeline({
                         )}
                       </span>
                     </div>
+
+                    {msg.attachments?.length ? (
+                      <SentAttachments sessionId={session.sessionId} attachments={msg.attachments} />
+                    ) : null}
 
                     {msg.text ? (
                       msg.role === "user" ? (
@@ -399,7 +459,7 @@ export function ChatTimeline({
         <p role="status">{quotaWait && announceQuotaWait(quotaWait)}</p>
       </div>
 
-      <div className="ws-composer-wrap">
+      <div className={`ws-composer-wrap${listOpen ? " att-open" : ""}`}>
         {session.pendingPermissions.length > 0 && (
           <div className="ws-perm-stack">
             {session.pendingPermissions.map((perm) => (
@@ -420,12 +480,33 @@ export function ChatTimeline({
         )}
 
         <div className="ws-composer-box">
+          <ComposerAttachments
+            key={session.sessionId}
+            items={attachments}
+            open={listOpen}
+            onOpenChange={(open) => setListOpenFor(open ? session.sessionId : null)}
+            onRemove={(id) => attachmentDrafts.remove(session.sessionId, id)}
+            onRetry={(id) => attachmentDrafts.retry(session.sessionId, id)}
+            removeDisabled={submitting}
+          />
+          {notice && (
+            <div className="att-notice" role="status">
+              {notice}
+            </div>
+          )}
           <textarea
             className="ws-textarea"
             aria-label="Prompt input"
             rows={2}
             value={draft}
             onChange={(e) => onDraftChange(e.target.value)}
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files);
+              if (files.length === 0) return;
+              // Apps such as spreadsheets copy text with a picture of it; the text still pastes.
+              if (!e.clipboardData.types.includes("text/plain")) e.preventDefault();
+              addFiles(files);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -440,7 +521,8 @@ export function ChatTimeline({
           />
           <div className="ws-composer-bar">
             <div className="ws-composer-pills">
-              <span className="ws-select-pill gm-mono">{providerLabel}</span>
+              <AttachButton onFiles={addFiles} />
+              <span className="ws-select-pill ws-provider-pill gm-mono">{providerLabel}</span>
 
               {models.length > 0 && (
                 <select
@@ -461,7 +543,7 @@ export function ChatTimeline({
 
               <select
                 aria-label="Permission mode"
-                className="ws-select-pill"
+                className="ws-select-pill ws-mode-pill"
                 title={getModeDescription(session.provider, mode)}
                 value={mode}
                 disabled={isRunning}
@@ -487,7 +569,7 @@ export function ChatTimeline({
                 <button
                   type="button"
                   className="ws-btn primary"
-                  disabled={!draft.trim()}
+                  disabled={!readyToSend(draft, attachments)}
                   onClick={() => void handleSubmit()}
                 >
                   Send ↵

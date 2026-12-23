@@ -41,6 +41,7 @@ export interface WorkspaceWorkbenchProps {
     prompt: string;
     mode: PermissionMode;
     model?: string | null;
+    attachmentIds?: string[];
   }) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
