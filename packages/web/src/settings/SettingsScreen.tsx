@@ -10,11 +10,11 @@ import {
   PROVIDER_IDS,
   isSensitiveEnvEntry,
   type AgentProfile,
-  type ConnectionMode,
-  type ConnectionProfile,
+  type PairedDevice,
   type ProviderCatalogSnapshot,
   type ProviderId,
   type RedactedDaemonConfig,
+  type RelayStatusSnapshot,
   type SidebarState,
 } from "@gomsoon/protocol";
 import {
@@ -23,10 +23,13 @@ import {
   fetchDaemonConfig,
   fetchProviders,
   fetchSidebarState,
+  getActiveRemoteHost,
+  isNativeMobileRuntime,
   patchDaemonConfig,
   patchSidebarState,
   refreshProviders,
   revealProviderEnv,
+  subscribeRemoteHost,
   upsertAgentProfile,
 } from "../api";
 import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
@@ -35,15 +38,13 @@ import { ToggleSwitch } from "./ToggleSwitch";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./catalog";
 import { ArrowLeftIcon, PlusIcon, RefreshIcon, SearchIcon, SectionIcon } from "./icons";
 import { scrollIntoViewAsync } from "./reveal";
+import { RemoteAccessSection } from "./RemoteAccessSection";
 import { searchSettings, type SettingsSearchItem } from "./search";
 import {
-  CONNECTION_PROFILES_STORAGE_KEY,
   buildConfigDiffPatch,
   formatCommandOverride,
   normalizeProfileId,
-  parseConnectionProfilesJson,
   validateAgentProfileDraft,
-  validateConnectionProfileDraft,
   validateDaemonDraft,
   validateEnvKey,
   type DaemonDraftErrors,
@@ -60,6 +61,8 @@ interface SettingsScreenProps {
   settingsItems: readonly SettingsSearchItem[];
   sidebarState: SidebarState;
   liveConfig: RedactedDaemonConfig | null;
+  liveRelayStatus: RelayStatusSnapshot | null;
+  livePairedDevices: PairedDevice[] | null;
   accountsStore: AccountsStore;
   jumpTarget: SettingsJumpTarget | null;
   onSidebarStateChange: (next: SidebarState) => void;
@@ -122,6 +125,8 @@ export function SettingsScreen({
   settingsItems,
   sidebarState,
   liveConfig,
+  liveRelayStatus,
+  livePairedDevices,
   accountsStore,
   jumpTarget,
   onSidebarStateChange,
@@ -129,16 +134,27 @@ export function SettingsScreen({
   onBackToWorkspace,
   onOpenCommandCenter,
 }: SettingsScreenProps) {
-  const [section, setSection] = useState<SettingsSectionId>(jumpTarget?.section ?? "providers");
+  const nativeMobile = isNativeMobileRuntime();
+  const [section, setSection] = useState<SettingsSectionId>(
+    jumpTarget?.section ?? (nativeMobile && !getActiveRemoteHost() ? "remote" : "providers"),
+  );
   const [mobilePane, setMobilePane] = useState<"list" | "detail">(
-    jumpTarget ? "detail" : "list",
+    jumpTarget || (nativeMobile && !getActiveRemoteHost()) ? "detail" : "list",
   );
   const [activeProvider, setActiveProvider] = useState<ProviderId>("claude");
   const [cliOpen, setCliOpen] = useState(false);
-  const accountsSettled = useSyncExternalStore(accountsStore.subscribe, () => {
+  // The accounts store only ever holds this machine's accounts, so never show it as a remote host's.
+  const remoteHost = getActiveRemoteHost();
+  const accountsUnavailableReason = remoteHost
+    ? `Provider accounts for ${remoteHost.hostName} can only be managed on that Mac.`
+    : nativeMobile
+      ? "Provider accounts are managed on your Mac."
+      : null;
+  const accountsLoaded = useSyncExternalStore(accountsStore.subscribe, () => {
     const { hydrated, error } = accountsStore.getSnapshot();
     return hydrated || error !== null;
   });
+  const accountsSettled = accountsLoaded || accountsUnavailableReason !== null;
   const [query, setQuery] = useState("");
   const [selectedSearchIdx, setSelectedSearchIdx] = useState(0);
   const [highlightedControlId, setHighlightedControlId] = useState<string | null>(null);
@@ -151,7 +167,9 @@ export function SettingsScreen({
     text: string;
   } | null>(null);
 
-  const [configBaseline, setConfigBaseline] = useState<RedactedDaemonConfig | null>(liveConfig);
+  const [configBaseline, setConfigBaseline] = useState<RedactedDaemonConfig | null>(() =>
+    getActiveRemoteHost() ? null : liveConfig,
+  );
   const [providersCatalog, setProvidersCatalog] = useState<ProviderCatalogSnapshot[]>([]);
   const [refreshingProviders, setRefreshingProviders] = useState(false);
 
@@ -207,20 +225,6 @@ export function SettingsScreen({
   // Sidebar preferences busy state
   const [savingSidebarKey, setSavingSidebarKey] = useState<string | null>(null);
 
-  // Remote connection profiles (client localStorage until #6 daemon relay store)
-  const [connections, setConnections] = useState<ConnectionProfile[]>(() => {
-    if (typeof window === "undefined") return [];
-    return parseConnectionProfilesJson(
-      window.localStorage.getItem(CONNECTION_PROFILES_STORAGE_KEY),
-    );
-  });
-  const [newConn, setNewConn] = useState<{ name: string; mode: ConnectionMode; url: string }>({
-    name: "",
-    mode: "direct",
-    url: "",
-  });
-  const [connErrors, setConnErrors] = useState<{ name?: string; url?: string }>({});
-
   const detailRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const scrollSeqRef = useRef(0);
@@ -272,29 +276,69 @@ export function SettingsScreen({
     setFieldErrors({});
   }, []);
 
+  const resetLocalConfigFormState = useCallback(() => {
+    setConfigBaseline(null);
+    setHost("127.0.0.1");
+    setPort("7420");
+    setAppendSystemPrompt("");
+    setCatalogRefreshTimeoutMs("15000");
+    setRelayUrl("");
+    setProviderEnabled({ claude: true, codex: true, gemini: true });
+    setProviderCommand({ claude: "", codex: "", gemini: "" });
+    setProviderEnvChanges({ claude: {}, codex: {}, gemini: {} });
+    setProviderUnsetEnvText({ claude: "", codex: "", gemini: "" });
+    setNewEnvDraft({
+      claude: { key: "", value: "" },
+      codex: { key: "", value: "" },
+      gemini: { key: "", value: "" },
+    });
+    setRevealedSecrets({});
+    setProfiles([]);
+    setSelectedProfileId(null);
+    setProfileDraft(null);
+    setConfirmDeleteId(null);
+    setFieldErrors({});
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    const hostKey = getActiveRemoteHost()?.deviceId ?? null;
+    const isRemote = hostKey !== null;
     try {
-      const [cfg, profs, sb] = await Promise.all([
-        fetchDaemonConfig(),
-        fetchAgentProfiles(),
-        fetchSidebarState().catch(() => sidebarState ?? DEFAULT_SIDEBAR),
-      ]);
-      applyConfigToForm(cfg);
-      onConfigSynced(cfg);
-      setProfiles(profs);
-      onSidebarStateChange(sb);
-      setSelectedProfileId((prev) => {
-        if (prev && profs.some((p) => p.id === prev)) return prev;
-        return profs[0]?.id ?? null;
-      });
+      if (isRemote) {
+        resetLocalConfigFormState();
+        const sb = await fetchSidebarState().catch(() => sidebarState ?? DEFAULT_SIDEBAR);
+        if ((getActiveRemoteHost()?.deviceId ?? null) !== hostKey) return;
+        onSidebarStateChange(sb);
+      } else if (nativeMobile) {
+        // Unpaired Android/Capacitor client has no local Mac daemon — skip local config fetch
+        resetLocalConfigFormState();
+      } else {
+        const [cfg, profs, sb] = await Promise.all([
+          fetchDaemonConfig(),
+          fetchAgentProfiles(),
+          fetchSidebarState().catch(() => sidebarState ?? DEFAULT_SIDEBAR),
+        ]);
+        if (getActiveRemoteHost() !== null) return;
+        applyConfigToForm(cfg);
+        onConfigSynced(cfg);
+        setProfiles(profs);
+        onSidebarStateChange(sb);
+        setSelectedProfileId((prev) => {
+          if (prev && profs.some((p) => p.id === prev)) return prev;
+          return profs[0]?.id ?? null;
+        });
+      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
 
+    if (nativeMobile && !isRemote) {
+      return;
+    }
     // Load CLI provider discovery asynchronously so slow probes never block Settings controls
     setLoadingProviders(true);
     fetchProviders(false)
@@ -303,13 +347,37 @@ export function SettingsScreen({
         // Non-fatal: catalog refresh button allows retrying discovery
       })
       .finally(() => setLoadingProviders(false));
-  }, [applyConfigToForm, onConfigSynced, onSidebarStateChange, sidebarState]);
+  }, [
+    applyConfigToForm,
+    nativeMobile,
+    onConfigSynced,
+    onSidebarStateChange,
+    resetLocalConfigFormState,
+    sidebarState,
+  ]);
 
   useEffect(() => {
     void loadAll();
   }, []); // initial hydrate on entering Settings
 
+  // Clear local-only config/secret/profile form state immediately when switching to or between remote hosts (F9/P2-M8)
   useEffect(() => {
+    let first = true;
+    return subscribeRemoteHost((host) => {
+      if (first) {
+        first = false;
+        return;
+      }
+      if (host) {
+        resetLocalConfigFormState();
+      } else {
+        void loadAll();
+      }
+    });
+  }, [loadAll, resetLocalConfigFormState]);
+
+  useEffect(() => {
+    if (getActiveRemoteHost() !== null) return;
     if (liveConfig && configBaseline === null) {
       applyConfigToForm(liveConfig);
     }
@@ -596,6 +664,7 @@ export function SettingsScreen({
   ) => {
     setSavingSidebarKey(key);
     setStatusBanner(null);
+    const hostKey = getActiveRemoteHost()?.deviceId ?? null;
     const prev = sidebarState;
     const optimistic: SidebarState = {
       ...prev,
@@ -606,6 +675,8 @@ export function SettingsScreen({
       const updated = await patchSidebarState({ visibility: { [key]: nextVal } });
       onSidebarStateChange(updated);
     } catch (err) {
+      // After a host switch, reverting would write the old host's layout over the new one's.
+      if ((getActiveRemoteHost()?.deviceId ?? null) !== hostKey) return;
       onSidebarStateChange(prev);
       setStatusBanner({
         kind: "error",
@@ -677,34 +748,6 @@ export function SettingsScreen({
     } finally {
       setSavingProfile(false);
     }
-  };
-
-  const persistConnections = (next: ConnectionProfile[]) => {
-    setConnections(next);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(CONNECTION_PROFILES_STORAGE_KEY, JSON.stringify(next));
-    }
-  };
-
-  const handleAddConnection = () => {
-    const errors = validateConnectionProfileDraft(newConn);
-    setConnErrors(errors);
-    if (Object.keys(errors).length > 0) return;
-
-    const created: ConnectionProfile = {
-      id: `conn-${Date.now()}`,
-      name: newConn.name.trim(),
-      mode: newConn.mode,
-      url: newConn.url.trim(),
-    };
-    persistConnections([...connections, created]);
-    setNewConn({ name: "", mode: "direct", url: "" });
-    setConnErrors({});
-    setStatusBanner({ kind: "success", text: `Added connection profile "${created.name}".` });
-  };
-
-  const handleRemoveConnection = (id: string) => {
-    persistConnections(connections.filter((c) => c.id !== id));
   };
 
   const activeSectionMeta = SETTINGS_SECTIONS.find((s) => s.id === section)!;
@@ -1305,6 +1348,7 @@ export function SettingsScreen({
             {section === "providers" && (
               <ProvidersAccounts
                 store={accountsStore}
+                unavailableReason={accountsUnavailableReason}
                 activeProvider={activeProvider}
                 onSelectProvider={setActiveProvider}
                 highlightedControlId={highlightedControlId}
@@ -1777,136 +1821,17 @@ export function SettingsScreen({
 
             {/* ===================== REMOTE ACCESS ===================== */}
             {section === "remote" && (
-              <div className="gm-setting-stack">
-                <div
-                  className={rowClass("ctrl-remote-relay", { col: true })}
-                  data-control-id="ctrl-remote-relay"
-                  tabIndex={-1}
-                >
-                  <div>
-                    <label className="gm-setting-label" htmlFor="remote-relay">
-                      Relay server URL
-                    </label>
-                    <div className="gm-setting-desc">
-                      Outbound HTTPS/WSS relay endpoint saved in daemon config. Leave blank to disable
-                      relay forwarding.
-                    </div>
-                  </div>
-                  <input
-                    id="remote-relay"
-                    type="url"
-                    className="gm-input gm-mono"
-                    placeholder="https://relay.gomsoon.dev"
-                    value={relayUrl}
-                    onChange={(e) => setRelayUrl(e.target.value)}
-                  />
-                  {fieldErrors.relayUrl && (
-                    <div className="gm-field-error">{fieldErrors.relayUrl}</div>
-                  )}
-                </div>
-
-                <div
-                  className={rowClass("ctrl-remote-connections", { col: true })}
-                  data-control-id="ctrl-remote-connections"
-                  tabIndex={-1}
-                >
-                  <div>
-                    <div className="gm-setting-label">Connection profiles &amp; direct URL</div>
-                    <div className="gm-setting-desc">
-                      Saved endpoints for local Wi-Fi, direct HTTPS/WSS, or relay connections on this
-                      client.
-                    </div>
-                  </div>
-
-                  {connections.length === 0 ? (
-                    <div className="gm-empty-well">
-                      No connection profiles saved on this device yet. Add a local, direct, or relay
-                      endpoint below.
-                    </div>
-                  ) : (
-                    <div className="gm-env-table">
-                      {connections.map((conn) => (
-                        <div key={conn.id} className="gm-env-item">
-                          <div>
-                            <div style={{ fontWeight: 600, color: "var(--gm-ink)" }}>
-                              {conn.name}
-                            </div>
-                            <div className="gm-mono" style={{ color: "var(--gm-muted)", marginTop: 2 }}>
-                              {conn.url}
-                            </div>
-                          </div>
-                          <div className="gm-env-actions">
-                            <span className="gm-pill">{conn.mode}</span>
-                            <button
-                              type="button"
-                              className="gm-ghost-btn gm-small-btn"
-                              onClick={() => handleRemoveConnection(conn.id)}
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="gm-add-conn-inline">
-                    <input
-                      type="text"
-                      className="gm-input"
-                      aria-label="Connection profile name"
-                      placeholder="Profile name"
-                      value={newConn.name}
-                      onChange={(e) =>
-                        setNewConn((prev) => ({ ...prev, name: e.target.value }))
-                      }
-                    />
-                    <select
-                      className="gm-select"
-                      aria-label="Connection mode"
-                      value={newConn.mode}
-                      onChange={(e) =>
-                        setNewConn((prev) => ({ ...prev, mode: e.target.value as ConnectionMode }))
-                      }
-                    >
-                      <option value="local">Local</option>
-                      <option value="direct">Direct</option>
-                      <option value="relay">Relay</option>
-                    </select>
-                    <input
-                      type="url"
-                      className="gm-input gm-mono"
-                      aria-label="Connection URL"
-                      placeholder="https://mac.local:7420"
-                      value={newConn.url}
-                      onChange={(e) =>
-                        setNewConn((prev) => ({ ...prev, url: e.target.value }))
-                      }
-                    />
-                    <button type="button" className="gm-ghost-btn" onClick={handleAddConnection}>
-                      <PlusIcon size={13} />
-                      <span>Add</span>
-                    </button>
-                  </div>
-                  {(connErrors.name || connErrors.url) && (
-                    <div className="gm-field-error">{connErrors.name ?? connErrors.url}</div>
-                  )}
-                </div>
-
-                <div
-                  className={rowClass("ctrl-remote-qr")}
-                  data-control-id="ctrl-remote-qr"
-                  tabIndex={-1}
-                >
-                  <div>
-                    <div className="gm-setting-label">QR code device pairing</div>
-                    <div className="gm-setting-desc">
-                      Pair a phone by QR code with end-to-end encryption. Not available yet.
-                    </div>
-                  </div>
-                  <span className="gm-pill">Planned</span>
-                </div>
-              </div>
+              <RemoteAccessSection
+                relayUrl={relayUrl}
+                relayUrlError={fieldErrors.relayUrl}
+                savingConfig={savingConfig}
+                liveRelayStatus={liveRelayStatus}
+                livePairedDevices={livePairedDevices}
+                rowClass={rowClass}
+                onRelayUrlChange={setRelayUrl}
+                onSaveRelayUrl={() => void handleSaveConfig()}
+                onBanner={setStatusBanner}
+              />
             )}
 
             {hasUnsavedConfig && (

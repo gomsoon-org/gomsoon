@@ -70,6 +70,8 @@ export interface ProvidersAccountsPanelProps {
   onboardingSessions: readonly AccountOnboardingSession[];
   removingAccountIds: ReadonlySet<string>;
   activeProvider: ProviderId;
+  /** Set when the accounts cannot be managed from here, such as while viewing a paired Mac. */
+  unavailableReason: string | null;
   loading: boolean;
   error: string | null;
   notice: string | null;
@@ -174,7 +176,11 @@ export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
           </div>
         )}
 
-        {props.loading ? (
+        {props.unavailableReason !== null ? (
+          <div className="gm-empty-well" role="note">
+            {props.unavailableReason}
+          </div>
+        ) : props.loading ? (
           !props.error && (
             <div className="gm-setting-stack" aria-busy="true" aria-label="Loading accounts">
               <div className="gm-skeleton-row" />
@@ -336,6 +342,7 @@ function ProviderTabs({
   activeProvider,
   highlightedControlId,
   loading,
+  unavailableReason,
   nowMs,
   onSelectProvider,
 }: ProvidersAccountsPanelProps) {
@@ -386,7 +393,7 @@ function ProviderTabs({
               aria-hidden="true"
             />
             <span>{PROVIDER_TABS[id].label}</span>
-            {!loading && (
+            {!loading && unavailableReason === null && (
               <span
                 className="pa-tab-count"
                 aria-label={`${usable} of ${accounts.length} accounts ready`}

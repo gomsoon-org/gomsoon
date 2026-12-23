@@ -9,12 +9,14 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",
+    "dist:mac": "electron-builder --config electron-builder.yml --mac --publish never",
     "clean": "rm -rf dist release tsconfig.tsbuildinfo"
   },
   "dependencies": {
     "@gomsoon/daemon": "workspace:*"
   },
   "devDependencies": {
-    "electron": "^35.2.1"
+    "electron": "^35.2.1",
+    "electron-builder": "^26.18.0"
   }
 }

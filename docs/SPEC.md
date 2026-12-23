@@ -6,7 +6,7 @@
 - UI: React + Vite (`packages/web`)
 - Desktop: Electron for macOS (signed DMG and ZIP on GitHub Releases)
 - Mobile: Capacitor for Android APK (GitHub Releases in v0.1; Google Play and App Store later)
-- Remote access: End-to-end encrypted WebSocket relay (`packages/relay`), local Wi-Fi, and direct HTTPS/WSS URLs
+- Remote access: End-to-end encrypted WebSocket relay (`packages/relay`, Noise_NK X25519 + ChaCha20-Poly1305) with QR pairing
 - Local data directory: `~/.gomsoon`
 
 ## v0.1 scope
@@ -20,6 +20,7 @@
 
 ## Later milestones
 
+- Local Wi-Fi (LAN) and direct HTTPS/WSS URL connections without relay
 - Extension and plugin support
 - MCP server injection for running agents
 - Multi-host connections

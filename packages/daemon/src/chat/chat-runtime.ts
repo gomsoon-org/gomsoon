@@ -836,46 +836,11 @@ export class ChatRuntimeManager {
     if (inflight) return inflight;
 
     const work = (async (): Promise<ChatSessionState | null> => {
-      const imported = this.options.resolveImportedSession?.(sessionId);
-      if (!imported) return null;
-
-      const transcript = await this.options.loadImportedTranscript?.(sessionId);
+      const state = await this.buildImportedTranscriptState(sessionId);
       // Re-check map after await so a concurrent create/hydrate never overwrites live state.
       const raced = this.sessions.get(sessionId);
       if (raced) return raced;
-
-      const messages: ChatMessage[] = (transcript?.messages ?? []).map((m) => ({
-        id: m.id,
-        role: m.role,
-        text: m.text,
-        timestamp: m.timestamp ?? imported.updatedAt,
-        streaming: false,
-        toolCalls: m.toolCalls.map((tc) => ({
-          id: tc.id,
-          name: tc.name,
-          status: tc.status,
-          summary: tc.summary,
-        })),
-      }));
-
-      const state: ChatSessionState = ChatSessionStateSchema.parse({
-        sessionId: imported.id,
-        workspaceId: imported.workspaceId,
-        provider: imported.provider,
-        nativeId: imported.nativeId,
-        title: imported.title,
-        cwd: imported.cwd,
-        mode: "auto",
-        status: "idle",
-        revision: 1,
-        activeTurnId: null,
-        pendingPermissions: [],
-        messages,
-        importedAt: imported.importedAt ?? imported.updatedAt,
-        transcriptTruncated: Boolean(imported.transcriptTruncated || transcript?.truncated),
-        error: null,
-        updatedAt: imported.updatedAt,
-      });
+      if (!state) return null;
       this.sessions.set(sessionId, state);
       return state;
     })().finally(() => {
@@ -884,6 +849,49 @@ export class ChatRuntimeManager {
 
     this.hydrating.set(sessionId, work);
     return work;
+  }
+
+  /**
+   * Builds a chat view from the saved import only. Unlike getSession, it never includes live
+   * account, quota, permission, or tool state, so it is safe to send to paired devices.
+   */
+  async buildImportedTranscriptState(sessionId: string): Promise<ChatSessionState | null> {
+    const imported = this.options.resolveImportedSession?.(sessionId);
+    if (!imported) return null;
+
+    const transcript = await this.options.loadImportedTranscript?.(sessionId);
+    const messages: ChatMessage[] = (transcript?.messages ?? []).map((m) => ({
+      id: m.id,
+      role: m.role,
+      text: m.text,
+      timestamp: m.timestamp ?? imported.updatedAt,
+      streaming: false,
+      toolCalls: m.toolCalls.map((tc) => ({
+        id: tc.id,
+        name: tc.name,
+        status: tc.status,
+        summary: tc.summary,
+      })),
+    }));
+
+    return ChatSessionStateSchema.parse({
+      sessionId: imported.id,
+      workspaceId: imported.workspaceId,
+      provider: imported.provider,
+      nativeId: imported.nativeId,
+      title: imported.title,
+      cwd: imported.cwd,
+      mode: "auto",
+      status: "idle",
+      revision: 1,
+      activeTurnId: null,
+      pendingPermissions: [],
+      messages,
+      importedAt: imported.importedAt ?? imported.updatedAt,
+      transcriptTruncated: Boolean(imported.transcriptTruncated || transcript?.truncated),
+      error: null,
+      updatedAt: imported.updatedAt,
+    });
   }
 
   async createSession(

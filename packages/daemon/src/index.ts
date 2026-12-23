@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { extname, join, resolve } from "node:path";
 import {
   ACCOUNT_ID_PATTERN,
@@ -24,6 +24,7 @@ import {
   ProviderConfigSchema,
   ProviderIdSchema,
   RedactedDaemonConfigSchema,
+  RemoteClientFrameSchema,
   ReorderProviderAccountsRequestSchema,
   RespondPermissionRequestSchema,
   RevealEnvRequestSchema,
@@ -31,6 +32,7 @@ import {
   SidebarCatalogSchema,
   SidebarStatePatchSchema,
   SidebarStateSchema,
+  encodePairingUri,
   WorkspaceSummarySchema,
   StartAccountOnboardingRequestSchema,
   StartAccountReauthRequestSchema,
@@ -40,6 +42,7 @@ import {
   WsClientMessageSchema,
   isSensitiveEnvEntry,
   mergeSidebarStatePatch,
+  normalizeRelayWebSocketBaseUrl,
   type AccountOnboardingSession,
   type AccountStatus,
   type AccountsState,
@@ -54,6 +57,8 @@ import {
   type NativeSessionProvider,
   type NativeSessionsListResponse,
   type OAuthLoginMode,
+  type PairedDevice,
+  type PairingOfferResponse,
   type ProjectSummary,
   type ProviderAccount,
   type ProviderAccountPolicy,
@@ -61,6 +66,7 @@ import {
   type ProviderId,
   type RedactedDaemonConfig,
   type RedactedProviderConfig,
+  type RelayStatusSnapshot,
   type SessionTranscript,
   type SidebarCatalog,
   type SidebarState,
@@ -73,6 +79,7 @@ import {
   type WorkspaceRecord,
   type WorkspaceSummary,
 } from "@gomsoon/protocol";
+import type { SecureChannel } from "@gomsoon/relay";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   AccountConflictError,
@@ -101,6 +108,14 @@ import {
   type ProviderLaunchSpec,
 } from "./providers/index.js";
 import {
+  PairingStore,
+  loadOrCreateDaemonKeyPair,
+  loadOrCreateRelayRoute,
+  rotateRelayRoute,
+  startDaemonRelayTransport,
+  type DaemonRelayTransportController,
+} from "./relay/index.js";
+import {
   ProviderScanError,
   SessionAlreadyImportedError,
   SessionImportService,
@@ -116,10 +131,12 @@ export * from "./accounts/index.js";
 export * from "./chat/chat-runtime.js";
 export * from "./git/diff-service.js";
 export * from "./providers/index.js";
+export * from "./relay/index.js";
 export * from "./sessions/index.js";
 export * from "./terminal/pty-manager.js";
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
+const MAX_RELAY_WIRE_BYTES = 1024 * 1024;
 const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
 const WS_HEARTBEAT_INTERVAL_MS = 25_000;
@@ -132,8 +149,13 @@ const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".txt": "text/plain; charset=utf-8",
 };
 
 export interface DaemonOptions {
@@ -236,6 +258,12 @@ export interface RunningDaemon {
   getSessionTranscript(sessionId: string): Promise<SessionTranscript | null>;
   archiveSession(sessionId: string): Promise<ImportedSessionRecord | null>;
   unarchiveSession(sessionId: string): Promise<ImportedSessionRecord | null>;
+  getRelayStatus(): RelayStatusSnapshot;
+  reconnectRelayNow(): void;
+  rotateRelayRoute(): Promise<RelayStatusSnapshot>;
+  createPairingOffer(options?: { rotate?: boolean; ttlMs?: number }): PairingOfferResponse;
+  listPairedDevices(): PairedDevice[];
+  revokePairedDevice(deviceId: string): Promise<boolean>;
   listChatSessions(): ChatSessionState[];
   getWorkspaceDiff(workspaceId: string, scope?: "uncommitted" | "branch"): Promise<WorkspaceDiffResponse | null>;
   listTerminals(workspaceId?: string): TerminalSessionSummary[];
@@ -663,6 +691,23 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     }
   };
 
+  const authenticatedRemoteChannels = new Map<SecureChannel, { deviceId: string }>();
+  const broadcastRemote = (message: Record<string, unknown>) => {
+    const payload = JSON.stringify(message);
+    for (const channel of authenticatedRemoteChannels.keys()) {
+      if (!channel.isOpen()) continue;
+      if (channel.outboundWireByteLength(payload) > MAX_RELAY_WIRE_BYTES) continue;
+      void channel.send(payload).catch(() => {
+        // ignore closed channel
+      });
+    }
+  };
+  // Only session lists and sidebar state reach paired devices; everything else stays on local /ws.
+  const broadcastEverywhere = (message: Record<string, unknown>) => {
+    broadcast(message);
+    broadcastRemote(message);
+  };
+
   const providerRegistry = new ProviderRegistry(() => config, {
     adapters: options.providerAdapters,
     baseEnv: options.baseEnv,
@@ -672,13 +717,636 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     homeDir,
     scannerRoots: options.scannerRoots,
     onStateChanged: (snapshot) => {
-      broadcast({
+      broadcastEverywhere({
         type: "sessions_updated",
         workspaces: snapshot.workspaces,
         importedSessions: snapshot.importedSessions,
       });
     },
   });
+
+  const daemonKeyPairBundle = await loadOrCreateDaemonKeyPair(homeDir);
+  let relayRouteIdentity = await loadOrCreateRelayRoute(homeDir);
+  const pairingStore = await PairingStore.create(homeDir);
+  const daemonHostName = hostname() || "Gomsoon Mac";
+
+  let relayController: DaemonRelayTransportController | null = null;
+  let activeRelayUrl: string | undefined;
+
+  const broadcastRelayStatus = (relayStatus: RelayStatusSnapshot) => {
+    broadcast({ type: "relay_status_updated", relayStatus });
+  };
+  const broadcastPairedDevices = (pairedDevices: PairedDevice[]) => {
+    broadcast({ type: "paired_devices_updated", pairedDevices });
+  };
+
+  let relayInitError: string | null = null;
+  const getRelayStatus = (): RelayStatusSnapshot => {
+    if (relayController) {
+      return relayController.getStatus();
+    }
+    return {
+      status: relayInitError ? "error" : "disabled",
+      relayUrl: null,
+      routeId: relayRouteIdentity.routeId,
+      daemonPublicKey: daemonKeyPairBundle.publicKeyB64,
+      keyFingerprint: daemonKeyPairBundle.keyFingerprint,
+      connectedClients: 0,
+      reconnectAttempt: 0,
+      lastConnectedAt: null,
+      lastError: relayInitError,
+    };
+  };
+
+  const handleRemoteRpc = async (
+    method: string,
+    rawPath: string,
+    body: unknown,
+  ): Promise<{ status: number; body: unknown }> => {
+    const url = new URL(rawPath, "http://127.0.0.1");
+    const pathname = url.pathname;
+
+    // Q1: A — strict local-only isolation for config, secrets, agent profiles, provider accounts,
+    // terminals, and relay/pairing admin
+    if (
+      pathname === "/api/config" ||
+      pathname.startsWith("/api/config/") ||
+      pathname === "/api/profiles" ||
+      pathname.startsWith("/api/profiles/") ||
+      pathname.startsWith("/api/accounts") ||
+      pathname.startsWith("/api/pairing") ||
+      pathname.startsWith("/api/relay") ||
+      pathname.startsWith("/api/terminals")
+    ) {
+      return {
+        status: 403,
+        body: {
+          error: "local_only",
+          message: "Daemon configuration, API keys, profiles, accounts, terminals, and pairing controls are restricted to the local Mac",
+        },
+      };
+    }
+
+    if (method === "GET" && pathname === "/healthz") {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          service: "gomsoon-daemon",
+          protocolVersion: PROTOCOL_VERSION,
+        },
+      };
+    }
+
+    if (method === "GET" && pathname === "/api/sidebar") {
+      return { status: 200, body: sidebarState };
+    }
+
+    if (method === "PATCH" && pathname === "/api/sidebar") {
+      const parsed = SidebarStatePatchSchema.safeParse(body);
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_sidebar_patch",
+            message: parsed.error.issues[0]?.message ?? "Invalid sidebar state patch",
+          },
+        };
+      }
+      const updated = await updateSidebarState(parsed.data);
+      return { status: 200, body: updated };
+    }
+
+    if (method === "GET" && pathname === "/api/providers") {
+      const providers = await providerRegistry.discoverAll({
+        refresh: parseRefreshParam(url),
+      });
+      return { status: 200, body: { providers } };
+    }
+
+    if (method === "POST" && pathname === "/api/providers/refresh") {
+      const providers = await providerRegistry.discoverAll({ refresh: true });
+      return { status: 200, body: { providers } };
+    }
+
+    const providerModelsMatch = /^\/api\/providers\/([^/]+)\/models$/.exec(pathname);
+    if (method === "GET" && providerModelsMatch) {
+      const decodedProvider = safeDecodePathParam(providerModelsMatch[1]!);
+      const parsedId = ProviderIdSchema.safeParse(decodedProvider);
+      if (!parsedId.success) {
+        return { status: 404, body: { error: "provider_not_found" } };
+      }
+      const snapshot = await providerRegistry.discoverProvider(parsedId.data, {
+        refresh: parseRefreshParam(url),
+      });
+      return { status: 200, body: snapshot };
+    }
+
+    if (method === "GET" && pathname === "/api/workspaces") {
+      return { status: 200, body: { workspaces: sessionImportService.listWorkspaces() } };
+    }
+
+    if (method === "GET" && pathname === "/api/sessions/native") {
+      const providers = parseProvidersParam(url.searchParams.get("providers"));
+      const cwd = url.searchParams.get("cwd") ?? undefined;
+      const query = url.searchParams.get("q") ?? undefined;
+      const limitRaw = url.searchParams.get("limit");
+      let limit: number | undefined;
+      if (limitRaw !== null && limitRaw.trim() !== "") {
+        const parsedLimit = Number(limitRaw);
+        if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
+          return {
+            status: 400,
+            body: { error: "bad_request", message: "Query parameter 'limit' must be a positive integer" },
+          };
+        }
+        limit = parsedLimit;
+      }
+      const listing = await sessionImportService.listNativeSessions({
+        providers,
+        cwd,
+        query,
+        limit,
+      });
+      return { status: 200, body: listing };
+    }
+
+    if (method === "POST" && pathname === "/api/sessions/import-all") {
+      const parsed = ImportAllActiveSessionsRequestSchema.safeParse(body ?? {});
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_import_request",
+            message: parsed.error.issues[0]?.message ?? "Invalid bulk import request",
+          },
+        };
+      }
+      const result = await sessionImportService.importAllActiveSessions(parsed.data);
+      return { status: 200, body: result };
+    }
+
+    if (method === "POST" && pathname === "/api/sessions/import") {
+      const parsed = ImportSessionRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_import_request",
+            message: parsed.error.issues[0]?.message ?? "Invalid session import request",
+          },
+        };
+      }
+      try {
+        const result = await sessionImportService.importSingleSession(parsed.data);
+        return { status: 201, body: result };
+      } catch (err) {
+        if (err instanceof SessionAlreadyImportedError) {
+          return { status: 409, body: { error: "already_imported", message: err.message } };
+        }
+        if (err instanceof SessionNotFoundError) {
+          return { status: 404, body: { error: "session_not_found", message: err.message } };
+        }
+        if (err instanceof WorkspaceMismatchError) {
+          return { status: 400, body: { error: "workspace_mismatch", message: err.message } };
+        }
+        if (err instanceof ProviderScanError) {
+          return { status: 502, body: { error: "provider_scan_failed", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
+    if (method === "GET" && pathname === "/api/sessions/imported") {
+      const includeArchived =
+        url.searchParams.get("includeArchived") === "1" ||
+        url.searchParams.get("includeArchived") === "true";
+      return {
+        status: 200,
+        body: { sessions: sessionImportService.listImportedSessions({ includeArchived }) },
+      };
+    }
+
+    const transcriptMatch = /^\/api\/sessions\/([^/]+)\/transcript$/.exec(pathname);
+    if (method === "GET" && transcriptMatch) {
+      const sessionId = safeDecodePathParam(transcriptMatch[1]!);
+      const transcript = await sessionImportService.getTranscript(sessionId);
+      if (!transcript) {
+        return { status: 404, body: { error: "transcript_not_found" } };
+      }
+      return { status: 200, body: transcript };
+    }
+
+    const archiveMatch = /^\/api\/sessions\/([^/]+)\/(archive|unarchive)$/.exec(pathname);
+    if (method === "POST" && archiveMatch) {
+      const sessionId = safeDecodePathParam(archiveMatch[1]!);
+      const action = archiveMatch[2];
+      // Paired devices must not reach live chats, so check before cancelling anything.
+      const isImported = sessionImportService
+        .listImportedSessions({ includeArchived: true })
+        .some((s) => s.id === sessionId);
+      if (!isImported) {
+        return { status: 404, body: { error: "session_not_found" } };
+      }
+      if (action === "archive") {
+        // Cancel any running turn before archiving so an agent cannot keep running out of sight.
+        await chatRuntime.cancelTurn(sessionId).catch(() => undefined);
+      }
+      const updated =
+        action === "archive"
+          ? await sessionImportService.archiveSession(sessionId)
+          : await sessionImportService.unarchiveSession(sessionId);
+      if (!updated) {
+        return { status: 404, body: { error: "session_not_found" } };
+      }
+      return { status: 200, body: { session: updated } };
+    }
+
+    // The workbench reads transcripts through the chat API. Expose that read for imported sessions
+    // only, built from the saved import that /api/sessions/:id/transcript already returns.
+    const chatSessionMatch = /^\/api\/chat\/sessions\/([^/]+)$/.exec(pathname);
+    if (method === "GET" && chatSessionMatch) {
+      const sessionId = safeDecodePathParam(chatSessionMatch[1]!);
+      const session = await chatRuntime.buildImportedTranscriptState(sessionId);
+      if (!session) {
+        return { status: 404, body: { error: "chat_session_not_found" } };
+      }
+      return { status: 200, body: { session } };
+    }
+
+    // Anything that runs an agent, writes a workspace, or reads repository contents stays on the Mac.
+    if (pathname.startsWith("/api/chat/") || pathname.startsWith("/api/workspaces")) {
+      return {
+        status: 403,
+        body: {
+          error: "remote_read_only",
+          message: "Paired devices can view imported sessions only. Do this on your Mac.",
+        },
+      };
+    }
+
+    return { status: 404, body: { error: "not_found" } };
+  };
+
+  const attachRemoteSecureChannel = (channel: SecureChannel) => {
+    let authenticatedDeviceId: string | null = null;
+    let authInFlight = false;
+    const authTimer = setTimeout(() => {
+      if (!authenticatedDeviceId && channel.isOpen()) {
+        channel.close(1008, "auth_timeout");
+      }
+    }, 10_000);
+    authTimer.unref?.();
+
+    const sendFrame = (payload: Record<string, unknown>) => {
+      if (!channel.isOpen()) return;
+      const serialized = JSON.stringify(payload);
+      if (channel.outboundWireByteLength(serialized) > MAX_RELAY_WIRE_BYTES) {
+        if (payload["type"] === "rpc_response" && typeof payload["id"] === "string") {
+          const fallback = JSON.stringify({
+            type: "rpc_response",
+            id: payload["id"],
+            status: 413,
+            body: {
+              error: "payload_too_large",
+              message: "Response exceeds the encrypted relay frame size limit",
+            },
+          });
+          void channel.send(fallback).catch(() => {});
+        }
+        return;
+      }
+      void channel.send(serialized).catch(() => {
+        // channel already closing
+      });
+    };
+
+    channel.onClose(() => {
+      clearTimeout(authTimer);
+      authenticatedRemoteChannels.delete(channel);
+    });
+
+    channel.onMessage((raw) => {
+      if (typeof raw !== "string") {
+        channel.close(1008, "expected_json_text_frame");
+        return;
+      }
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(raw) as unknown;
+      } catch {
+        channel.close(1008, "invalid_json");
+        return;
+      }
+      const parsedFrame = RemoteClientFrameSchema.safeParse(parsedJson);
+      if (!parsedFrame.success) {
+        if (!authenticatedDeviceId) {
+          sendFrame({
+            type: "auth_error",
+            code: "bad_request",
+            message: "Invalid authentication frame",
+          });
+          channel.close(1008, "invalid_auth_frame");
+        }
+        return;
+      }
+
+      const frame = parsedFrame.data;
+      if (!authenticatedDeviceId) {
+        if (authInFlight) {
+          return;
+        }
+        if (frame.type === "rpc_request") {
+          sendFrame({
+            type: "auth_error",
+            code: "invalid_token",
+            message: "Authenticate before sending RPC requests",
+          });
+          channel.close(1008, "unauthenticated");
+          return;
+        }
+
+        if (frame.type === "pair_redeem") {
+          authInFlight = true;
+          void pairingStore
+            .redeemInvite(frame.inviteToken, frame.deviceName)
+            .then((result) => {
+              authInFlight = false;
+              if (!channel.isOpen()) return;
+              if (!result.ok) {
+                sendFrame({
+                  type: "auth_error",
+                  code: result.code,
+                  message:
+                    result.code === "expired_invite"
+                      ? "Pairing invite has expired"
+                      : "Invalid or already used pairing invite",
+                });
+                channel.close(1008, result.code);
+                return;
+              }
+              if (!pairingStore.hasDevice(result.device.id)) {
+                channel.close(1008, "device_revoked");
+                return;
+              }
+              clearTimeout(authTimer);
+              authenticatedDeviceId = result.device.id;
+              authenticatedRemoteChannels.set(channel, { deviceId: result.device.id });
+              sendFrame({
+                type: "auth_ok",
+                device: result.device,
+                deviceToken: result.deviceToken,
+                daemonInfo: {
+                  hostName: daemonHostName,
+                  protocolVersion: PROTOCOL_VERSION,
+                  keyFingerprint: daemonKeyPairBundle.keyFingerprint,
+                },
+              });
+              sendFrame({
+                type: "hello",
+                protocolVersion: PROTOCOL_VERSION,
+                sidebarState,
+                workspaces: sessionImportService.listWorkspaces(),
+                importedSessions: sessionImportService.listImportedSessions({
+                  includeArchived: true,
+                }),
+              });
+              broadcastPairedDevices(pairingStore.listDevices());
+            })
+            .catch(() => {
+              authInFlight = false;
+              if (channel.isOpen()) {
+                channel.close(1011, "pairing_error");
+              }
+            });
+          return;
+        }
+
+        if (frame.type === "device_auth") {
+          authInFlight = true;
+          void pairingStore
+            .verifyDeviceToken(frame.deviceToken)
+            .then((device) => {
+              authInFlight = false;
+              if (!channel.isOpen()) return;
+              if (!device || !pairingStore.hasDevice(device.id)) {
+                sendFrame({
+                  type: "auth_error",
+                  code: "invalid_token",
+                  message: "Device token is invalid or revoked",
+                });
+                channel.close(1008, "invalid_token");
+                return;
+              }
+              clearTimeout(authTimer);
+              authenticatedDeviceId = device.id;
+              authenticatedRemoteChannels.set(channel, { deviceId: device.id });
+              sendFrame({
+                type: "auth_ok",
+                device,
+                daemonInfo: {
+                  hostName: daemonHostName,
+                  protocolVersion: PROTOCOL_VERSION,
+                  keyFingerprint: daemonKeyPairBundle.keyFingerprint,
+                },
+              });
+              sendFrame({
+                type: "hello",
+                protocolVersion: PROTOCOL_VERSION,
+                sidebarState,
+                workspaces: sessionImportService.listWorkspaces(),
+                importedSessions: sessionImportService.listImportedSessions({
+                  includeArchived: true,
+                }),
+              });
+              broadcastPairedDevices(pairingStore.listDevices());
+            })
+            .catch(() => {
+              authInFlight = false;
+              if (channel.isOpen()) {
+                channel.close(1011, "auth_error");
+              }
+            });
+          return;
+        }
+        return;
+      }
+
+      if (frame.type !== "rpc_request") {
+        return;
+      }
+
+      void handleRemoteRpc(frame.method, frame.path, frame.body)
+        .then((res) => {
+          sendFrame({
+            type: "rpc_response",
+            id: frame.id,
+            status: res.status,
+            body: res.body,
+          });
+        })
+        .catch((err: unknown) => {
+          if (err instanceof HttpRequestError) {
+            sendFrame({
+              type: "rpc_response",
+              id: frame.id,
+              status: err.statusCode,
+              body: { error: "bad_request", message: err.message },
+            });
+            return;
+          }
+          sendFrame({
+            type: "rpc_response",
+            id: frame.id,
+            status: 500,
+            body: { error: "internal_error" },
+          });
+        });
+    });
+  };
+
+  let relayMutationQueue: Promise<void> = Promise.resolve();
+  const enqueueRelayMutation = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = relayMutationQueue.then(fn, fn);
+    relayMutationQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
+  const syncRelayRuntimeUnlocked = async (nextRelayUrl: string | undefined): Promise<void> => {
+    // A config write still queued during shutdown must not bring the relay back up.
+    if (closing) return;
+    let normalizedNext: string | undefined;
+    if (nextRelayUrl) {
+      try {
+        normalizedNext = normalizeRelayWebSocketBaseUrl(nextRelayUrl);
+        relayInitError = null;
+      } catch (err) {
+        relayInitError = err instanceof Error ? err.message : "Invalid relay URL";
+        if (relayController) {
+          const prev = relayController;
+          relayController = null;
+          activeRelayUrl = undefined;
+          await prev.stop();
+        }
+        broadcastRelayStatus(getRelayStatus());
+        return;
+      }
+    } else {
+      relayInitError = null;
+    }
+    if (normalizedNext === activeRelayUrl && (normalizedNext ? relayController !== null : relayController === null)) {
+      return;
+    }
+    const prev = relayController;
+    relayController = null;
+    activeRelayUrl = normalizedNext;
+    if (prev) {
+      await prev.stop();
+    }
+    if (normalizedNext) {
+      relayController = startDaemonRelayTransport({
+        relayUrl: normalizedNext,
+        routeId: relayRouteIdentity.routeId,
+        routeSecret: relayRouteIdentity.routeSecret,
+        daemonKeyPair: daemonKeyPairBundle.keyPair,
+        daemonPublicKeyB64: daemonKeyPairBundle.publicKeyB64,
+        keyFingerprint: daemonKeyPairBundle.keyFingerprint,
+        onClientChannel: (channel) => {
+          attachRemoteSecureChannel(channel);
+        },
+        onStatusChange: (snapshot) => {
+          broadcastRelayStatus(snapshot);
+        },
+      });
+    } else {
+      broadcastRelayStatus(getRelayStatus());
+    }
+  };
+
+  const syncRelayRuntime = (nextRelayUrl: string | undefined): Promise<void> =>
+    enqueueRelayMutation(() => syncRelayRuntimeUnlocked(nextRelayUrl));
+
+  const reconnectRelayNow = (): void => {
+    relayController?.reconnectNow();
+  };
+
+  const rotateRelayRouteNow = (): Promise<RelayStatusSnapshot> =>
+    enqueueRelayMutation(async () => {
+      // Stop active relay and disconnect all remote sessions FIRST so any later I/O error fails closed (no split-brain)
+      const prev = relayController;
+      relayController = null;
+      activeRelayUrl = undefined;
+      for (const channel of authenticatedRemoteChannels.keys()) {
+        channel.close(1008, "route_rotated");
+      }
+      authenticatedRemoteChannels.clear();
+      if (prev) {
+        await prev.stop();
+      }
+
+      try {
+        const nextIdentity = await rotateRelayRoute(homeDir);
+        relayRouteIdentity = nextIdentity;
+        await pairingStore.revokeAllDevices();
+        broadcastPairedDevices(pairingStore.listDevices());
+      } catch (err) {
+        relayInitError = err instanceof Error ? err.message : "Failed to rotate relay route";
+        broadcastRelayStatus(getRelayStatus());
+        throw err;
+      }
+
+      await syncRelayRuntimeUnlocked(config.relayUrl);
+      return getRelayStatus();
+    });
+
+  const createPairingOffer = (
+    offerOptions: { rotate?: boolean; ttlMs?: number } = {},
+  ): PairingOfferResponse => {
+    if (!config.relayUrl) {
+      throw new HttpRequestError(409, "Configure a relay server URL before generating a pairing QR");
+    }
+    const normalizedRelayUrl = normalizeRelayWebSocketBaseUrl(config.relayUrl);
+    const invite = pairingStore.createInvite({
+      rotate: offerOptions.rotate ?? true,
+      ttlMs: offerOptions.ttlMs,
+    });
+    const offer = {
+      v: 1 as const,
+      relayUrl: normalizedRelayUrl,
+      routeId: relayRouteIdentity.routeId,
+      daemonPublicKey: daemonKeyPairBundle.publicKeyB64,
+      hostName: daemonHostName,
+      inviteToken: invite.token,
+      expiresAt: invite.expiresAt,
+    };
+    return {
+      offer,
+      uri: encodePairingUri(offer),
+      keyFingerprint: daemonKeyPairBundle.keyFingerprint,
+      relayStatus: getRelayStatus(),
+    };
+  };
+
+  const revokePairedDevice = async (deviceId: string): Promise<boolean> => {
+    if (!pairingStore.hasDevice(deviceId)) return false;
+    const closeMatchingChannels = () => {
+      for (const [channel, meta] of authenticatedRemoteChannels.entries()) {
+        if (meta.deviceId === deviceId) {
+          authenticatedRemoteChannels.delete(channel);
+          channel.close(1008, "device_revoked");
+        }
+      }
+    };
+    closeMatchingChannels();
+    const revoked = await pairingStore.revokeDevice(deviceId);
+    closeMatchingChannels();
+    if (!revoked) return false;
+    broadcastPairedDevices(pairingStore.listDevices());
+    return true;
+  };
 
   const accountManager = await AccountManager.create({
     homeDir,
@@ -740,7 +1408,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       );
       await writeJsonAtomic(sidebarPath, nextState);
       sidebarState = nextState;
-      broadcast({
+      broadcastEverywhere({
         type: "sidebar_state_updated",
         sidebarState,
       });
@@ -906,6 +1574,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       if (providersChanged || patch.catalogRefreshTimeoutMs !== undefined) {
         providerRegistry.invalidateCache();
       }
+      if (patch.relayUrl !== undefined) {
+        await syncRelayRuntime(config.relayUrl);
+      }
 
       const redacted = buildRedactedConfig(config);
       broadcast({ type: "config_updated", config: redacted });
@@ -992,6 +1663,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     importedSessions: sessionImportService.listImportedSessions({ includeArchived: true }),
     chatSessions: chatRuntime.listSessionSummaries(),
     terminals: ptyManager.list(),
+    pairedDevices: pairingStore.listDevices(),
   });
 
   let closing = false;
@@ -1031,6 +1703,20 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 
     if (method === "OPTIONS") {
       sendNoContent(req, res, originOptions);
+      return;
+    }
+
+    if (pathname.startsWith("/api/") && !isLocalLoopbackAuthorized(req, originOptions)) {
+      sendJson(
+        req,
+        res,
+        403,
+        {
+          error: "forbidden",
+          message: "Daemon HTTP API is restricted to local loopback clients with a local Host/Origin",
+        },
+        originOptions,
+      );
       return;
     }
 
@@ -1193,6 +1879,104 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         key: parsed.data.key,
         value,
       });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/relay/status") {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, {
+          error: "forbidden",
+          message: "Relay status is restricted to local loopback clients",
+        });
+        return;
+      }
+      sendJson(req, res, 200, {
+        status: getRelayStatus(),
+        pairedDevices: pairingStore.listDevices(),
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/relay/reconnect") {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, {
+          error: "forbidden",
+          message: "Relay reconnect is restricted to local loopback clients",
+        });
+        return;
+      }
+      reconnectRelayNow();
+      sendJson(req, res, 200, { status: getRelayStatus() });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/relay/rotate-route") {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, {
+          error: "forbidden",
+          message: "Rotating relay route is restricted to local loopback clients",
+        });
+        return;
+      }
+      const status = await rotateRelayRouteNow();
+      sendJson(req, res, 200, {
+        status,
+        pairedDevices: pairingStore.listDevices(),
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/pairing/offer") {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, {
+          error: "forbidden",
+          message: "Creating pairing offers is restricted to local loopback clients",
+        });
+        return;
+      }
+      const body = (await readJsonBody(req, { allowEmpty: true })) as {
+        rotate?: boolean;
+        ttlMs?: number;
+      };
+      const offerRes = createPairingOffer({
+        rotate: typeof body?.rotate === "boolean" ? body.rotate : true,
+        ttlMs:
+          typeof body?.ttlMs === "number" && Number.isFinite(body.ttlMs) && body.ttlMs > 0
+            ? Math.min(body.ttlMs, 60 * 60_000)
+            : undefined,
+      });
+      sendJson(req, res, 200, offerRes);
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/pairing/devices") {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, {
+          error: "forbidden",
+          message: "Listing paired devices is restricted to local loopback clients",
+        });
+        return;
+      }
+      sendJson(req, res, 200, { devices: pairingStore.listDevices() });
+      return;
+    }
+
+    const pairedDeviceMatch = /^\/api\/pairing\/devices\/([^/]+)$/.exec(pathname);
+    if (method === "DELETE" && pairedDeviceMatch) {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, {
+          error: "forbidden",
+          message: "Revoking paired devices is restricted to local loopback clients",
+        });
+        return;
+      }
+      const deviceId = safeDecodePathParam(pairedDeviceMatch[1]!);
+      const revoked = await revokePairedDevice(deviceId);
+      if (!revoked) {
+        sendJson(req, res, 404, { error: "device_not_found" });
+        return;
+      }
+      sendJson(req, res, 200, { revoked: true });
       return;
     }
 
@@ -1936,7 +2720,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     maxPayload: MAX_WS_PAYLOAD_BYTES,
     verifyClient: (info, done) => {
       if (
-        !isDaemonOriginAllowed(info.req.headers.origin, info.req.headers.host, {
+        !isLocalLoopbackAuthorized(info.req, {
           boundHost: config.host,
           allowedOrigins,
         })
@@ -2096,6 +2880,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     });
   });
 
+  if (config.relayUrl) {
+    await syncRelayRuntime(config.relayUrl);
+  }
+
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : config.port;
 
@@ -2156,6 +2944,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     getSessionTranscript: (sessionId) => sessionImportService.getTranscript(sessionId),
     archiveSession: (sessionId) => sessionImportService.archiveSession(sessionId),
     unarchiveSession: (sessionId) => sessionImportService.unarchiveSession(sessionId),
+    getRelayStatus,
+    reconnectRelayNow,
+    rotateRelayRoute: rotateRelayRouteNow,
+    createPairingOffer,
+    listPairedDevices: () => pairingStore.listDevices(),
+    revokePairedDevice,
     listChatSessions: () => chatRuntime.listSessions(),
     getWorkspaceDiff: async (workspaceId, scope = "uncommitted") => {
       const ws = sessionImportService.getWorkspace(workspaceId);
@@ -2168,6 +2962,17 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       closing = true;
       closePromise = (async () => {
         clearInterval(heartbeatTimer);
+        // Cut remote access first so paired devices cannot start work during teardown.
+        for (const channel of authenticatedRemoteChannels.keys()) {
+          channel.close(1001, "daemon_shutdown");
+        }
+        authenticatedRemoteChannels.clear();
+        const relayStop = enqueueRelayMutation(async () => {
+          const current = relayController;
+          relayController = null;
+          activeRelayUrl = undefined;
+          await current?.stop();
+        });
         if (wss) {
           for (const client of wss.clients) {
             client.terminate();
@@ -2184,6 +2989,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         // Dispose chatRuntime and providerRegistry BEFORE accountManager so in-flight turns can
         // persist quota_wait_cancelled / cooldowns cleanly before AccountManager rejects writes.
         await Promise.allSettled([
+          relayStop,
           mutationQueue,
           configWriteQueue,
           chatRuntime.dispose(),

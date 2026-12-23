@@ -11,6 +11,8 @@ import type {
   ImportedSessionRecord,
   NativeSessionProvider,
   NativeSessionsListResponse,
+  PairedDevice,
+  PairingOfferResponse,
   PermissionDecision,
   PermissionMode,
   PermissionRequest,
@@ -18,6 +20,7 @@ import type {
   ProviderCatalogSnapshot,
   ProviderId,
   RedactedDaemonConfig,
+  RelayStatusSnapshot,
   RemoveProviderAccountResponse,
   SessionTranscript,
   SidebarState,
@@ -27,8 +30,46 @@ import type {
   WorkspaceRecord,
   WsClientMessage,
 } from "@gomsoon/protocol";
+import {
+  isLocalOnlyDaemonPath,
+  sharedRemoteClient,
+  type StoredRemoteHost,
+} from "./remote-client";
 import type { AccountsApi } from "./accounts/accounts-store";
 import type { ChatWsEvent } from "./workspace-state";
+
+export type { StoredRemoteHost } from "./remote-client";
+
+export function isNativeMobileRuntime(): boolean {
+  const cap = (
+    globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }
+  ).Capacitor;
+  try {
+    return Boolean(cap?.isNativePlatform?.());
+  } catch {
+    return false;
+  }
+}
+
+export function getActiveRemoteHost(): StoredRemoteHost | null {
+  return sharedRemoteClient.getStoredHost();
+}
+
+export function pairWithRemoteOffer(uri: string, deviceName?: string): Promise<StoredRemoteHost> {
+  return sharedRemoteClient.pairWithOfferUri(uri, deviceName);
+}
+
+export function disconnectRemoteHost(): void {
+  sharedRemoteClient.disconnectAndForget();
+}
+
+export function subscribeRemoteHost(listener: (host: StoredRemoteHost | null) => void): () => void {
+  return sharedRemoteClient.subscribe({ onHostChange: listener });
+}
+
+export function subscribeRemoteConnectionStatus(listener: (connected: boolean) => void): () => void {
+  return sharedRemoteClient.subscribe({ onStatusChange: listener });
+}
 
 function getDaemonWsUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -36,6 +77,27 @@ function getDaemonWsUrl(): string {
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const hostKey = getActiveRemoteHost()?.deviceId ?? null;
+  const result = await sendRequest<T>(path, init);
+  if ((getActiveRemoteHost()?.deviceId ?? null) !== hostKey) {
+    // The caller would otherwise apply one host's data to another host's view.
+    throw new Error("The connected host changed during the request");
+  }
+  return result;
+}
+
+async function sendRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  if (sharedRemoteClient.isRemoteMode()) {
+    if (isLocalOnlyDaemonPath(path)) {
+      throw new Error(
+        "This setting is local-only on your Mac and cannot be sent to a remote host.",
+      );
+    }
+    return sharedRemoteClient.requestJson<T>(path, {
+      method: init?.method,
+      body: typeof init?.body === "string" ? init.body : undefined,
+    });
+  }
   const res = await fetch(path, {
     ...init,
     headers: {
@@ -139,6 +201,8 @@ export async function fetchProviderCatalogs(): Promise<ProviderCatalogSnapshot[]
 }
 
 export async function fetchChatSessions(): Promise<ChatSessionState[]> {
+  // Paired devices see imported sessions only; the daemon does not list live chats over the relay.
+  if (sharedRemoteClient.isRemoteMode()) return [];
   const res = await requestJson<{ sessions: ChatSessionState[] }>("/api/chat/sessions");
   return res.sessions;
 }
@@ -206,6 +270,8 @@ export async function respondToPermission(
 }
 
 export async function fetchTerminals(workspaceId?: string): Promise<TerminalSessionSummary[]> {
+  // Terminals are local-only on the Mac.
+  if (sharedRemoteClient.isRemoteMode()) return [];
   const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
   const res = await requestJson<{ terminals: TerminalSessionSummary[] }>(`/api/terminals${qs}`);
   return res.terminals;
@@ -317,6 +383,49 @@ export async function patchSidebarState(patch: SidebarStatePatch): Promise<Sideb
   });
 }
 
+export function fetchRelayStatus(): Promise<{
+  status: RelayStatusSnapshot;
+  pairedDevices: PairedDevice[];
+}> {
+  return requestJson<{ status: RelayStatusSnapshot; pairedDevices: PairedDevice[] }>(
+    "/api/relay/status",
+  );
+}
+
+export async function reconnectRelay(): Promise<RelayStatusSnapshot> {
+  const res = await requestJson<{ status: RelayStatusSnapshot }>("/api/relay/reconnect", {
+    method: "POST",
+  });
+  return res.status;
+}
+
+export async function rotateRelayRoute(): Promise<{
+  status: RelayStatusSnapshot;
+  pairedDevices: PairedDevice[];
+}> {
+  return requestJson<{ status: RelayStatusSnapshot; pairedDevices: PairedDevice[] }>(
+    "/api/relay/rotate-route",
+    { method: "POST" },
+  );
+}
+
+export function createPairingOffer(options?: {
+  rotate?: boolean;
+  ttlMs?: number;
+}): Promise<PairingOfferResponse> {
+  return requestJson<PairingOfferResponse>("/api/pairing/offer", {
+    method: "POST",
+    body: JSON.stringify(options ?? {}),
+  });
+}
+
+export async function revokePairedDevice(deviceId: string): Promise<void> {
+  await requestJson<{ revoked: boolean }>(
+    `/api/pairing/devices/${encodeURIComponent(deviceId)}`,
+    { method: "DELETE" },
+  );
+}
+
 function accountPath(provider: ProviderId, accountId: string): string {
   return `/api/accounts/${provider}/${encodeURIComponent(accountId)}`;
 }
@@ -412,6 +521,9 @@ export interface DaemonWsCallbacks {
   onTerminalEvent?: (event: TerminalWsEvent) => void;
   onSidebarState?: (sidebarState: SidebarState) => void;
   onConfigUpdated?: (config: RedactedDaemonConfig) => void;
+  onRelayStatusUpdated?: (relayStatus: RelayStatusSnapshot) => void;
+  onPairedDevicesInit?: (devices: PairedDevice[]) => void;
+  onPairedDevicesUpdated?: (devices: PairedDevice[]) => void;
   onAccountsHello?: (hello: AccountsSnapshotResponse) => void;
   onAccountsUpdated?: (accounts: AccountsState) => void;
   onAccountAuthUpdated?: (session: AccountOnboardingSession) => void;
@@ -428,8 +540,29 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
   let retryTimer: number | null = null;
   let retryDelayMs = 1000;
 
-  const connect = () => {
-    if (closed) return;
+  const stopLocalSocket = () => {
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (socket) {
+      const s = socket;
+      socket = null;
+      s.close();
+    }
+  };
+
+  const scheduleReconnect = () => {
+    if (closed || retryTimer !== null || sharedRemoteClient.isRemoteMode()) return;
+    retryTimer = window.setTimeout(() => {
+      retryTimer = null;
+      retryDelayMs = Math.min(retryDelayMs * 2, 10_000);
+      connectLocal();
+    }, retryDelayMs);
+  };
+
+  const connectLocal = () => {
+    if (closed || socket || sharedRemoteClient.isRemoteMode()) return;
     try {
       socket = new WebSocket(getDaemonWsUrl());
     } catch {
@@ -438,11 +571,14 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
       return;
     }
 
-    socket.addEventListener("open", () => {
+    const current = socket;
+    current.addEventListener("open", () => {
+      if (socket !== current) return;
       callbacks.onStatusChange(true);
     });
 
-    socket.addEventListener("message", (event) => {
+    current.addEventListener("message", (event) => {
+      if (socket !== current) return;
       try {
         const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
         const type = msg["type"];
@@ -455,6 +591,19 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
         }
         if (type === "config_updated" && msg["config"] && typeof msg["config"] === "object") {
           callbacks.onConfigUpdated?.(msg["config"] as RedactedDaemonConfig);
+        }
+        if (
+          type === "relay_status_updated" &&
+          msg["relayStatus"] &&
+          typeof msg["relayStatus"] === "object"
+        ) {
+          callbacks.onRelayStatusUpdated?.(msg["relayStatus"] as RelayStatusSnapshot);
+        }
+        // Runs before the hello branch below, which returns early.
+        if (Array.isArray(msg["pairedDevices"])) {
+          const devices = msg["pairedDevices"] as PairedDevice[];
+          if (type === "hello") callbacks.onPairedDevicesInit?.(devices);
+          if (type === "paired_devices_updated") callbacks.onPairedDevicesUpdated?.(devices);
         }
         if (
           type === "hello" &&
@@ -523,26 +672,46 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
       }
     });
 
-    socket.addEventListener("close", () => {
+    current.addEventListener("close", () => {
+      if (socket !== current) return;
+      socket = null;
       callbacks.onStatusChange(false);
       scheduleReconnect();
     });
 
-    socket.addEventListener("error", () => {
+    current.addEventListener("error", () => {
+      if (socket !== current) return;
       callbacks.onStatusChange(false);
     });
   };
 
-  const scheduleReconnect = () => {
-    if (closed || retryTimer !== null) return;
-    retryTimer = window.setTimeout(() => {
-      retryTimer = null;
-      retryDelayMs = Math.min(retryDelayMs * 2, 10_000);
-      connect();
-    }, retryDelayMs);
-  };
-
-  connect();
+  // subscribe() reports the current host right away, which opens the first local socket.
+  const unsubRemote = sharedRemoteClient.subscribe({
+    onStatusChange: (connected) => {
+      if (sharedRemoteClient.isRemoteMode()) {
+        callbacks.onStatusChange(connected);
+      }
+    },
+    onSessionsSnapshot: (snapshot) => {
+      if (sharedRemoteClient.isRemoteMode()) {
+        callbacks.onSessionsSnapshot(snapshot);
+      }
+    },
+    onSidebarState: (sb) => {
+      if (sharedRemoteClient.isRemoteMode()) {
+        callbacks.onSidebarState?.(sb);
+      }
+    },
+    onHostChange: (host) => {
+      if (closed) return;
+      if (host) {
+        stopLocalSocket();
+      } else {
+        retryDelayMs = 1000;
+        connectLocal();
+      }
+    },
+  });
 
   return {
     send(message: WsClientMessage): boolean {
@@ -554,11 +723,8 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
     },
     close() {
       closed = true;
-      if (retryTimer !== null) {
-        window.clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      socket?.close();
+      unsubRemote();
+      stopLocalSocket();
     },
   };
 }

@@ -1,0 +1,243 @@
+name: Desktop Release (macOS)
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "desktop-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to stamp and optionally publish (e.g. v0.1.0 or desktop-v0.1.0)"
+        required: true
+        type: string
+      allow_unsigned:
+        description: "Build an unsigned dry-run workflow artifact (never published to GitHub Releases)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: desktop-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  SOURCE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  CHECKOUT_REF: ${{ github.event_name == 'workflow_dispatch' && (inputs.allow_unsigned && github.sha || format('refs/tags/{0}', inputs.tag)) || github.ref }}
+  IS_UNSIGNED_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_unsigned }}
+
+jobs:
+  ensure-release:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.allow_unsigned) }}
+    concurrency:
+      group: ensure-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_TAG" =~ ^(desktop-)?v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag '$SOURCE_TAG' (expected vX.Y.Z or desktop-vX.Y.Z)."
+            exit 1
+          fi
+          echo "RELEASE_TAG=$SOURCE_TAG" >> "$GITHUB_ENV"
+
+      - name: Ensure draft GitHub Release exists for tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if existing_draft="$(gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [[ "$existing_draft" != "true" ]]; then
+              echo "::error::Release $RELEASE_TAG is already published; refusing to overwrite published assets."
+              exit 1
+            fi
+            echo "Draft release $RELEASE_TAG already exists"
+            exit 0
+          fi
+          prerelease_args=()
+          if [[ "${RELEASE_TAG#desktop-}" == *-* ]]; then
+            prerelease_args=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" \
+            --repo "${{ github.repository }}" \
+            --verify-tag \
+            --title "Gomsoon $RELEASE_TAG" \
+            --notes "" \
+            --draft \
+            "${prerelease_args[@]}"
+
+  build-macos:
+    needs: [ensure-release]
+    if: ${{ !cancelled() && (needs.ensure-release.result == 'success' || needs.ensure-release.result == 'skipped') }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ env.CHECKOUT_REF }}
+
+      - name: Resolve version and enforce signing policy
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_TAG" =~ ^(desktop-)?v([0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?)$ ]]; then
+            echo "::error::Invalid release tag '$SOURCE_TAG'."
+            exit 1
+          fi
+          version="${BASH_REMATCH[2]}"
+          {
+            echo "RELEASE_TAG=$SOURCE_TAG"
+            echo "RELEASE_VERSION=$version"
+          } >> "$GITHUB_ENV"
+
+          if [[ "$IS_UNSIGNED_DRY_RUN" != "true" ]]; then
+            missing=()
+            for key in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              if [[ -z "${!key:-}" ]]; then
+                missing+=("$key")
+              fi
+            done
+            if (( ${#missing[@]} > 0 )); then
+              echo "::error::Missing required macOS signing/notarization secrets: ${missing[*]}. Configure secrets or run workflow_dispatch with allow_unsigned=true for a dry-run artifact."
+              exit 1
+            fi
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies and build workspace
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm typecheck
+          pnpm test
+
+      - name: Stamp desktop package version
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const p = "packages/desktop/package.json";
+          const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+          pkg.version = process.env.RELEASE_VERSION;
+          fs.writeFileSync(p, `${JSON.stringify(pkg, null, 2)}\n`);
+          NODE
+
+      - name: Package macOS DMG and ZIP
+        working-directory: packages/desktop
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_LINK: ${{ secrets.APPLE_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          args=(--config electron-builder.yml --mac "--${{ matrix.arch }}" --publish never)
+          if [[ "$IS_UNSIGNED_DRY_RUN" == "true" ]]; then
+            args+=("-c.mac.identity=null" "-c.mac.notarize=false")
+          else
+            args+=("-c.forceCodeSigning=true")
+          fi
+          pnpm exec electron-builder "${args[@]}"
+
+      - name: Verify macOS code signature and notarization staple
+        if: env.IS_UNSIGNED_DRY_RUN != 'true'
+        working-directory: packages/desktop/release
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apps=(./mac*/*.app)
+          dmgs=(./*.dmg)
+          if (( ${#apps[@]} == 0 || ${#dmgs[@]} == 0 )); then
+            echo "::error::Expected packaged .app and .dmg for signature verification."
+            exit 1
+          fi
+          for app_path in "${apps[@]}"; do
+            codesign --verify --deep --strict --verbose=2 "$app_path"
+            xcrun stapler validate "$app_path"
+            spctl --assess --type execute --verbose=2 "$app_path"
+          done
+
+      - name: Generate SHA-256 checksums
+        working-directory: packages/desktop/release
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(./*.dmg ./*.zip)
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::No DMG or ZIP artifacts produced."
+            exit 1
+          fi
+          shasum -a 256 -- "${files[@]#./}" > "SHA256SUMS-desktop-macos-${{ matrix.arch }}.txt"
+
+      - name: Attest macOS release binaries
+        if: env.IS_UNSIGNED_DRY_RUN != 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            packages/desktop/release/*.dmg
+            packages/desktop/release/*.zip
+
+      - name: Upload signed assets to draft GitHub Release
+        if: env.IS_UNSIGNED_DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: packages/desktop/release
+        run: |
+          set -euo pipefail
+          is_draft="$(gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" --json isDraft --jq .isDraft)"
+          if [[ "$is_draft" != "true" ]]; then
+            echo "::error::Refusing to upload to non-draft release $RELEASE_TAG."
+            exit 1
+          fi
+          shopt -s nullglob
+          assets=(./*.dmg ./*.zip)
+          gh release upload "$RELEASE_TAG" \
+            "${assets[@]}" "SHA256SUMS-desktop-macos-${{ matrix.arch }}.txt" \
+            --clobber --repo "${{ github.repository }}"
+
+      - name: Upload unsigned dry-run workflow artifact
+        if: env.IS_UNSIGNED_DRY_RUN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-unsigned-${{ matrix.arch }}
+          path: |
+            packages/desktop/release/*.dmg
+            packages/desktop/release/*.zip
+            packages/desktop/release/SHA256SUMS-desktop-macos-${{ matrix.arch }}.txt
+          retention-days: 7

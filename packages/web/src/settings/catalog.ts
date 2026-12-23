@@ -48,8 +48,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     id: "remote",
     group: "Host & Agents",
     label: "Remote access",
-    description: "Relay server URL, direct HTTPS/WSS connection profiles, and encrypted pairing.",
-    keywords: ["remote", "relay", "mobile", "qr", "direct", "wss"],
+    description: "End-to-end encrypted WebSocket relay, QR code pairing, and paired devices.",
+    keywords: ["remote", "relay", "mobile", "qr", "pairing", "wss", "e2ee"],
   },
 ];
 
@@ -305,19 +305,19 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     keywords: ["relay", "wss", "https", "remote", "url", "tunnel"],
   },
   {
-    id: "remote.connections",
-    section: "remote",
-    title: "Connection profiles & direct URL",
-    description: "Manage local, relay, and direct HTTPS/WSS daemon connection endpoints.",
-    controlId: "ctrl-remote-connections",
-    keywords: ["direct", "local", "wifi", "connection", "profile", "endpoint", "url", "https", "wss"],
-  },
-  {
     id: "remote.qrPairing",
     section: "remote",
     title: "QR code device pairing",
     description: "End-to-end encrypted X25519 + ChaCha20-Poly1305 phone pairing.",
     controlId: "ctrl-remote-qr",
     keywords: ["qr", "pair", "pairing", "mobile", "phone", "android", "e2e", "x25519", "chacha20"],
+  },
+  {
+    id: "remote.pairedDevices",
+    section: "remote",
+    title: "Paired devices",
+    description: "View and revoke remote mobile or browser devices paired with this Mac.",
+    controlId: "ctrl-remote-devices",
+    keywords: ["devices", "paired", "revoke", "mobile", "phone", "android", "access"],
   },
 ];

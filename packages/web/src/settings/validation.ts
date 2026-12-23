@@ -1,6 +1,7 @@
 import {
   ConnectionProfileSchema,
   PROVIDER_IDS,
+  normalizeRelayWebSocketBaseUrl,
   type ConnectionMode,
   type ConnectionProfile,
   type DaemonConfigPatch,
@@ -35,6 +36,9 @@ export function validateWebUrl(raw: string): string | null {
     if (!ALLOWED_URL_PROTOCOLS.has(parsed.protocol)) {
       return "URL must start with http://, https://, ws://, or wss://";
     }
+    if (parsed.username || parsed.password) {
+      return "URL must not include embedded credentials";
+    }
     return null;
   } catch {
     return "Enter a valid URL (for example https://relay.gomsoon.dev)";
@@ -61,9 +65,16 @@ export function validateDaemonDraft(input: DaemonDraftInput): DaemonDraftErrors 
     errors.catalogRefreshTimeoutMs = "Timeout must be a positive integer in milliseconds";
   }
 
-  const relayErr = validateWebUrl(input.relayUrl);
-  if (relayErr) {
-    errors.relayUrl = relayErr;
+  const trimmedRelay = input.relayUrl.trim();
+  if (trimmedRelay) {
+    try {
+      normalizeRelayWebSocketBaseUrl(trimmedRelay);
+    } catch (err) {
+      errors.relayUrl =
+        err instanceof Error
+          ? err.message
+          : "Enter a valid wss:// or https:// relay URL (ws:// allowed on localhost only)";
+    }
   }
 
   return errors;
@@ -117,6 +128,15 @@ export function validateConnectionProfileDraft(input: {
   if (!input.name.trim()) errors.name = "Profile name is required";
   if (!input.url.trim()) {
     errors.url = "Connection URL is required";
+  } else if (input.mode === "relay") {
+    try {
+      normalizeRelayWebSocketBaseUrl(input.url);
+    } catch (err) {
+      errors.url =
+        err instanceof Error
+          ? err.message
+          : "Enter a valid wss:// or https:// relay URL (ws:// allowed on localhost only)";
+    }
   } else {
     const urlErr = validateWebUrl(input.url);
     if (urlErr) errors.url = urlErr;

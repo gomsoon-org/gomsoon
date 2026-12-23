@@ -1,0 +1,245 @@
+name: Android APK Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "android-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to stamp and optionally publish (e.g. v0.1.0 or android-v0.1.0)"
+        required: true
+        type: string
+      allow_unsigned:
+        description: "Build an unsigned dry-run APK workflow artifact (never published to GitHub Releases)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: android-apk-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  SOURCE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  CHECKOUT_REF: ${{ github.event_name == 'workflow_dispatch' && (inputs.allow_unsigned && github.sha || format('refs/tags/{0}', inputs.tag)) || github.ref }}
+  IS_UNSIGNED_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_unsigned }}
+
+jobs:
+  ensure-release:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.allow_unsigned) }}
+    concurrency:
+      group: ensure-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_TAG" =~ ^(android-)?v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag '$SOURCE_TAG' (expected vX.Y.Z or android-vX.Y.Z)."
+            exit 1
+          fi
+          echo "RELEASE_TAG=$SOURCE_TAG" >> "$GITHUB_ENV"
+
+      - name: Ensure draft GitHub Release exists for tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if existing_draft="$(gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [[ "$existing_draft" != "true" ]]; then
+              echo "::error::Release $RELEASE_TAG is already published; refusing to overwrite published assets."
+              exit 1
+            fi
+            echo "Draft release $RELEASE_TAG already exists"
+            exit 0
+          fi
+          prerelease_args=()
+          if [[ "${RELEASE_TAG#android-}" == *-* ]]; then
+            prerelease_args=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" \
+            --repo "${{ github.repository }}" \
+            --verify-tag \
+            --title "Gomsoon $RELEASE_TAG" \
+            --notes "" \
+            --draft \
+            "${prerelease_args[@]}"
+
+  build-android-apk:
+    needs: [ensure-release]
+    if: ${{ !cancelled() && (needs.ensure-release.result == 'success' || needs.ensure-release.result == 'skipped') }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ env.CHECKOUT_REF }}
+
+      - name: Resolve version and enforce signing policy
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_TAG" =~ ^(android-)?v([0-9]+)\.([0-9]+)\.([0-9]+)([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag '$SOURCE_TAG'."
+            exit 1
+          fi
+          major="${BASH_REMATCH[2]}"
+          minor="${BASH_REMATCH[3]}"
+          patch="${BASH_REMATCH[4]}"
+          suffix="${BASH_REMATCH[5]:-}"
+          version="${major}.${minor}.${patch}${suffix}"
+          version_code=$(( 10#$major * 10000 + 10#$minor * 100 + 10#$patch ))
+          if (( version_code < 1 )); then
+            version_code=1
+          fi
+          {
+            echo "RELEASE_TAG=$SOURCE_TAG"
+            echo "RELEASE_VERSION=$version"
+            echo "ANDROID_VERSION_CODE=$version_code"
+          } >> "$GITHUB_ENV"
+
+          if [[ "$IS_UNSIGNED_DRY_RUN" != "true" ]]; then
+            missing=()
+            for key in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+              if [[ -z "${!key:-}" ]]; then
+                missing+=("$key")
+              fi
+            done
+            if (( ${#missing[@]} > 0 )); then
+              echo "::error::Missing required Android release signing secrets: ${missing[*]}. Configure secrets or run workflow_dispatch with allow_unsigned=true for a dry-run artifact."
+              exit 1
+            fi
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install dependencies, build web bundle, and sync Capacitor Android
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm typecheck
+          pnpm test
+          pnpm --filter @gomsoon/mobile sync:android
+
+      - name: Decode Android release keystore
+        if: env.IS_UNSIGNED_DRY_RUN != 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          keystore_path="$RUNNER_TEMP/gomsoon-release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+          chmod 600 "$keystore_path"
+          echo "ANDROID_KEYSTORE_PATH=$keystore_path" >> "$GITHUB_ENV"
+
+      - name: Build Android release APK
+        working-directory: packages/mobile/android
+        env:
+          GOMSOON_ANDROID_VERSION_NAME: ${{ env.RELEASE_VERSION }}
+          GOMSOON_ANDROID_VERSION_CODE: ${{ env.ANDROID_VERSION_CODE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK signature and stage release artifact
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk_dir="packages/mobile/android/app/build/outputs/apk/release"
+          if [[ "$IS_UNSIGNED_DRY_RUN" == "true" ]]; then
+            src_apk="$(find "$apk_dir" -maxdepth 1 -name '*.apk' | head -n 1)"
+            asset_name="Gomsoon-${RELEASE_VERSION}-android-unsigned.apk"
+          else
+            src_apk="$apk_dir/app-release.apk"
+            if [[ ! -f "$src_apk" ]]; then
+              echo "::error::Expected signed APK at $src_apk"
+              exit 1
+            fi
+            apksigner_bin="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n 1)"
+            if [[ -z "$apksigner_bin" ]]; then
+              echo "::error::Could not locate apksigner in Android build-tools"
+              exit 1
+            fi
+            "$apksigner_bin" verify --verbose "$src_apk"
+            asset_name="Gomsoon-${RELEASE_VERSION}-android.apk"
+          fi
+          if [[ -z "$src_apk" || ! -f "$src_apk" ]]; then
+            echo "::error::No APK produced in $apk_dir"
+            exit 1
+          fi
+          out_path="$RUNNER_TEMP/$asset_name"
+          cp "$src_apk" "$out_path"
+          (cd "$RUNNER_TEMP" && sha256sum "$asset_name" > SHA256SUMS-android.txt)
+          {
+            echo "asset_name=$asset_name"
+            echo "asset_path=$out_path"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Attest signed Android APK
+        if: env.IS_UNSIGNED_DRY_RUN != 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ steps.stage.outputs.asset_path }}
+
+      - name: Upload signed APK to draft GitHub Release
+        if: env.IS_UNSIGNED_DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          is_draft="$(gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" --json isDraft --jq .isDraft)"
+          if [[ "$is_draft" != "true" ]]; then
+            echo "::error::Refusing to upload to non-draft release $RELEASE_TAG."
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" \
+            "${{ steps.stage.outputs.asset_path }}" \
+            "${{ runner.temp }}/SHA256SUMS-android.txt" \
+            --clobber --repo "${{ github.repository }}"
+
+      - name: Upload unsigned dry-run APK artifact
+        if: env.IS_UNSIGNED_DRY_RUN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-unsigned
+          path: |
+            ${{ steps.stage.outputs.asset_path }}
+            ${{ runner.temp }}/SHA256SUMS-android.txt
+          retention-days: 7

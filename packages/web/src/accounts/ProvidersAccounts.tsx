@@ -1,10 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { createEmptyAccountsState } from "./accounts-state";
 import type { AccountsStore } from "./accounts-store";
 import { ProvidersAccountsPanel, type ProvidersAccountsPanelProps } from "./ProvidersAccountsPanel";
 
 type ViewProps = Pick<
   ProvidersAccountsPanelProps,
   | "activeProvider"
+  | "unavailableReason"
   | "highlightedControlId"
   | "cliSettingsNode"
   | "cliSummaryBadge"
@@ -13,27 +15,30 @@ type ViewProps = Pick<
   | "onSelectProvider"
 >;
 
+const NO_ACCOUNTS = createEmptyAccountsState();
+
 /** Connects the panel to the shared accounts store and keeps cooldown countdowns ticking. */
 export function ProvidersAccounts({ store, ...view }: ViewProps & { store: AccountsStore }) {
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const hasCooldown = Object.values(snapshot.accounts.providers).some((pool) =>
     pool.accounts.some((account) => account.status === "cooldown"),
   );
   const nowMs = useNow(hasCooldown);
+  const unavailable = view.unavailableReason !== null;
 
   useEffect(() => {
-    if (!store.getSnapshot().hydrated) void store.load();
-  }, [store]);
+    if (!unavailable && !store.getSnapshot().hydrated) void store.load();
+  }, [store, unavailable]);
 
   return (
     <ProvidersAccountsPanel
       {...view}
-      accountsState={snapshot.accounts}
+      accountsState={unavailable ? NO_ACCOUNTS : snapshot.accounts}
       onboardingSessions={snapshot.onboardingSessions}
       removingAccountIds={snapshot.removingAccountIds}
-      loading={!snapshot.hydrated}
-      error={snapshot.error}
-      notice={snapshot.notice}
+      loading={!unavailable && !snapshot.hydrated}
+      error={unavailable ? null : snapshot.error}
+      notice={unavailable ? null : snapshot.notice}
       nowMs={nowMs}
       onUpdatePolicy={store.updatePolicy}
       onReorder={store.reorder}

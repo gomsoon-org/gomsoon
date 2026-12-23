@@ -330,11 +330,68 @@ export type ImportAllActiveSessionsResponse = z.infer<
   typeof ImportAllActiveSessionsResponseSchema
 >;
 
+export const RELAY_ROUTE_ID_PATTERN = /^rt-[a-z2-7]{52}$/;
+export const DAEMON_KEY_FINGERPRINT_PATTERN = /^sha256:[a-f0-9]{64}$/;
+export const PAIRING_URI_SCHEME = "gomsoon://pair";
+const PAIRING_OFFER_FRAGMENT = "#offer=";
+
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return normalized === "localhost" || normalized === "127.0.0.1" || normalized === "::1";
+}
+
+export function normalizeRelayWebSocketBaseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Invalid relay URL");
+  }
+  if (parsed.protocol === "https:") {
+    parsed.protocol = "wss:";
+  } else if (parsed.protocol === "http:") {
+    parsed.protocol = "ws:";
+  } else if (parsed.protocol !== "wss:" && parsed.protocol !== "ws:") {
+    throw new Error("Relay URL must use https:// or wss:// (http:// or ws:// allowed on localhost)");
+  }
+  if (!parsed.hostname) {
+    throw new Error("Relay URL must include a hostname");
+  }
+  if (parsed.protocol === "ws:" && !isLoopbackHost(parsed.hostname)) {
+    throw new Error("Relay URL must use wss:// or https:// for non-loopback hosts");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Relay URL must not include userinfo credentials");
+  }
+  if (parsed.pathname === "/" || parsed.pathname === "") {
+    parsed.pathname = "/relay";
+  }
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
+export const RelayUrlSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (value) => {
+      try {
+        normalizeRelayWebSocketBaseUrl(value);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    { message: "Relay URL must be a valid wss:// or https:// URL (ws:// allowed on localhost only)" },
+  );
+
 export const DaemonConfigSchema = z.object({
   port: z.number().int().min(0).max(65535).default(7420),
   host: z.string().default("127.0.0.1"),
   appendSystemPrompt: z.string().default(""),
-  relayUrl: z.string().url().optional(),
+  relayUrl: RelayUrlSchema.optional(),
   providerEnv: z
     .record(ProviderIdSchema, z.record(z.string(), z.string()))
     .default({}),
@@ -683,7 +740,7 @@ export const RedactedDaemonConfigSchema = z.object({
   port: z.number().int().min(0).max(65535),
   host: z.string().min(1),
   appendSystemPrompt: z.string(),
-  relayUrl: z.string().url().optional(),
+  relayUrl: RelayUrlSchema.optional(),
   providers: z.record(ProviderIdSchema, RedactedProviderConfigSchema).default({}),
   agentProfiles: z.array(AgentProfileSchema).default([]),
   catalogRefreshTimeoutMs: z.number().int().positive(),
@@ -703,7 +760,7 @@ export const DaemonConfigPatchSchema = z.object({
   port: z.number().int().min(0).max(65535).optional(),
   host: z.string().trim().min(1).optional(),
   appendSystemPrompt: z.string().optional(),
-  relayUrl: z.string().url().nullable().optional(),
+  relayUrl: RelayUrlSchema.nullable().optional(),
   catalogRefreshTimeoutMs: z.number().int().positive().optional(),
   providers: z.record(ProviderIdSchema, ProviderConfigPatchSchema).optional(),
 });
@@ -956,6 +1013,164 @@ export const AccountsSnapshotResponseSchema = z.object({
   onboardingSessions: z.array(AccountOnboardingSessionSchema),
 });
 export type AccountsSnapshotResponse = z.infer<typeof AccountsSnapshotResponseSchema>;
+
+const UNSAFE_DISPLAY_CHARS_RE = /[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+
+export const PairingOfferSchema = z.object({
+  v: z.literal(1),
+  relayUrl: RelayUrlSchema,
+  routeId: z.string().regex(RELAY_ROUTE_ID_PATTERN, "Invalid preimage relay routeId"),
+  daemonPublicKey: z.string().min(1),
+  hostName: z
+    .string()
+    .min(1)
+    .max(128)
+    .refine((value) => !UNSAFE_DISPLAY_CHARS_RE.test(value), {
+      message: "Host name must not contain control or bidirectional override characters",
+    }),
+  inviteToken: z.string().min(8).max(256),
+  expiresAt: z.string().datetime(),
+});
+export type PairingOffer = z.infer<typeof PairingOfferSchema>;
+
+function utf8ToBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return globalThis.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlToUtf8(input: string): string {
+  if (!/^[A-Za-z0-9_-]+$/.test(input)) {
+    throw new Error("Invalid pairing offer encoding");
+  }
+  const base64 = input.replace(/-/g, "+").replace(/_/g, "/");
+  const mod = base64.length % 4;
+  if (mod === 1) throw new Error("Invalid pairing offer length");
+  const padded = mod === 0 ? base64 : base64 + "=".repeat(4 - mod);
+  const binary = globalThis.atob(padded);
+  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+export function encodePairingOffer(offer: PairingOffer): string {
+  const validated = PairingOfferSchema.parse(offer);
+  return utf8ToBase64Url(JSON.stringify(validated));
+}
+
+export function encodePairingUri(offer: PairingOffer, base = PAIRING_URI_SCHEME): string {
+  return `${base}${PAIRING_OFFER_FRAGMENT}${encodePairingOffer(offer)}`;
+}
+
+export function parsePairingUri(input: string): PairingOffer {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    throw new Error("Pairing URI is empty");
+  }
+  const idx = trimmed.indexOf(PAIRING_OFFER_FRAGMENT);
+  const encoded = idx >= 0 ? trimmed.slice(idx + PAIRING_OFFER_FRAGMENT.length).trim() : trimmed;
+  if (!encoded) {
+    throw new Error("Pairing URI is missing offer payload");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(base64UrlToUtf8(encoded)) as unknown;
+  } catch {
+    throw new Error("Malformed pairing offer payload");
+  }
+  return PairingOfferSchema.parse(parsed);
+}
+
+export const RelayConnectionStatusSchema = z.enum([
+  "disabled",
+  "connecting",
+  "connected",
+  "reconnecting",
+  "error",
+]);
+export type RelayConnectionStatus = z.infer<typeof RelayConnectionStatusSchema>;
+
+export const RelayStatusSnapshotSchema = z.object({
+  status: RelayConnectionStatusSchema,
+  relayUrl: z.string().nullable(),
+  routeId: z.string().regex(RELAY_ROUTE_ID_PATTERN),
+  daemonPublicKey: z.string().min(1),
+  keyFingerprint: z.string().regex(DAEMON_KEY_FINGERPRINT_PATTERN),
+  connectedClients: z.number().int().nonnegative(),
+  reconnectAttempt: z.number().int().nonnegative(),
+  lastConnectedAt: z.string().datetime().nullable(),
+  lastError: z.string().nullable(),
+});
+export type RelayStatusSnapshot = z.infer<typeof RelayStatusSnapshotSchema>;
+
+export const PairedDeviceSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(128),
+  pairedAt: z.string().datetime(),
+  lastSeenAt: z.string().datetime(),
+});
+export type PairedDevice = z.infer<typeof PairedDeviceSchema>;
+
+export const PairingOfferResponseSchema = z.object({
+  offer: PairingOfferSchema,
+  uri: z.string().min(1),
+  keyFingerprint: z.string().regex(DAEMON_KEY_FINGERPRINT_PATTERN),
+  relayStatus: RelayStatusSnapshotSchema,
+});
+export type PairingOfferResponse = z.infer<typeof PairingOfferResponseSchema>;
+
+export const RemoteDaemonInfoSchema = z.object({
+  hostName: z.string().min(1),
+  protocolVersion: z.number().int().positive(),
+  keyFingerprint: z.string().regex(DAEMON_KEY_FINGERPRINT_PATTERN),
+});
+export type RemoteDaemonInfo = z.infer<typeof RemoteDaemonInfoSchema>;
+
+export const RpcMethodSchema = z.enum(["GET", "POST", "PATCH", "PUT", "DELETE"]);
+export type RpcMethod = z.infer<typeof RpcMethodSchema>;
+
+export const RemoteClientFrameSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("pair_redeem"),
+    inviteToken: z.string().min(1).max(256),
+    deviceName: z.string().trim().min(1).max(128),
+  }),
+  z.object({
+    type: z.literal("device_auth"),
+    deviceToken: z.string().min(1).max(256),
+  }),
+  z.object({
+    type: z.literal("rpc_request"),
+    id: z.string().min(1).max(128),
+    method: RpcMethodSchema,
+    path: z.string().startsWith("/").max(2048),
+    body: z.unknown().optional(),
+  }),
+]);
+export type RemoteClientFrame = z.infer<typeof RemoteClientFrameSchema>;
+
+export const RemoteServerFrameSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("auth_ok"),
+    device: PairedDeviceSchema,
+    deviceToken: z.string().min(1).optional(),
+    daemonInfo: RemoteDaemonInfoSchema,
+  }),
+  z.object({
+    type: z.literal("auth_error"),
+    code: z.enum(["invalid_invite", "expired_invite", "invalid_token", "revoked", "bad_request"]),
+    message: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("rpc_response"),
+    id: z.string().min(1),
+    status: z.number().int().min(100).max(599),
+    body: z.unknown(),
+  }),
+]);
+export type RemoteServerFrame = z.infer<typeof RemoteServerFrameSchema>;
 
 export const PROTOCOL_VERSION = 1 as const;
 

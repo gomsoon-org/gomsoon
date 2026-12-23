@@ -1,11 +1,17 @@
+npmRebuild: false
 appId: dev.gomsoon.desktop
 productName: Gomsoon
 executableName: Gomsoon
+protocols:
+  - name: Gomsoon pairing link
+    schemes:
+      - gomsoon
 directories:
   output: release
 files:
   - dist/**/*
   - "!**/*.map"
+  - "!**/*.test.*"
 extraResources:
   - from: ../web/dist
     to: web-dist
@@ -15,9 +21,12 @@ publish:
   repo: gomsoon
 mac:
   artifactName: "Gomsoon-${version}-${arch}.${ext}"
+  minimumSystemVersion: "13.0.0"
   category: public.app-category.developer-tools
   hardenedRuntime: true
   notarize: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
   target:
     - dmg
     - zip

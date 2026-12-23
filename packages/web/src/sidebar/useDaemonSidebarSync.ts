@@ -13,6 +13,13 @@ import {
 } from "@gomsoon/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  fetchSidebarState,
+  getActiveRemoteHost,
+  patchSidebarState,
+  subscribeRemoteConnectionStatus,
+  subscribeRemoteHost,
+} from "../api";
+import {
   buildPinTogglePatch,
   buildReorderPinnedPatch,
   buildReorderProjectWorkspacesPatch,
@@ -80,6 +87,12 @@ export function useDaemonSidebarSync(
   const [announcement, setAnnouncement] = useState("");
   const [reconnectToken, setReconnectToken] = useState(0);
 
+  // Set while this client is paired to another Mac; all sidebar traffic then uses the E2EE relay.
+  const [remoteHostKey, setRemoteHostKey] = useState<string | null>(
+    () => getActiveRemoteHost()?.deviceId ?? null,
+  );
+  const remoteHostKeyRef = useRef(remoteHostKey);
+
   const wsRef = useRef<WebSocket | null>(null);
   const backoffRef = useRef(800);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -95,6 +108,24 @@ export function useDaemonSidebarSync(
     };
   }, []);
 
+  // Sidebar versions are per host, so start over instead of comparing versions across hosts.
+  useEffect(
+    () =>
+      subscribeRemoteHost((host) => {
+        const nextKey = host?.deviceId ?? null;
+        if (nextKey === remoteHostKeyRef.current) return;
+        remoteHostKeyRef.current = nextKey;
+        hasAutoSelectedRef.current = false;
+        setRemoteHostKey(nextKey);
+        setAuthoritativeState(DEFAULT_SIDEBAR_STATE);
+        setPendingPatches([]);
+        setCatalog(EMPTY_CATALOG);
+        setSelectedWorkspaceId(null);
+        setErrorMessage(null);
+      }),
+    [],
+  );
+
   const sidebarState = useMemo(
     () => computeEffectiveSidebarState(authoritativeState, pendingPatches),
     [authoritativeState, pendingPatches],
@@ -106,15 +137,29 @@ export function useDaemonSidebarSync(
 
   const fetchSnapshot = useCallback(
     async (options?: { force?: boolean; isCancelled?: () => boolean }) => {
+      const hostKey = remoteHostKeyRef.current;
+      const isStale = () =>
+        !mountedRef.current ||
+        Boolean(options?.isCancelled?.()) ||
+        remoteHostKeyRef.current !== hostKey;
       try {
+        if (hostKey !== null) {
+          const remoteState = SidebarStateSchema.safeParse(await fetchSidebarState());
+          if (remoteState.success && !isStale()) {
+            setAuthoritativeState((prev) =>
+              applyIncomingSidebarState(prev, remoteState.data, { force: options?.force }),
+            );
+          }
+          return;
+        }
         const [sidebarRes, catalogRes] = await Promise.all([
           fetch(`${endpoints.httpBase}/api/sidebar`),
           fetch(`${endpoints.httpBase}/api/sidebar/catalog`),
         ]);
-        if (!mountedRef.current || options?.isCancelled?.()) return;
+        if (isStale()) return;
         if (sidebarRes.ok) {
           const parsedSidebar = SidebarStateSchema.safeParse(await sidebarRes.json());
-          if (parsedSidebar.success && mountedRef.current && !options?.isCancelled?.()) {
+          if (parsedSidebar.success && !isStale()) {
             setAuthoritativeState((prev) =>
               applyIncomingSidebarState(prev, parsedSidebar.data, { force: options?.force }),
             );
@@ -122,7 +167,7 @@ export function useDaemonSidebarSync(
         }
         if (catalogRes.ok) {
           const parsedCatalog = SidebarCatalogSchema.safeParse(await catalogRes.json());
-          if (parsedCatalog.success && mountedRef.current && !options?.isCancelled?.()) {
+          if (parsedCatalog.success && !isStale()) {
             setCatalog(parsedCatalog.data);
           }
         }
@@ -134,6 +179,13 @@ export function useDaemonSidebarSync(
   );
 
   useEffect(() => {
+    if (remoteHostKey !== null) {
+      // connectDaemonWs feeds remote sidebar updates in through applyExternalSidebarState.
+      return subscribeRemoteConnectionStatus((connected) => {
+        setConnectionStatus(connected ? "connected" : "offline");
+      });
+    }
+
     let disposed = false;
 
     const connect = () => {
@@ -157,7 +209,8 @@ export function useDaemonSidebarSync(
       });
 
       socket.addEventListener("message", (event) => {
-        if (disposed) return;
+        // The host can switch before React runs this effect's cleanup.
+        if (disposed || remoteHostKeyRef.current !== null) return;
         try {
           const parsed = DaemonServerMessageSchema.safeParse(JSON.parse(String(event.data)));
           if (!parsed.success) return;
@@ -214,7 +267,7 @@ export function useDaemonSidebarSync(
         wsRef.current = null;
       }
     };
-  }, [endpoints.wsUrl, fetchSnapshot, reconnectToken]);
+  }, [endpoints.wsUrl, fetchSnapshot, reconnectToken, remoteHostKey]);
 
   const mergedCatalog = useMemo<SidebarCatalog>(() => {
     if (!externalCatalog || (externalCatalog.projects.length === 0 && externalCatalog.workspaces.length === 0)) {
@@ -265,8 +318,20 @@ export function useDaemonSidebarSync(
       setErrorMessage(null);
       setPendingPatches((prev) => [...prev, { id, patch }]);
 
+      const hostKey = remoteHostKeyRef.current;
       const task = saveQueueRef.current.then(async () => {
+        // Never apply a layout edit made for one host to another.
+        if (remoteHostKeyRef.current !== hostKey) return;
         try {
+          if (hostKey !== null) {
+            const updated = SidebarStateSchema.safeParse(await patchSidebarState(patch));
+            if (!mountedRef.current || remoteHostKeyRef.current !== hostKey) return;
+            if (updated.success) {
+              setAuthoritativeState((prev) => applyIncomingSidebarState(prev, updated.data));
+            }
+            setPendingPatches((prev) => prev.filter((entry) => entry.id !== id));
+            return;
+          }
           const res = await fetch(`${endpoints.httpBase}/api/sidebar`, {
             method: "PATCH",
             headers: { "content-type": "application/json" },
@@ -276,13 +341,13 @@ export function useDaemonSidebarSync(
             throw new Error(`Daemon returned HTTP ${res.status}`);
           }
           const parsed = SidebarStateSchema.safeParse(await res.json());
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || remoteHostKeyRef.current !== hostKey) return;
           if (parsed.success) {
             setAuthoritativeState((prev) => applyIncomingSidebarState(prev, parsed.data));
           }
           setPendingPatches((prev) => prev.filter((entry) => entry.id !== id));
         } catch {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || remoteHostKeyRef.current !== hostKey) return;
           setPendingPatches((prev) => prev.filter((entry) => entry.id !== id));
           setErrorMessage("Couldn't save sidebar layout to daemon. Re-syncing...");
           await fetchSnapshot({ force: false });
@@ -372,6 +437,10 @@ export function useDaemonSidebarSync(
   );
 
   const loadSampleCatalog = useCallback(async () => {
+    if (remoteHostKeyRef.current !== null) {
+      setErrorMessage("Sample workspaces can only be loaded on your Mac.");
+      return;
+    }
     const sample = createSampleCatalog();
     const initialPatch: SidebarStatePatch = {
       projectOrder: sample.projects.map((p) => p.id),
@@ -387,7 +456,7 @@ export function useDaemonSidebarSync(
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || remoteHostKeyRef.current !== null) return;
       setCatalog(sample);
       await commitPatch(initialPatch, "Loaded sample projects and workspaces");
     } catch {

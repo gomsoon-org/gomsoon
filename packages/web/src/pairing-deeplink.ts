@@ -1,0 +1,77 @@
+import { App as CapacitorApp } from "@capacitor/app";
+import { parsePairingUri } from "@gomsoon/protocol";
+
+export function extractPairingOfferUri(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl || !rawUrl.includes("#offer=")) return null;
+  try {
+    // Validate offer payload before accepting
+    parsePairingUri(rawUrl);
+    return rawUrl.trim();
+  } catch {
+    return null;
+  }
+}
+
+export function subscribePairingDeepLinks(onOfferUri: (uri: string) => void): () => void {
+  let disposed = false;
+  let lastDeliveredUri: string | null = null;
+  let lastDeliveredAt = 0;
+
+  const deliver = (rawUrl: string | null | undefined, clearBrowserHash = false) => {
+    if (disposed) return;
+    const valid = extractPairingOfferUri(rawUrl);
+    if (!valid) return;
+    const now = Date.now();
+    // Deduplicate only simultaneous launch + listener delivery, never permanently block retries
+    if (valid === lastDeliveredUri && now - lastDeliveredAt < 1500) return;
+    lastDeliveredUri = valid;
+    lastDeliveredAt = now;
+    if (clearBrowserHash && typeof window !== "undefined" && window.location.hash.includes("offer=")) {
+      const cleanUrl = `${window.location.pathname}${window.location.search}`;
+      window.history.replaceState({}, "", cleanUrl);
+    }
+    onOfferUri(valid);
+  };
+
+  // 1) Browser / WebView URL fragment (#offer=...)
+  const onHashChange = () => {
+    if (typeof window !== "undefined") {
+      deliver(window.location.href, true);
+    }
+  };
+  if (typeof window !== "undefined") {
+    deliver(window.location.href, true);
+    window.addEventListener("hashchange", onHashChange);
+  }
+
+  // 2) Capacitor Android / native deep-link intent (gomsoon://pair#offer=...)
+  let removeCapListener: (() => void) | null = null;
+  void Promise.resolve()
+    .then(async () => {
+      const launch = await CapacitorApp.getLaunchUrl().catch(() => undefined);
+      if (launch?.url) {
+        deliver(launch.url, false);
+      }
+      const handle = await CapacitorApp.addListener("appUrlOpen", (event) => {
+        deliver(event.url, false);
+      });
+      if (disposed) {
+        await handle.remove();
+      } else {
+        removeCapListener = () => {
+          void handle.remove();
+        };
+      }
+    })
+    .catch(() => {
+      // Running in plain web/Electron where Capacitor App plugin is absent
+    });
+
+  return () => {
+    disposed = true;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("hashchange", onHashChange);
+    }
+    removeCapListener?.();
+  };
+}

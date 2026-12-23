@@ -1,6 +1,8 @@
 node_modules/
 dist/
 build/
+!packages/desktop/build/
+!packages/desktop/build/*.plist
 release/
 coverage/
 .turbo/
@@ -11,5 +13,4 @@ coverage/
 .env
 .env.*
 !.env.example
-packages/mobile/android/
 packages/mobile/ios/

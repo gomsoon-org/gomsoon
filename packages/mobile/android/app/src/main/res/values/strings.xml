@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Gomsoon</string>
+    <string name="title_activity_main">Gomsoon</string>
+    <string name="package_name">dev.gomsoon.app</string>
+    <string name="custom_url_scheme">dev.gomsoon.app</string>
+</resources>

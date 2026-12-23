@@ -102,6 +102,7 @@ function renderPanel(overrides?: {
   activeProvider?: "claude" | "codex" | "gemini";
   onboardingSessions?: AccountOnboardingSession[];
   error?: string | null;
+  unavailableReason?: string | null;
 }) {
   return renderToStaticMarkup(
     <ProvidersAccountsPanel
@@ -110,6 +111,7 @@ function renderPanel(overrides?: {
       activeProvider={overrides?.activeProvider ?? "claude"}
       removingAccountIds={new Set()}
       loading={false}
+      unavailableReason={overrides?.unavailableReason ?? null}
       error={overrides?.error ?? null}
       notice={null}
       nowMs={NOW}

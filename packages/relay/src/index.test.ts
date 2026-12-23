@@ -1,11 +1,25 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
+import { computePublicKeyFingerprint, exportPublicKey, generateKeyPair } from "./e2ee.js";
 import { startRelay, type RunningRelay } from "./index.js";
+import {
+  deriveRelayRouteId,
+  formatRelayPreimageAuthHeader,
+  generateRelayRouteSecret,
+} from "./route-auth.js";
 
 function waitForOpen(ws: WebSocket): Promise<void> {
   return new Promise((resolve, reject) => {
     ws.once("open", () => resolve());
     ws.once("error", reject);
+  });
+}
+
+function waitForJson(ws: WebSocket): Promise<Record<string, unknown>> {
+  return new Promise((resolve) => {
+    ws.once("message", (data) => {
+      resolve(JSON.parse(Buffer.from(data as Buffer).toString("utf8")) as Record<string, unknown>);
+    });
   });
 }
 
@@ -19,34 +33,235 @@ describe("@gomsoon/relay", () => {
     }
   });
 
-  it("forwards binary frames between daemon and client and enforces client cap", async () => {
-    relay = await startRelay({ host: "127.0.0.1", port: 0, maxClientsPerRoute: 1 });
-    const base = `ws://${relay.host}:${relay.port}/relay?route=route_test_123456`;
+  it("rejects non-rt legacy routes, offline client route allocation, and enforces per-route and global caps", async () => {
+    relay = await startRelay({
+      host: "127.0.0.1",
+      port: 0,
+      maxClientsPerRoute: 1,
+      maxTotalConnections: 2,
+      maxRoutes: 1,
+    });
 
-    const daemonWs = new WebSocket(`${base}&role=daemon`);
+    // Legacy non-rt route must be rejected
+    const legacyWs = new WebSocket(`ws://${relay.host}:${relay.port}/relay?route=route_test_123456&role=client`);
+    expect(await new Promise<number>((r) => legacyWs.once("close", (c) => r(c)))).toBe(1008);
+
+    const secretA = generateRelayRouteSecret();
+    const routeA = deriveRelayRouteId(secretA);
+    const baseA = `ws://${relay.host}:${relay.port}/relay?route=${routeA}`;
+
+    // Unauthenticated client cannot allocate a route bucket when daemon is offline
+    const offlineClient = new WebSocket(`${baseA}&role=client`);
+    expect(await new Promise<number>((r) => offlineClient.once("close", (c) => r(c)))).toBe(1001);
+    const healthAfterOffline = (await (
+      await fetch(`http://${relay.host}:${relay.port}/healthz`)
+    ).json()) as { activeRoutes: number };
+    expect(healthAfterOffline.activeRoutes).toBe(0);
+
+    // Authenticated daemon opens route A (connection 1 of 2, route 1 of 1)
+    const daemonA = new WebSocket(`${baseA}&role=daemon&channel=control`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secretA) },
+    });
+    const initSync = waitForJson(daemonA);
+    await waitForOpen(daemonA);
+    await initSync;
+
+    // Second route daemon exceeds maxRoutes (1)
+    const secretB = generateRelayRouteSecret();
+    const routeB = deriveRelayRouteId(secretB);
+    const daemonB = new WebSocket(`ws://${relay.host}:${relay.port}/relay?route=${routeB}&role=daemon&channel=control`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secretB) },
+    });
+    expect(await new Promise<number>((r) => daemonB.once("close", (c) => r(c)))).toBe(1013);
+
+    // First client on routeA succeeds (connection 2 of 2, client 1 of 1)
+    const client1 = new WebSocket(`${baseA}&role=client`);
+    await waitForOpen(client1);
+
+    // Third connection exceeds maxTotalConnections (2)
+    const extraConn = new WebSocket(`${baseA}&role=client`);
+    expect(await new Promise<number>((r) => extraConn.once("close", (c) => r(c)))).toBe(1013);
+
+    client1.close();
+    daemonA.close();
+  });
+
+  it("enforces rt-* preimage auth for daemon sockets and isolates 1:1 multiplexed client channels", async () => {
+    relay = await startRelay({ host: "127.0.0.1", port: 0, maxClientsPerRoute: 2 });
+    const secret = generateRelayRouteSecret();
+    const otherSecret = generateRelayRouteSecret();
+    const routeId = deriveRelayRouteId(secret);
+    const base = `ws://${relay.host}:${relay.port}/relay?route=${routeId}`;
+
+    // Reject missing or wrong preimage auth on rt-* daemon socket
+    const unauthDaemon = new WebSocket(`${base}&role=daemon&channel=control`);
+    expect(await new Promise<number>((resolve) => unauthDaemon.once("close", (c) => resolve(c)))).toBe(1008);
+
+    const wrongDaemon = new WebSocket(`${base}&role=daemon&channel=control`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(otherSecret) },
+    });
+    expect(await new Promise<number>((resolve) => wrongDaemon.once("close", (c) => resolve(c)))).toBe(1008);
+
+    // Authorized daemon control socket connects and receives initial sync
+    const controlWs = new WebSocket(`${base}&role=daemon&channel=control`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    const initialSyncPromise = waitForJson(controlWs);
+    await waitForOpen(controlWs);
+    expect(await initialSyncPromise).toEqual({ type: "sync", connectionIds: [] });
+
+    // Two clients connect; daemon receives distinct connectionIds; 3rd exceeds maxClientsPerRoute
+    const connected1Promise = waitForJson(controlWs);
+    const client1 = new WebSocket(`${base}&role=client`);
+    await waitForOpen(client1);
+    const cid1 = String((await connected1Promise).connectionId);
+
+    const connected2Promise = waitForJson(controlWs);
+    const client2 = new WebSocket(`${base}&role=client`);
+    await waitForOpen(client2);
+    const cid2 = String((await connected2Promise).connectionId);
+    expect(cid1).not.toBe(cid2);
+
+    const client3 = new WebSocket(`${base}&role=client`);
+    expect(await new Promise<number>((resolve) => client3.once("close", (c) => resolve(c)))).toBe(1013);
+
+    // Daemon opens dedicated 1:1 data sockets for each client
+    const data1 = new WebSocket(`${base}&role=daemon&connectionId=${cid1}`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    const data2 = new WebSocket(`${base}&role=daemon&connectionId=${cid2}`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    await Promise.all([waitForOpen(data1), waitForOpen(data2)]);
+
+    const gotAtClient1 = new Promise<string>((resolve) => {
+      client1.once("message", (d) => resolve(Buffer.from(d as Buffer).toString()));
+    });
+    let client2Leaked = false;
+    client2.once("message", () => {
+      client2Leaked = true;
+    });
+
+    data1.send(Buffer.from("only-for-client-1"));
+    expect(await gotAtClient1).toBe("only-for-client-1");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(client2Leaked).toBe(false);
+
+    // Disconnecting client1 notifies daemon control socket
+    const disconnectedPromise = waitForJson(controlWs);
+    client1.close();
+    expect(await disconnectedPromise).toEqual({ type: "disconnected", connectionId: cid1 });
+
+    data1.close();
+    data2.close();
+    client2.close();
+    controlWs.close();
+  });
+
+  it("survives oversized client payloads and terminates silent sockets even if they send control frames (P2-C3)", async () => {
+    relay = await startRelay({
+      host: "127.0.0.1",
+      port: 0,
+      maxPayloadBytes: 256,
+      heartbeatIntervalMs: 80,
+    });
+    const secret = generateRelayRouteSecret();
+    const routeId = deriveRelayRouteId(secret);
+    const base = `ws://${relay.host}:${relay.port}/relay?route=${routeId}`;
+
+    // Invalid connectionId must not leak an active route bucket
+    const badData = new WebSocket(`${base}&role=daemon&connectionId=bad!`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    expect(await new Promise<number>((r) => badData.once("close", (c) => r(c)))).toBe(1008);
+    const healthAfterBad = (await (
+      await fetch(`http://${relay.host}:${relay.port}/healthz`)
+    ).json()) as { activeRoutes: number };
+    expect(healthAfterBad.activeRoutes).toBe(0);
+
+    // Open daemon control socket so clients can connect
+    const controlWs = new WebSocket(`${base}&role=daemon&channel=control`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    await waitForOpen(controlWs);
+
+    // Oversized frame must close offending socket without crashing the relay
+    const attacker = new WebSocket(`${base}&role=client`);
+    await waitForOpen(attacker);
+    const attackerClosed = new Promise<number>((r) => attacker.once("close", (c) => r(c)));
+    attacker.send(Buffer.alloc(1024, 0x41));
+    expect(await attackerClosed).toBe(1009);
+
+    // Control socket with autoPong: false that keeps sending {"type":"ping"} STILL gets terminated by protocol heartbeat
+    const silentSecret = generateRelayRouteSecret();
+    const silentRoute = deriveRelayRouteId(silentSecret);
+    const silentControl = new WebSocket(
+      `ws://${relay.host}:${relay.port}/relay?route=${silentRoute}&role=daemon&channel=control`,
+      {
+        headers: { Authorization: formatRelayPreimageAuthHeader(silentSecret) },
+        autoPong: false,
+      },
+    );
+    await waitForOpen(silentControl);
+    const floodInterval = setInterval(() => {
+      if (silentControl.readyState === WebSocket.OPEN) {
+        silentControl.send(JSON.stringify({ type: "ping" }));
+      }
+    }, 20);
+    const silentClosed = await new Promise<number>((resolve) => {
+      silentControl.once("close", (code) => resolve(code));
+    });
+    clearInterval(floodInterval);
+    expect(silentClosed).toBe(1006);
+
+    controlWs.close();
+    const healthRes = await fetch(`http://${relay.host}:${relay.port}/healthz`);
+    expect(healthRes.status).toBe(200);
+  });
+
+  it("terminates stalled socket pair immediately when backpressure limit is exceeded", async () => {
+    relay = await startRelay({
+      host: "127.0.0.1",
+      port: 0,
+      maxBufferedBytes: 256,
+      heartbeatIntervalMs: 0,
+    });
+    const secret = generateRelayRouteSecret();
+    const routeId = deriveRelayRouteId(secret);
+    const base = `ws://${relay.host}:${relay.port}/relay?route=${routeId}`;
+
+    const controlWs = new WebSocket(`${base}&role=daemon&channel=control`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    const initSync = waitForJson(controlWs);
+    await waitForOpen(controlWs);
+    await initSync;
+
+    const connEvt = waitForJson(controlWs);
     const clientWs = new WebSocket(`${base}&role=client`);
-    await Promise.all([waitForOpen(daemonWs), waitForOpen(clientWs)]);
+    await waitForOpen(clientWs);
+    const { connectionId } = await connEvt;
 
-    const receivedAtDaemon = new Promise<Buffer>((resolve) => {
-      daemonWs.once("message", (data) => resolve(Buffer.from(data as Buffer)));
+    const dataWs = new WebSocket(`${base}&role=daemon&connectionId=${String(connectionId)}`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
     });
-    const receivedAtClient = new Promise<Buffer>((resolve) => {
-      clientWs.once("message", (data) => resolve(Buffer.from(data as Buffer)));
-    });
+    await waitForOpen(dataWs);
 
-    clientWs.send(Buffer.from("ciphertext-1"));
-    expect((await receivedAtDaemon).toString()).toBe("ciphertext-1");
-
-    daemonWs.send(Buffer.from("ciphertext-2"));
-    expect((await receivedAtClient).toString()).toBe("ciphertext-2");
-
-    const extraClient = new WebSocket(`${base}&role=client`);
-    const closeCode = await new Promise<number>((resolve) => {
-      extraClient.once("close", (code) => resolve(code));
-    });
+    // Single payload larger than maxBufferedBytes (1) immediately terminates target and closes source with 1013
+    const dataClosed = new Promise<number>((resolve) => dataWs.once("close", (code) => resolve(code)));
+    dataWs.send(Buffer.alloc(1024, 0x55));
+    const closeCode = await dataClosed;
     expect(closeCode).toBe(1013);
 
-    daemonWs.close();
-    clientWs.close();
+    clientWs.terminate();
+    controlWs.close();
+  });
+
+  it("computes deterministic sha256 public key fingerprints", () => {
+    const kp = generateKeyPair();
+    const pubB64 = exportPublicKey(kp.publicKey);
+    const fp = computePublicKeyFingerprint(pubB64);
+    expect(fp).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(computePublicKeyFingerprint(pubB64)).toBe(fp);
   });
 });

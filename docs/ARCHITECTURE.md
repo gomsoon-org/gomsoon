@@ -1,7 +1,7 @@
 # Architecture
 
 ```text
-+--------------------+         wss:// (LAN / Direct / Relay)             +--------------------+
++--------------------+         wss:// (Encrypted Relay)                  +--------------------+
 |  Gomsoon clients   | <===============================================> |   Gomsoon daemon   |
 |                    |                                                   |   (local machine)  |
 | - Electron (macOS) |            +------------------------+             | - HTTP + WS API    |

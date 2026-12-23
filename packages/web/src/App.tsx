@@ -1,18 +1,23 @@
 import {
   PROTOCOL_VERSION,
+  normalizeRelayWebSocketBaseUrl,
+  parsePairingUri,
   type ChatSessionProvider,
   type ChatSessionState,
   type ImportedSessionRecord,
   type NativeSessionProvider,
   type NativeSessionsListResponse,
+  type PairedDevice,
   type PermissionDecision,
   type PermissionMode,
   type ProviderCatalogSnapshot,
   type RedactedDaemonConfig,
+  type RelayStatusSnapshot,
   type SidebarCatalog,
   type TerminalSessionSummary,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
+import { computePublicKeyFingerprint } from "@gomsoon/relay/e2ee";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createAccountsStore } from "./accounts/accounts-store";
 import {
@@ -29,14 +34,20 @@ import {
   fetchProviderCatalogs,
   fetchTerminals,
   fetchWorkspaces,
+  getActiveRemoteHost,
   importAllActiveSessions,
+  isNativeMobileRuntime,
+  pairWithRemoteOffer,
   refreshProviders,
   respondToPermission,
   sendChatTurn,
+  subscribeRemoteHost,
   unarchiveSession,
   type DaemonWsClient,
+  type StoredRemoteHost,
   type TerminalWsEvent,
 } from "./api";
+import { subscribePairingDeepLinks } from "./pairing-deeplink";
 import { CommandCenterModal } from "./command-center/CommandCenterModal";
 import type { CommandCenterSessionSummary } from "./command-center/search";
 import { BulkImportDialog } from "./components/BulkImportDialog";
@@ -120,6 +131,12 @@ export function App() {
   const [settingsJumpTarget, setSettingsJumpTarget] = useState<SettingsJumpTarget | null>(null);
   const [commandCenterOpen, setCommandCenterOpen] = useState(false);
   const [liveConfig, setLiveConfig] = useState<RedactedDaemonConfig | null>(null);
+  const [liveRelayStatus, setLiveRelayStatus] = useState<RelayStatusSnapshot | null>(null);
+  const [livePairedDevices, setLivePairedDevices] = useState<PairedDevice[] | null>(null);
+  const [activeRemoteHost, setActiveRemoteHost] = useState<StoredRemoteHost | null>(() =>
+    getActiveRemoteHost(),
+  );
+  const nativeMobile = isNativeMobileRuntime();
   const [accountsStore] = useState(() => createAccountsStore(accountsApi));
 
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -153,16 +170,27 @@ export function App() {
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
 
-  const [banner, setBanner] = useState<{
-    kind: "success" | "info" | "error";
-    text: string;
+  const [banner, setBanner] = useState<{ kind: "success" | "info" | "error"; text: string } | null>(
+    null,
+  );
+  const [pendingDeepLinkPair, setPendingDeepLinkPair] = useState<{
+    uri: string;
+    hostName: string;
+    relayHost: string;
+    fingerprint: string;
+    replacingHostName: string | null;
   } | null>(null);
+  const [confirmingDeepLinkPair, setConfirmingDeepLinkPair] = useState(false);
+  const pendingDeepLinkLockRef = useRef(false);
+  const knownPairedDeviceIdsRef = useRef<Set<string> | null>(null);
   const [lastArchived, setLastArchived] = useState<ImportedSessionRecord | null>(null);
 
   const scanSeqRef = useRef(0);
   const jumpNonceRef = useRef(0);
   const wsClientRef = useRef<DaemonWsClient | null>(null);
   const daemonBootIdRef = useRef<string | null>(null);
+  const activeHostKeyRef = useRef<string | null>(activeRemoteHost?.deviceId ?? null);
+  const hostGenerationRef = useRef(0);
   const selectedSessionIdRef = useRef<string | null>(null);
   const [syncGeneration, setSyncGeneration] = useState(0);
   const termListenersRef = useRef(new Set<(event: TerminalWsEvent) => void>());
@@ -287,6 +315,7 @@ export function App() {
   );
 
   const loadStateFromHttp = useCallback(async () => {
+    const hostGeneration = hostGenerationRef.current;
     try {
       const [wsList, sessionList, chatList, termList] = await Promise.all([
         fetchWorkspaces(),
@@ -294,6 +323,8 @@ export function App() {
         fetchChatSessions(),
         fetchTerminals(),
       ]);
+      // The active host changed while loading; these results belong to the previous one.
+      if (hostGeneration !== hostGenerationRef.current) return;
       setWorkspaces(wsList);
       setImportedSessions(sessionList);
       setChatSessionsMap((prev) => {
@@ -308,6 +339,39 @@ export function App() {
       // Daemon might be starting; WS reconnect will hydrate once online.
     }
   }, []);
+
+  // Drop everything that belongs to the previous host as soon as the active host changes, so one
+  // machine's config, chats, or terminals are never shown as another's (P2-M8).
+  useEffect(() => {
+    return subscribeRemoteHost((host) => {
+      setActiveRemoteHost(host);
+      if (host) {
+        setLiveConfig(null);
+        setLiveRelayStatus(null);
+        setLivePairedDevices(null);
+        knownPairedDeviceIdsRef.current = null;
+      }
+      const nextHostKey = host?.deviceId ?? null;
+      if (nextHostKey === activeHostKeyRef.current) return;
+      activeHostKeyRef.current = nextHostKey;
+      hostGenerationRef.current += 1;
+      daemonBootIdRef.current = null;
+      setWorkspaces([]);
+      setImportedSessions([]);
+      setChatSessionsMap({});
+      setTerminals([]);
+      setLastArchived(null);
+      setProviderCatalogs([]);
+      scanSeqRef.current += 1;
+      setNativeLoading(false);
+      setNativeListing(null);
+      setDialogOpen(false);
+      void loadStateFromHttp();
+      void fetchProviderCatalogs()
+        .then(setProviderCatalogs)
+        .catch(() => undefined);
+    });
+  }, [loadStateFromHttp]);
 
   useEffect(() => {
     void loadStateFromHttp();
@@ -368,6 +432,27 @@ export function App() {
       },
       onSidebarState: sidebarController.applyExternalSidebarState,
       onConfigUpdated: setLiveConfig,
+      onRelayStatusUpdated: setLiveRelayStatus,
+      onPairedDevicesInit: (devices) => {
+        setLivePairedDevices(devices);
+        knownPairedDeviceIdsRef.current = new Set(devices.map((d) => d.id));
+      },
+      onPairedDevicesUpdated: (devices) => {
+        setLivePairedDevices(devices);
+        const prevIds = knownPairedDeviceIdsRef.current;
+        const nextIds = new Set(devices.map((d) => d.id));
+        if (prevIds !== null && getActiveRemoteHost() === null) {
+          const added = devices.filter((d) => !prevIds.has(d.id));
+          if (added.length > 0) {
+            const names = added.map((d) => d.name).join(", ");
+            setBanner({
+              kind: "info",
+              text: `New device paired: ${names}. Open Settings → Remote access to revoke if unexpected.`,
+            });
+          }
+        }
+        knownPairedDeviceIdsRef.current = nextIds;
+      },
       onAccountsHello: accountsStore.receiveHello,
       onAccountsUpdated: accountsStore.receiveAccounts,
       onAccountAuthUpdated: accountsStore.receiveSession,
@@ -378,6 +463,68 @@ export function App() {
       wsClientRef.current = null;
     };
   }, [accountsStore, loadStateFromHttp, sidebarController.applyExternalSidebarState]);
+
+  // Handle incoming QR deep links with explicit user confirmation (never auto-pair or overwrite active modal)
+  useEffect(() => {
+    return subscribePairingDeepLinks((offerUri) => {
+      if (pendingDeepLinkLockRef.current) return;
+      try {
+        const offer = parsePairingUri(offerUri);
+        const fingerprint = computePublicKeyFingerprint(offer.daemonPublicKey);
+        const relayHost = new URL(normalizeRelayWebSocketBaseUrl(offer.relayUrl)).host;
+        const existingHost = getActiveRemoteHost();
+        pendingDeepLinkLockRef.current = true;
+        setPendingDeepLinkPair({
+          uri: offerUri,
+          hostName: offer.hostName,
+          relayHost,
+          fingerprint,
+          replacingHostName: existingHost ? existingHost.hostName : null,
+        });
+      } catch (err) {
+        setBanner({
+          kind: "error",
+          text: `Invalid pairing link: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    });
+  }, []);
+
+  const handleCancelDeepLinkPair = useCallback(() => {
+    pendingDeepLinkLockRef.current = false;
+    setPendingDeepLinkPair(null);
+  }, []);
+
+  const handleConfirmDeepLinkPair = useCallback(() => {
+    if (!pendingDeepLinkPair || confirmingDeepLinkPair) return;
+    const target = pendingDeepLinkPair;
+    const defaultName =
+      typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)
+        ? "Android Phone"
+        : "Gomsoon Client";
+    setConfirmingDeepLinkPair(true);
+    setBanner({ kind: "info", text: `Pairing with ${target.hostName} over encrypted relay…` });
+    void pairWithRemoteOffer(target.uri, defaultName)
+      .then((host) => {
+        pendingDeepLinkLockRef.current = false;
+        setPendingDeepLinkPair(null);
+        setBanner({
+          kind: "success",
+          text: `Paired with ${host.hostName} over Noise_NK end-to-end encryption.`,
+        });
+        setActiveView("workspace");
+        void loadStateFromHttp();
+      })
+      .catch((err: unknown) => {
+        setBanner({
+          kind: "error",
+          text: `QR pairing failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      })
+      .finally(() => {
+        setConfirmingDeepLinkPair(false);
+      });
+  }, [confirmingDeepLinkPair, loadStateFromHttp, pendingDeepLinkPair]);
 
   // Global keyboard shortcuts: Cmd/Ctrl+K (Command Center), Cmd/Ctrl+, (Settings), Cmd+B (Sidebar), Esc (exit Settings)
   useEffect(() => {
@@ -733,11 +880,32 @@ export function App() {
 
   return (
     <>
+      {activeView === "settings" && banner && (
+        <div
+          className={`gm-banner ${banner.kind}`}
+          role="status"
+          style={{ position: "sticky", top: 0, zIndex: 50, margin: 0, borderRadius: 0 }}
+        >
+          <span>{banner.text}</span>
+          <button
+            type="button"
+            className="gm-ghost-btn"
+            onClick={() => {
+              setBanner(null);
+              setLastArchived(null);
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {activeView === "settings" ? (
         <SettingsScreen
           settingsItems={settingsItems}
           sidebarState={sidebarController.sidebarState}
           liveConfig={liveConfig}
+          liveRelayStatus={liveRelayStatus}
+          livePairedDevices={livePairedDevices}
           accountsStore={accountsStore}
           jumpTarget={settingsJumpTarget}
           onSidebarStateChange={sidebarController.applyExternalSidebarState}
@@ -854,6 +1022,29 @@ export function App() {
                 sidebarCollapsed={desktopSidebarCollapsed}
                 onToggleSidebar={() => setDesktopSidebarCollapsed((v) => !v)}
               />
+            ) : nativeMobile && !activeRemoteHost ? (
+              <section className="gm-empty-stage">
+                <h1>Pair with your Mac</h1>
+                <p>
+                  Scan the QR code in Gomsoon Desktop (Settings → Remote access) with your
+                  phone&apos;s camera, or paste the one-time pairing link to connect over end-to-end
+                  encryption.
+                </p>
+                <button
+                  type="button"
+                  className="gm-primary-btn"
+                  onClick={() => {
+                    setSettingsJumpTarget({
+                      section: "remote",
+                      controlId: "ctrl-remote-qr",
+                      nonce: ++jumpNonceRef.current,
+                    });
+                    setActiveView("settings");
+                  }}
+                >
+                  Pair with Mac
+                </button>
+              </section>
             ) : activeCatalogWorkspace ? (
               <div className="app-catalog-stage">
                 {desktopSidebarCollapsed && (
@@ -1015,6 +1206,91 @@ export function App() {
         onSelectSetting={handleJumpToSetting}
         onRunAction={handleCommandAction}
       />
+
+      {pendingDeepLinkPair && (
+        <div
+          className="gm-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="gm-pair-confirm-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(9, 13, 22, 0.72)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+            zIndex: 1000,
+          }}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: 460,
+              background: "#131926",
+              border: "1px solid rgba(148, 163, 184, 0.22)",
+              borderRadius: 12,
+              padding: 20,
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+              color: "#e2e8f0",
+            }}
+          >
+            <h2 id="gm-pair-confirm-title" style={{ margin: 0, fontSize: 16 }}>
+              Confirm encrypted pairing
+            </h2>
+            <p style={{ margin: 0, fontSize: 13.5, color: "#cbd5e1", lineHeight: 1.5 }}>
+              Verify this Mac and key fingerprint before connecting:
+            </p>
+            <dl
+              style={{
+                margin: 0,
+                display: "grid",
+                gridTemplateColumns: "92px 1fr",
+                gap: "6px 10px",
+                fontSize: 12.5,
+              }}
+            >
+              <dt style={{ color: "#94a3b8" }}>Host</dt>
+              <dd style={{ margin: 0, fontWeight: 600 }}>{pendingDeepLinkPair.hostName}</dd>
+              <dt style={{ color: "#94a3b8" }}>Relay</dt>
+              <dd className="gm-mono" style={{ margin: 0 }}>
+                {pendingDeepLinkPair.relayHost}
+              </dd>
+              <dt style={{ color: "#94a3b8" }}>Fingerprint</dt>
+              <dd className="gm-mono" style={{ margin: 0, wordBreak: "break-all" }}>
+                {pendingDeepLinkPair.fingerprint}
+              </dd>
+            </dl>
+            {pendingDeepLinkPair.replacingHostName && (
+              <div className="gm-remote-notice err" role="alert" style={{ margin: 0 }}>
+                This will replace your current paired host:{" "}
+                <strong>{pendingDeepLinkPair.replacingHostName}</strong>.
+              </div>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="gm-ghost-btn"
+                disabled={confirmingDeepLinkPair}
+                onClick={handleCancelDeepLinkPair}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="gm-primary-btn"
+                disabled={confirmingDeepLinkPair}
+                onClick={handleConfirmDeepLinkPair}
+              >
+                {confirmingDeepLinkPair ? "Pairing…" : "Confirm & pair"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

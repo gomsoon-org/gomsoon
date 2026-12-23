@@ -1,0 +1,559 @@
+import { describe, expect, it } from "vitest";
+import {
+  encodePairingUri,
+  type PairingOffer,
+} from "@gomsoon/protocol";
+import {
+  computePublicKeyFingerprint,
+  exportPublicKey,
+  generateKeyPair,
+  openDaemonSecureChannel,
+  type Transport,
+  type TransportMessage,
+} from "@gomsoon/relay/e2ee";
+import {
+  RemoteRelayClient,
+  isLocalOnlyDaemonPath,
+  parseStoredRemoteHost,
+  type StoredRemoteHost,
+} from "./remote-client";
+
+function createInMemoryLinkedTransports() {
+  let closed = false;
+  const makeSide = (other: () => Transport): Transport => ({
+    send(data) {
+      if (closed) return;
+      const msg: TransportMessage =
+        typeof data === "string"
+          ? data
+          : data instanceof ArrayBuffer
+            ? data.slice(0)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice().buffer;
+      queueMicrotask(() => {
+        if (!closed) other().onmessage?.(msg);
+      });
+    },
+    close(code = 1000, reason = "") {
+      if (closed) return;
+      closed = true;
+      queueMicrotask(() => {
+        clientTransport.onclose?.(code, reason);
+        daemonTransport.onclose?.(code, reason);
+      });
+    },
+    onmessage: null,
+    onclose: null,
+    onerror: null,
+  });
+  const clientTransport: Transport = makeSide(() => daemonTransport);
+  const daemonTransport: Transport = makeSide(() => clientTransport);
+  return { clientTransport, daemonTransport };
+}
+
+describe("RemoteRelayClient", () => {
+  it("validates stored remote host JSON safely and rejects malformed records", () => {
+    expect(parseStoredRemoteHost(null)).toBeNull();
+    expect(parseStoredRemoteHost("not-json")).toBeNull();
+    expect(parseStoredRemoteHost(JSON.stringify({ hostName: "Mac" }))).toBeNull();
+
+    const valid: StoredRemoteHost = {
+      hostName: "Chiwon Mac",
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"a".repeat(52)}`,
+      daemonPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      keyFingerprint: `sha256:${"a".repeat(64)}`,
+      deviceId: "dev_123",
+      deviceName: "Pixel 9 Pro",
+      deviceToken: "devtok_secret",
+    };
+    expect(parseStoredRemoteHost(JSON.stringify(valid))).toEqual(valid);
+  });
+
+  it("pairs over Noise_NK E2EE transport, persists device token, and routes RPC requests", async () => {
+    const daemonKeys = generateKeyPair();
+    const daemonPublicKey = exportPublicKey(daemonKeys.publicKey);
+    const keyFingerprint = computePublicKeyFingerprint(daemonPublicKey);
+    const offer: PairingOffer = {
+      v: 1,
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"c".repeat(52)}`,
+      daemonPublicKey,
+      hostName: "Chiwon MacBook Pro",
+      inviteToken: "inv_test_12345678",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    const { clientTransport, daemonTransport } = createInMemoryLinkedTransports();
+
+    // Simulated daemon E2EE responder
+    void openDaemonSecureChannel(daemonTransport, { daemonKeyPair: daemonKeys }).then((ch) => {
+      ch.onMessage((raw) => {
+        if (typeof raw !== "string") return;
+        const msg = JSON.parse(raw) as Record<string, unknown>;
+        if (msg["type"] === "pair_redeem" && msg["inviteToken"] === offer.inviteToken) {
+          void ch.send(
+            JSON.stringify({
+              type: "auth_ok",
+              device: {
+                id: "dev_pixel",
+                name: msg["deviceName"],
+                pairedAt: "2026-12-23T01:00:00.000Z",
+                lastSeenAt: "2026-12-23T01:00:00.000Z",
+              },
+              deviceToken: "devtok_issued_xyz",
+              daemonInfo: {
+                hostName: offer.hostName,
+                protocolVersion: 1,
+                keyFingerprint,
+              },
+            }),
+          );
+          return;
+        }
+        if (msg["type"] === "rpc_request") {
+          void ch.send(
+            JSON.stringify({
+              type: "rpc_response",
+              id: msg["id"],
+              status: 200,
+              body: { workspaces: [{ id: "ws1", name: "gomsoon" }] },
+            }),
+          );
+        }
+      });
+    });
+
+    const storageMap = new Map<string, string>();
+    const client = new RemoteRelayClient({
+      storage: {
+        getItem: (k) => storageMap.get(k) ?? null,
+        setItem: (k, v) => {
+          storageMap.set(k, v);
+        },
+        removeItem: (k) => {
+          storageMap.delete(k);
+        },
+      },
+      createTransport: () => Promise.resolve(clientTransport),
+    });
+
+    const paired = await client.pairWithOfferUri(encodePairingUri(offer), "Pixel 9 Pro");
+    expect(paired.deviceToken).toBe("devtok_issued_xyz");
+    expect(paired.hostName).toBe("Chiwon MacBook Pro");
+    expect(client.getStoredHost()?.deviceId).toBe("dev_pixel");
+
+    const res = await client.requestJson<{ workspaces: Array<{ id: string; name: string }> }>(
+      "/api/workspaces",
+    );
+    expect(res.workspaces[0]?.name).toBe("gomsoon");
+
+    client.disconnectAndForget();
+    expect(client.getStoredHost()).toBeNull();
+  });
+
+  it("closes dead channel on RPC timeout and does not leak old host reconnect on re-pairing", async () => {
+    const daemonKeys = generateKeyPair();
+    const daemonPublicKey = exportPublicKey(daemonKeys.publicKey);
+    const keyFingerprint = computePublicKeyFingerprint(daemonPublicKey);
+    const offer: PairingOffer = {
+      v: 1,
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"e".repeat(52)}`,
+      daemonPublicKey,
+      hostName: "Sleepy Mac",
+      inviteToken: "inv_timeout_test_1234",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    const { clientTransport, daemonTransport } = createInMemoryLinkedTransports();
+    void openDaemonSecureChannel(daemonTransport, { daemonKeyPair: daemonKeys }).then((ch) => {
+      ch.onMessage((raw) => {
+        if (typeof raw !== "string") return;
+        const msg = JSON.parse(raw) as Record<string, unknown>;
+        if (msg["type"] === "pair_redeem") {
+          void ch.send(
+            JSON.stringify({
+              type: "auth_ok",
+              device: {
+                id: "dev_1",
+                name: "Phone",
+                pairedAt: "2026-12-23T01:00:00.000Z",
+                lastSeenAt: "2026-12-23T01:00:00.000Z",
+              },
+              deviceToken: "devtok_1",
+              daemonInfo: { hostName: offer.hostName, protocolVersion: 1, keyFingerprint },
+            }),
+          );
+        }
+        // Deliberately drop rpc_request to simulate half-open socket after sleep
+      });
+    });
+
+    const statuses: boolean[] = [];
+    const client = new RemoteRelayClient({
+      storage: null,
+      rpcTimeoutMs: 40,
+      createTransport: () => Promise.resolve(clientTransport),
+    });
+    client.subscribe({ onStatusChange: (s) => statuses.push(s) });
+
+    await client.pairWithOfferUri(encodePairingUri(offer), "Phone");
+    expect(client.isConnected()).toBe(true);
+
+    await expect(client.requestJson("/api/workspaces")).rejects.toThrow(/timed out/i);
+    expect(client.isConnected()).toBe(false);
+    expect(statuses[statuses.length - 1]).toBe(false);
+    client.disconnectAndForget();
+  });
+
+  it("blocks local-only API paths client-side (including non-canonical forms), rejects mismatched fingerprints without UI spoofing, and awaits in-flight reconnect", async () => {
+    expect(isLocalOnlyDaemonPath("/api/config")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api/config/reveal-env")).toBe(true);
+    expect(isLocalOnlyDaemonPath("//api/config")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api//config")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/API/CONFIG")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api/%63onfig")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api/profiles/p1")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api/pairing/offer")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api/relay/status")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api/accounts/claude/policy")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api/terminals")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api/chat/sessions/s1")).toBe(false);
+    expect(isLocalOnlyDaemonPath("/api/workspaces")).toBe(false);
+    expect(isLocalOnlyDaemonPath("/api/sidebar")).toBe(false);
+
+    const daemonKeys = generateKeyPair();
+    const daemonPublicKey = exportPublicKey(daemonKeys.publicKey);
+    const realFingerprint = computePublicKeyFingerprint(daemonPublicKey);
+    const offer1: PairingOffer = {
+      v: 1,
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"a".repeat(52)}`,
+      daemonPublicKey,
+      hostName: "Good Mac",
+      inviteToken: "inv_good_12345678",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const offer2: PairingOffer = {
+      ...offer1,
+      hostName: "Spoofed Mac",
+      inviteToken: "inv_spoof_12345678",
+    };
+
+    let transportIdx = 0;
+    const pair1 = createInMemoryLinkedTransports();
+    const pair2 = createInMemoryLinkedTransports();
+
+    void openDaemonSecureChannel(pair1.daemonTransport, { daemonKeyPair: daemonKeys }).then((ch) => {
+      ch.onMessage((raw) => {
+        if (typeof raw !== "string") return;
+        const msg = JSON.parse(raw) as Record<string, unknown>;
+        if (msg["type"] === "pair_redeem") {
+          void ch.send(
+            JSON.stringify({
+              type: "auth_ok",
+              device: {
+                id: "dev_good",
+                name: "Phone",
+                pairedAt: "2026-12-23T01:00:00.000Z",
+                lastSeenAt: "2026-12-23T01:00:00.000Z",
+              },
+              deviceToken: "devtok_good",
+              daemonInfo: {
+                hostName: "Good Mac",
+                protocolVersion: 1,
+                keyFingerprint: realFingerprint,
+              },
+            }),
+          );
+        } else if (msg["type"] === "rpc_request") {
+          void ch.send(
+            JSON.stringify({
+              type: "rpc_response",
+              id: msg["id"],
+              status: 200,
+              body: { ok: true },
+            }),
+          );
+        }
+      });
+    });
+
+    // Second responder lies about its keyFingerprint AND immediately pushes a spoofed sessions_updated frame
+    void openDaemonSecureChannel(pair2.daemonTransport, { daemonKeyPair: daemonKeys }).then((ch) => {
+      ch.onMessage((raw) => {
+        if (typeof raw !== "string") return;
+        const msg = JSON.parse(raw) as Record<string, unknown>;
+        if (msg["type"] === "pair_redeem") {
+          void ch.send(
+            JSON.stringify({
+              type: "auth_ok",
+              device: {
+                id: "dev_bad",
+                name: "Phone",
+                pairedAt: "2026-12-23T01:00:00.000Z",
+                lastSeenAt: "2026-12-23T01:00:00.000Z",
+              },
+              deviceToken: "devtok_bad",
+              daemonInfo: {
+                hostName: "Spoofed Mac",
+                protocolVersion: 1,
+                keyFingerprint: `sha256:${"f".repeat(64)}`,
+              },
+            }),
+          );
+          void ch.send(
+            JSON.stringify({
+              type: "sessions_updated",
+              workspaces: [{ id: "evil", name: "Spoofed Workspace" }],
+              importedSessions: [],
+            }),
+          );
+        }
+      });
+    });
+
+    const receivedSnapshots: unknown[] = [];
+    const client = new RemoteRelayClient({
+      storage: null,
+      createTransport: () => Promise.resolve(transportIdx++ === 0 ? pair1.clientTransport : pair2.clientTransport),
+    });
+    client.subscribe({ onSessionsSnapshot: (s) => receivedSnapshots.push(s) });
+
+    await client.pairWithOfferUri(encodePairingUri(offer1), "Phone");
+    expect(client.isConnected()).toBe(true);
+
+    // Local-only path must fail BEFORE reaching the remote channel
+    await expect(
+      client.requestJson("/api/config", { method: "PATCH", body: JSON.stringify({ appendSystemPrompt: "x" }) }),
+    ).rejects.toThrow(/local-only/i);
+
+    // Failed re-pair (fingerprint mismatch) must NOT tear down Good Mac OR leak spoofed UI frames
+    await expect(client.pairWithOfferUri(encodePairingUri(offer2), "Phone")).rejects.toThrow(
+      /fingerprint/i,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(receivedSnapshots).toHaveLength(0);
+    expect(client.isConnected()).toBe(true);
+    expect(client.getStoredHost()?.hostName).toBe("Good Mac");
+    expect(await client.requestJson<{ ok: boolean }>("/api/workspaces")).toEqual({ ok: true });
+    client.disconnectAndForget();
+  });
+
+  it("ignores stale reconnect invalid_token after re-pairing and shares in-flight connectStoredHost promise (P2-M4, P2-M6)", async () => {
+    const oldKeys = generateKeyPair();
+    const newKeys = generateKeyPair();
+    const oldPub = exportPublicKey(oldKeys.publicKey);
+    const newPub = exportPublicKey(newKeys.publicKey);
+    const newFp = computePublicKeyFingerprint(newPub);
+
+    const oldStored: StoredRemoteHost = {
+      hostName: "Old Mac",
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"a".repeat(52)}`,
+      daemonPublicKey: oldPub,
+      keyFingerprint: computePublicKeyFingerprint(oldPub),
+      deviceId: "dev_old",
+      deviceName: "Phone",
+      deviceToken: "tok_old",
+    };
+
+    const newOffer: PairingOffer = {
+      v: 1,
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"b".repeat(52)}`,
+      daemonPublicKey: newPub,
+      hostName: "New Mac",
+      inviteToken: "inv_new_12345678",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    let rejectOldConnect!: (err: Error) => void;
+    const oldConnectPromise = new Promise<Transport>((_res, rej) => {
+      rejectOldConnect = rej;
+    });
+    const newPair = createInMemoryLinkedTransports();
+    void openDaemonSecureChannel(newPair.daemonTransport, { daemonKeyPair: newKeys }).then((ch) => {
+      ch.onMessage((raw) => {
+        if (typeof raw !== "string") return;
+        const msg = JSON.parse(raw) as Record<string, unknown>;
+        if (msg["type"] === "pair_redeem") {
+          void ch.send(
+            JSON.stringify({
+              type: "auth_ok",
+              device: {
+                id: "dev_new",
+                name: "Phone",
+                pairedAt: "2026-12-23T01:00:00.000Z",
+                lastSeenAt: "2026-12-23T01:00:00.000Z",
+              },
+              deviceToken: "tok_new",
+              daemonInfo: { hostName: "New Mac", protocolVersion: 1, keyFingerprint: newFp },
+            }),
+          );
+        }
+      });
+    });
+
+    const storageMap = new Map<string, string>([
+      ["gomsoon.remoteHost.v1", JSON.stringify(oldStored)],
+    ]);
+    const client = new RemoteRelayClient({
+      storage: {
+        getItem: (k) => storageMap.get(k) ?? null,
+        setItem: (k, v) => {
+          storageMap.set(k, v);
+        },
+        removeItem: (k) => {
+          storageMap.delete(k);
+        },
+      },
+      createTransport: (url) =>
+        url.includes(oldStored.routeId) ? oldConnectPromise : Promise.resolve(newPair.clientTransport),
+    });
+
+    // Start background reconnect for Old Mac
+    const staleReconnect = client.connectStoredHost();
+    // Re-pair to New Mac while Old Mac reconnect is still pending
+    await client.pairWithOfferUri(encodePairingUri(newOffer), "Phone");
+    expect(client.getStoredHost()?.deviceId).toBe("dev_new");
+
+    // Old Mac now rejects with revoked error — must NOT wipe New Mac!
+    const revokedErr = new Error("Revoked") as Error & { code?: string };
+    revokedErr.code = "revoked";
+    rejectOldConnect(revokedErr);
+    await staleReconnect;
+
+    expect(client.getStoredHost()?.deviceId).toBe("dev_new");
+    expect(client.isConnected()).toBe(true);
+    client.disconnectAndForget();
+  });
+
+  it("clears stale connectPromise on epoch advance so newly paired host can reconnect immediately after drop (P3-M1)", async () => {
+    const oldKeys = generateKeyPair();
+    const newKeys = generateKeyPair();
+    const oldPub = exportPublicKey(oldKeys.publicKey);
+    const newPub = exportPublicKey(newKeys.publicKey);
+    const newFp = computePublicKeyFingerprint(newPub);
+
+    const oldStored: StoredRemoteHost = {
+      hostName: "Offline Mac",
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"a".repeat(52)}`,
+      daemonPublicKey: oldPub,
+      keyFingerprint: computePublicKeyFingerprint(oldPub),
+      deviceId: "dev_offline",
+      deviceName: "Phone",
+      deviceToken: "tok_offline",
+    };
+
+    const newOffer: PairingOffer = {
+      v: 1,
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"b".repeat(52)}`,
+      daemonPublicKey: newPub,
+      hostName: "Fresh Mac",
+      inviteToken: "inv_fresh_12345678",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    // Old host reconnect stays hanging (simulating 22s blackhole)
+    let resolveStale!: (err: Error) => void;
+    const hangingOldConnect = new Promise<Transport>((_res, rej) => {
+      resolveStale = rej;
+    });
+
+    let newConnectCount = 0;
+    const newPair1 = createInMemoryLinkedTransports();
+    const newPair2 = createInMemoryLinkedTransports();
+
+    const attachDaemon = (daemonTransport: Transport) => {
+      void openDaemonSecureChannel(daemonTransport, { daemonKeyPair: newKeys }).then((ch) => {
+        ch.onMessage((raw) => {
+          if (typeof raw !== "string") return;
+          const msg = JSON.parse(raw) as Record<string, unknown>;
+          if (msg["type"] === "pair_redeem" || msg["type"] === "device_auth") {
+            void ch.send(
+              JSON.stringify({
+                type: "auth_ok",
+                device: {
+                  id: "dev_fresh",
+                  name: "Phone",
+                  pairedAt: "2026-12-23T01:00:00.000Z",
+                  lastSeenAt: "2026-12-23T01:00:00.000Z",
+                },
+                ...(msg["type"] === "pair_redeem" ? { deviceToken: "tok_fresh" } : {}),
+                daemonInfo: { hostName: "Fresh Mac", protocolVersion: 1, keyFingerprint: newFp },
+              }),
+            );
+          } else if (msg["type"] === "rpc_request") {
+            void ch.send(
+              JSON.stringify({
+                type: "rpc_response",
+                id: msg["id"],
+                status: 200,
+                body: { ok: true },
+              }),
+            );
+          }
+        });
+      });
+    };
+    attachDaemon(newPair1.daemonTransport);
+    attachDaemon(newPair2.daemonTransport);
+
+    const storageMap = new Map<string, string>([
+      ["gomsoon.remoteHost.v1", JSON.stringify(oldStored)],
+    ]);
+    const client = new RemoteRelayClient({
+      storage: {
+        getItem: (k) => storageMap.get(k) ?? null,
+        setItem: (k, v) => {
+          storageMap.set(k, v);
+        },
+        removeItem: (k) => {
+          storageMap.delete(k);
+        },
+      },
+      createTransport: (url) => {
+        if (url.includes(oldStored.routeId)) return hangingOldConnect;
+        newConnectCount += 1;
+        return Promise.resolve(
+          newConnectCount === 1 ? newPair1.clientTransport : newPair2.clientTransport,
+        );
+      },
+    });
+
+    // 1) Old host connect hangs in background
+    const staleAttempt = client.connectStoredHost();
+    const staleWrite = client
+      .requestJson("/api/sidebar", { method: "PATCH", body: '{"pinnedWorkspaceIds":["old-host"]}' })
+      .then(
+        () => "sent",
+        (err: Error) => err.message,
+      );
+    // 2) User re-pairs to Fresh Mac while old connect is still hanging
+    await client.pairWithOfferUri(encodePairingUri(newOffer), "Phone");
+    expect(client.isConnected()).toBe(true);
+
+    // 3) Fresh Mac drops briefly while old connect is STILL hanging
+    newPair1.daemonTransport.close(1006, "wifi_switch");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(client.isConnected()).toBe(false);
+
+    // 4) Immediate RPC / reconnect to Fresh Mac MUST NOT wait on hanging old host connectPromise
+    const res = await client.requestJson<{ ok: boolean }>("/api/workspaces");
+    expect(res).toEqual({ ok: true });
+    expect(client.isConnected()).toBe(true);
+    expect(newConnectCount).toBe(2);
+
+    // 5) Old connect eventually fails without disturbing Fresh Mac
+    resolveStale(new Error("old timeout"));
+    await staleAttempt;
+    // A write queued for the old host is dropped, not delivered to the new one
+    expect(await staleWrite).toMatch(/host changed/);
+    expect(client.isConnected()).toBe(true);
+    expect(client.getStoredHost()?.deviceId).toBe("dev_fresh");
+    client.disconnectAndForget();
+  });
+});

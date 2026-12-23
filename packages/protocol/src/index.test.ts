@@ -28,6 +28,9 @@ import {
   NATIVE_SESSION_PROVIDERS,
   NativeSessionSummarySchema,
   NativeSessionsListResponseSchema,
+  PairedDeviceSchema,
+  PairingOfferResponseSchema,
+  PairingOfferSchema,
   PermissionModeSchema,
   PermissionRequestSchema,
   ProviderAccountPolicySchema,
@@ -40,6 +43,9 @@ import {
   QuotaWaitResumedWsEventSchema,
   QuotaWaitStartedWsEventSchema,
   RedactedDaemonConfigSchema,
+  RelayStatusSnapshotSchema,
+  RemoteClientFrameSchema,
+  RemoteServerFrameSchema,
   ReorderProviderAccountsRequestSchema,
   RespondPermissionRequestSchema,
   SendTurnRequestSchema,
@@ -54,16 +60,19 @@ import {
   UpdateProviderAccountPolicyPatchSchema,
   WorkspaceDiffResponseSchema,
   WorkspaceRecordSchema,
-  WsClientMessageSchema,
   applyIncomingSidebarState,
   applyStoredOrdering,
   dedupeKeys,
+  encodePairingUri,
   hasVisibleOrderChanged,
   isSensitiveEnvEntry,
   isSensitiveEnvKey,
   mergeSidebarStatePatch,
   mergeWithRemainder,
+  normalizeRelayWebSocketBaseUrl,
+  parsePairingUri,
   projectSidebarView,
+  WsClientMessageSchema,
 } from "./index.js";
 
 describe("@gomsoon/protocol schemas", () => {
@@ -600,6 +609,10 @@ describe("@gomsoon/protocol sidebar ordering helpers", () => {
     expect(() => DaemonConfigPatchSchema.parse({ port: 70000 })).toThrow();
     expect(() => DaemonConfigPatchSchema.parse({ catalogRefreshTimeoutMs: 0 })).toThrow();
     expect(() => DaemonConfigPatchSchema.parse({ relayUrl: "not-a-url" })).toThrow();
+    expect(() => DaemonConfigPatchSchema.parse({ relayUrl: "ftp://relay.example.com" })).toThrow();
+    expect(() =>
+      DaemonConfigPatchSchema.parse({ relayUrl: "https://user:pass@relay.example.com" }),
+    ).toThrow();
 
     const redacted = RedactedDaemonConfigSchema.parse({
       host: "127.0.0.1",
@@ -625,6 +638,106 @@ describe("@gomsoon/protocol sidebar ordering helpers", () => {
       visibility: { compactMode: true },
     });
     expect(sidebarPatch.visibility?.compactMode).toBe(true);
+  });
+
+  it("validates pairing offers, pairing URIs, relay status, paired devices, and remote RPC frames", () => {
+    expect(normalizeRelayWebSocketBaseUrl("https://relay.gomsoon.dev")).toBe(
+      "wss://relay.gomsoon.dev/relay",
+    );
+    expect(normalizeRelayWebSocketBaseUrl("http://127.0.0.1:8787/relay")).toBe(
+      "ws://127.0.0.1:8787/relay",
+    );
+    expect(normalizeRelayWebSocketBaseUrl("ws://localhost:8787")).toBe(
+      "ws://localhost:8787/relay",
+    );
+    expect(normalizeRelayWebSocketBaseUrl("ws://[::1]:8787")).toBe(
+      "ws://[::1]:8787/relay",
+    );
+    expect(normalizeRelayWebSocketBaseUrl("wss://relay.gomsoon.dev/custom/relay")).toBe(
+      "wss://relay.gomsoon.dev/custom/relay",
+    );
+    expect(() => normalizeRelayWebSocketBaseUrl("ws://relay.gomsoon.dev/relay")).toThrow(
+      /wss:\/\//i,
+    );
+    expect(() => normalizeRelayWebSocketBaseUrl("http://relay.gomsoon.dev")).toThrow(/wss:\/\//i);
+    expect(() => normalizeRelayWebSocketBaseUrl("javascript:alert(1)")).toThrow();
+
+    const routeId = `rt-${"a".repeat(52)}`;
+    const offer = PairingOfferSchema.parse({
+      v: 1,
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId,
+      daemonPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      hostName: "Chiwon MacBook Pro",
+      inviteToken: "inv_secret_token_123456",
+      expiresAt: "2026-12-23T02:00:00.000Z",
+    });
+    const uri = encodePairingUri(offer);
+    expect(uri.startsWith("gomsoon://pair#offer=")).toBe(true);
+    expect(parsePairingUri(uri)).toEqual(offer);
+    expect(parsePairingUri(`https://app.gomsoon.dev/#offer=${uri.split("#offer=")[1]}`)).toEqual(
+      offer,
+    );
+    expect(() => parsePairingUri("gomsoon://pair#offer=not-valid")).toThrow();
+
+    const status = RelayStatusSnapshotSchema.parse({
+      status: "connected",
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId,
+      daemonPublicKey: offer.daemonPublicKey,
+      keyFingerprint: `sha256:${"0".repeat(64)}`,
+      connectedClients: 1,
+      reconnectAttempt: 0,
+      lastConnectedAt: "2026-12-23T01:40:00.000Z",
+      lastError: null,
+    });
+    expect(status.status).toBe("connected");
+
+    const device = PairedDeviceSchema.parse({
+      id: "dev_1",
+      name: "Pixel 9 Pro",
+      pairedAt: "2026-12-23T01:30:00.000Z",
+      lastSeenAt: "2026-12-23T01:40:00.000Z",
+    });
+    expect(device.id).toBe("dev_1");
+
+    const offerResponse = PairingOfferResponseSchema.parse({
+      offer,
+      uri,
+      keyFingerprint: status.keyFingerprint,
+      relayStatus: status,
+    });
+    expect(offerResponse.uri).toBe(uri);
+
+    expect(
+      RemoteClientFrameSchema.parse({
+        type: "pair_redeem",
+        inviteToken: offer.inviteToken,
+        deviceName: "Pixel 9 Pro",
+      }).type,
+    ).toBe("pair_redeem");
+
+    expect(
+      RemoteClientFrameSchema.parse({
+        type: "rpc_request",
+        id: "req-1",
+        method: "GET",
+        path: "/api/workspaces",
+      }).type,
+    ).toBe("rpc_request");
+
+    expect(
+      RemoteServerFrameSchema.parse({
+        type: "auth_ok",
+        device,
+        deviceToken: "tok_abc123",
+        daemonInfo: {
+          hostName: "Chiwon MacBook Pro",
+          protocolVersion: 1,
+          keyFingerprint: status.keyFingerprint,
+        },
+      }).type,
+    ).toBe("auth_ok");
   });
 
   it("validates multi-account schemas, per-vendor default policies, priority invariants, and WS events", () => {

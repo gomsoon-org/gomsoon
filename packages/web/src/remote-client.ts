@@ -1,0 +1,795 @@
+import {
+  DAEMON_KEY_FINGERPRINT_PATTERN,
+  RELAY_ROUTE_ID_PATTERN,
+  RemoteServerFrameSchema,
+  normalizeRelayWebSocketBaseUrl,
+  parsePairingUri,
+  type ImportedSessionRecord,
+  type RemoteServerFrame,
+  type RpcMethod,
+  type SidebarState,
+  type WorkspaceRecord,
+} from "@gomsoon/protocol";
+import {
+  computePublicKeyFingerprint,
+  openClientSecureChannel,
+  type SecureChannel,
+  type Transport,
+  type TransportMessage,
+} from "@gomsoon/relay/e2ee";
+
+export const REMOTE_HOST_STORAGE_KEY = "gomsoon.remoteHost.v1";
+
+const LOCAL_ONLY_PATH_PREFIXES = [
+  "/api/accounts",
+  "/api/config",
+  "/api/profiles",
+  "/api/pairing",
+  "/api/relay",
+  "/api/terminals",
+];
+
+/** Returns true when a daemon API path is strictly local-only and must never be sent over remote E2EE RPC. */
+export function isLocalOnlyDaemonPath(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
+    return true;
+  }
+  let pathname: string;
+  try {
+    const url = new URL(trimmed, "http://127.0.0.1");
+    if (url.origin !== "http://127.0.0.1") return true;
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    return true;
+  }
+  const normalized = pathname.replace(/\/+/g, "/").replace(/\/+$/, "").toLowerCase() || "/";
+  return LOCAL_ONLY_PATH_PREFIXES.some(
+    (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
+  );
+}
+
+export interface StoredRemoteHost {
+  hostName: string;
+  relayUrl: string;
+  routeId: string;
+  daemonPublicKey: string;
+  keyFingerprint: string;
+  deviceId: string;
+  deviceName: string;
+  deviceToken: string;
+}
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface RemoteClientCallbacks {
+  onStatusChange?: (connected: boolean) => void;
+  onSessionsSnapshot?: (snapshot: {
+    workspaces: WorkspaceRecord[];
+    importedSessions: ImportedSessionRecord[];
+  }) => void;
+  onSidebarState?: (sidebarState: SidebarState) => void;
+  onHostChange?: (host: StoredRemoteHost | null) => void;
+}
+
+export interface RemoteRelayClientOptions {
+  storage?: StorageLike | null;
+  createTransport?: (wsUrl: string) => Promise<Transport>;
+  rpcTimeoutMs?: number;
+}
+
+export function parseStoredRemoteHost(raw: string | null): StoredRemoteHost | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (
+      typeof obj["hostName"] !== "string" ||
+      obj["hostName"].length === 0 ||
+      typeof obj["relayUrl"] !== "string" ||
+      typeof obj["routeId"] !== "string" ||
+      !RELAY_ROUTE_ID_PATTERN.test(obj["routeId"]) ||
+      typeof obj["daemonPublicKey"] !== "string" ||
+      obj["daemonPublicKey"].length === 0 ||
+      typeof obj["keyFingerprint"] !== "string" ||
+      !DAEMON_KEY_FINGERPRINT_PATTERN.test(obj["keyFingerprint"]) ||
+      typeof obj["deviceId"] !== "string" ||
+      obj["deviceId"].length === 0 ||
+      typeof obj["deviceName"] !== "string" ||
+      obj["deviceName"].length === 0 ||
+      typeof obj["deviceToken"] !== "string" ||
+      obj["deviceToken"].length === 0
+    ) {
+      return null;
+    }
+    const relayUrl = normalizeRelayWebSocketBaseUrl(obj["relayUrl"]);
+    return {
+      hostName: obj["hostName"],
+      relayUrl,
+      routeId: obj["routeId"],
+      daemonPublicKey: obj["daemonPublicKey"],
+      keyFingerprint: obj["keyFingerprint"],
+      deviceId: obj["deviceId"],
+      deviceName: obj["deviceName"],
+      deviceToken: obj["deviceToken"],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function defaultStorage(): StorageLike | null {
+  if (typeof window === "undefined" || !window.localStorage) return null;
+  return window.localStorage;
+}
+
+// A class rather than an object literal on purpose: Rollup treats the literal's `onmessage: null` as
+// constant and removes every `transport.onmessage?.()` call from the production bundle.
+class BrowserWebSocketTransport implements Transport {
+  onmessage: Transport["onmessage"] = null;
+  onclose: Transport["onclose"] = null;
+  onerror: Transport["onerror"] = null;
+
+  constructor(private readonly ws: WebSocket) {}
+
+  send(data: Parameters<Transport["send"]>[0]): void {
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error("Remote relay socket is not open");
+    }
+    this.ws.send(data);
+  }
+
+  close(code?: number, reason?: string): void {
+    if (this.ws.readyState !== WebSocket.OPEN && this.ws.readyState !== WebSocket.CONNECTING) {
+      return;
+    }
+    const safeCode =
+      code === undefined
+        ? 1000
+        : code === 1000 || (code >= 3000 && code <= 4999)
+          ? code
+          : 4000;
+    this.ws.close(safeCode, reason?.slice(0, 120));
+  }
+}
+
+function createBrowserWebSocketTransport(
+  wsUrl: string,
+  connectTimeoutMs = 10_000,
+): Promise<Transport> {
+  return new Promise<Transport>((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = "arraybuffer";
+
+    const transport = new BrowserWebSocketTransport(ws);
+
+    let opened = false;
+    let settled = false;
+    const openTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        ws.close(4000, "connect_timeout");
+      } catch {
+        // ignore
+      }
+      reject(new Error("Timed out connecting to relay WebSocket"));
+    }, connectTimeoutMs);
+
+    ws.addEventListener("open", () => {
+      if (settled) {
+        ws.close(1000, "late_open");
+        return;
+      }
+      settled = true;
+      opened = true;
+      clearTimeout(openTimer);
+      resolve(transport);
+    });
+    ws.addEventListener("error", () => {
+      const err = new Error("WebSocket relay connection error");
+      if (!opened) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(openTimer);
+          reject(err);
+        }
+      } else {
+        transport.onerror?.(err);
+      }
+    });
+    ws.addEventListener("close", (event) => {
+      if (!opened) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(openTimer);
+          reject(new Error(`WebSocket closed before open (${event.code})`));
+        }
+        return;
+      }
+      transport.onclose?.(event.code, event.reason);
+    });
+    ws.addEventListener("message", (event) => {
+      if (typeof event.data === "string") {
+        transport.onmessage?.(event.data);
+      } else if (event.data instanceof ArrayBuffer) {
+        transport.onmessage?.(event.data as TransportMessage);
+      } else if (event.data instanceof Blob) {
+        void event.data.arrayBuffer().then((buf) => {
+          transport.onmessage?.(buf as TransportMessage);
+        });
+      }
+    });
+  });
+}
+
+function buildClientRelayUrl(relayUrl: string, routeId: string): string {
+  const url = new URL(normalizeRelayWebSocketBaseUrl(relayUrl));
+  url.searchParams.set("route", routeId);
+  url.searchParams.set("role", "client");
+  return url.toString();
+}
+
+export class RemoteRelayClient {
+  private readonly storage: StorageLike | null;
+  private readonly createTransport: (wsUrl: string) => Promise<Transport>;
+  private readonly rpcTimeoutMs: number;
+
+  private storedHost: StoredRemoteHost | null = null;
+  private channel: SecureChannel | null = null;
+  private authenticated = false;
+  private connectPromise: Promise<void> | null = null;
+  private connectPromiseEpoch = -1;
+  private pairingInFlight = false;
+  private sessionEpoch = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectDelayMs = 1000;
+  private rpcSeq = 0;
+
+  private readonly pendingRpcs = new Map<
+    string,
+    {
+      resolve: (res: { status: number; body: unknown }) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+
+  private readonly listeners = new Set<RemoteClientCallbacks>();
+
+  constructor(options: RemoteRelayClientOptions = {}) {
+    this.storage = options.storage !== undefined ? options.storage : defaultStorage();
+    this.createTransport = options.createTransport ?? createBrowserWebSocketTransport;
+    this.rpcTimeoutMs = options.rpcTimeoutMs ?? 15_000;
+    this.storedHost = parseStoredRemoteHost(
+      this.storage?.getItem(REMOTE_HOST_STORAGE_KEY) ?? null,
+    );
+    this.attachBrowserWakeListeners();
+  }
+
+  private attachBrowserWakeListeners(): void {
+    if (typeof window === "undefined") return;
+    const handleResume = () => {
+      if (!this.storedHost) return;
+      if (!this.isConnected()) {
+        this.clearReconnect();
+        this.reconnectDelayMs = 1000;
+        void this.connectStoredHost();
+      } else {
+        // Probe an existing connection on wake/online so half-open sockets are torn down promptly
+        void this.probeConnectionLiveness();
+      }
+    };
+    window.addEventListener("online", handleResume);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          handleResume();
+        }
+      });
+    }
+  }
+
+  private async probeConnectionLiveness(): Promise<void> {
+    if (!this.isConnected()) return;
+    try {
+      await this.requestJson("/api/sidebar", { timeoutMs: 5_000 });
+    } catch {
+      if (this.storedHost && !this.isConnected()) {
+        this.clearReconnect();
+        this.reconnectDelayMs = 1000;
+        void this.connectStoredHost();
+      }
+    }
+  }
+
+  getStoredHost(): StoredRemoteHost | null {
+    return this.storedHost;
+  }
+
+  isRemoteMode(): boolean {
+    return this.storedHost !== null;
+  }
+
+  isConnected(): boolean {
+    return this.authenticated && this.channel !== null && this.channel.isOpen();
+  }
+
+  subscribe(callbacks: RemoteClientCallbacks): () => void {
+    this.listeners.add(callbacks);
+    callbacks.onHostChange?.(this.storedHost);
+    callbacks.onStatusChange?.(this.isConnected());
+    if (this.storedHost && !this.channel && !this.connectPromise) {
+      void this.connectStoredHost();
+    }
+    return () => {
+      this.listeners.delete(callbacks);
+    };
+  }
+
+  private emitStatus(connected: boolean): void {
+    for (const cb of this.listeners) {
+      cb.onStatusChange?.(connected);
+    }
+  }
+
+  private emitHost(host: StoredRemoteHost | null): void {
+    for (const cb of this.listeners) {
+      cb.onHostChange?.(host);
+    }
+  }
+
+  private failPendingRpcs(message: string): void {
+    for (const [id, entry] of this.pendingRpcs.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(message));
+      this.pendingRpcs.delete(id);
+    }
+  }
+
+  private clearReconnect(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (!this.storedHost || this.reconnectTimer !== null) return;
+    const delay = this.reconnectDelayMs;
+    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 15_000);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connectStoredHost();
+    }, delay);
+  }
+
+  private handleIncomingJson(msg: Record<string, unknown>): void {
+    if (msg["type"] === "rpc_response" && typeof msg["id"] === "string") {
+      const entry = this.pendingRpcs.get(msg["id"]);
+      if (entry) {
+        clearTimeout(entry.timer);
+        this.pendingRpcs.delete(msg["id"]);
+        entry.resolve({
+          status: typeof msg["status"] === "number" ? msg["status"] : 500,
+          body: msg["body"],
+        });
+      }
+      return;
+    }
+
+    if (
+      (msg["type"] === "hello" || msg["type"] === "sessions_updated") &&
+      Array.isArray(msg["workspaces"]) &&
+      Array.isArray(msg["importedSessions"])
+    ) {
+      const snapshot = {
+        workspaces: msg["workspaces"] as WorkspaceRecord[],
+        importedSessions: msg["importedSessions"] as ImportedSessionRecord[],
+      };
+      for (const cb of this.listeners) {
+        cb.onSessionsSnapshot?.(snapshot);
+      }
+    }
+
+    if ((msg["type"] === "hello" || msg["type"] === "sidebar_state_updated") && msg["sidebarState"]) {
+      const sb = msg["sidebarState"] as SidebarState;
+      for (const cb of this.listeners) {
+        cb.onSidebarState?.(sb);
+      }
+    }
+  }
+
+  private async openEncryptedSession(params: {
+    relayUrl: string;
+    routeId: string;
+    daemonPublicKey: string;
+    authFrame: Record<string, unknown>;
+  }): Promise<{
+    channel: SecureChannel;
+    authOk: Extract<RemoteServerFrame, { type: "auth_ok" }>;
+    drainBufferedFrames: () => void;
+  }> {
+    const wsUrl = buildClientRelayUrl(params.relayUrl, params.routeId);
+    const transport = await this.createTransport(wsUrl);
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let chRef: SecureChannel | null = null;
+      const bufferedPostAuthFrames: Record<string, unknown>[] = [];
+      let committed = false;
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        chRef?.close(4002, "auth_timeout");
+        reject(new Error("Timed out waiting for encrypted pairing authentication"));
+      }, 12_000);
+
+      void openClientSecureChannel(transport, {
+        daemonPublicKeyB64: params.daemonPublicKey,
+        events: {
+          onopen: () => {
+            if (chRef) {
+              void chRef.send(JSON.stringify(params.authFrame)).catch((err: unknown) => {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  reject(err instanceof Error ? err : new Error(String(err)));
+                }
+              });
+            }
+          },
+          onmessage: (data) => {
+            if (typeof data !== "string") return;
+            let parsedRaw: unknown;
+            try {
+              parsedRaw = JSON.parse(data) as unknown;
+            } catch {
+              return;
+            }
+            if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
+              return;
+            }
+            const parsed = parsedRaw as Record<string, unknown>;
+
+            if (!settled) {
+              const frameResult = RemoteServerFrameSchema.safeParse(parsed);
+              if (!frameResult.success) {
+                settled = true;
+                clearTimeout(timer);
+                chRef?.close(4002, "invalid_server_frame");
+                reject(new Error("Received malformed authentication frame from daemon"));
+                return;
+              }
+              if (frameResult.data.type === "auth_ok" && chRef) {
+                settled = true;
+                clearTimeout(timer);
+                const authOk = frameResult.data;
+                resolve({
+                  channel: chRef,
+                  authOk,
+                  drainBufferedFrames: () => {
+                    committed = true;
+                    while (bufferedPostAuthFrames.length > 0) {
+                      const nextFrame = bufferedPostAuthFrames.shift()!;
+                      if (this.channel === chRef) {
+                        this.handleIncomingJson(nextFrame);
+                      }
+                    }
+                  },
+                });
+                return;
+              }
+              if (frameResult.data.type === "auth_error") {
+                settled = true;
+                clearTimeout(timer);
+                const err = new Error(frameResult.data.message) as Error & { code?: string };
+                err.code = frameResult.data.code;
+                chRef?.close(4002, frameResult.data.code);
+                reject(err);
+                return;
+              }
+              return;
+            }
+
+            // Never let an uncommitted or replaced channel mutate active UI state
+            if (!committed) {
+              if (bufferedPostAuthFrames.length < 16) {
+                bufferedPostAuthFrames.push(parsed);
+              }
+              return;
+            }
+            if (this.channel !== chRef) return;
+            this.handleIncomingJson(parsed);
+          },
+          onclose: (code, reason) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              reject(new Error(reason || `Encrypted relay closed (${code})`));
+              return;
+            }
+            if (this.channel === chRef) {
+              this.channel = null;
+              this.authenticated = false;
+              this.failPendingRpcs("Remote relay disconnected");
+              this.emitStatus(false);
+              this.scheduleReconnect();
+            }
+          },
+        },
+      })
+        .then((ch) => {
+          chRef = ch;
+          if (ch.isOpen()) {
+            void ch.send(JSON.stringify(params.authFrame));
+          }
+        })
+        .catch((err: unknown) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
+    });
+  }
+
+  async pairWithOfferUri(uri: string, deviceName = "Gomsoon Client"): Promise<StoredRemoteHost> {
+    if (this.pairingInFlight) {
+      throw new Error("A pairing attempt is already in progress");
+    }
+    const offer = parsePairingUri(uri);
+    const expectedFingerprint = computePublicKeyFingerprint(offer.daemonPublicKey);
+    const cleanDeviceName = deviceName.trim().slice(0, 128) || "Gomsoon Client";
+
+    this.pairingInFlight = true;
+    let newChannel: SecureChannel | null = null;
+    let committed = false;
+    try {
+      // Establish and verify the new encrypted session BEFORE tearing down any existing connection
+      const { channel, authOk, drainBufferedFrames } = await this.openEncryptedSession({
+        relayUrl: offer.relayUrl,
+        routeId: offer.routeId,
+        daemonPublicKey: offer.daemonPublicKey,
+        authFrame: {
+          type: "pair_redeem",
+          inviteToken: offer.inviteToken,
+          deviceName: cleanDeviceName,
+        },
+      });
+      newChannel = channel;
+
+      if (!authOk.deviceToken) {
+        throw new Error("Daemon did not issue a device token");
+      }
+
+      if (authOk.daemonInfo.keyFingerprint !== expectedFingerprint) {
+        throw new Error("Daemon key fingerprint does not match the pairing offer public key");
+      }
+
+      const host: StoredRemoteHost = {
+        hostName: authOk.daemonInfo.hostName || offer.hostName,
+        relayUrl: normalizeRelayWebSocketBaseUrl(offer.relayUrl),
+        routeId: offer.routeId,
+        daemonPublicKey: offer.daemonPublicKey,
+        keyFingerprint: expectedFingerprint,
+        deviceId: authOk.device.id,
+        deviceName: authOk.device.name,
+        deviceToken: authOk.deviceToken,
+      };
+
+      // Atomically advance epoch, detach any stale connectPromise, and swap away from any previous channel
+      this.sessionEpoch += 1;
+      this.connectPromise = null;
+      this.connectPromiseEpoch = -1;
+      this.clearReconnect();
+      const prevChannel = this.channel;
+      this.channel = channel;
+      this.authenticated = true;
+      this.storedHost = host;
+      this.storage?.setItem(REMOTE_HOST_STORAGE_KEY, JSON.stringify(host));
+      this.reconnectDelayMs = 1000;
+      committed = true;
+      this.failPendingRpcs("Switched to newly paired host");
+      try {
+        prevChannel?.close(1000, "re_pairing");
+      } catch {
+        // ignore
+      }
+      this.emitHost(host);
+      this.emitStatus(true);
+      drainBufferedFrames();
+      return host;
+    } finally {
+      this.pairingInFlight = false;
+      if (!committed && newChannel) {
+        try {
+          newChannel.close(4002, "pairing_aborted");
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  async connectStoredHost(): Promise<void> {
+    if (this.isConnected()) return;
+    if (this.connectPromise && this.connectPromiseEpoch === this.sessionEpoch) {
+      return this.connectPromise;
+    }
+    const host = this.storedHost;
+    if (!host) return;
+    const attemptEpoch = this.sessionEpoch;
+    const expectedFingerprint = computePublicKeyFingerprint(host.daemonPublicKey);
+
+    const run = (async () => {
+      let openedChannel: SecureChannel | null = null;
+      let committed = false;
+      try {
+        const { channel, authOk, drainBufferedFrames } = await this.openEncryptedSession({
+          relayUrl: host.relayUrl,
+          routeId: host.routeId,
+          daemonPublicKey: host.daemonPublicKey,
+          authFrame: {
+            type: "device_auth",
+            deviceToken: host.deviceToken,
+          },
+        });
+        openedChannel = channel;
+        if (
+          attemptEpoch !== this.sessionEpoch ||
+          this.storedHost?.deviceId !== host.deviceId
+        ) {
+          return;
+        }
+        if (authOk.daemonInfo.keyFingerprint !== expectedFingerprint) {
+          throw new Error("Daemon key fingerprint mismatch on reconnect");
+        }
+        this.channel = channel;
+        this.authenticated = true;
+        this.reconnectDelayMs = 1000;
+        committed = true;
+        this.emitStatus(true);
+        drainBufferedFrames();
+      } catch (err) {
+        // Ignore stale reconnect errors if host changed or user re-paired in the meantime
+        if (
+          attemptEpoch !== this.sessionEpoch ||
+          this.storedHost?.deviceId !== host.deviceId
+        ) {
+          return;
+        }
+        const code = (err as { code?: string })?.code;
+        if (code === "invalid_token" || code === "revoked") {
+          this.disconnectAndForget();
+        } else {
+          this.emitStatus(false);
+          this.scheduleReconnect();
+        }
+      } finally {
+        if (!committed && openedChannel) {
+          try {
+            openedChannel.close(1000, "reconnect_superseded");
+          } catch {
+            // ignore
+          }
+        }
+      }
+    })();
+
+    this.connectPromise = run;
+    this.connectPromiseEpoch = attemptEpoch;
+    try {
+      await run;
+    } finally {
+      if (this.connectPromise === run) {
+        this.connectPromise = null;
+        this.connectPromiseEpoch = -1;
+      }
+    }
+  }
+
+  disconnectAndForget(): void {
+    this.sessionEpoch += 1;
+    this.connectPromise = null;
+    this.connectPromiseEpoch = -1;
+    this.clearReconnect();
+    const prev = this.channel;
+    this.channel = null;
+    this.authenticated = false;
+    this.storedHost = null;
+    this.storage?.removeItem(REMOTE_HOST_STORAGE_KEY);
+    this.failPendingRpcs("Disconnected from remote host");
+    try {
+      prev?.close(1000, "user_disconnect");
+    } catch {
+      // ignore
+    }
+    this.emitHost(null);
+    this.emitStatus(false);
+  }
+
+  async requestJson<T>(
+    path: string,
+    init?: { method?: string; body?: string; timeoutMs?: number },
+  ): Promise<T> {
+    if (isLocalOnlyDaemonPath(path)) {
+      throw new Error("Local-only daemon endpoints cannot be accessed in remote mode");
+    }
+    if (!this.storedHost) {
+      throw new Error("No remote host connected");
+    }
+    const requestEpoch = this.sessionEpoch;
+    if (!this.isConnected()) {
+      await this.connectStoredHost();
+    }
+    if (requestEpoch !== this.sessionEpoch) {
+      // Re-paired while waiting: never deliver a request meant for one host to another.
+      throw new Error("The connected host changed before the request was sent");
+    }
+    if (!this.channel || !this.authenticated) {
+      throw new Error("Remote E2EE relay is currently offline");
+    }
+
+    const id = `rpc_${++this.rpcSeq}_${Date.now()}`;
+    const method = (init?.method ?? "GET").toUpperCase() as RpcMethod;
+    let parsedBody: unknown = undefined;
+    if (init?.body) {
+      parsedBody = JSON.parse(init.body) as unknown;
+    }
+
+    const timeoutMs = init?.timeoutMs ?? this.rpcTimeoutMs;
+    const response = await new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+      const currentChannel = this.channel!;
+      const timer = setTimeout(() => {
+        this.pendingRpcs.delete(id);
+        // Treat RPC timeout as a potentially dead half-open relay socket and fail all in-flight RPCs promptly
+        if (this.channel === currentChannel) {
+          this.channel = null;
+          this.authenticated = false;
+          this.failPendingRpcs("Remote relay connection timed out");
+          try {
+            currentChannel.close(4004, "rpc_timeout");
+          } catch {
+            // ignore
+          }
+          this.emitStatus(false);
+          this.scheduleReconnect();
+        }
+        reject(new Error(`Remote request timed out (${method} ${path})`));
+      }, timeoutMs);
+      this.pendingRpcs.set(id, { resolve, reject, timer });
+
+      void currentChannel
+        .send(
+          JSON.stringify({
+            type: "rpc_request",
+            id,
+            method,
+            path,
+            ...(parsedBody !== undefined ? { body: parsedBody } : {}),
+          }),
+        )
+        .catch((err: unknown) => {
+          clearTimeout(timer);
+          this.pendingRpcs.delete(id);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        });
+    });
+
+    if (response.status < 200 || response.status >= 300) {
+      const errBody = response.body as { message?: string; error?: string } | undefined;
+      throw new Error(errBody?.message ?? errBody?.error ?? `Request failed (${response.status})`);
+    }
+    return response.body as T;
+  }
+}
+
+export const sharedRemoteClient = new RemoteRelayClient();
