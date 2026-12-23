@@ -51,7 +51,6 @@ export {
 export {
   SAFE_NATIVE_SESSION_ID_RE,
   buildStructuredContextHandoff,
-  detectGeminiSessionFileSupport,
   encodeClaudeProjectDir,
   findClaudeSessionJsonl,
   isClaudeBinaryMarkedUnsafeForForkResume,
@@ -61,7 +60,6 @@ export {
   snapshotsEqual,
   stageClaudeForkSourceJsonl,
   sweepStaleHandoffFiles,
-  writeGeminiHandoffSessionFile,
   type BuildStructuredContextHandoffInput,
   type DirectorySnapshot,
   type SnapshotEntry,

@@ -31,7 +31,6 @@ import {
 import {
   buildStructuredContextHandoff,
   classifyProviderError,
-  detectGeminiSessionFileSupport,
   findClaudeSessionJsonl,
   isClaudeBinaryMarkedUnsafeForForkResume,
   isValidNativeSessionId,
@@ -44,7 +43,6 @@ import {
   stageClaudeForkSourceJsonl,
   sweepStaleHandoffFiles,
   TurnRouter,
-  writeGeminiHandoffSessionFile,
   type AccountManager,
   type ClaudeFailureDetails,
   type CodexFailureDetails,
@@ -195,7 +193,6 @@ interface ProviderTurnExecutionOptions {
   promptOverride?: string;
   skipNativeResume?: boolean;
   claudeCrossAccountResume?: ClaudeCrossAccountResumeOptions;
-  geminiSessionFilePath?: string;
   onFirstOutput?: () => void;
 }
 
@@ -1605,7 +1602,7 @@ export class ChatRuntimeManager {
         onContinuitySelected,
       }) => {
         const accountOverride = await accountManager.prepareLaunchOverride(provider, account.id);
-        const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
+        const { binaryPath, prefixArgs } = await this.resolveBinaryForProvider(
           provider,
           accountOverride,
         );
@@ -1633,24 +1630,20 @@ export class ChatRuntimeManager {
             secretValues,
           });
 
-        const currentUserMessage = state.messages[Math.max(0, state.messages.length - 2)];
         const ctx = {
           state,
           assistantMessage,
-          currentUserMessage,
           run,
           input,
           account,
           accountOverride,
           binaryPath,
           prefixArgs,
-          env,
           secretValues,
           ownerAccountId,
           isMidTurnFailover,
           isCrossAccountSwitch,
           resumedFromWait,
-          priorMessagesSnapshot,
           buildHandoffPrompt,
           onContinuitySelected,
         };
@@ -1907,38 +1900,24 @@ export class ChatRuntimeManager {
   private async executeGeminiRoutedAttempt(ctx: {
     state: ChatSessionState;
     assistantMessage: ChatMessage;
-    currentUserMessage?: ChatMessage;
     run: ActiveTurnRun;
     input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
     account: { id: string };
     accountOverride: ProviderAccountLaunchOverride;
-    binaryPath: string;
-    prefixArgs: string[];
-    env: Record<string, string>;
-    secretValues: readonly string[];
-    isMidTurnFailover: boolean;
     isCrossAccountSwitch: boolean;
     resumedFromWait: boolean;
-    priorMessagesSnapshot: readonly ChatMessage[];
     buildHandoffPrompt: () => string;
     onContinuitySelected: (mode: ContinuityMode) => void;
   }): Promise<{ continuityModeUsed: ContinuityMode }> {
     const {
       state,
       assistantMessage,
-      currentUserMessage,
       run,
       input,
       account,
       accountOverride,
-      binaryPath,
-      prefixArgs,
-      env,
-      secretValues,
-      isMidTurnFailover,
       isCrossAccountSwitch,
       resumedFromWait,
-      priorMessagesSnapshot,
       buildHandoffPrompt,
       onContinuitySelected,
     } = ctx;
@@ -1958,94 +1937,9 @@ export class ChatRuntimeManager {
       return { continuityModeUsed: "native_resume" };
     }
 
-    const supportsSessionFile = await detectGeminiSessionFileSupport(binaryPath, env, {
-      prefixArgs,
-      signal: run.abortController.signal,
-    });
-    const exportMessages: ChatMessage[] = [...priorMessagesSnapshot];
-    if (assistantMessage.text.trim() || assistantMessage.toolCalls.length > 0) {
-      if (currentUserMessage) {
-        exportMessages.push({ ...currentUserMessage });
-      }
-      exportMessages.push({ ...assistantMessage, streaming: false });
-    }
-    const hasExportableHistory = exportMessages.some(
-      (m) =>
-        (m.role === "user" || m.role === "assistant") &&
-        (m.text.trim().length > 0 || m.toolCalls.length > 0),
-    );
-
-    if (supportsSessionFile && hasExportableHistory && !run.cancelled) {
-      const sessionFilePath = await writeGeminiHandoffSessionFile(
-        this.options.homeDir,
-        state.sessionId,
-        exportMessages,
-        secretValues,
-        state.cwd,
-      );
-      const textLenBefore = assistantMessage.text.length;
-      const toolCountBefore = assistantMessage.toolCalls.length;
-      let nativeEmitted = false;
-      const emitNativeOnce = () => {
-        if (!nativeEmitted && !run.cancelled) {
-          nativeEmitted = true;
-          onContinuitySelected("native_resume");
-        }
-      };
-
-      const hasPartialProgress =
-        assistantMessage.text.trim().length > 0 || assistantMessage.toolCalls.length > 0;
-      const redactedPrompt = redactOnboardingText(input.prompt, secretValues);
-      try {
-        await this.runAcpTurn("gemini", state, assistantMessage, run, input, {
-          accountOverride,
-          accountId: account.id,
-          skipNativeResume: true,
-          geminiSessionFilePath: sessionFilePath,
-          promptOverride:
-            isMidTurnFailover && hasPartialProgress
-              ? `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${redactedPrompt}`
-              : redactedPrompt,
-          onFirstOutput: emitNativeOnce,
-        });
-        if (!run.cancelled) {
-          emitNativeOnce();
-        }
-        return { continuityModeUsed: "native_resume" };
-      } catch (err) {
-        // Delete temp session file immediately once the --session-file attempt ends.
-        await unlink(sessionFilePath).catch(() => undefined);
-        if (run.cancelled) throw err;
-        const producedOutput =
-          assistantMessage.text.length > textLenBefore ||
-          assistantMessage.toolCalls.length > toolCountBefore;
-        const kind = classifyProviderFailureForFallback("gemini", err);
-        if (kind === "failover" || kind === "transient") {
-          throw err instanceof ProviderTurnFailure
-            ? new ProviderTurnFailure(err.signal, {
-                continuityModeUsed: "native_resume",
-                cause: err,
-              })
-            : err;
-        }
-        if (!producedOutput) {
-          if (!run.cancelled) {
-            onContinuitySelected("context_handoff");
-          }
-          await this.runAcpTurn("gemini", state, assistantMessage, run, input, {
-            accountOverride,
-            accountId: account.id,
-            skipNativeResume: true,
-            promptOverride: buildHandoffPrompt(),
-          });
-          return { continuityModeUsed: "context_handoff" };
-        }
-        throw err;
-      } finally {
-        await unlink(sessionFilePath).catch(() => undefined);
-      }
-    }
-
+    // Hand the conversation over in the prompt. `--session-file` does not work here: in ACP mode the
+    // CLI (checked on 0.74.1) saves the imported file but starts both session/new and session/load
+    // without its messages.
     if (!run.cancelled) {
       onContinuitySelected("context_handoff");
     }
@@ -3176,9 +3070,6 @@ export class ChatRuntimeManager {
     } else {
       const hasAcp = prefixArgs.some((a) => a === "--acp" || a === "--experimental-acp");
       args = hasAcp ? [...prefixArgs] : [...prefixArgs, "--acp"];
-      if (execOpts.geminiSessionFilePath) {
-        args.push("--session-file", execOpts.geminiSessionFilePath);
-      }
     }
 
     const child = spawn(binaryPath, args, {

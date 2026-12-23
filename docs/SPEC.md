@@ -18,6 +18,7 @@
 5. Settings page with keyword search.
 6. End-to-end encrypted relay pairing via QR code with automatic reconnect after sleep or reboot. Paired devices run agents, approve permissions, read diffs, and use terminals; API keys, provider accounts, profiles, daemon settings, and pairing are managed only on the Mac.
 7. macOS DMG and Android APK release builds.
+8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider.
 
 ## Later milestones
 

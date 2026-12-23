@@ -1,15 +1,13 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildStructuredContextHandoff,
-  detectGeminiSessionFileSupport,
   findClaudeSessionJsonl,
   snapshotDirectoryState,
   snapshotsEqual,
   stageClaudeForkSourceJsonl,
-  writeGeminiHandoffSessionFile,
 } from "./continuity.js";
 
 const tempDirs: string[] = [];
@@ -55,50 +53,6 @@ describe("continuity helpers", () => {
     await writeFile(filePath, '{"a":1}\n{"b":2}\n', "utf8");
     const after = await snapshotDirectoryState(dir);
     expect(snapshotsEqual(before, after)).toBe(false);
-  });
-
-  it("detects Gemini --session-file support via CLI --help and exports valid handoff session file", async () => {
-    const dir = await makeTempDir("gomsoon-cont-gemini-");
-    const supportedBin = join(dir, "fake-gemini-supported.mjs");
-    await writeFile(
-      supportedBin,
-      '#!/usr/bin/env node\nconsole.log("Options:\\n  --acp\\n  --session-file <path>  Import session");\n',
-      "utf8",
-    );
-    await chmod(supportedBin, 0o755);
-
-    const unsupportedBin = join(dir, "fake-gemini-old.mjs");
-    await writeFile(
-      unsupportedBin,
-      '#!/usr/bin/env node\nconsole.log("Options:\\n  --acp\\n");\n',
-      "utf8",
-    );
-    await chmod(unsupportedBin, 0o755);
-
-    const testEnv = { PATH: process.env["PATH"] ?? "" };
-    expect(await detectGeminiSessionFileSupport(supportedBin, testEnv)).toBe(true);
-    expect(await detectGeminiSessionFileSupport(unsupportedBin, testEnv)).toBe(false);
-
-    const outPath = await writeGeminiHandoffSessionFile(dir, "chat-1", [
-      {
-        id: "m1",
-        role: "user",
-        text: "Fix tests",
-        timestamp: "2026-12-23T00:00:00.000Z",
-        streaming: false,
-        toolCalls: [],
-      },
-      {
-        id: "m2",
-        role: "assistant",
-        text: "Checked package.json",
-        timestamp: "2026-12-23T00:01:00.000Z",
-        streaming: false,
-        toolCalls: [{ id: "tc-1", name: "Read", status: "done", summary: "package.json" }],
-      },
-    ]);
-    const raw = JSON.parse(await readFile(outPath, "utf8")) as { messages: unknown[] };
-    expect(raw.messages).toHaveLength(2);
   });
 
   it("builds bounded structured context handoff preserving prior transcript, partial output, and tool-call state", () => {
@@ -176,7 +130,7 @@ describe("continuity helpers", () => {
     const snapAfter = await snapshotDirectoryState(snapDir);
     expect(snapshotsEqual(snapBefore, snapAfter)).toBe(false);
 
-    // M-15: secrets are redacted in structured context handoff and Gemini handoff session file
+    // M-15: secrets are redacted in structured context handoff
     const prompt = buildStructuredContextHandoff({
       priorMessages: [
         {
@@ -207,7 +161,7 @@ describe("continuity helpers", () => {
     expect(prompt).not.toContain("ghp_1234567890abcdef");
   });
 
-  it("redacts staged Claude fork JSONL, redacts boundary-straddling tool secrets before slicing, and writes Gemini ToolCallRecord schema", async () => {
+  it("redacts staged Claude fork JSONL and boundary-straddling tool secrets before slicing", async () => {
     const baseDir = await makeTempDir("gomsoon-pass2-continuity-");
     const srcJsonl = join(baseDir, "source.jsonl");
     await writeFile(
@@ -234,8 +188,7 @@ describe("continuity helpers", () => {
     expect(await readFile(srcJsonl, "utf8")).toContain("custom-secret-val");
     await rm(stageDir, { recursive: true, force: true });
 
-    // P2-M04 + P2-M09: secret straddling char 600 must be redacted BEFORE slicing,
-    // and Gemini handoff session file must export args/result/timestamp + projectHash.
+    // P2-M04 + P2-M09: secret straddling char 600 must be redacted BEFORE slicing.
     const boundaryOutput = `${"x".repeat(585)} Bearer secretTokenStraddlingBoundary1234567890 trailing`;
     const handoffPrompt = buildStructuredContextHandoff({
       priorMessages: [],
@@ -254,51 +207,7 @@ describe("continuity helpers", () => {
     });
     expect(handoffPrompt).not.toContain("secretTokenStraddlingBoundary");
 
-    const geminiFile = await writeGeminiHandoffSessionFile(
-      baseDir,
-      "sess-gem-1",
-      [
-        {
-          id: "m1",
-          role: "user",
-          text: "Run check",
-          timestamp: "2026-12-23T02:00:00.000Z",
-          streaming: false,
-          toolCalls: [],
-        },
-        {
-          id: "m2",
-          role: "assistant",
-          text: "Checking",
-          timestamp: "2026-12-23T02:00:01.000Z",
-          streaming: false,
-          toolCalls: [
-            {
-              id: "tc-1",
-              name: "run_shell_command",
-              status: "done",
-              summary: "ls",
-              input: JSON.stringify({ command: "ls -la" }),
-              output: boundaryOutput,
-            },
-          ],
-        },
-      ],
-      [],
-      "/tmp/project-a",
-    );
-    const parsedGemini = JSON.parse(await readFile(geminiFile, "utf8"));
-    expect(typeof parsedGemini.projectHash).toBe("string");
-    expect(parsedGemini.projectHash).toHaveLength(64);
-    const tc = parsedGemini.messages[1].toolCalls[0];
-    expect(tc.args).toEqual({ command: "ls -la" });
-    expect(tc.timestamp).toBe("2026-12-23T02:00:01.000Z");
-    expect(tc.result[0].functionResponse.response.output).not.toContain(
-      "secretTokenStraddlingBoundary",
-    );
-    expect(tc.result[0].functionResponse.response.output).toContain("[REDACTED]");
-
-    // P3-M02 + P3-M09: key-aware JSON redaction in staged JSONL and Gemini tool args (opaque token values + __proto__ safety)
+    // P3-M02 + P3-M09: key-aware JSON redaction in staged JSONL (opaque token values + __proto__ safety)
     const opaqueJsonl = join(baseDir, "opaque.jsonl");
     await writeFile(
       opaqueJsonl,

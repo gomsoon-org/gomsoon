@@ -571,7 +571,7 @@ rl.on("line", (line) => {
     expect(sessions[0]?.quotaWait).toBeNull();
   });
 
-  it("Gemini: handles ACP 429 / exit 173, uses --session-file when supported, and falls back to context_handoff when unsupported", async () => {
+  it("Gemini: handles exit 173 and hands the conversation to the next account in the prompt", async () => {
     const dir = await makeTempDir("gomsoon-e2e-gemini-");
     const homeDir = join(dir, "home");
     const repoDir = join(dir, "repo");
@@ -596,15 +596,7 @@ import { basename } from "node:path";
 import readline from "node:readline";
 
 const args = process.argv.slice(2);
-if (args.includes("--help")) {
-  console.log("Gemini CLI\\n  --acp\\n  --session-file <path>\\n");
-  process.exit(0);
-}
-
 const accountId = basename(process.env.GEMINI_CLI_HOME || "");
-const sfIdx = args.indexOf("--session-file");
-const sessionFile = sfIdx >= 0 ? args[sfIdx + 1] : null;
-appendFileSync(${JSON.stringify(argLog)}, JSON.stringify({ accountId, sessionFile }) + "\\n");
 
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
@@ -619,9 +611,13 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/prompt") {
+    // Like the real CLI (0.74.1), session/new starts empty even when --session-file is given, so
+    // the model only knows what the prompt says.
+    const prompt = msg.params.prompt.map((part) => part.text).join("");
+    appendFileSync(${JSON.stringify(argLog)}, JSON.stringify({ accountId, args, prompt }) + "\\n");
     if (accountId === "gemini-1") {
-      // Emit partial mid-turn progress so there is real session history to export via --session-file,
-      // then simulate POSIX exit code 173 (429 % 256) with reset duration on stderr.
+      // Emit partial mid-turn progress, then simulate POSIX exit code 173 (429 % 256) with a
+      // reset duration on stderr.
       console.log(JSON.stringify({
         jsonrpc: "2.0",
         method: "session/update",
@@ -689,15 +685,17 @@ rl.on("line", (line) => {
       expect(switchEv?.["fromAccountId"]).toBe("gemini-1");
       expect(switchEv?.["toAccountId"]).toBe("gemini-2");
       expect(switchEv?.["reason"]).toBe("quota_exhausted");
-      expect(switchEv?.["continuityMode"]).toBe("native_resume");
 
       const calls = (await readFile(argLog, "utf8"))
         .trim()
         .split("\n")
-        .map((l) => JSON.parse(l) as { accountId: string; sessionFile: string | null });
+        .map((l) => JSON.parse(l) as { accountId: string; args: string[]; prompt: string });
       expect(calls).toHaveLength(2);
       expect(calls[1]?.accountId).toBe("gemini-2");
-      expect(calls[1]?.sessionFile).toBeTruthy();
+      expect(calls[1]?.args).not.toContain("--session-file");
+      expect(calls[1]?.prompt).toContain("Run Gemini task");
+      expect(calls[1]?.prompt).toContain("Partial on gemini-1.");
+      expect(switchEv?.["continuityMode"]).toBe("context_handoff");
 
       const geminiAccounts = daemon.getAccountsState().providers.gemini.accounts;
       expect(geminiAccounts[0]?.status).toBe("cooldown");
@@ -1062,7 +1060,7 @@ rl.on("line", (line) => {
     }
   });
 
-  it("E2E: covers quota_wait_resumed auto-resume, transient_error same-account retries, fatal_error immediate stop, all_reauth_required fail-fast, Codex exec --json failover, and Gemini --session-file startup-failure continuity fallback", async () => {
+  it("E2E: covers quota_wait_resumed auto-resume, transient_error same-account retries, fatal_error immediate stop, all_reauth_required fail-fast, Codex exec --json failover, and Gemini context handoff", async () => {
     const dir = await makeTempDir("gomsoon-e2e-full-transitions-");
     const homeDir = join(dir, "home");
     const repoDir = join(dir, "repo");
@@ -1167,17 +1165,7 @@ process.exit(0);
 import { basename } from "node:path";
 import readline from "node:readline";
 
-const args = process.argv.slice(2);
-if (args.includes("--help")) {
-  console.log("Gemini CLI\\n  --acp\\n  --session-file <path>\\n");
-  process.exit(0);
-}
 const accountId = basename(process.env.GEMINI_CLI_HOME || "");
-// Reject --session-file at startup so daemon must fall back to context_handoff AND emit continuityMode: context_handoff!
-if (args.includes("--session-file")) {
-  console.error("Error: failed to import session file");
-  process.exit(2);
-}
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   if (!line.trim()) return;
@@ -1331,7 +1319,7 @@ rl.on("line", (line) => {
       expect(xLogs.map((l) => l.accountId)).toEqual(["codex-1", "codex-2"]);
       expect(xLogs[0]?.args).not.toContain("app-server");
 
-      // 6. Gemini --session-file startup failure falls back to context_handoff AND emits continuityMode: context_handoff!
+      // 6. Gemini hands the conversation over in the prompt.
       const gSess = await apiJson<{ session: { sessionId: string } }>(
         daemon,
         "/api/chat/sessions",
@@ -1340,7 +1328,7 @@ rl.on("line", (line) => {
       const gId = gSess.body.session.sessionId;
       const gt = await apiJson<{ turnId: string }>(daemon, `/api/chat/sessions/${gId}/turns`, {
         method: "POST",
-        body: JSON.stringify({ prompt: "Gemini sf fail check" }),
+        body: JSON.stringify({ prompt: "Gemini handoff check" }),
       });
       const gtDone = await waitForEvent(
         (e) => e["type"] === "chat_turn_finished" && e["turnId"] === gt.body.turnId,

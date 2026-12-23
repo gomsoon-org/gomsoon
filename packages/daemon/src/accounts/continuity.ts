@@ -1,5 +1,4 @@
-import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   chmod,
   lstat,
@@ -26,9 +25,7 @@ export const SAFE_NATIVE_SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/;
 const MAX_HANDOFF_CHARS = 24_000;
 const MAX_TOOL_SECTION_CHARS = 6_000;
 const MAX_TOOL_OUTPUT_SNIPPET = 600;
-const GEMINI_HELP_TIMEOUT_MS = 4_000;
 
-const geminiSessionFileSupportCache = new Map<string, boolean>();
 const claudeWriteIsolationUnsafeKeys = new Set<string>();
 
 export function isValidNativeSessionId(sessionId: string | null | undefined): sessionId is string {
@@ -69,6 +66,7 @@ export async function sweepStaleHandoffFiles(baseDir: string): Promise<void> {
     return;
   }
   for (const entry of entries) {
+    // Earlier versions also wrote gemini-*.json files here.
     if (entry.name.startsWith("gemini-") || entry.name.startsWith("claude-fork-")) {
       await rm(join(handoffDir, entry.name), { recursive: true, force: true }).catch(() => {});
     }
@@ -265,181 +263,6 @@ export function markClaudeBinaryUnsafeForForkResume(
   prefixArgs: readonly string[] = [],
 ): void {
   claudeWriteIsolationUnsafeKeys.add(commandCacheKey(binaryPath, prefixArgs));
-}
-
-export async function detectGeminiSessionFileSupport(
-  binaryPath: string,
-  env: Record<string, string>,
-  options: { prefixArgs?: readonly string[]; signal?: AbortSignal } = {},
-): Promise<boolean> {
-  const prefixArgs = options.prefixArgs ?? [];
-  const cacheKey = commandCacheKey(binaryPath, prefixArgs);
-  const cached = geminiSessionFileSupportCache.get(cacheKey);
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  if (options.signal?.aborted) {
-    return false;
-  }
-
-  const probe = await new Promise<{ supported: boolean; cacheable: boolean }>((resolve) => {
-    const child = spawn(binaryPath, [...prefixArgs, "--help"], {
-      env: { ...env, NO_BROWSER: "true" },
-      shell: false,
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    let combined = "";
-    const append = (chunk: Buffer | string) => {
-      if (combined.length < 256 * 1024) {
-        combined += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-      }
-    };
-    child.stdout.on("data", append);
-    child.stderr.on("data", append);
-
-    let settled = false;
-    const finish = (result: { supported: boolean; cacheable: boolean }) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", onAbort);
-      resolve(result);
-    };
-
-    const killChild = () => {
-      if (process.platform !== "win32" && child.pid) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-          return;
-        } catch {
-          // Fall through to direct child kill.
-        }
-      }
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
-    };
-
-    const onAbort = () => {
-      killChild();
-      finish({ supported: false, cacheable: false });
-    };
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-
-    const timer = setTimeout(() => {
-      killChild();
-      finish({ supported: false, cacheable: false });
-    }, GEMINI_HELP_TIMEOUT_MS);
-    timer.unref();
-
-    child.once("error", () => finish({ supported: false, cacheable: false }));
-    child.once("close", (_code, signal) => {
-      const supported = /--session-file\b/.test(combined);
-      finish({ supported, cacheable: signal === null });
-    });
-  });
-
-  if (probe.cacheable) {
-    geminiSessionFileSupportCache.set(cacheKey, probe.supported);
-  }
-  return probe.supported;
-}
-
-function parseToolArgsForGemini(
-  rawInput: string | undefined,
-  redact: (value: string) => string,
-): Record<string, unknown> {
-  if (!rawInput) return {};
-  try {
-    const parsed = JSON.parse(rawInput) as unknown;
-    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return redactJsonValue(parsed, redact) as Record<string, unknown>;
-    }
-  } catch {
-    // Fall back to bounded redacted raw text object.
-  }
-  return { raw: redact(rawInput).slice(0, MAX_TOOL_OUTPUT_SNIPPET) };
-}
-
-export async function writeGeminiHandoffSessionFile(
-  baseDir: string,
-  sessionId: string,
-  messages: readonly ChatMessage[],
-  secretValues: readonly string[] = [],
-  cwd?: string,
-): Promise<string> {
-  const handoffDir = await ensurePrivateHandoffsDir(baseDir);
-  const safeId = sessionId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48);
-  const filePath = join(handoffDir, `gemini-${safeId}-${randomUUID().slice(0, 8)}.json`);
-
-  const redact = (value: string): string => redactOnboardingText(value, secretValues);
-
-  const exportedMessages = messages
-    .filter((m) => m.role === "user" || m.role === "assistant")
-    .filter((m) => m.text.trim().length > 0 || m.toolCalls.length > 0)
-    .map((m) => ({
-      id: m.id,
-      type: m.role === "user" ? "user" : "gemini",
-      role: m.role,
-      timestamp: m.timestamp,
-      content: redact(m.text),
-      ...(m.toolCalls.length > 0
-        ? {
-            toolCalls: m.toolCalls.map((tc) => {
-              const redactedOutput = tc.output
-                ? redact(tc.output).slice(0, MAX_TOOL_OUTPUT_SNIPPET)
-                : null;
-              return {
-                id: tc.id,
-                name: tc.name,
-                displayName: tc.name,
-                description: redact(tc.summary),
-                args: parseToolArgsForGemini(tc.input, redact),
-                result:
-                  redactedOutput !== null
-                    ? [
-                        {
-                          functionResponse: {
-                            id: tc.id,
-                            name: tc.name,
-                            response: { output: redactedOutput },
-                          },
-                        },
-                      ]
-                    : null,
-                status:
-                  tc.status === "done"
-                    ? "success"
-                    : tc.status === "error"
-                      ? "error"
-                      : "cancelled",
-                timestamp: m.timestamp,
-              };
-            }),
-          }
-        : {}),
-    }));
-
-  const projectHash = cwd ? createHash("sha256").update(cwd).digest("hex") : undefined;
-  const payload = {
-    sessionId: randomUUID(),
-    ...(projectHash ? { projectHash } : {}),
-    startTime: messages[0]?.timestamp ?? new Date().toISOString(),
-    lastUpdated: new Date().toISOString(),
-    messages: exportedMessages,
-  };
-
-  await writeFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, {
-    encoding: "utf8",
-    flag: "wx",
-    mode: 0o600,
-  });
-  return filePath;
 }
 
 export interface BuildStructuredContextHandoffInput {
