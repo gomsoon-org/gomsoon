@@ -1,4 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import { useNow } from "../lib/use-now";
 import { createEmptyAccountsState } from "./accounts-state";
 import type { AccountsStore } from "./accounts-store";
 import { ProvidersAccountsPanel, type ProvidersAccountsPanelProps } from "./ProvidersAccountsPanel";
@@ -55,15 +56,4 @@ export function ProvidersAccounts({ store, ...view }: ViewProps & { store: Accou
       onDismissMessage={store.dismissMessage}
     />
   );
-}
-
-function useNow(ticking: boolean): number {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!ticking) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ticking]);
-  return nowMs;
 }

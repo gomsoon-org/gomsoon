@@ -72,6 +72,8 @@ export interface AccountStoreAdapter {
     },
   ): Promise<ProviderAccount>;
   expireElapsedCooldowns?(provider: ProviderId, nowMs: number): Promise<string[]>;
+  /** Calls `listener` after every committed account change. Returns the unsubscribe function. */
+  onStateChange?(listener: () => void): () => void;
 }
 
 export interface TurnRouterOptions {
@@ -265,6 +267,41 @@ export class TurnRouter {
     return expiredIds;
   }
 
+  /**
+   * Aborts `signal` when the wait is out of date: an eligible account turned ready (e.g. after a
+   * manual cooldown reset), another one now resets earlier, or the awaited one may no longer run.
+   * An account that was already ready when the wait began does not count: it has been tried, and
+   * waking for it again would loop without waiting.
+   */
+  private watchWait(
+    provider: ProviderId,
+    eligibleAtStart: readonly ProviderAccount[],
+    target: { account: ProviderAccount; resumeAtMs: number },
+  ): { signal: AbortSignal; check: () => void; stop: () => void } {
+    const readyIdsOf = (accounts: readonly ProviderAccount[]) =>
+      new Set(accounts.filter((acc) => acc.status === "ready").map((acc) => acc.id));
+    const woken = new AbortController();
+    let knownReadyIds = readyIdsOf(eligibleAtStart);
+    const check = () => {
+      const pool = this.accountStore.getState().providers[provider];
+      const eligible = getEligibleAccountsForPool(pool.accounts, pool.policy.autoFallbackEnabled);
+      const readyIds = readyIdsOf(eligible);
+      const hasNewReady = [...readyIds].some((id) => !knownReadyIds.has(id));
+      knownReadyIds = readyIds;
+      const earliest = selectEarliestCooldownAccount(eligible, this.now());
+      const resetsEarlier = earliest !== null && earliest.resumeAtMs < target.resumeAtMs;
+      const targetGone = !eligible.some(
+        (acc) => acc.id === target.account.id && acc.status !== "reauth_required",
+      );
+      // With nothing else to wait for, waking would end the turn. A running sign-in can still save it.
+      const canReplan =
+        earliest !== null || !eligible.some((acc) => acc.status === "authenticating");
+      if (hasNewReady || resetsEarlier || (targetGone && canReplan)) woken.abort();
+    };
+    const stop = this.accountStore.onStateChange?.(check) ?? (() => undefined);
+    return { signal: woken.signal, check, stop };
+  }
+
   private classifyFailure(provider: ProviderId, err: unknown): ClassifiedProviderError {
     if (err instanceof ProviderTurnFailure) {
       return classifyProviderError({
@@ -394,19 +431,31 @@ export class TurnRouter {
           startedAt,
         });
 
+        const waitWatch = this.watchWait(provider, eligible, earliest);
+        const sleepSignal = AbortSignal.any([cancelSignal, waitWatch.signal]);
         try {
+          // Covers an account change between reading the pool and announcing the wait.
+          waitWatch.check();
           // Loop to guard against early timer wakeups before resumeAtMs.
           let sleepIterations = 0;
-          while (this.now() < earliest.resumeAtMs && sleepIterations < 8) {
+          while (
+            this.now() < earliest.resumeAtMs &&
+            sleepIterations < 8 &&
+            !waitWatch.signal.aborted
+          ) {
             const remainingMs = earliest.resumeAtMs - this.now();
             if (remainingMs <= 0) break;
-            await this.sleep(remainingMs, cancelSignal);
+            await this.sleep(remainingMs, sleepSignal);
             sleepIterations += 1;
           }
         } catch {
-          const reason = getCancelReason();
-          params.onQuotaWaitCancelled?.({ waitToken, reason });
-          return makeOutcome(true, previousAccount);
+          if (cancelSignal.aborted || !waitWatch.signal.aborted) {
+            const reason = getCancelReason();
+            params.onQuotaWaitCancelled?.({ waitToken, reason });
+            return makeOutcome(true, previousAccount);
+          }
+        } finally {
+          waitWatch.stop();
         }
 
         if (cancelSignal.aborted) {
@@ -422,30 +471,41 @@ export class TurnRouter {
           return makeOutcome(true, previousAccount);
         }
 
-        waitCycles += 1;
+        // The limit guards against cooldowns that never clear. An early wake is an account change,
+        // so repeated manual retries must not use it up and end the turn.
+        const wokenEarly = waitWatch.signal.aborted && this.now() < earliest.resumeAtMs;
+        if (!wokenEarly) waitCycles += 1;
 
         const refreshedPool = this.accountStore.getState().providers[provider];
         const refreshedEligible = getEligibleAccountsForPool(
           refreshedPool.accounts,
           refreshedPool.policy.autoFallbackEnabled,
         );
-        const recovered =
-          refreshedEligible.find((acc) => acc.status === "ready") ??
-          refreshedEligible.find((acc) => acc.id === earliest.account.id);
+        // Without this check, losing the wait target would run an account that already failed.
+        const recovered = refreshedEligible.find(
+          (acc) =>
+            acc.status === "ready" &&
+            (!wokenEarly || !attemptedInCycle.has(acc.id) || confirmedNonReadyInCycle.has(acc.id)),
+        );
 
-        if (!recovered || recovered.status !== "ready") {
+        if (!recovered) {
           // Target account was removed/disabled/re-cooled during wait; close out waitToken before re-evaluating.
           params.onQuotaWaitCancelled?.({ waitToken, reason: getCancelReason() });
           continue;
         }
 
-        // Start a fresh attempt cycle after a real cooldown wait completed.
-        // Clear stale previousAccount/switchReason so recovery after quota_wait_resumed does not
-        // emit a spurious account_switched event or trigger cross-account self-forking.
-        attemptedInCycle.clear();
-        confirmedNonReadyInCycle.clear();
-        previousAccount = null;
-        switchReason = null;
+        // Start a fresh attempt cycle. After an early wake the other accounts have not recovered,
+        // so only this one gets another attempt.
+        for (const id of wokenEarly ? [recovered.id] : [...attemptedInCycle]) {
+          attemptedInCycle.delete(id);
+          confirmedNonReadyInCycle.delete(id);
+        }
+        // Returning to an account this turn already used is no switch: clear previousAccount and
+        // switchReason so it emits no account_switched event and does not fork its own session.
+        if (allAttempted.includes(recovered.id)) {
+          previousAccount = null;
+          switchReason = null;
+        }
         resumedFromWait = true;
         params.onQuotaWaitResumed?.({
           waitToken,

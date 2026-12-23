@@ -64,11 +64,15 @@ export interface PropertyRunStats {
   fatalStops: number;
   authExpiredMarks: number;
   priorityRecoveries: number;
+  manualResets: number;
+  earlyResumes: number;
 }
 
 export async function runTurnRouterPropertySuite(options: {
   numScenarios: number;
   seed?: number;
+  /** Randomly turns an account ready while a turn waits, as "Retry now" or a re-login would. */
+  manualResetsDuringWait?: boolean;
   createRouter?: (store: AccountStoreAdapter, now: () => number, sleep: (ms: number, signal: AbortSignal) => Promise<void>) => TurnRouter;
 }): Promise<PropertyRunStats> {
   const rng = new SeededRng(options.seed ?? 20261223);
@@ -84,6 +88,8 @@ export async function runTurnRouterPropertySuite(options: {
     fatalStops: 0,
     authExpiredMarks: 0,
     priorityRecoveries: 0,
+    manualResets: 0,
+    earlyResumes: 0,
   };
 
   for (let s = 0; s < options.numScenarios; s += 1) {
@@ -139,7 +145,12 @@ export async function runTurnRouterPropertySuite(options: {
       },
     });
 
+    const listeners = new Set<() => void>();
     const store: AccountStoreAdapter = {
+      onStateChange: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       getState: () => structuredClone(state),
       setAccountRuntimeStatus: async (prov, accountId, update) => {
         const pool = state.providers[prov];
@@ -159,12 +170,20 @@ export async function runTurnRouterPropertySuite(options: {
           updatedAt: new Date(nowMs).toISOString(),
         };
         pool.accounts[idx] = next;
+        for (const listener of listeners) listener();
         return structuredClone(next);
       },
     };
 
     const virtualSleep = async (ms: number, signal: AbortSignal): Promise<void> => {
       if (signal.aborted) throw new Error("aborted");
+      // Router transient-retry pauses also sleep, so only a pause with a watcher is a quota wait.
+      if (options.manualResetsDuringWait && listeners.size > 0 && rng.bool(0.6)) {
+        const target = rng.pick(state.providers[provider].accounts);
+        stats.manualResets += 1;
+        await store.setAccountRuntimeStatus(provider, target.id, { status: "ready" });
+        if (signal.aborted) throw new Error("aborted");
+      }
       nowMs += ms;
       if (signal.aborted) throw new Error("aborted");
     };
@@ -234,6 +253,7 @@ export async function runTurnRouterPropertySuite(options: {
       const attemptLog: Array<{ accountId: string; retryIdx: number; resumed: boolean }> = [];
       let waitCancelledToken: string | null = null;
       let lastStartedWaitToken: string | null = null;
+      let waitResumeAtMs = 0;
       let abortedAfterCancel = false;
       let switchesThisTurn = 0;
       let hitFatal = false;
@@ -257,6 +277,7 @@ export async function runTurnRouterPropertySuite(options: {
             sawWaitStarted = true;
             stats.waitStarted += 1;
             lastStartedWaitToken = ev.waitToken;
+            waitResumeAtMs = Date.parse(ev.resumeAt);
 
             // P6: Must never start wait when waitOnAllExhaustedEnabled is false
             expect(poolBefore.policy.waitOnAllExhaustedEnabled).toBe(true);
@@ -289,8 +310,16 @@ export async function runTurnRouterPropertySuite(options: {
             expect(ev.waitToken).toBe(lastStartedWaitToken);
             expect(ev.reason).toBe(cancelReason);
           },
-          onQuotaWaitResumed: () => {
+          onQuotaWaitResumed: (ev) => {
             stats.waitResumed += 1;
+            if (nowMs < waitResumeAtMs) stats.earlyResumes += 1;
+            // P7: A wait ends only for an account that is ready and allowed to run.
+            const pool = store.getState().providers[provider];
+            const runnable = getEligibleAccountsForPool(
+              pool.accounts,
+              pool.policy.autoFallbackEnabled,
+            ).filter((a) => a.status === "ready");
+            expect(runnable.map((a) => a.id)).toContain(ev.account.id);
             attemptedInCurrentPass.clear();
           },
           runAttempt: async ({ account, transientRetryIndex, resumedFromWait }) => {
@@ -383,6 +412,9 @@ export async function runTurnRouterPropertySuite(options: {
         thrownErr = err;
       }
 
+      // P8: A finished turn leaves no account watcher behind.
+      expect(listeners.size).toBe(0);
+
       // P6: No attempt may execute after quota wait was cancelled
       expect(abortedAfterCancel).toBe(false);
 
@@ -443,5 +475,17 @@ describe("TurnRouter state-machine formal property verification", () => {
     expect(stats.fatalStops).toBeGreaterThan(20);
     expect(stats.authExpiredMarks).toBeGreaterThan(20);
     expect(stats.priorityRecoveries).toBeGreaterThan(10);
+  });
+
+  it("holds the same invariants when accounts turn ready in the middle of a wait", async () => {
+    const stats = await runTurnRouterPropertySuite({
+      numScenarios: 300,
+      seed: 20261224,
+      manualResetsDuringWait: true,
+    });
+    expect(stats.manualResets).toBeGreaterThan(20);
+    expect(stats.earlyResumes).toBeGreaterThan(10);
+    expect(stats.waitResumed).toBeGreaterThan(10);
+    expect(stats.waitCancelled).toBeGreaterThan(5);
   });
 });

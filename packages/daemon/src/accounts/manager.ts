@@ -350,6 +350,7 @@ export class AccountManager {
   private readonly roots: AccountRoots;
   private readonly onAccountsChanged?: (state: AccountsState) => void;
   private readonly onAuthSessionChanged?: (session: AccountOnboardingSession) => void;
+  private readonly stateListeners = new Set<() => void>();
 
   private state: AccountsState;
   private unlinkedDefaultProviders: Set<ProviderId>;
@@ -594,6 +595,7 @@ export class AccountManager {
         if (result.broadcast !== false) {
           this.onAccountsChanged?.(this.cloneState());
         }
+        for (const listener of [...this.stateListeners]) listener();
         return result.value;
       },
       async () => {
@@ -605,6 +607,12 @@ export class AccountManager {
       () => undefined,
     );
     return next;
+  }
+
+  /** Calls `listener` after every committed account change. Returns the unsubscribe function. */
+  onStateChange(listener: () => void): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
   }
 
   private cloneState(): AccountsState {

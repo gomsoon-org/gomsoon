@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChatSessionProvider,
   ChatSessionState,
@@ -7,14 +7,12 @@ import type {
   PermissionMode,
   PermissionRequest,
 } from "@gomsoon/protocol";
+import { announceAccountSwitch, groupSwitchesByMessage } from "../accounts/chat-account-view";
+import { formatMessageTimestamp } from "../lib/format-timestamp";
+import { PROVIDER_LABELS } from "../lib/provider-labels";
+import { AccountSwitchNotice } from "./AccountSwitchNotice";
 import { MarkdownContent } from "./MarkdownContent";
-
-const PROVIDER_LABELS: Record<ChatSessionProvider, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  gemini: "Gemini CLI",
-  antigravity: "Antigravity",
-};
+import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
 
 const AUTO_MODE_META: Record<
   ChatSessionProvider,
@@ -58,25 +56,7 @@ export interface ChatTimelineProps {
   }) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
-}
-
-function formatMessageTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (sameDay) {
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  }
-  return date.toLocaleString([], {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  onRetryAccount: RetryAccount;
 }
 
 function PermissionCard({
@@ -163,6 +143,7 @@ export function ChatTimeline({
   onSendTurn,
   onCancelTurn,
   onRespondPermission,
+  onRetryAccount,
 }: ChatTimelineProps) {
   const [mode, setMode] = useState<PermissionMode>(session.mode ?? "auto");
   const [selectedModel, setSelectedModel] = useState<string>(session.model ?? "");
@@ -193,7 +174,26 @@ export function ChatTimeline({
     if (stickToBottomRef.current) {
       scrollToBottom("auto");
     }
-  }, [session.sessionId, session.messages.length, lastMsgTextLen, session.pendingPermissions.length, scrollToBottom]);
+  }, [
+    session.sessionId,
+    session.messages.length,
+    lastMsgTextLen,
+    session.pendingPermissions.length,
+    session.accountSwitches?.length,
+    session.quotaWait?.waitToken,
+    scrollToBottom,
+  ]);
+
+  // The timeline gets shorter when the header or composer wraps, which would hide its last item
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) scrollToBottom("auto");
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scrollToBottom]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -244,6 +244,12 @@ export function ChatTimeline({
   };
 
   const providerLabel = PROVIDER_LABELS[session.provider];
+  const quotaWait = session.quotaWait ?? null;
+  const latestSwitch = session.accountSwitches?.at(-1);
+  const switchesByMessage = useMemo(
+    () => groupSwitchesByMessage(session.messages, session.accountSwitches),
+    [session.messages, session.accountSwitches],
+  );
 
   return (
     <div className="ws-chat-surface">
@@ -278,77 +284,94 @@ export function ChatTimeline({
               </p>
             </div>
           ) : (
-            session.messages.map((msg) => (
-              <article
-                key={msg.id}
-                className={`ws-msg ${msg.role === "user" ? "ws-msg-user" : "ws-msg-assistant"}`}
-              >
-                <div className="ws-msg-head">
-                  <strong className={`ws-msg-author ${msg.role}`}>
-                    {msg.role === "user" ? "You" : providerLabel}
-                  </strong>
-                  <span className="gm-mono">
-                    {msg.streaming ? (
-                      <span className="ws-streaming-label">
-                        <span className="ws-dot running" aria-hidden="true" />
-                        Streaming…
-                      </span>
-                    ) : (
-                      formatMessageTimestamp(msg.timestamp)
-                    )}
-                  </span>
-                </div>
-
-                {msg.text ? (
-                  msg.role === "user" ? (
-                    <div className="ws-user-text">{msg.text}</div>
-                  ) : (
-                    <MarkdownContent text={msg.text} />
-                  )
-                ) : msg.streaming ? (
-                  <div className="ws-thinking-placeholder">Thinking…</div>
-                ) : null}
-
-                {msg.toolCalls.length > 0 && (
-                  <div className="ws-tool-list">
-                    {msg.toolCalls.map((tc) => (
-                      <details
-                        key={tc.id}
-                        className="ws-tool-card"
-                        open={tc.status === "running" || tc.status === "error"}
-                      >
-                        <summary>
-                          <span className="ws-tool-summary-left">
-                            <span className={`ws-dot ${tc.status}`} aria-hidden="true" />
-                            <strong className="gm-mono">{tc.name}</strong>
-                            {tc.summary && (
-                              <span className="gm-mono ws-tool-target">{tc.summary}</span>
-                            )}
+            session.messages.map((msg) => {
+              // A waiting turn is not streaming, although its reply is still open.
+              const isStreaming = msg.streaming && !quotaWait;
+              return (
+                <Fragment key={msg.id}>
+                  <article
+                    className={`ws-msg ${msg.role === "user" ? "ws-msg-user" : "ws-msg-assistant"}`}
+                  >
+                    <div className="ws-msg-head">
+                      <strong className={`ws-msg-author ${msg.role}`}>
+                        {msg.role === "user" ? "You" : providerLabel}
+                      </strong>
+                      <span className="gm-mono">
+                        {isStreaming ? (
+                          <span className="ws-streaming-label">
+                            <span className="ws-dot running" aria-hidden="true" />
+                            Streaming…
                           </span>
-                          <span className="gm-mono ws-tool-status">{tc.status}</span>
-                        </summary>
-                        {(tc.input || tc.output) && (
-                          <div className="ws-tool-body gm-mono">
-                            {tc.input && (
-                              <div>
-                                <div className="ws-tool-section-label">Input</div>
-                                <pre>{tc.input}</pre>
-                              </div>
-                            )}
-                            {tc.output && (
-                              <div>
-                                <div className="ws-tool-section-label">Output</div>
-                                <pre>{tc.output}</pre>
-                              </div>
-                            )}
-                          </div>
+                        ) : (
+                          formatMessageTimestamp(msg.timestamp)
                         )}
-                      </details>
-                    ))}
-                  </div>
-                )}
-              </article>
-            ))
+                      </span>
+                    </div>
+
+                    {msg.text ? (
+                      msg.role === "user" ? (
+                        <div className="ws-user-text">{msg.text}</div>
+                      ) : (
+                        <MarkdownContent text={msg.text} />
+                      )
+                    ) : isStreaming ? (
+                      <div className="ws-thinking-placeholder">Thinking…</div>
+                    ) : null}
+
+                    {msg.toolCalls.length > 0 && (
+                      <div className="ws-tool-list">
+                        {msg.toolCalls.map((tc) => (
+                          <details
+                            key={tc.id}
+                            className="ws-tool-card"
+                            open={tc.status === "running" || tc.status === "error"}
+                          >
+                            <summary>
+                              <span className="ws-tool-summary-left">
+                                <span className={`ws-dot ${tc.status}`} aria-hidden="true" />
+                                <strong className="gm-mono">{tc.name}</strong>
+                                {tc.summary && (
+                                  <span className="gm-mono ws-tool-target">{tc.summary}</span>
+                                )}
+                              </span>
+                              <span className="gm-mono ws-tool-status">{tc.status}</span>
+                            </summary>
+                            {(tc.input || tc.output) && (
+                              <div className="ws-tool-body gm-mono">
+                                {tc.input && (
+                                  <div>
+                                    <div className="ws-tool-section-label">Input</div>
+                                    <pre>{tc.input}</pre>
+                                  </div>
+                                )}
+                                {tc.output && (
+                                  <div>
+                                    <div className="ws-tool-section-label">Output</div>
+                                    <pre>{tc.output}</pre>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </details>
+                        ))}
+                      </div>
+                    )}
+                  </article>
+                  {switchesByMessage.get(msg.id)?.map((notice) => (
+                    <AccountSwitchNotice key={notice.id} notice={notice} />
+                  ))}
+                </Fragment>
+              );
+            })
+          )}
+
+          {quotaWait && (
+            <QuotaWaitCard
+              key={quotaWait.waitToken}
+              wait={quotaWait}
+              onRetryAccount={onRetryAccount}
+              onCancelTurn={onCancelTurn}
+            />
           )}
 
           {session.error && (
@@ -368,6 +391,13 @@ export function ChatTimeline({
           ↓ Latest
         </button>
       )}
+
+      {/* Mounted before the events, because screen readers skip a live region that appears with
+          its text. The key starts a new pair per loaded chat, so old events are not announced. */}
+      <div key={`${session.sessionId}-${loading}`} className="sr-only">
+        <p role="status">{latestSwitch && announceAccountSwitch(latestSwitch)}</p>
+        <p role="status">{quotaWait && announceQuotaWait(quotaWait)}</p>
+      </div>
 
       <div className="ws-composer-wrap">
         {session.pendingPermissions.length > 0 && (

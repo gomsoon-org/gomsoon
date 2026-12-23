@@ -493,9 +493,7 @@ rl.on("line", (line) => {
       expect(waitEv["targetAccountId"]).toBe("codex-1");
       expect(waitEv["resumeAt"]).toBe(futureReset);
 
-      // Make codex-1 ready via manual resetCooldown, then send a NEW message while waiting!
-      await daemon.resetAccountCooldown("codex", "codex-1");
-      const newMsgRes = await apiJson(daemon, `/api/chat/sessions/${sessionId}/turns`, {
+      const newMsgRes = await apiJson<{ turnId: string }>(daemon, `/api/chat/sessions/${sessionId}/turns`, {
         method: "POST",
         body: JSON.stringify({ prompt: "Override with new message" }),
       });
@@ -510,13 +508,24 @@ rl.on("line", (line) => {
       );
       expect(cancelEv["waitToken"]).toBe(waitEv["waitToken"]);
 
+      // The new turn waits too. A manual reset of the later account resumes it at once, although
+      // both reset times are still in the future.
+      const { turnId: newTurnId } = newMsgRes.body;
       await waitForEvent(
-        (e) =>
-          e["type"] === "chat_turn_finished" &&
-          e["sessionId"] === sessionId &&
-          e["turnId"] === (newMsgRes.body as { turnId: string }).turnId,
+        (e) => e["type"] === "quota_wait_started" && e["turnId"] === newTurnId,
         5000,
       );
+      await daemon.resetAccountCooldown("codex", "codex-2");
+      const resumedEv = await waitForEvent(
+        (e) => e["type"] === "quota_wait_resumed" && e["turnId"] === newTurnId,
+        5000,
+      );
+      expect(resumedEv["accountId"]).toBe("codex-2");
+      const newTurnDone = await waitForEvent(
+        (e) => e["type"] === "chat_turn_finished" && e["turnId"] === newTurnId,
+        5000,
+      );
+      expect(newTurnDone["status"]).toBe("completed");
 
       // 3. Test daemon restart clears stale waiting_for_quota without auto-resuming
       await daemon.setAccountRuntimeStatus("codex", "codex-1", {
@@ -527,15 +536,13 @@ rl.on("line", (line) => {
         status: "cooldown",
         cooldownUntil: new Date(nowMs + 60_000).toISOString(),
       });
-      await apiJson(daemon, `/api/chat/sessions/${sessionId}/turns`, {
-        method: "POST",
-        body: JSON.stringify({ prompt: "Wait across restart" }),
-      });
+      const restartTurn = await apiJson<{ turnId: string }>(
+        daemon,
+        `/api/chat/sessions/${sessionId}/turns`,
+        { method: "POST", body: JSON.stringify({ prompt: "Wait across restart" }) },
+      );
       await waitForEvent(
-        (e) =>
-          e["type"] === "quota_wait_started" &&
-          e["sessionId"] === sessionId &&
-          e["waitToken"] !== waitEv["waitToken"],
+        (e) => e["type"] === "quota_wait_started" && e["turnId"] === restartTurn.body.turnId,
         5000,
       );
     } finally {

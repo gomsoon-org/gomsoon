@@ -11,6 +11,7 @@ import {
   type PermissionDecision,
   type PermissionMode,
   type ProviderCatalogSnapshot,
+  type ProviderId,
   type RedactedDaemonConfig,
   type RelayStatusSnapshot,
   type SidebarCatalog,
@@ -832,6 +833,15 @@ export function App() {
     setActiveView("settings");
   }, []);
 
+  const handleOpenAccountSettings = useCallback((provider: ProviderId) => {
+    setSettingsJumpTarget({
+      section: "providers",
+      controlId: `ctrl-providers-tab-${provider}`,
+      nonce: ++jumpNonceRef.current,
+    });
+    setActiveView("settings");
+  }, []);
+
   const handleCommandAction = useCallback(
     (actionId: "open-settings" | "import-sessions" | "refresh-providers") => {
       if (actionId === "open-settings") {
@@ -1018,6 +1028,9 @@ export function App() {
                 onSendTurn={handleSendTurn}
                 onCancelTurn={handleCancelTurn}
                 onRespondPermission={handleRespondPermission}
+                accountsStore={accountsStore}
+                isRemoteHost={activeRemoteHost !== null}
+                onOpenAccountSettings={handleOpenAccountSettings}
                 onArchiveSession={handleArchive}
                 sidebarCollapsed={desktopSidebarCollapsed}
                 onToggleSidebar={() => setDesktopSidebarCollapsed((v) => !v)}

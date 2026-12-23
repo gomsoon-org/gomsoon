@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonConfigSchema } from "@gomsoon/protocol";
 import { buildPermissionScopeKey, ChatRuntimeManager, type ChatRuntimeEvent } from "./chat-runtime.js";
 
@@ -120,6 +120,47 @@ rl.on("line", (line) => {
     expect(resumedState?.messages[2]?.toolCalls[0]?.status).toBe("done");
     expect(events.some((e) => e.type === "chat_turn_delta")).toBe(true);
     expect(workDir).toBeTruthy();
+  });
+
+  it("accepts the next message as soon as a turn is reported finished", async () => {
+    const dir = await makeTempDir("gomsoon-chat-next-");
+    const cli = await writeFakeCli(
+      dir,
+      "fake-claude-next.mjs",
+      `
+import readline from "node:readline";
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (JSON.parse(line).type !== "user") return;
+  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false }));
+  process.exit(0);
+});
+`,
+    );
+    let next: Promise<unknown> | undefined;
+    const runtime: ChatRuntimeManager = await ChatRuntimeManager.create({
+      homeDir: join(dir, "home"),
+      getConfig: () => DaemonConfigSchema.parse({ providers: { claude: { command: cli } } }),
+      resolveWorkspace: (id) => ({
+        id,
+        name: "repo",
+        cwd: dir,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+      onEvent: (event) => {
+        if (event.type !== "chat_turn_finished") return;
+        next ??= runtime.sendTurn(event.sessionId, { prompt: "Second" });
+        next.catch(() => {});
+      },
+    });
+    runtimes.push(runtime);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "First" });
+    await vi.waitFor(() => expect(next).toBeDefined(), 5000);
+    await next;
+    await runtime.waitForIdle(sessionId);
+    const prompts = (await runtime.getSession(sessionId))?.messages.filter((m) => m.role === "user");
+    expect(prompts?.map((m) => m.text)).toEqual(["First", "Second"]);
   });
 
   it("handles permission prompts in ask mode (allow_once, allow_session, deny) and turn cancellation", async () => {

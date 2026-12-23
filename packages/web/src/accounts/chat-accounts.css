@@ -1,0 +1,325 @@
+/* Account status in the chat: header pill and menu, switch notices, quota wait. */
+
+.ca-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(300px, 100%);
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 999px;
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ca-pill:hover {
+  background: #303036;
+}
+
+.ca-pill.ok {
+  border-color: rgba(16, 163, 127, 0.42);
+}
+
+.ca-pill.wait {
+  border-color: rgba(224, 159, 62, 0.55);
+}
+
+.ca-pill svg {
+  flex: none;
+}
+
+.ca-pill-provider,
+.ca-pill-time {
+  flex: none;
+  color: var(--gm-muted);
+  white-space: nowrap;
+}
+
+.ca-pill-time,
+.ca-rank,
+.ca-status,
+.ca-wait-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.ca-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ca-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #64748b;
+}
+
+.ca-dot.ok {
+  background: var(--gm-success);
+}
+
+.ca-dot.wait {
+  background: var(--gm-amber);
+}
+
+.ca-dot.bad {
+  background: var(--gm-danger);
+}
+
+.ca-menu {
+  box-sizing: border-box;
+  width: min(340px, calc(100vw - 24px));
+  max-height: min(420px, calc(100dvh - 24px));
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 12px;
+  background: var(--gm-surface);
+  color: var(--gm-ink);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+}
+
+@supports (position-area: block-end) {
+  .ca-menu {
+    inset: auto;
+    margin: 6px 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  }
+
+  /* On a phone neither edge of the pill leaves room, so the menu spans the screen instead. */
+  @media (max-width: 600px) {
+    .ca-menu {
+      width: auto;
+      margin: 6px 12px;
+      position-area: block-end span-all;
+      position-try-fallbacks: flip-block;
+      justify-self: stretch;
+    }
+  }
+}
+
+/* Without anchor positioning the menu docks to the bottom edge, in reach on every width. */
+@supports not (position-area: block-end) {
+  .ca-menu {
+    inset: auto 12px 12px;
+    margin: 0 auto;
+  }
+}
+
+.ca-menu-note {
+  margin: 0;
+  padding: 8px 10px 6px;
+  color: var(--gm-ink-soft);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ca-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ca-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.ca-row.active {
+  background: var(--gm-accent-soft);
+}
+
+.ca-row .ca-name {
+  flex: 1;
+}
+
+.ca-row.blocked .ca-name {
+  color: var(--gm-muted);
+}
+
+.ca-rank {
+  flex: none;
+  min-width: 14px;
+  color: var(--gm-muted);
+  font-size: 12px;
+}
+
+.ca-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--gm-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ca-status.ok {
+  color: var(--gm-accent-ink);
+}
+
+.ca-status.wait {
+  color: #fde68a;
+}
+
+.ca-status.bad {
+  color: #fca5a5;
+}
+
+.ca-menu-foot {
+  margin-top: 6px;
+  padding: 4px 4px 0;
+  border-top: 1px solid var(--gm-border);
+}
+
+.ca-link {
+  min-height: 32px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: #93c5fd;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.ca-menu-note .ca-link {
+  padding-inline: 0;
+}
+
+.ca-link:hover {
+  color: #bfdbfe;
+}
+
+.ca-switch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--gm-muted);
+  font-size: 12.5px;
+  container-type: inline-size;
+}
+
+.ca-switch::before,
+.ca-switch::after {
+  content: "";
+  flex: 1;
+  min-width: 12px;
+  border-top: 1px solid var(--gm-border-strong);
+}
+
+.ca-switch p {
+  max-width: 340px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
+  text-wrap: balance;
+}
+
+/* Room for the text on one line. Below this it wraps, and the limit above keeps the lines visible. */
+@container (min-width: 680px) {
+  .ca-switch p {
+    max-width: none;
+  }
+}
+
+.ca-switch strong {
+  color: var(--gm-ink-soft);
+  font-weight: 600;
+}
+
+.ca-switch svg {
+  margin-right: 6px;
+  color: var(--gm-amber);
+  vertical-align: -3px;
+}
+
+.ca-wait {
+  scroll-margin-block: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(224, 159, 62, 0.55);
+  border-radius: 10px;
+  background: var(--gm-amber-soft);
+  color: #fde68a;
+  font-size: 12.5px;
+}
+
+.ca-wait > svg {
+  flex: none;
+}
+
+.ca-wait-text {
+  /* The chat column is narrow at any window size when the diff is open: the buttons wrap below. */
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ca-wait p {
+  margin: 0;
+  color: var(--gm-ink-soft);
+}
+
+.ca-wait .ca-wait-title {
+  margin-bottom: 2px;
+  color: #fde68a;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.ca-wait-time {
+  white-space: nowrap;
+}
+
+.ca-wait .ca-wait-error {
+  margin-top: 4px;
+  color: #fca5a5;
+}
+
+.ca-wait-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@media (max-width: 860px) {
+  .ca-pill {
+    min-height: 32px;
+  }
+
+  .ca-row,
+  .ca-link {
+    min-height: 40px;
+  }
+
+  .ca-wait-text {
+    flex-basis: calc(100% - 40px);
+  }
+
+  .ca-wait-actions {
+    width: 100%;
+  }
+
+  .ca-wait-actions .ws-btn {
+    flex: 1;
+    min-height: 40px;
+  }
+}

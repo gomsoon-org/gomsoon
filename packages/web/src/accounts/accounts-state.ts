@@ -17,6 +17,15 @@ export type AccountBadgeKind =
   | "authenticating"
   | "disabled";
 
+export const ACCOUNT_BADGE_LABELS: Record<AccountBadgeKind, string> = {
+  active: "Active",
+  ready: "Ready",
+  cooldown: "Cooldown",
+  reauth_required: "Re-login needed",
+  authenticating: "Signing in…",
+  disabled: "Disabled",
+};
+
 export function createEmptyAccountsState(): AccountsState {
   return AccountsStateSchema.parse({});
 }
@@ -36,6 +45,15 @@ export function isAccountUsable(account: ProviderAccount, nowMs: number): boolea
   );
 }
 
+/** With auto-fallback off, only the highest-priority enabled account may run. */
+export function getEligibleAccounts(
+  accounts: readonly ProviderAccount[],
+  autoFallbackEnabled: boolean,
+): ProviderAccount[] {
+  const enabled = accounts.filter((account) => account.enabled);
+  return autoFallbackEnabled ? enabled : enabled.slice(0, 1);
+}
+
 /**
  * The account the daemon would run next. Mirrors the turn router: with auto-fallback off, only the
  * highest-priority enabled account is eligible, so no lower account becomes active in its place.
@@ -45,8 +63,7 @@ export function deriveActiveAccountId(
   nowMs: number,
   autoFallbackEnabled = true,
 ): string | null {
-  const enabled = accounts.filter((account) => account.enabled);
-  const eligible = autoFallbackEnabled ? enabled : enabled.slice(0, 1);
+  const eligible = getEligibleAccounts(accounts, autoFallbackEnabled);
   return eligible.find((account) => isAccountUsable(account, nowMs))?.id ?? null;
 }
 

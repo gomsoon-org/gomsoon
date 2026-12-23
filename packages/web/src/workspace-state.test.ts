@@ -411,4 +411,35 @@ describe("workspace-state", () => {
       "Step 1: Step 2: Step 3: Step 4: Step 5: deploy. Done.",
     );
   });
+
+  it("clears a quota wait as soon as its turn finishes or the daemon restarts", () => {
+    const waiting = makeSession({
+      sessionId: "chat-1",
+      revision: 5,
+      status: "waiting_for_quota",
+      quotaWait: {
+        waitToken: "wait-1",
+        turnId: "turn-1",
+        provider: "claude",
+        targetAccountId: "work",
+        targetAccountLabel: "Work",
+        resumeAt: "2026-12-23T12:00:00.000Z",
+        startedAt: "2026-12-23T11:00:00.000Z",
+      },
+    });
+    const finished = applyChatWsEvent(
+      { "chat-1": waiting },
+      {
+        type: "chat_turn_finished",
+        sessionId: "chat-1",
+        turnId: "turn-1",
+        status: "cancelled",
+        revision: 6,
+      },
+    );
+    expect(finished["chat-1"]?.quotaWait).toBeNull();
+
+    const restarted = replaceSessionsForBootChange([], { "chat-1": waiting }, "chat-1");
+    expect(restarted["chat-1"]?.quotaWait).toBeNull();
+  });
 });

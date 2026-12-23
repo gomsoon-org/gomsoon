@@ -469,7 +469,10 @@ export const accountsApi: AccountsApi = {
     const res = await requestJson<{ account: ProviderAccount }>(
       `${accountPath(provider, accountId)}/reset-cooldown`,
       { method: "POST" },
-    );
+    ).catch((err: unknown) => {
+      // `fetch` rejects with a TypeError whose text differs by browser, e.g. "Failed to fetch".
+      throw err instanceof TypeError ? new Error("the daemon did not respond") : err;
+    });
     return res.account;
   },
   removeAccount: (provider, accountId) =>

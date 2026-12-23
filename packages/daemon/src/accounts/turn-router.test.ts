@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AccountsStateSchema,
   ProviderAccountSchema,
@@ -433,6 +433,331 @@ describe("TurnRouter", () => {
     const outcome = await cancelledPromise;
     expect(outcome.cancelled).toBe(true);
     expect(cancelReason).toBe("new_message");
+  });
+
+  describe("waking a quota wait when an account becomes ready", () => {
+    const START = Date.parse("2026-12-23T02:00:00.000Z");
+    const HOUR = 3_600_000;
+
+    /** Sleeps until aborted, so a test that finishes proves the wait was woken, not timed out. */
+    const sleepUntilAborted = (_ms: number, signal: AbortSignal) =>
+      new Promise<void>((_resolve, reject) => {
+        const stop = () => reject(new Error("aborted"));
+        if (signal.aborted) stop();
+        else signal.addEventListener("abort", stop, { once: true });
+      });
+
+    function setup(
+      accounts: ProviderAccount[],
+      policy: { autoFallbackEnabled?: boolean } = {},
+      options: { maxWaitCycles?: number } = {},
+    ) {
+      const { store, state } = createInMemoryStore(
+        AccountsStateSchema.parse({
+          providers: { claude: { provider: "claude", policy, accounts } },
+        }),
+      );
+      const listeners = new Set<() => void>();
+      const observable: AccountStoreAdapter = {
+        ...store,
+        setAccountRuntimeStatus: async (...args) => {
+          const updated = await store.setAccountRuntimeStatus(...args);
+          for (const listener of listeners) listener();
+          return updated;
+        },
+        onStateChange: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      };
+      const router = new TurnRouter({
+        accountStore: observable,
+        now: () => START,
+        sleep: sleepUntilAborted,
+        ...options,
+      });
+      const reset = (id: string) =>
+        observable.setAccountRuntimeStatus("claude", id, { status: "ready", cooldownUntil: null });
+      const notify = () => {
+        for (const listener of listeners) listener();
+      };
+      return { store: observable, state, router, listeners, reset, notify };
+    }
+
+    const cooling = (id: string, ms: number, overrides: Partial<ProviderAccount> = {}) =>
+      makeAccount("claude", id, {
+        status: "cooldown",
+        cooldownUntil: new Date(START + ms).toISOString(),
+        ...overrides,
+      });
+
+    it("resumes on the reset account before the original reset time", async () => {
+      const { router, listeners, reset } = setup([cooling("acc-1", 2 * HOUR), cooling("acc-2", HOUR)]);
+      const events: string[] = [];
+      const outcome = await router.executeTurn({
+        provider: "claude",
+        onQuotaWaitStarted: (ev) => {
+          events.push(`wait:${ev.targetAccount.id}`);
+          queueMicrotask(() => void reset("acc-1"));
+        },
+        onQuotaWaitResumed: (ev) => events.push(`resume:${ev.account.id}`),
+        onQuotaWaitCancelled: () => events.push("cancel"),
+        runAttempt: async ({ account, resumedFromWait }) => {
+          events.push(`run:${account.id}:${resumedFromWait}`);
+        },
+      });
+      expect(events).toEqual(["wait:acc-2", "resume:acc-1", "run:acc-1:true"]);
+      expect(outcome.cancelled).toBe(false);
+      expect(listeners.size).toBe(0);
+    }, 2_000);
+
+    it("does not miss an account that becomes ready while the wait is being announced", async () => {
+      const { router, state } = setup([cooling("acc-1", HOUR)]);
+      const ran: string[] = [];
+      await router.executeTurn({
+        provider: "claude",
+        onQuotaWaitStarted: () => {
+          Object.assign(state.providers.claude.accounts[0]!, { status: "ready", cooldownUntil: null });
+        },
+        runAttempt: async ({ account }) => {
+          ran.push(account.id);
+        },
+      });
+      expect(ran).toEqual(["acc-1"]);
+    }, 2_000);
+
+    it("keeps waiting when the ready account is not eligible or the change is unrelated", async () => {
+      const { router, store, listeners, reset } = setup(
+        [cooling("acc-1", HOUR), cooling("acc-2", HOUR), cooling("acc-3", HOUR, { enabled: false })],
+        { autoFallbackEnabled: false },
+      );
+      const controller = new AbortController();
+      let resumed = false;
+      const turn = router.executeTurn({
+        provider: "claude",
+        cancelSignal: controller.signal,
+        onQuotaWaitResumed: () => {
+          resumed = true;
+        },
+        runAttempt: async () => {
+          throw new Error("must not run");
+        },
+      });
+      await vi.waitFor(() => expect(listeners.size).toBe(1));
+      await reset("acc-2");
+      await reset("acc-3");
+      await store.setAccountRuntimeStatus("claude", "acc-1", {
+        status: "cooldown",
+        lastError: "still limited",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(resumed).toBe(false);
+      controller.abort();
+      expect((await turn).cancelled).toBe(true);
+      expect(listeners.size).toBe(0);
+    }, 2_000);
+
+    it.each([
+      {
+        name: "is disabled",
+        change: (accounts: ProviderAccount[]) => {
+          accounts[0]!.enabled = false;
+        },
+        autoFallbackEnabled: true,
+      },
+      {
+        name: "is removed",
+        change: (accounts: ProviderAccount[]) => {
+          accounts.shift();
+        },
+        autoFallbackEnabled: true,
+      },
+      {
+        name: "loses first place while auto-fallback is off",
+        change: (accounts: ProviderAccount[]) => {
+          accounts.reverse();
+        },
+        autoFallbackEnabled: false,
+      },
+    ])("waits for the next account when the one it waits for $name", async ({ change, autoFallbackEnabled }) => {
+      const { router, state, listeners, reset, notify } = setup(
+        [cooling("acc-1", HOUR), cooling("acc-2", 2 * HOUR)],
+        { autoFallbackEnabled },
+      );
+      const events: string[] = [];
+      await router.executeTurn({
+        provider: "claude",
+        onQuotaWaitStarted: (ev) => {
+          events.push(`wait:${ev.targetAccount.id}`);
+          queueMicrotask(() => {
+            if (ev.targetAccount.id === "acc-2") return void reset("acc-2");
+            change(state.providers.claude.accounts);
+            notify();
+          });
+        },
+        onQuotaWaitCancelled: () => events.push("closed"),
+        runAttempt: async ({ account }) => {
+          events.push(`run:${account.id}`);
+        },
+      });
+      expect(events).toEqual(["wait:acc-1", "closed", "wait:acc-2", "run:acc-2"]);
+      expect(listeners.size).toBe(0);
+    }, 2_000);
+
+    it("moves to an account that turns out to reset earlier", async () => {
+      const { router, state, reset, notify } = setup([
+        cooling("acc-1", 2 * HOUR),
+        cooling("acc-2", HOUR, { enabled: false }),
+      ]);
+      const waits: string[] = [];
+      await router.executeTurn({
+        provider: "claude",
+        onQuotaWaitStarted: (ev) => {
+          waits.push(ev.targetAccount.id);
+          queueMicrotask(() => {
+            if (ev.targetAccount.id === "acc-2") return void reset("acc-2");
+            state.providers.claude.accounts[1]!.enabled = true;
+            notify();
+          });
+        },
+        runAttempt: async () => undefined,
+      });
+      expect(waits).toEqual(["acc-1", "acc-2"]);
+    }, 2_000);
+
+    it("moves to the next account when the awaited one needs a new login", async () => {
+      const { router, store, reset } = setup([cooling("acc-1", HOUR), cooling("acc-2", 2 * HOUR)]);
+      const waits: string[] = [];
+      await router.executeTurn({
+        provider: "claude",
+        onQuotaWaitStarted: (ev) => {
+          waits.push(ev.targetAccount.id);
+          queueMicrotask(() => {
+            if (ev.targetAccount.id === "acc-2") return void reset("acc-2");
+            void store.setAccountRuntimeStatus("claude", "acc-1", {
+              status: "reauth_required",
+              cooldownUntil: null,
+            });
+          });
+        },
+        runAttempt: async () => undefined,
+      });
+      expect(waits).toEqual(["acc-1", "acc-2"]);
+    }, 2_000);
+
+    it("keeps the turn while another account is signing in", async () => {
+      const { router, state, reset, notify, listeners } = setup([
+        cooling("acc-1", HOUR),
+        makeAccount("claude", "acc-2", { status: "authenticating" }),
+      ]);
+      const ran: string[] = [];
+      const turn = router.executeTurn({
+        provider: "claude",
+        runAttempt: async ({ account }) => {
+          ran.push(account.id);
+        },
+      });
+      await vi.waitFor(() => expect(listeners.size).toBe(1));
+      state.providers.claude.accounts[0]!.enabled = false;
+      notify();
+      await reset("acc-2");
+      await turn;
+      expect(ran).toEqual(["acc-2"]);
+    }, 2_000);
+
+    it("does not run a failed account again when a different one wakes the turn", async () => {
+      const { router, store, state, reset } = setup([
+        makeAccount("claude", "acc-1"),
+        cooling("acc-2", HOUR),
+      ]);
+      const write = store.setAccountRuntimeStatus;
+      // The manager skips the cooldown write while a new login for the account is starting.
+      store.setAccountRuntimeStatus = async (provider, id, update) =>
+        id === "acc-1" ? state.providers.claude.accounts[0]! : write(provider, id, update);
+      const ran: string[] = [];
+      await router.executeTurn({
+        provider: "claude",
+        onQuotaWaitStarted: () => queueMicrotask(() => void reset("acc-2")),
+        runAttempt: async ({ account }) => {
+          ran.push(account.id);
+          if (account.id === "acc-2" || ran.length > 2) return;
+          throw new ProviderTurnFailure({
+            provider: "claude",
+            message: "Quota limit hit",
+            claude: {
+              rateLimitInfo: { status: "rejected", resetsAt: (START + 2 * HOUR) / 1000 },
+            },
+          });
+        },
+      });
+      expect(ran).toEqual(["acc-1", "acc-2"]);
+    }, 2_000);
+
+    it("fails the turn when every account is disabled during the wait", async () => {
+      const { router, state, notify } = setup([cooling("acc-1", HOUR)]);
+      const turn = router.executeTurn({
+        provider: "claude",
+        onQuotaWaitStarted: () =>
+          queueMicrotask(() => {
+            state.providers.claude.accounts[0]!.enabled = false;
+            notify();
+          }),
+        runAttempt: async () => undefined,
+      });
+      await expect(turn).rejects.toThrow("No enabled accounts available");
+    }, 2_000);
+
+    it("reports a switch when the turn resumes on an account it has not used yet", async () => {
+      const { router, reset } = setup([makeAccount("claude", "acc-1"), cooling("acc-2", HOUR)]);
+      const switches: string[] = [];
+      await router.executeTurn({
+        provider: "claude",
+        onQuotaWaitStarted: () => queueMicrotask(() => void reset("acc-2")),
+        onAccountSwitch: (ev) =>
+          switches.push(`${ev.fromAccount.id}->${ev.toAccount.id}:${ev.reason}`),
+        runAttempt: async ({ account }) => {
+          if (account.id === "acc-2") return;
+          throw new ProviderTurnFailure({
+            provider: "claude",
+            message: "Quota limit hit",
+            claude: {
+              rateLimitInfo: { status: "rejected", resetsAt: (START + 2 * HOUR) / 1000 },
+            },
+          });
+        },
+      });
+      expect(switches).toEqual(["acc-1->acc-2:quota_exhausted"]);
+    }, 2_000);
+
+    it("does not use up the wait-cycle limit when a manual retry hits the limit again", async () => {
+      const { router, reset } = setup([cooling("acc-1", HOUR)], {}, { maxWaitCycles: 1 });
+      let waits = 0;
+      let runs = 0;
+      const outcome = await router.executeTurn({
+        provider: "claude",
+        onQuotaWaitStarted: () => {
+          waits += 1;
+          queueMicrotask(() => void reset("acc-1"));
+        },
+        runAttempt: async () => {
+          runs += 1;
+          if (runs < 4) {
+            throw new ProviderTurnFailure({
+              provider: "claude",
+              message: "Quota limit hit",
+              claude: {
+                rateLimitInfo: { status: "rejected", resetsAt: (START + HOUR) / 1000 },
+              },
+            });
+          }
+        },
+      });
+      expect({ waits, runs, cancelled: outcome.cancelled }).toEqual({
+        waits: 4,
+        runs: 4,
+        cancelled: false,
+      });
+    }, 2_000);
   });
 
   it("emits quota_wait_cancelled instead of quota_wait_resumed if cancelled during cooldown-expiry persistence after sleep", async () => {

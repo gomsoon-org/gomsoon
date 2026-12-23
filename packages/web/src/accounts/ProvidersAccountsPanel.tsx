@@ -13,6 +13,7 @@ import { ToggleSwitch } from "../settings/ToggleSwitch";
 import { PlusIcon, RefreshIcon } from "../settings/icons";
 import { SortableDragHandle, SortableList } from "../sidebar/SortableList";
 import {
+  ACCOUNT_BADGE_LABELS,
   deriveAccountBadge,
   deriveActiveAccountId,
   formatRemainingCooldown,
@@ -51,15 +52,6 @@ const LOGIN_MODE_LABELS: Record<OAuthLoginMode, string> = {
   browser: "Browser sign-in",
   device_auth: "Device code",
   manual_code: "Paste code",
-};
-
-const BADGE_LABELS: Record<AccountBadgeKind, string> = {
-  active: "Active",
-  ready: "Ready",
-  cooldown: "Cooldown",
-  reauth_required: "Re-login needed",
-  authenticating: "Signing in…",
-  disabled: "Disabled",
 };
 
 /** Resolves to whether the daemon accepted the action. */
@@ -693,8 +685,8 @@ function AccountRow({
 
   const badgeText =
     badge === "cooldown" && account.cooldownUntil
-      ? `${BADGE_LABELS.cooldown} · ${formatRemainingCooldown(account.cooldownUntil, nowMs)}`
-      : BADGE_LABELS[badge];
+      ? `${ACCOUNT_BADGE_LABELS.cooldown} · ${formatRemainingCooldown(account.cooldownUntil, nowMs)}`
+      : ACCOUNT_BADGE_LABELS[badge];
 
   return (
     <div className={`pa-row ${badge}`} aria-busy={removing}>

@@ -5,6 +5,7 @@ import type {
   ModelDescriptor,
   PermissionDecision,
   PermissionMode,
+  ProviderId,
   TerminalSessionSummary,
   WorkspaceDiffResponse,
   WorkspaceRecord,
@@ -16,6 +17,9 @@ import {
   type DaemonWsClient,
   type TerminalWsEvent,
 } from "../api";
+import type { AccountsStore } from "../accounts/accounts-store";
+import { retryAccount } from "../accounts/chat-account-view";
+import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatTimeline } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { PtyTerminal } from "./PtyTerminal";
@@ -40,6 +44,9 @@ export interface WorkspaceWorkbenchProps {
   }) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
+  accountsStore: AccountsStore;
+  isRemoteHost: boolean;
+  onOpenAccountSettings: (provider: ProviderId) => void;
   onArchiveSession?: (sessionId: string) => void;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
@@ -61,6 +68,9 @@ export function WorkspaceWorkbench({
   onSendTurn,
   onCancelTurn,
   onRespondPermission,
+  accountsStore,
+  isRemoteHost,
+  onOpenAccountSettings,
   onArchiveSession,
   sidebarCollapsed = false,
   onToggleSidebar,
@@ -234,15 +244,12 @@ export function WorkspaceWorkbench({
           <span className="ws-branch-pill gm-mono" title={workspace.cwd}>
             {diff?.branch ?? workspace.name}
           </span>
-          {/* Reserved header slot for Issue #13 active account selector pill */}
-          <span
-            className="ws-account-pill gm-mono"
-            data-slot="account-selector"
-            title={`Provider: ${session.provider}`}
-          >
-            {session.provider}
-            {session.nativeId ? " · resumed" : ""}
-          </span>
+          <ChatAccountStatus
+            store={accountsStore}
+            session={session}
+            isRemoteHost={isRemoteHost}
+            onOpenSettings={onOpenAccountSettings}
+          />
           {pendingCount > 0 && (
             <span className="ws-badge amber">Needs approval ({pendingCount})</span>
           )}
@@ -327,6 +334,7 @@ export function WorkspaceWorkbench({
               onSendTurn={onSendTurn}
               onCancelTurn={onCancelTurn}
               onRespondPermission={onRespondPermission}
+              onRetryAccount={(provider, id) => retryAccount(accountsStore, provider, id)}
             />
           </section>
 

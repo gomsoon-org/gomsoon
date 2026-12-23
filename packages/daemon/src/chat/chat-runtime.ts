@@ -951,8 +951,10 @@ export class ChatRuntimeManager {
     }
     const existingRun = this.activeTurns.get(sessionId);
     if (existingRun) {
-      if (existingRun.waitingForQuota || existingRun.cancelled) {
-        if (!existingRun.cancelled) {
+      // Clients already see this turn as finished; it is only being saved.
+      const finished = state.status === "idle" || state.status === "error";
+      if (existingRun.waitingForQuota || existingRun.cancelled || finished) {
+        if (existingRun.waitingForQuota && !existingRun.cancelled) {
           // Sending a new user message while waiting_for_quota cancels the wait immediately.
           await this.cancelTurn(sessionId, "new_message");
         }
