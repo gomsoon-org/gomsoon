@@ -318,7 +318,7 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     id: "remote.relayUrl",
     section: "remote",
     title: "Relay server URL",
-    description: "Outbound WebSocket relay endpoint for encrypted remote access.",
+    description: "Relay for encrypted remote access. Empty uses the Gomsoon relay.",
     controlId: "ctrl-remote-relay",
     keywords: ["relay", "wss", "https", "remote", "url", "tunnel"],
   },

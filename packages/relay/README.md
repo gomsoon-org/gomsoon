@@ -3,6 +3,9 @@
 The relay forwards end-to-end encrypted frames between a Gomsoon daemon and its paired devices. It
 keeps no messages and cannot read them.
 
+Gomsoon uses the hosted relay at `wss://relay.gomsoon.com/relay` unless you save another address. The
+Mac connects to it only while a device is paired or a pairing QR code is open.
+
 ## Run your own
 
 You need an Ubuntu 24.04 server with 1 GB of memory, root access over SSH, ports 80 and 443 open to
@@ -16,7 +19,9 @@ The script installs Docker on the server, copies the current commit, starts the 
 (which gets the TLS certificate), and waits until `https://relay.example.com/healthz` reports the new
 version. Run it again to update; paired devices reconnect by themselves.
 
-Then enter `wss://relay.example.com/relay` under **Settings → Remote access** in Gomsoon on the Mac.
+Then enter `wss://relay.example.com/relay` under **Settings → Remote access** in Gomsoon on the Mac,
+and scan a new QR code with each phone: a paired phone keeps the address it was paired with. Clear the
+field to go back to the hosted relay.
 
 ## Limits
 

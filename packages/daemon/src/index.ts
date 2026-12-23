@@ -46,6 +46,7 @@ import {
   isSensitiveEnvEntry,
   mergeSidebarStatePatch,
   normalizeRelayWebSocketBaseUrl,
+  DEFAULT_RELAY_URL,
   type AccountOnboardingSession,
   type AccountStatus,
   type AccountsState,
@@ -182,6 +183,8 @@ export interface DaemonOptions {
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   staticDir?: string;
   allowedOrigins?: string[];
+  /** Relay used when none is saved. Tests point this at a local relay. */
+  defaultRelayUrl?: string;
 }
 
 export interface RunningDaemon {
@@ -759,6 +762,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   let relayRouteIdentity = await loadOrCreateRelayRoute(homeDir);
   const pairingStore = await PairingStore.create(homeDir);
   const daemonHostName = hostname() || "Gomsoon Mac";
+  const relayUrlInUse = () => config.relayUrl ?? options.defaultRelayUrl ?? DEFAULT_RELAY_URL;
+  let inviteExpiryTimer: NodeJS.Timeout | undefined;
 
   let relayController: DaemonRelayTransportController | null = null;
   let activeRelayUrl: string | undefined;
@@ -771,13 +776,21 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   };
 
   let relayInitError: string | null = null;
+  /** The form a running transport reports, so the address reads the same whether or not the relay is up. */
+  const relayUrlShown = () => {
+    try {
+      return normalizeRelayWebSocketBaseUrl(relayUrlInUse());
+    } catch {
+      return relayUrlInUse();
+    }
+  };
   const getRelayStatus = (): RelayStatusSnapshot => {
     if (relayController) {
       return relayController.getStatus();
     }
     return {
       status: relayInitError ? "error" : "disabled",
-      relayUrl: null,
+      relayUrl: relayUrlShown(),
       routeId: relayRouteIdentity.routeId,
       daemonPublicKey: daemonKeyPairBundle.publicKeyB64,
       keyFingerprint: daemonKeyPairBundle.keyFingerprint,
@@ -1483,9 +1496,12 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     return run;
   };
 
-  const syncRelayRuntimeUnlocked = async (nextRelayUrl: string | undefined): Promise<void> => {
+  const syncRelayRuntimeUnlocked = async (): Promise<void> => {
     // A config write still queued during shutdown must not bring the relay back up.
     if (closing) return;
+    // A Mac with no paired device and no open pairing offer stays off the relay.
+    const wanted = pairingStore.listDevices().length > 0 || pairingStore.invitesExpireAtMs() > 0;
+    const nextRelayUrl = wanted ? relayUrlInUse() : undefined;
     let normalizedNext: string | undefined;
     if (nextRelayUrl) {
       try {
@@ -1506,6 +1522,8 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       relayInitError = null;
     }
     if (normalizedNext === activeRelayUrl && (normalizedNext ? relayController !== null : relayController === null)) {
+      // With the relay off, a new address or route still has to reach open windows.
+      if (!relayController) broadcastRelayStatus(getRelayStatus());
       return;
     }
     const prev = relayController;
@@ -1534,8 +1552,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     }
   };
 
-  const syncRelayRuntime = (nextRelayUrl: string | undefined): Promise<void> =>
-    enqueueRelayMutation(() => syncRelayRuntimeUnlocked(nextRelayUrl));
+  const syncRelayRuntime = (): Promise<void> => enqueueRelayMutation(syncRelayRuntimeUnlocked);
 
   const reconnectRelayNow = (): void => {
     relayController?.reconnectNow();
@@ -1566,21 +1583,25 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
         throw err;
       }
 
-      await syncRelayRuntimeUnlocked(config.relayUrl);
+      await syncRelayRuntimeUnlocked();
       return getRelayStatus();
     });
 
   const createPairingOffer = (
     offerOptions: { rotate?: boolean; ttlMs?: number } = {},
   ): PairingOfferResponse => {
-    if (!config.relayUrl) {
-      throw new HttpRequestError(409, "Configure a relay server URL before generating a pairing QR");
-    }
-    const normalizedRelayUrl = normalizeRelayWebSocketBaseUrl(config.relayUrl);
+    const normalizedRelayUrl = normalizeRelayWebSocketBaseUrl(relayUrlInUse());
     const invite = pairingStore.createInvite({
       rotate: offerOptions.rotate ?? true,
       ttlMs: offerOptions.ttlMs,
     });
+    void syncRelayRuntime();
+    clearTimeout(inviteExpiryTimer);
+    inviteExpiryTimer = setTimeout(
+      () => void syncRelayRuntime(),
+      pairingStore.invitesExpireAtMs() - Date.now() + 100,
+    );
+    inviteExpiryTimer.unref();
     const offer = {
       v: 1 as const,
       relayUrl: normalizedRelayUrl,
@@ -1613,6 +1634,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     closeMatchingChannels();
     if (!revoked) return false;
     broadcastPairedDevices(pairingStore.listDevices());
+    await syncRelayRuntime();
     return true;
   };
 
@@ -1865,7 +1887,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       }
       if (patch.agentTools !== undefined) void agentTools.flush();
       if (patch.relayUrl !== undefined) {
-        await syncRelayRuntime(config.relayUrl);
+        await syncRelayRuntime();
       }
 
       const redacted = buildRedactedConfig(config);
@@ -2244,7 +2266,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
             ? Math.min(body.ttlMs, 60 * 60_000)
             : undefined,
       });
-      sendJson(req, res, 200, offerRes);
+      // Report the status after the relay connection this offer needs has started.
+      await syncRelayRuntime();
+      sendJson(req, res, 200, { ...offerRes, relayStatus: getRelayStatus() });
       return;
     }
 
@@ -2925,9 +2949,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     });
   });
 
-  if (config.relayUrl) {
-    await syncRelayRuntime(config.relayUrl);
-  }
+  await syncRelayRuntime();
   await agentTools.start().catch((err) => {
     console.error("Could not restore agent notifications:", err);
   });
@@ -3015,6 +3037,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
           channel.close(1001, "daemon_shutdown");
         }
         authenticatedRemoteChannels.clear();
+        clearTimeout(inviteExpiryTimer);
         const relayStop = enqueueRelayMutation(async () => {
           const current = relayController;
           relayController = null;

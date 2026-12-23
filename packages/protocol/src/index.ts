@@ -385,6 +385,9 @@ export function normalizeRelayWebSocketBaseUrl(raw: string): string {
   return parsed.toString();
 }
 
+/** The hosted relay, used when no self-hosted relay address is saved. */
+export const DEFAULT_RELAY_URL = "wss://relay.gomsoon.com/relay";
+
 export const RelayUrlSchema = z
   .string()
   .min(1)

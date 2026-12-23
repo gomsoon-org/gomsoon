@@ -151,6 +151,12 @@ export class PairingStore {
     };
   }
 
+  /** When the last unused invite expires, or 0 when there is none. */
+  invitesExpireAtMs(): number {
+    this.pruneExpiredInvites();
+    return Math.max(0, ...[...this.invites.values()].map((invite) => invite.expiresAtMs));
+  }
+
   async redeemInvite(inviteToken: string, deviceName: string): Promise<RedeemInviteResult> {
     return this.enqueueWrite(async () => {
       const nowMs = Date.now();

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import type {
-  PairedDevice,
-  PairingOfferResponse,
-  RelayConnectionStatus,
-  RelayStatusSnapshot,
+import {
+  DEFAULT_RELAY_URL,
+  type PairedDevice,
+  type PairingOfferResponse,
+  type RelayConnectionStatus,
+  type RelayStatusSnapshot,
 } from "@gomsoon/protocol";
 import {
   createPairingOffer,
@@ -98,6 +99,8 @@ export function RemoteAccessSection({
   const [offerRes, setOfferRes] = useState<PairingOfferResponse | null>(null);
   const [offerError, setOfferError] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  // Set after the last device is revoked: the Mac stays off the relay until a new code is asked for.
+  const [qrClosed, setQrClosed] = useState(false);
   const [generatingOffer, setGeneratingOffer] = useState(false);
   const autoOfferRelayRef = useRef<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
@@ -158,6 +161,7 @@ export function RemoteAccessSection({
       if (remoteHost || nativeMobile) return;
       setGeneratingOffer(true);
       setOfferError(null);
+      setQrClosed(false);
       try {
         const res = await createPairingOffer({ rotate });
         setOfferRes(res);
@@ -176,7 +180,7 @@ export function RemoteAccessSection({
   // Auto-generate initial QR offer once per configured relayUrl (never loops on error)
   useEffect(() => {
     if (remoteHost || nativeMobile) return;
-    if (!relayStatus || relayStatus.status === "disabled" || !relayStatus.relayUrl) {
+    if (!relayStatus?.relayUrl) {
       autoOfferRelayRef.current = null;
       setOfferRes(null);
       setOfferError(null);
@@ -281,7 +285,12 @@ export function RemoteAccessSection({
         text: `Revoked "${device.name}" and closed its connection. Terminals and turns it started keep running on this Mac.`,
       });
       // Revoking also cancels unused pairing links, including the one on screen.
-      if (offerRes) await handleGenerateOffer(false);
+      if (pairedDevices.some((d) => d.id !== device.id)) {
+        if (offerRes) await handleGenerateOffer(false);
+      } else {
+        setOfferRes(null);
+        setQrClosed(true);
+      }
     } catch (err) {
       onBanner({
         kind: "error",
@@ -490,27 +499,22 @@ export function RemoteAccessSection({
             ) : (
               <div className="gm-qr-placeholder">
                 <strong>
-                  {relayStatus?.status === "disabled"
-                    ? "QR inactive"
-                    : offerError
-                      ? "QR unavailable"
-                      : "Preparing QR…"}
+                  {offerError ? "QR unavailable" : qrClosed ? "No QR code" : "Preparing QR…"}
                 </strong>
                 <span>
-                  {relayStatus?.status === "disabled"
-                    ? "Save a relay URL on the right to enable encrypted QR pairing."
-                    : offerError
-                      ? offerError
-                      : "Generating one-time Noise_NK pairing offer…"}
+                  {offerError ??
+                    (qrClosed
+                      ? "This Mac left the relay with its last device."
+                      : "Generating one-time Noise_NK pairing offer…")}
                 </span>
-                {offerError && (
+                {(offerError || qrClosed) && (
                   <button
                     type="button"
                     className="gm-ghost-btn gm-small-btn"
                     disabled={generatingOffer}
                     onClick={() => void handleGenerateOffer(false)}
                   >
-                    Retry
+                    {offerError ? "Retry" : "New QR code"}
                   </button>
                 )}
               </div>
@@ -532,7 +536,7 @@ export function RemoteAccessSection({
                     id="remote-relay"
                     type="url"
                     className="gm-input gm-mono"
-                    placeholder="wss://relay.gomsoon.dev/relay"
+                    placeholder={DEFAULT_RELAY_URL}
                     value={relayUrl}
                     onChange={(e) => onRelayUrlChange(e.target.value)}
                   />
@@ -552,6 +556,10 @@ export function RemoteAccessSection({
                   >
                     {reconnecting ? "Reconnecting…" : "Reconnect"}
                   </button>
+                </div>
+                <div className="gm-setting-desc">
+                  Leave empty to use the Gomsoon relay, or enter your own. Paired phones must pair
+                  again after a change.
                 </div>
                 {relayUrlError && <div className="gm-field-error">{relayUrlError}</div>}
               </div>

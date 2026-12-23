@@ -3,20 +3,45 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 const script = fileURLToPath(new URL("../deploy/transfer-guard.sh", import.meta.url));
 const GB = 1_000_000_000;
 
-describe("server transfer guard", () => {
+// Every test starts real processes, which a busy CI runner can take seconds to schedule.
+describe("server transfer guard", { timeout: 30_000 }, () => {
+  let stubs: string;
   let dir: string;
+
+  // Stand-ins for the server's commands, written once: macOS checks each new executable on its
+  // first run, which costs more than the run itself.
+  beforeAll(async () => {
+    stubs = await mkdtemp(join(tmpdir(), "gomsoon-relay-guard-stubs-"));
+    const write = async (name: string, body: string) => {
+      await writeFile(join(stubs, name), `#!/usr/bin/env bash\n${body}\n`);
+      await chmod(join(stubs, name), 0o755);
+    };
+    // Records what the guard asked Docker for.
+    await write("docker", 'echo "$*" >> "$STUB_DIR/calls"');
+    // Records the flush instead of doing it: a real one waits for all other writes on the disk.
+    await write("sync", 'echo "$*" >> "$STUB_DIR/synced"');
+    await write("ip", "if [[ $1 == -6 ]]; then printf '%s' \"$STUB_ROUTE6\"; else printf '%s' \"$STUB_ROUTE4\"; fi");
+  });
+
+  afterAll(async () => {
+    await rm(stubs, { recursive: true, force: true });
+  });
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "gomsoon-relay-guard-"));
-    // Stands in for Docker and records what the guard asked for.
-    await writeFile(join(dir, "docker"), `#!/usr/bin/env bash\necho "$*" >> "${dir}/calls"\n`);
-    await chmod(join(dir, "docker"), 0o755);
     await writeFile(join(dir, "calls"), "");
+  });
+
+  const guardEnv = (extra: Record<string, string>) => ({
+    PATH: `${stubs}:${process.env["PATH"]}`,
+    STUB_DIR: dir,
+    GOMSOON_RELAY_SERVER_GB: "10",
+    ...extra,
   });
 
   afterEach(async () => {
@@ -26,12 +51,10 @@ describe("server transfer guard", () => {
   const run = async (sentBytes: number) => {
     await writeFile(join(dir, "tx_bytes"), `${sentBytes}\n`);
     execFileSync("bash", [script], {
-      env: {
-        PATH: `${dir}:${process.env["PATH"]}`,
-        GOMSOON_RELAY_SERVER_GB: "10",
+      env: guardEnv({
         GOMSOON_RELAY_GUARD_STATE: join(dir, "state", "tx"),
         GOMSOON_RELAY_TX_COUNTER: join(dir, "tx_bytes"),
-      },
+      }),
     });
     return (await readFile(join(dir, "calls"), "utf8")).trim().split("\n").filter(Boolean);
   };
@@ -43,6 +66,8 @@ describe("server transfer guard", () => {
     const calls = await run(5 * GB);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toContain("stop caddy");
+    // The count has to be on disk before a reboot can happen.
+    expect(await readFile(join(dir, "synced"), "utf8")).toContain(join(dir, "state", "tx"));
   });
 
   it("starts the proxy again in the next month", async () => {
@@ -56,22 +81,17 @@ describe("server transfer guard", () => {
 
   /** Runs the guard with the real interface lookup, against a stubbed `ip` and /sys/class/net. */
   const runOnServer = async (route4: string, route6 = "") => {
-    await writeFile(
-      join(dir, "ip"),
-      `#!/usr/bin/env bash\nif [[ $1 == -6 ]]; then printf '%s' "${route6}"; else printf '%s' "${route4}"; fi\n`,
-    );
-    await chmod(join(dir, "ip"), 0o755);
     await mkdir(join(dir, "net", "eth0", "statistics"), { recursive: true });
     await writeFile(join(dir, "net", "eth0", "statistics", "tx_bytes"), `${20 * GB}\n`);
     await writeFile(join(dir, "state-tx"), `${new Date().toISOString().slice(0, 7)} 0 0 0\n`);
     const result = spawnSync("bash", [script], {
       encoding: "utf8",
-      env: {
-        PATH: `${dir}:${process.env["PATH"]}`,
-        GOMSOON_RELAY_SERVER_GB: "10",
+      env: guardEnv({
         GOMSOON_RELAY_GUARD_STATE: join(dir, "state-tx"),
         GOMSOON_RELAY_SYS_NET: join(dir, "net"),
-      },
+        STUB_ROUTE4: route4,
+        STUB_ROUTE6: route6,
+      }),
     });
     const calls = (await readFile(join(dir, "calls"), "utf8")).trim().split("\n").filter(Boolean);
     return { status: result.status, calls, stderr: result.stderr };
@@ -99,12 +119,10 @@ describe("server transfer guard", () => {
     await writeFile(join(dir, "state", "tx"), content);
     const result = spawnSync("bash", [script], {
       encoding: "utf8",
-      env: {
-        PATH: `${dir}:${process.env["PATH"]}`,
-        GOMSOON_RELAY_SERVER_GB: "10",
+      env: guardEnv({
         GOMSOON_RELAY_GUARD_STATE: join(dir, "state", "tx"),
         GOMSOON_RELAY_TX_COUNTER: join(dir, "tx_bytes"),
-      },
+      }),
     });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("stopping the proxy");
@@ -124,12 +142,10 @@ describe("server transfer guard", () => {
     await writeFile(join(dir, "tx_bytes"), `${11 * GB}\n`);
     const out = execFileSync("bash", [script], {
       encoding: "utf8",
-      env: {
-        PATH: `${dir}:${process.env["PATH"]}`,
-        GOMSOON_RELAY_SERVER_GB: "10",
+      env: guardEnv({
         GOMSOON_RELAY_GUARD_STATE: join(dir, "state", "tx"),
         GOMSOON_RELAY_TX_COUNTER: join(dir, "tx_bytes"),
-      },
+      }),
     });
     expect(out).toContain("10 GB");
   });

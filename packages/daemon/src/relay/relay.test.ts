@@ -254,8 +254,8 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
       config: { host: "127.0.0.1", port: 0, relayUrl },
     });
 
-    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
     const offerRes = daemon.createPairingOffer();
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
     const offer = parsePairingUri(offerRes.uri);
     expect(offer.routeId).toBe(daemon.getRelayStatus().routeId);
 
@@ -356,6 +356,8 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     const closedInfo = await client2.closedPromise;
     expect(closedInfo.code).toBeGreaterThan(0);
 
+    daemon.createPairingOffer();
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
     const client3 = await connectEncryptedClient({
       relayUrl,
       routeId: savedRouteId,
@@ -428,8 +430,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       },
       autoDiscoverDefaultAccounts: false,
     });
-    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
     const offer = parsePairingUri(daemon.createPairingOffer().uri);
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
 
     // Nothing but authentication is accepted before pairing.
     const stranger = await connectEncryptedClient(offer);
@@ -612,6 +614,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await new Promise((r) => setTimeout(r, 300));
     await expect(stat(written)).rejects.toThrow();
     expect(daemon.listTerminals()).toHaveLength(1);
+    // A new offer brings the Mac back to the relay; the invite from before the revoke stays dead.
+    daemon.createPairingOffer({ rotate: false });
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
     const back = await connectEncryptedClient(heldInvite);
     await back.channel.send(
       JSON.stringify({ type: "pair_redeem", inviteToken: heldInvite.inviteToken, deviceName: "P" }),
@@ -623,7 +628,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-relay-close-"));
     tempDirs.push(homeDir);
     relay = await startRelay({ host: "127.0.0.1", port: 0 });
-    daemon = await startDaemon({ homeDir, config: { host: "127.0.0.1", port: 0 } });
+    daemon = await startDaemon({
+      homeDir,
+      config: { host: "127.0.0.1", port: 0 },
+      defaultRelayUrl: `ws://${relay.host}:${relay.port}/relay`,
+    });
+    daemon.createPairingOffer();
     const closingDaemon = daemon;
     daemon = undefined;
     const write = closingDaemon.updateConfig({
@@ -633,15 +643,11 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(closingDaemon.getRelayStatus().status).toBe("disabled");
   });
 
-  it("rejects non-local Host/Origin on relay & pairing HTTP endpoints and returns 409 when relayUrl is unset", async () => {
+  it("rejects non-local Host/Origin on relay & pairing HTTP endpoints", async () => {
     const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-relay-http-"));
     tempDirs.push(homeDir);
     daemon = await startDaemon({ homeDir, config: { host: "127.0.0.1", port: 0 } });
     const base = `http://127.0.0.1:${daemon.port}`;
-
-    // Unset relayUrl -> 409 on pairing offer
-    const noRelayRes = await fetch(`${base}/api/pairing/offer`, { method: "POST" });
-    expect(noRelayRes.status).toBe(409);
 
     // Non-local Origin rejected with 403
     for (const [method, path] of [
@@ -669,6 +675,63 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(body.pairedDevices).toEqual([]);
   });
 
+  it("uses the default relay, and only while a device is paired or a pairing offer is open", async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-relay-default-"));
+    tempDirs.push(homeDir);
+    relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    const defaultRelayUrl = `ws://${relay.host}:${relay.port}/relay`;
+    daemon = await startDaemon({
+      homeDir,
+      config: { host: "127.0.0.1", port: 0 },
+      defaultRelayUrl,
+    });
+    const status = () => daemon!.getRelayStatus().status;
+    expect(daemon.getRelayStatus()).toMatchObject({ status: "disabled", relayUrl: defaultRelayUrl });
+
+    // The HTTP response already reports the connection the offer started.
+    const res = await fetch(`http://127.0.0.1:${daemon.port}/api/pairing/offer`, {
+      method: "POST",
+      body: JSON.stringify({ ttlMs: 500 }),
+    });
+    const body = (await res.json()) as { offer: { relayUrl: string }; relayStatus: { status: string } };
+    expect(body.offer.relayUrl).toBe(defaultRelayUrl);
+    expect(body.relayStatus.status).not.toBe("disabled");
+    await waitUntil(() => status() === "connected");
+    await waitUntil(() => status() === "disabled");
+
+    const offer = daemon.createPairingOffer({ ttlMs: 1000 }).offer;
+    await waitUntil(() => status() === "connected");
+    const phone = await connectEncryptedClient(offer);
+    await phone.channel.send(
+      JSON.stringify({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" }),
+    );
+    const { device } = (await phone.waitForMessage((m) => m.type === "auth_ok")) as {
+      device: { id: string };
+    };
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    expect(status()).toBe("connected");
+
+    await daemon.revokePairedDevice(device.id);
+    expect(status()).toBe("disabled");
+  }, 20_000);
+
+  it("reports the same relay address whether the relay is off or on", async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-relay-shown-"));
+    tempDirs.push(homeDir);
+    relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    daemon = await startDaemon({
+      homeDir,
+      config: { host: "127.0.0.1", port: 0, relayUrl: `http://${relay.host}:${relay.port}` },
+    });
+    const normalized = `ws://${relay.host}:${relay.port}/relay`;
+    expect(daemon.getRelayStatus()).toMatchObject({ status: "disabled", relayUrl: normalized });
+    daemon.createPairingOffer({ ttlMs: 500 });
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+    expect(daemon.getRelayStatus().relayUrl).toBe(normalized);
+    await waitUntil(() => daemon!.getRelayStatus().status === "disabled");
+    expect(daemon.getRelayStatus().relayUrl).toBe(normalized);
+  });
+
   it("automatically reconnects after the relay server restarts, without pairing again", async () => {
     const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-relay-drop-"));
     tempDirs.push(homeDir);
@@ -681,9 +744,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       homeDir,
       config: { host: "127.0.0.1", port: 0, relayUrl },
     });
-    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
 
     const offer = parsePairingUri(daemon.createPairingOffer().uri);
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
     const target = {
       relayUrl: offer.relayUrl,
       routeId: offer.routeId,
@@ -723,10 +786,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       homeDir,
       config: { host: "127.0.0.1", port: 0, relayUrl },
     });
-    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
 
     const oldRouteId = daemon.getRelayStatus().routeId;
     const offerRes = daemon.createPairingOffer({ rotate: true });
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
     const client = await connectEncryptedClient({
       relayUrl,
       routeId: offerRes.offer.routeId,
@@ -756,7 +819,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(body.pairedDevices).toEqual([]);
     const closed = await client.closedPromise;
     expect(closed.code).toBeGreaterThan(0);
-    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+    // With every device revoked the Mac leaves the relay.
+    expect(daemon.getRelayStatus().status).toBe("disabled");
   });
 
   it("ignores null or malformed control frames from an untrusted relay without crashing", async () => {
@@ -786,6 +850,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         homeDir,
         config: { host: "127.0.0.1", port: 0, relayUrl: `ws://127.0.0.1:${fakePort}/relay` },
       });
+      daemon.createPairingOffer();
       await waitUntil(() => sawControl && daemon!.getRelayStatus().status === "connected");
       expect(daemon.getRelayStatus().status).toBe("connected");
     } finally {

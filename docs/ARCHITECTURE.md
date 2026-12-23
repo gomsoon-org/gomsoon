@@ -24,7 +24,7 @@ Shared wire types and Zod schemas for daemon RPC, provider model catalogs, sideb
 
 ### `packages/daemon`
 
-Runs locally on `127.0.0.1:7420` by default and stores state in `~/.gomsoon`. Manages CLI processes (`claude`, `codex`, `gemini`), scans local CLI session folders for import, runs PTY terminals, persists sidebar order and settings atomically, and maintains an outbound WebSocket connection to the relay when enabled.
+Runs locally on `127.0.0.1:7420` by default and stores state in `~/.gomsoon`. Manages CLI processes (`claude`, `codex`, `gemini`), scans local CLI session folders for import, runs PTY terminals, persists sidebar order and settings atomically, and keeps an outbound WebSocket connection to the relay while a device is paired or a pairing QR code is open. It uses the hosted relay unless another address is saved.
 
 #### Agent tools
 
