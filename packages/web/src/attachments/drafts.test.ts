@@ -150,4 +150,84 @@ describe("attachment drafts", () => {
     await drafts.idle();
     expect(uploaded).toEqual(["next.pdf"]);
   });
+
+  describe("when the connection drops", () => {
+    /** `drops` gives, per upload attempt, the bytes held when the connection breaks; null completes. */
+    function link(drops: Array<number | null>) {
+      let reconnect: (() => void) | null = null;
+      let online = true;
+      let next = 0;
+      const attempts: string[] = [];
+      const drafts = new AttachmentDrafts({
+        newId: () => `upload-${(next += 1)}`,
+        prepare: async (source) => ({ name: source.name, mimeType: source.type, blob: source }),
+        upload: async (_session, item, { onProgress }) => {
+          attempts.push(item.id);
+          const held = drops.length ? drops.shift()! : null;
+          if (held !== null) {
+            onProgress?.(held, item.blob.size);
+            online = false;
+            throw new Error("Remote relay disconnected");
+          }
+          return { id: item.id, name: item.name, mimeType: item.mimeType, size: item.blob.size };
+        },
+        remove: async () => undefined,
+        reconnection: () =>
+          online ? null : new Promise<void>((resolve) => (reconnect = resolve)),
+      });
+      const settle = () => new Promise((r) => setTimeout(r, 0));
+      return {
+        drafts,
+        attempts,
+        settle,
+        async comeBack() {
+          online = true;
+          reconnect?.();
+          await settle();
+        },
+      };
+    }
+
+    it("waits and continues the same upload once it is back, then the files behind it", async () => {
+      const { drafts, attempts, settle, comeBack } = link([1]);
+      drafts.add("s1", [file("a.pdf"), file("b.pdf")]);
+      await settle();
+      expect(states(drafts)).toEqual(["a.pdf:waiting", "b.pdf:waiting"]);
+      expect(attempts).toEqual(["upload-1"]);
+      await comeBack();
+      await drafts.idle();
+      expect(states(drafts)).toEqual(["a.pdf:done", "b.pdf:done"]);
+      expect(attempts).toEqual(["upload-1", "upload-1", "upload-2"]);
+    });
+
+    it("lets a waiting file be removed", async () => {
+      const { drafts, attempts, settle } = link([1]);
+      drafts.add("s1", [file("a.pdf")]);
+      await settle();
+      drafts.remove("s1", "upload-1");
+      await drafts.idle();
+      expect(drafts.items("s1")).toEqual([]);
+      expect(attempts).toEqual(["upload-1"]);
+    });
+
+    it("fails a file after three drops in a row without new bytes", async () => {
+      const { drafts, attempts, settle, comeBack } = link([1, 1, 1, 1]);
+      drafts.add("s1", [file("a.pdf")]);
+      await settle();
+      for (let i = 0; i < 5; i += 1) await comeBack();
+      expect(drafts.items("s1")[0]).toMatchObject({
+        status: "failed",
+        error: "Remote relay disconnected",
+      });
+      expect(attempts).toHaveLength(4);
+    });
+
+    it("keeps going while each connection gets more bytes across", async () => {
+      const { drafts, settle, comeBack } = link([1, 2, 3, 4, 5, 6]);
+      drafts.add("s1", [file("a.pdf", 16)]);
+      await settle();
+      for (let i = 0; i < 6; i += 1) await comeBack();
+      expect(states(drafts)).toEqual(["a.pdf:done"]);
+    });
+  });
 });
