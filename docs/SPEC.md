@@ -46,6 +46,21 @@ Every agent that Gomsoon starts gets an MCP server with tools for agents, worksp
 - Reading another chat or a terminal needs no approval in any access mode.
 - An additional Claude account gets the user's own MCP servers without the secrets Gomsoon can recognise. A server with one in its arguments is left out.
 
+## Worktree workspaces
+
+A workspace can be a new git worktree of a repository, so that agents work on the same repository without touching each other's files.
+
+- The sidebar shows a repository once, with a header for each branch and its chats under it. A folder without git is shown as before. The chat header shows the repository and the branch.
+- "New worktree" in the repository's menu makes a new branch, from the remote's default branch unless another is chosen, or checks out an existing one. A branch that is already checked out opens that folder instead. A new branch without a name gets two random words.
+- Worktrees go under `worktrees/` in Gomsoon's data folder. The repository's git hooks do not run while one is made.
+- Ignored files listed in `.worktreeinclude` at the top of the repository are copied into a new worktree.
+- `gomsoon.json` can list setup commands, as `{"worktree": {"setup": ["pnpm install"]}}`. They run in a terminal of the new workspace, and only after the user has allowed that list for that repository. A changed list is asked about again.
+- Archiving a worktree that Gomsoon made deletes its folder and archives its chats. The branch stays. When files are not committed, commits are not on any remote, a merge or rebase is unfinished, the folder holds a submodule or another repository, or chats or terminals are running there, the app first lists what would be lost or stopped. Nothing new can be started in a folder while it is being removed. Ignored files are deleted with the folder and are not listed. Commits that nothing but the worktree still referred to, including edits a stopped rebase had set aside, are kept under `refs/gomsoon/kept/`. A commit whose content is already on the remote, such as after a squash merge, does not count.
+- A folder whose state git cannot tell, a locked worktree, or a folder holding a repository that worktrees elsewhere depend on is kept.
+- A worktree that Gomsoon did not make can be opened. Archiving it only takes it off the list, and its folder is never deleted.
+- Paired devices can do all of this.
+- Agents do it with `create_workspace` and `archive_workspace`. Archiving fails when something would be lost or stopped, unless the agent passes `force`, which needs no approval of its own. In ask mode the approval card of a forced archive lists what would be lost or stopped, and allowing it covers only that. A locked worktree is kept even then.
+
 ## Schedules
 
 A schedule is a saved prompt with its folder, provider, model, effort, and access mode, run on a cron expression in a chosen time zone. Each run is a new chat.

@@ -13,6 +13,7 @@ import type {
 } from "@gomsoon/protocol";
 import {
   createTerminal,
+  decideWorkspaceSetup,
   deleteTerminal,
   fetchWorkspaceDiff,
   retryQuotaWait,
@@ -21,10 +22,12 @@ import {
 } from "../api";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { retryAccount } from "../accounts/chat-account-view";
+import { BranchIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatTimeline } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { PtyTerminal } from "./PtyTerminal";
+import { SetupCard } from "./worktrees/SetupCard";
 
 export interface WorkspaceWorkbenchProps {
   workspace: WorkspaceRecord;
@@ -97,7 +100,17 @@ export function WorkspaceWorkbench({
   const termAutoSpawnedWsRef = useRef<string | null>(null);
   const termSuppressedWsRef = useRef<string | null>(null);
 
+  // The request leaves the workspace record a moment after it is answered.
+  const [answeredSetup, setAnsweredSetup] = useState<string | null>(null);
+  const pendingSetup = workspace.worktree?.pendingSetup;
+  const setupKey = pendingSetup ? `${workspace.id}:${pendingSetup.hash}` : null;
+  const shownWorkspaceRef = useRef(workspace.id);
+  shownWorkspaceRef.current = workspace.id;
+  // Setup output stays in view after the commands end, even beside a running shell.
+  const [setupTerminalId, setSetupTerminalId] = useState<string | null>(null);
+
   const activeTerminal =
+    terminals.find((t) => t.workspaceId === workspace.id && t.id === setupTerminalId) ??
     terminals.find((t) => t.workspaceId === workspace.id && t.status === "running") ??
     terminals.find((t) => t.workspaceId === workspace.id) ??
     null;
@@ -141,9 +154,23 @@ export function WorkspaceWorkbench({
     }
   }, [session.status, session.messages.length, refreshDiff]);
 
+  const handleSetupDecision = async (run: boolean) => {
+    if (!pendingSetup) return;
+    const workspaceId = workspace.id;
+    const { setup } = await decideWorkspaceSetup(workspaceId, { hash: pendingSetup.hash, run });
+    setAnsweredSetup(setupKey);
+    if (setup.status !== "running" || shownWorkspaceRef.current !== workspaceId) return;
+    setSetupTerminalId(setup.terminalId);
+    // The pane opens before the new terminal is listed; it must not add a shell.
+    termAutoSpawnedWsRef.current = workspaceId;
+    if (window.matchMedia("(max-width: 860px)").matches) setMobileTab("terminal");
+    else setShowTermDesktop(true);
+  };
+
   const handleCreateTerminal = useCallback(
     async (cols: number, rows: number) => {
       termSuppressedWsRef.current = null;
+      setSetupTerminalId(null);
       setTermCreating(true);
       setTermError(null);
       try {
@@ -247,9 +274,23 @@ export function WorkspaceWorkbench({
           <h1 className="ws-title" title={session.title}>
             {session.title}
           </h1>
-          <span className="ws-branch-pill gm-mono" title={workspace.cwd}>
-            {diff?.branch ?? workspace.name}
-          </span>
+          {workspace.git ? (
+            <>
+              <span className="ws-branch-pill gm-mono" title={workspace.cwd}>
+                {workspace.git.repository}
+              </span>
+              <span className="ws-branch-pill gm-mono" title={workspace.cwd}>
+                <BranchIcon />
+                <span className="ws-pill-text">
+                  {diff?.branch ?? workspace.git.branch ?? "No branch"}
+                </span>
+              </span>
+            </>
+          ) : (
+            <span className="ws-branch-pill gm-mono" title={workspace.cwd}>
+              {diff?.branch ?? workspace.name}
+            </span>
+          )}
           <ChatAccountStatus
             store={accountsStore}
             session={session}
@@ -329,6 +370,13 @@ export function WorkspaceWorkbench({
             className={`va-chat-col${mobileTab !== "chat" ? " va-desktop-only" : ""}`}
             aria-label="Streaming chat timeline"
           >
+            {pendingSetup && setupKey !== answeredSetup ? (
+              <SetupCard
+                key={setupKey}
+                commands={pendingSetup.commands}
+                onDecide={handleSetupDecision}
+              />
+            ) : null}
             <ChatTimeline
               key={session.sessionId}
               session={session}

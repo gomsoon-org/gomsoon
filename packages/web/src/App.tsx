@@ -58,6 +58,7 @@ import { CommandCenterModal } from "./command-center/CommandCenterModal";
 import type { CommandCenterSessionSummary } from "./command-center/search";
 import { BulkImportDialog } from "./components/BulkImportDialog";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
+import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
 import { newChatSettings, rememberChoice } from "./lib/chat-preferences";
 import { installedProviders } from "./lib/providers";
@@ -1007,6 +1008,28 @@ export function App() {
 
   const activeModels = selectedLiveSession ? catalogModels(selectedLiveSession.provider) : [];
 
+  const providerPicker = (
+    <select
+      aria-label="Default provider for new chats"
+      className="gm-input"
+      value={chatProvider}
+      onChange={(e) => setNewChatProvider(e.target.value as ChatSessionProvider)}
+    >
+      {providerChoices.map((id) => (
+        <option key={id} value={id}>
+          {PROVIDER_LABELS[id]}
+        </option>
+      ))}
+    </select>
+  );
+  const worktrees = useWorktreeDialogs({
+    workspaces,
+    providerPicker,
+    openChat: handleNewChatInWorkspace,
+    reload: loadStateFromHttp,
+    notify: setBanner,
+  });
+
   const sidebarNode = (
     <Sidebar
       controller={sidebarController}
@@ -1015,6 +1038,9 @@ export function App() {
       onOpenImport={openBulkImport}
       onAddWorkspace={() => setAddWsOpen(true)}
       onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
+      places={worktrees.places}
+      onNewWorktree={worktrees.openNewWorktree}
+      onArchiveWorkspace={(workspaceId) => void worktrees.archive(workspaceId)}
       onRestoreWorkspace={(workspaceId) => void handleRestoreSession(workspaceId)}
       onOpenSchedules={handleOpenSchedules}
       schedulesActive={activeView === "schedules"}
@@ -1148,7 +1174,9 @@ export function App() {
 
             {activeView !== "schedules" &&
               selectedLiveSession?.archivedAt &&
-              !selectedImportedRecord && (
+              !selectedImportedRecord &&
+              // A chat whose workspace is gone, such as with a deleted worktree, has nowhere to go back to.
+              workspaces.some((w) => w.id === selectedLiveSession.workspaceId) && (
                 <div
                   className="gm-banner info"
                   role="status"
@@ -1348,18 +1376,7 @@ export function App() {
               autoFocus
             />
             <div style={{ display: "flex", gap: 8 }}>
-              <select
-                aria-label="Default provider for new chats"
-                className="gm-input"
-                value={chatProvider}
-                onChange={(e) => setNewChatProvider(e.target.value as ChatSessionProvider)}
-              >
-                {providerChoices.map((id) => (
-                  <option key={id} value={id}>
-                    {PROVIDER_LABELS[id]}
-                  </option>
-                ))}
-              </select>
+              {providerPicker}
               <button type="submit" className="gm-primary-btn" style={{ padding: "8px 14px" }}>
                 Add workspace
               </button>
@@ -1372,6 +1389,8 @@ export function App() {
           </form>
         </div>
       </dialog>
+
+      {worktrees.dialogs}
 
       <BulkImportDialog
         open={dialogOpen}

@@ -239,3 +239,24 @@ export function ClockIcon({ size = 14, ...props }: IconProps) {
     </svg>
   );
 }
+
+export function BranchIcon({ size = 11, style, ...props }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      aria-hidden="true"
+      style={{ flexShrink: 0, ...style }}
+      {...props}
+    >
+      <circle cx="4" cy="3.5" r="1.8" />
+      <circle cx="4" cy="12.5" r="1.8" />
+      <circle cx="12" cy="4.5" r="1.8" />
+      <path d="M4 5.3v5.4M12 6.3c0 2.6-2.4 3.4-8 3.6" />
+    </svg>
+  );
+}

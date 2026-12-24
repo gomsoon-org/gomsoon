@@ -13,7 +13,10 @@ import { AgentNotifications, type NotificationPort } from "./notifications.js";
 import { AgentToolRegistry, type ToolContext } from "./registry.js";
 import { builtInTools, type AgentToolDeps } from "./tools.js";
 
-export type AgentToolsOptions = Omit<AgentToolDeps, "chat" | "notifications" | "revoke"> & {
+export type AgentToolsOptions = Omit<
+  AgentToolDeps,
+  "chat" | "notifications" | "revoke" | "worktrees"
+> & {
   homeDir: string;
   /** Loopback address of the endpoint, or null when the daemon cannot be reached that way. */
   getUrl: () => string | null;
@@ -39,7 +42,8 @@ export class AgentToolsService {
           command: preview.command,
           cwd: preview.cwd,
           input: JSON.stringify(preview.details ?? args),
-          rawInput: args,
+          // "Allow for this session" covers the same arguments on the same state only.
+          rawInput: preview.seen === undefined ? args : { args, seen: preview.seen },
         });
         return decision !== "deny";
       },
@@ -47,7 +51,7 @@ export class AgentToolsService {
   }
 
   /** The chat runtime asks this service for tokens, so it is created first and attached here. */
-  async attach(chat: ChatRuntimeManager): Promise<void> {
+  async attach(chat: ChatRuntimeManager, worktrees: AgentToolDeps["worktrees"]): Promise<void> {
     this.chat = chat;
     const port: NotificationPort = {
       describe: (sessionId) => {
@@ -85,6 +89,7 @@ export class AgentToolsService {
     for (const tool of builtInTools({
       ...this.options,
       chat,
+      worktrees,
       notifications: this.notifications,
       revoke: (sessionId) => this.revoke(sessionId),
     })) {

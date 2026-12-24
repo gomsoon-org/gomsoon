@@ -19,10 +19,14 @@ export interface ToolContext {
   callerSessionId: string;
   /** Access mode of the turn that is calling. */
   mode: PermissionMode;
+  /** The `seen` of the card the user allowed, for a tool to hold the call to. */
+  seen?: string;
 }
 
 /** Shown on the permission card, so that the user sees what they allow. */
 export interface ApprovalPreview {
+  /** Stands for the state the card describes, when a later change must not be allowed by it. */
+  seen?: string;
   summary?: string;
   /** The text that will be run, typed or sent. */
   command?: string;
@@ -40,7 +44,10 @@ export interface AgentToolDefinition {
   /** Refuses a call that can never succeed, by throwing, before the user is asked about it. */
   check?: (args: Record<string, unknown>, context: ToolContext) => void;
   /** What the user is shown when asked to allow a call. */
-  preview?: (args: Record<string, unknown>, context: ToolContext) => ApprovalPreview;
+  preview?: (
+    args: Record<string, unknown>,
+    context: ToolContext,
+  ) => ApprovalPreview | Promise<ApprovalPreview>;
   handler: (args: Record<string, unknown>, context: ToolContext) => unknown;
 }
 
@@ -159,13 +166,14 @@ export class AgentToolRegistry {
     }
     tool.check?.(record, context);
     if (changes && context.mode === "ask") {
-      const preview = tool.preview?.(record, context) ?? {};
+      const preview = (await tool.preview?.(record, context)) ?? {};
       if (!(await this.options.approve(context, tool, record, preview))) {
         throw new AgentToolError(`The user denied ${name}`);
       }
       // The answer can take a while, and what was true before it may not be any more.
       if (this.tools.get(name) !== tool) throw new AgentToolError(`Unknown tool: ${name}`);
       tool.check?.(record, context);
+      return tool.handler(record, { ...context, seen: preview.seen });
     }
     return tool.handler(record, context);
   }

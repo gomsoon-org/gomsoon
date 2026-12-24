@@ -4,8 +4,10 @@ import {
   ChatAttachmentSchema,
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "./attachments.js";
+import { WorkspaceGitSchema, WorkspaceWorktreeSchema } from "./worktrees.js";
 
 export * from "./attachments.js";
+export * from "./worktrees.js";
 
 /** Providers with managed accounts. */
 export const ProviderIdSchema = z.enum(["claude", "codex", "gemini"]);
@@ -265,6 +267,8 @@ export const WorkspaceRecordSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   archivedAt: z.string().datetime().optional(),
+  worktree: WorkspaceWorktreeSchema.optional(),
+  git: WorkspaceGitSchema.optional(),
 });
 export type WorkspaceRecord = z.infer<typeof WorkspaceRecordSchema>;
 

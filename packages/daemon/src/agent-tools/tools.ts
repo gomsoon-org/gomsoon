@@ -10,6 +10,8 @@ import {
   type ChatSessionState,
   type DaemonConfig,
   type PermissionMode,
+  type WorkspaceRecord,
+  type WorkspaceRemoval,
 } from "@gomsoon/protocol";
 import {
   ChatAccessChangedError,
@@ -20,6 +22,12 @@ import {
 import type { ProviderRegistry } from "../providers/registry.js";
 import { WorkspaceMismatchError, type SessionImportService } from "../sessions/session-importer.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
+import { WorktreeError } from "../worktrees/errors.js";
+import {
+  WorktreeRequestError,
+  type CreatedWorkspace,
+  type WorktreeService,
+} from "../worktrees/service.js";
 import { clip, clipStart, oneLine, tagged, type AgentNotifications } from "./notifications.js";
 import {
   AgentToolError,
@@ -32,6 +40,7 @@ import {
 export interface AgentToolDeps {
   chat: ChatRuntimeManager;
   workspaces: SessionImportService;
+  worktrees: WorktreeService;
   providers: ProviderRegistry;
   terminals: PtyTerminalManager;
   notifications: AgentNotifications;
@@ -100,8 +109,73 @@ const AGENT_ID = text("ID of the agent, as returned by create_agent or list_agen
 const WORKSPACE_ID = text("ID of the workspace, as returned by list_workspaces");
 const TERMINAL_ID = text("ID of the terminal, as returned by list_terminals");
 
+function listed(w: WorkspaceRecord) {
+  return {
+    id: w.id,
+    name: w.name,
+    path: w.cwd,
+    ...(w.git ? { branch: w.git.branch, worktree: w.git.linked } : {}),
+  };
+}
+
+function setupNote(setup: CreatedWorkspace["setup"]) {
+  if (setup.status === "running") {
+    return { ...setup, note: "The repository's setup commands are running in this terminal" };
+  }
+  if (setup.status === "needs_approval") {
+    return {
+      status: setup.status,
+      commands: setup.commands,
+      note: "Not run: the user has not allowed these setup commands. They can do so in the app",
+    };
+  }
+  return setup;
+}
+
+/** A message for the agent rather than a fault in the daemon. */
+function asToolError(err: unknown): unknown {
+  return err instanceof WorktreeError ||
+    err instanceof WorktreeRequestError ||
+    err instanceof WorkspaceMismatchError
+    ? new AgentToolError(err.message)
+    : err;
+}
+
+const SHOWN_NAMES = 10;
+
+/** What archiving would delete or stop, with the first names of each. */
+function costLines(removal: WorkspaceRemoval): string[] {
+  const count = (n: number, what: string, names: string[] = []) => {
+    if (n === 0) return [];
+    const shown = names.slice(0, SHOWN_NAMES).map((name) => oneLine(visible(name)));
+    const rest = names.length > SHOWN_NAMES ? ", …" : "";
+    return [`${n} ${what}${shown.length > 0 ? `: ${shown.join(", ")}${rest}` : ""}`];
+  };
+  return [
+    ...(removal.keptReason
+      ? [`The folder would be kept: ${clip(oneLine(visible(removal.keptReason)), 500)}`]
+      : []),
+    ...count(removal.changed.length, "file(s) with uncommitted changes", removal.changed),
+    ...count(removal.untracked.length, "untracked file(s)", removal.untracked),
+    ...count(removal.commits.count, "commit(s) that are on no remote", removal.commits.subjects),
+    ...(removal.operation ? [`An unfinished ${removal.operation}`] : []),
+    ...count(removal.submodules.length, "submodule(s), with what only they hold", removal.submodules),
+    ...count(removal.repositories.length, "other repositories inside the folder", removal.repositories),
+    ...count(removal.runningChats, "running agent(s), which would be stopped"),
+    ...count(removal.runningTerminals, "running terminal(s), which would be closed"),
+  ];
+}
+
+function blockedMessage(removal: WorkspaceRemoval): string {
+  return [
+    "Archive blocked. Nothing was deleted or archived.",
+    ...costLines(removal).map((line) => `- ${line}`),
+    "Tell the user. Pass force: true only when they agreed or the work is known to be disposable.",
+  ].join("\n");
+}
+
 export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
-  const { chat, workspaces, terminals, notifications } = deps;
+  const { chat, workspaces, worktrees, terminals, notifications } = deps;
 
   const agent = (agentId: unknown): ChatSessionState => {
     const state = chat.peekSession(String(agentId));
@@ -534,37 +608,89 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
   const places: AgentToolDefinition[] = [
     {
       name: "list_workspaces",
-      description: "List the folders Gomsoon works in.",
+      description: "List the folders Gomsoon works in, with the git branch each is on.",
       access: "read",
       inputSchema: object({}),
       handler: (_args, context) => ({
         yourWorkspaceId: ownWorkspaceId(context),
         workspaces: workspaces
           .listWorkspaces()
-          .map((w) => ({ id: w.id, name: w.name, path: w.cwd })),
+          .map(listed),
       }),
     },
     {
       name: "create_workspace",
-      description: "Add an existing folder as a workspace.",
-      inputSchema: object({ path: text("Absolute folder path"), name: text("Display name") }, [
-        "path",
-      ]),
+      description:
+        "Add a workspace: an existing folder as it is, or, with worktree: true, a new git worktree of a repository on its own branch, so that agents there do not disturb other checkouts.",
+      inputSchema: object({
+        path: text(
+          "Absolute folder path. With worktree, any folder of the repository; defaults to your workspace",
+        ),
+        name: text("Display name"),
+        worktree: { type: "boolean", description: "Create a new git worktree" },
+        branch: text("With worktree: name of the new branch. Left out, a random one is used"),
+        base: text(
+          "With worktree: what the new branch starts from. Default: the remote's default branch",
+        ),
+        existingBranch: text("With worktree: check out this branch instead of creating one"),
+      }),
       check: (args) => {
-        if (!isAbsolute(String(args["path"]))) throw new AgentToolError("'path' must be absolute");
+        const path = args["path"];
+        if (path !== undefined && !isAbsolute(String(path))) {
+          throw new AgentToolError("'path' must be absolute");
+        }
+        const branchArgs = ["branch", "base", "existingBranch"].filter((key) => args[key] !== undefined);
+        if (args["worktree"] !== true) {
+          if (path === undefined) throw new AgentToolError("'path' is required");
+          if (branchArgs.length > 0) {
+            throw new AgentToolError(`'${branchArgs[0]}' needs worktree: true`);
+          }
+        } else if (args["existingBranch"] !== undefined && branchArgs.length > 1) {
+          throw new AgentToolError("'existingBranch' cannot be combined with 'branch' or 'base'");
+        }
       },
-      preview: (args) => ({ summary: "Add a workspace folder", cwd: String(args["path"]) }),
-      handler: async (args) => {
+      preview: (args, context) => {
+        const cwd = String(args["path"] ?? chosenWorkspace({}, context).cwd);
+        if (args["worktree"] !== true) return { summary: "Add a workspace folder", cwd };
+        const branch = args["existingBranch"] ?? args["branch"];
+        const on = branch ? ` on ${oneLine(visible(String(branch)))}` : "";
+        const from = args["base"] ? ` from ${oneLine(visible(String(args["base"])))}` : "";
+        const runs = "setup commands already allowed for this repository will run";
+        return { summary: `Create a git worktree${on}${from}; ${runs}`, cwd };
+      },
+      handler: async (args, context) => {
+        const name = (args["name"] as string | undefined)?.trim().slice(0, 140);
         try {
-          const result = await workspaces.createWorkspace({
-            cwd: String(args["path"]),
-            name: (args["name"] as string | undefined)?.trim().slice(0, 140),
-          });
-          const { id, name, cwd } = result.workspace;
-          return { workspace: { id, name, path: cwd }, created: result.created };
+          if (args["worktree"] !== true) {
+            const result = await workspaces.createWorkspace({ cwd: String(args["path"]), name });
+            const { id, name: shown, cwd } = result.workspace;
+            return { workspace: { id, name: shown, path: cwd }, created: result.created };
+          }
+          const branch = args["existingBranch"]
+            ? { kind: "existing" as const, name: String(args["existingBranch"]) }
+            : {
+                kind: "new" as const,
+                name: args["branch"] as string | undefined,
+                base: args["base"] as string | undefined,
+              };
+          const made = await worktrees.create(
+            String(args["path"] ?? chosenWorkspace({}, context).cwd),
+            { branch },
+          );
+          // A workspace that was only opened again keeps the name it has.
+          const given = made.created ? name : undefined;
+          if (given) await workspaces.renameWorkspace(made.workspace.id, given);
+          return {
+            workspace: listed({ ...made.workspace, name: given || made.workspace.name }),
+            created: made.created,
+            ...(made.created
+              ? {}
+              : { note: "That branch was already checked out, so its folder was opened. Others may work there." }),
+            setup: setupNote(made.setup),
+            ...(made.warnings.length > 0 ? { warnings: made.warnings } : {}),
+          };
         } catch (err) {
-          if (err instanceof WorkspaceMismatchError) throw new AgentToolError(err.message);
-          throw err;
+          throw asToolError(err);
         }
       },
     },
@@ -593,24 +719,60 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
     },
     {
       name: "archive_workspace",
-      description: "Remove a workspace from the lists. Its folder and chats are not deleted.",
-      inputSchema: object({ workspaceId: WORKSPACE_ID }, ["workspaceId"]),
+      description:
+        "Remove a workspace from the lists. The folder of a worktree Gomsoon made is deleted too, and its branch is kept; other folders are not touched. If that would lose work or stop something, the call fails, lists it and changes nothing: tell the user. Pass force: true only when the user agreed or the work is known to be disposable.",
+      inputSchema: object(
+        {
+          workspaceId: WORKSPACE_ID,
+          force: { type: "boolean", description: "Delete the worktree even though work is lost" },
+        },
+        ["workspaceId"],
+      ),
       check: (args, context) => {
-        const { id } = workspace(args["workspaceId"]);
-        if (id === ownWorkspaceId(context)) {
+        const { id, cwd, worktree } = workspace(args["workspaceId"]);
+        const caller = agent(context.callerSessionId);
+        // By folder too: the caller's workspace may have been taken off the list.
+        const inside = worktree && (caller.cwd === cwd || caller.cwd?.startsWith(`${cwd}/`));
+        if (inside || worktrees.affected(id).some((w) => w.id === caller.workspaceId)) {
           throw new AgentToolError("You are working in that workspace");
         }
-        if (chat.listSessions().some((s) => s.workspaceId === id && chat.isBusy(s.sessionId))) {
-          throw new AgentToolError("An agent is still running in that workspace");
+        const busy = chat.listSessions().some((s) => s.workspaceId === id && chat.isBusy(s.sessionId));
+        // A worktree reports this with everything else it would cost, and force stops them.
+        if (!worktree && busy) throw new AgentToolError("An agent is still running in that workspace");
+      },
+      preview: async (args) => {
+        const { id, name, cwd, worktree } = workspace(args["workspaceId"]);
+        const shown = oneLine(visible(name));
+        const summary = worktree
+          ? `Archive workspace "${shown}" and delete its worktree`
+          : `Archive workspace "${shown}"`;
+        if (args["force"] !== true) return { summary, cwd };
+        // A forced call asks nothing else, so this card says what goes.
+        const removal = await worktrees.removal(id);
+        return {
+          summary: `${summary}, even if work is lost`,
+          cwd,
+          // The command is all a notification carries, so it says which workspace too.
+          command: [
+            `In workspace "${oneLine(visible(name))}":`,
+            ...(costLines(removal).length > 0 ? costLines(removal) : ["Nothing would be lost or stopped"]),
+          ].join("\n"),
+          seen: removal.confirmation,
+        };
+      },
+      handler: async (args, context) => {
+        try {
+          // A card that was shown allows what it listed, not whatever is there by now.
+          const result = await worktrees.archive(
+            workspace(args["workspaceId"]).id,
+            context.seen === undefined ? { force: args["force"] === true } : { confirm: context.seen },
+          );
+          if (result.status === "blocked") throw new AgentToolError(blockedMessage(result.removal));
+          const { status: _status, ...done } = result;
+          return { archived: true, ...done };
+        } catch (err) {
+          throw asToolError(err);
         }
-      },
-      preview: (args) => {
-        const { name, cwd } = workspace(args["workspaceId"]);
-        return { summary: `Archive workspace "${name}"`, cwd };
-      },
-      handler: async (args) => {
-        await workspaces.archiveWorkspace(workspace(args["workspaceId"]).id);
-        return { archived: true };
       },
     },
     {

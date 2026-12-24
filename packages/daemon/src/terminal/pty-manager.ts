@@ -23,6 +23,8 @@ export interface CreateTerminalOptions {
   rows?: number;
   shell?: string;
   env?: NodeJS.ProcessEnv;
+  /** Run this instead of an interactive shell; the terminal ends with its exit code. */
+  script?: string;
 }
 
 export interface TerminalSubscriber {
@@ -99,10 +101,18 @@ export function resolveDefaultShell(preferred?: string): string {
 export class PtyTerminalManager {
   private readonly terminals = new Map<string, ActiveTerminal>();
   private readonly onListChanged?: (terminals: TerminalSessionSummary[]) => void;
+  private readonly isRemoving?: (folder: string) => boolean;
   private disposed = false;
 
-  constructor(options: { onListChanged?: (terminals: TerminalSessionSummary[]) => void } = {}) {
+  constructor(
+    options: {
+      onListChanged?: (terminals: TerminalSessionSummary[]) => void;
+      /** Whether a folder is being removed, so that no shell may start in it. */
+      isRemoving?: (folder: string) => boolean;
+    } = {},
+  ) {
     this.onListChanged = options.onListChanged;
+    this.isRemoving = options.isRemoving;
   }
 
   list(workspaceId?: string): TerminalSessionSummary[] {
@@ -135,6 +145,9 @@ export class PtyTerminalManager {
     if (this.disposed) {
       throw new Error("Terminal manager is shutting down");
     }
+    if (this.isRemoving?.(options.cwd)) {
+      throw new Error(`This folder is being removed: ${options.cwd}`);
+    }
     let dirStat;
     try {
       dirStat = statSync(options.cwd);
@@ -159,8 +172,9 @@ export class PtyTerminalManager {
     env["COLORTERM"] = "truecolor";
 
     const id = `term-${randomUUID()}`;
-    const args = process.platform === "win32" ? [] : ["-l"];
-    const proc = pty.spawn(shell, shell.endsWith("/sh") ? [] : args, {
+    const login = process.platform === "win32" || shell.endsWith("/sh") ? [] : ["-l"];
+    const args = options.script === undefined ? login : [...login, "-c", options.script];
+    const proc = pty.spawn(shell, args, {
       name: "xterm-256color",
       cols,
       rows,

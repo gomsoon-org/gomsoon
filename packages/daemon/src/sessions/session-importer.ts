@@ -31,6 +31,7 @@ import {
   isRealPathInsideDir,
   resolveWorkspaceName,
 } from "./path-utils.js";
+import { describeGit } from "../worktrees/describe.js";
 import {
   DEFAULT_SCAN_CONCURRENCY,
   isMissingFileError,
@@ -80,6 +81,8 @@ export class ProviderScanError extends Error {
 export interface SessionImportServiceOptions {
   homeDir: string;
   scannerRoots?: ScannerRoots;
+  /** Whether a folder is being removed, so that it cannot be opened meanwhile. */
+  isRemoving?: (folder: string) => boolean;
   onStateChanged?: (snapshot: {
     workspaces: WorkspaceRecord[];
     importedSessions: ImportedSessionRecord[];
@@ -147,6 +150,7 @@ export class SessionImportService {
   private readonly transcriptsDir: string;
   private readonly scannerRoots: ScannerRoots;
   private readonly onStateChanged?: SessionImportServiceOptions["onStateChanged"];
+  private readonly isRemoving?: SessionImportServiceOptions["isRemoving"];
 
   private workspaces: WorkspaceRecord[];
   private importedSessions: ImportedSessionRecord[];
@@ -163,6 +167,7 @@ export class SessionImportService {
     this.transcriptsDir = join(options.homeDir, "transcripts");
     this.scannerRoots = options.scannerRoots ?? {};
     this.onStateChanged = options.onStateChanged;
+    this.isRemoving = options.isRemoving;
     this.workspaces = workspaces;
     this.importedSessions = importedSessions;
   }
@@ -203,7 +208,38 @@ export class SessionImportService {
   }
 
   listWorkspaces(): WorkspaceRecord[] {
-    return this.workspaces.filter((w) => !w.archivedAt).map((w) => ({ ...w }));
+    return this.workspaces
+      .filter((w) => !w.archivedAt)
+      .map((w) => ({ ...w, git: describeGit(w.cwd) }));
+  }
+
+  /** Whether any workspace, archived or not, already stands for this folder. */
+  knowsFolder(cwd: string): boolean {
+    return this.workspaces.some((w) => w.cwd === cwd);
+  }
+
+  /** Records a worktree just made, under the id written into its ownership note. */
+  addWorktreeWorkspace(
+    input: Pick<WorkspaceRecord, "id" | "name" | "cwd" | "worktree">,
+  ): Promise<WorkspaceRecord> {
+    return this.enqueueMutation(async () => {
+      const nowIso = new Date().toISOString();
+      const workspace: WorkspaceRecord = { ...input, createdAt: nowIso, updatedAt: nowIso };
+      const next = [...this.workspaces.map((w) => ({ ...w })), workspace];
+      await writeJsonAtomic0600(this.workspacesPath, next);
+      this.workspaces = next;
+      this.notifyChanged();
+      return { ...workspace, git: describeGit(workspace.cwd) };
+    });
+  }
+
+  setWorktree(workspaceId: string, worktree: WorkspaceRecord["worktree"]): Promise<WorkspaceRecord | null> {
+    return this.enqueueMutation(() => this.updateWorkspace(workspaceId, { worktree }));
+  }
+
+  /** Tells listeners again, for when something read from disk has changed. */
+  announce(): void {
+    this.notifyChanged();
   }
 
   getWorkspace(workspaceId: string): WorkspaceRecord | null {
@@ -227,7 +263,12 @@ export class SessionImportService {
 
     return this.enqueueMutation(async () => {
       const canonicalCwd = await canonicalizePath(input.cwd);
-      const existing = this.workspaces.find((w) => w.cwd === canonicalCwd);
+      if (this.isRemoving?.(canonicalCwd)) {
+        throw new WorkspaceMismatchError(`This folder is being removed: ${canonicalCwd}`);
+      }
+      const existing =
+        this.workspaces.find((w) => w.cwd === canonicalCwd && !w.archivedAt) ??
+        this.workspaces.find((w) => w.cwd === canonicalCwd);
       if (existing) {
         // Opening the folder again brings an archived workspace back.
         const workspace = existing.archivedAt
@@ -253,7 +294,7 @@ export class SessionImportService {
 
   private async updateWorkspace(
     workspaceId: string,
-    patch: Partial<Pick<WorkspaceRecord, "name" | "archivedAt">>,
+    patch: Partial<Pick<WorkspaceRecord, "name" | "archivedAt" | "worktree">>,
   ): Promise<WorkspaceRecord | null> {
     const idx = this.workspaces.findIndex((w) => w.id === workspaceId);
     if (idx === -1) return null;
@@ -437,6 +478,13 @@ export class SessionImportService {
     workspaceList: WorkspaceRecord[],
     options: { workspaceId?: string; newWorkspace?: boolean; nowIso: string },
   ): Promise<{ workspace: WorkspaceRecord; created: boolean }> {
+    const assertStays = async (): Promise<void> => {
+      const folder = await canonicalizePath(cwd);
+      if (this.isRemoving?.(folder)) {
+        throw new WorkspaceMismatchError(`This folder is being removed: ${folder}`);
+      }
+    };
+    await assertStays();
     const canonicalCwd = await canonicalizePath(cwd);
 
     if (options.workspaceId && options.newWorkspace) {
@@ -557,11 +605,18 @@ export class SessionImportService {
           continue;
         }
         const { discovered: disc, sessionId } = outcome.item;
-        const { workspace, created } = await this.resolveOrCreateWorkspaceInMemory(
-          disc.cwd,
-          nextWorkspaces,
-          { nowIso },
-        );
+        let resolved: { workspace: WorkspaceRecord; created: boolean };
+        try {
+          resolved = await this.resolveOrCreateWorkspaceInMemory(disc.cwd, nextWorkspaces, { nowIso });
+        } catch (error) {
+          failedSessions.push({
+            provider: disc.provider,
+            nativeId: disc.nativeId,
+            message: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+        const { workspace, created } = resolved;
         if (created) workspacesCreated += 1;
 
         const record: ImportedSessionRecord = {

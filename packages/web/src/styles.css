@@ -1898,3 +1898,200 @@ dialog.gm-dialog[open] {
     scroll-behavior: auto !important;
   }
 }
+
+/* Worktree dialogs */
+.gm-worktree-card {
+  max-height: calc(100dvh - 32px);
+  color: var(--gm-ink);
+}
+
+.gm-worktree-title {
+  margin: 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.gm-worktree-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gm-worktree-modes,
+.gm-worktree-modes .ws-seg-tab {
+  flex: 1;
+}
+
+.gm-worktree-modes {
+  display: flex;
+}
+
+.gm-worktree-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--gm-muted);
+}
+
+.gm-worktree-note {
+  font-size: 12.5px;
+  color: var(--gm-muted);
+  overflow-wrap: anywhere;
+}
+
+.gm-worktree-error {
+  font-size: 12.5px;
+  color: #fca5a5;
+  overflow-wrap: anywhere;
+}
+
+.gm-worktree-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gm-worktree-actions.spread {
+  justify-content: space-between;
+}
+
+.gm-worktree-actions .gm-input {
+  width: auto;
+}
+
+.gm-worktree-open {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--gm-border);
+  padding-top: 10px;
+}
+
+.gm-worktree-open > button {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.gm-worktree-open-branch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  max-width: 60%;
+  white-space: nowrap;
+}
+
+.gm-worktree-open-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  color: var(--gm-muted);
+}
+
+.gm-worktree-risk {
+  flex: none;
+  border-left: 3px solid #d97757;
+  padding-left: 10px;
+  font-size: 13px;
+}
+
+.gm-worktree-risk ul {
+  margin: 3px 0 0;
+  padding: 0;
+  max-height: 140px;
+  overflow: auto;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--gm-muted);
+  overflow-wrap: anywhere;
+}
+
+.ws-pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Setup commands a repository asks to run in a new worktree. */
+.gm-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 12px 14px 0;
+  padding: 12px 14px;
+  background: var(--gm-surface);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-left-width: 5px;
+  border-radius: 11px;
+}
+
+.gm-setup-card h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+/*
+ * Long commands wrap, so nothing sits out of sight to the side, and characters show
+ * in the order they run, whatever their writing direction.
+ */
+.gm-setup-card pre {
+  direction: ltr;
+  unicode-bidi: bidi-override;
+  flex: none;
+  max-height: min(40vh, 240px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 9px 11px;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 1.55;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--gm-border);
+  border-radius: 8px;
+}
+
+.gm-setup-card p {
+  margin: 0;
+  font-size: 12.5px;
+  opacity: 0.72;
+}
+
+.gm-setup-card p.gm-setup-more {
+  opacity: 1;
+  color: #fcd34d;
+}
+
+.gm-setup-card p.gm-setup-error {
+  opacity: 1;
+  color: #fca5a5;
+}
+
+.gm-setup-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 860px) {
+  .gm-setup-card {
+    margin: 10px 10px 0;
+  }
+
+  .gm-setup-actions .ws-btn {
+    min-height: 40px;
+    padding-inline: 16px;
+  }
+}

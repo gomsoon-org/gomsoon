@@ -210,6 +210,14 @@ export class ChatSessionArchivedError extends Error {
   }
 }
 
+/** Reported like an archived chat: it is about to be one. */
+export class ChatFolderRemovingError extends ChatSessionArchivedError {
+  constructor(sessionId: string) {
+    super(sessionId);
+    this.message = "This chat's folder is being removed";
+  }
+}
+
 export class ChatWorkspaceNotFoundError extends Error {
   constructor(workspaceId: string) {
     super(`Workspace not found: ${workspaceId}`);
@@ -226,6 +234,8 @@ export interface ChatRuntimeOptions {
   /** See `ProviderRegistry.modelsWithout`. Without it no account is checked. */
   modelsWithout?: ProviderRegistry["modelsWithout"];
   resolveWorkspace: (workspaceId: string) => WorkspaceRecord | null;
+  /** Whether a folder is being removed, so that nothing new may start in it. */
+  isRemoving?: (folder: string) => boolean;
   resolveImportedSession?: (sessionId: string) => ImportedSessionRecord | null;
   loadImportedTranscript?: (sessionId: string) => Promise<SessionTranscript | null>;
   onEvent?: (event: ChatRuntimeEvent) => void;
@@ -1168,7 +1178,7 @@ export class ChatRuntimeManager {
       throw new Error("Chat runtime is shutting down");
     }
     const workspace = this.options.resolveWorkspace(request.workspaceId);
-    if (!workspace || workspace.archivedAt) {
+    if (!workspace || workspace.archivedAt || this.options.isRemoving?.(workspace.cwd)) {
       throw new ChatWorkspaceNotFoundError(request.workspaceId);
     }
 
@@ -1228,6 +1238,10 @@ export class ChatRuntimeManager {
     const alreadySent = this.findSentTurn(state, request.clientRequestId);
     if (alreadySent) return alreadySent;
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
+    const folder = this.options.resolveWorkspace(state.workspaceId)?.cwd;
+    if (this.options.isRemoving?.(state.cwd) || (folder && this.options.isRemoving?.(folder))) {
+      throw new ChatFolderRemovingError(sessionId);
+    }
     const chat = state;
     const refuseWiderAccess = (): void => {
       if (!options.noWiderAccess) return;

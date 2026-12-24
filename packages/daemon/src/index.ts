@@ -165,6 +165,9 @@ import {
   type SingleImportResult,
 } from "./sessions/index.js";
 import { PtyTerminalManager } from "./terminal/pty-manager.js";
+import { handleWorktreeApi } from "./worktrees/routes.js";
+import { RemovingFolders } from "./worktrees/removing.js";
+import { WorktreeService } from "./worktrees/service.js";
 import { REMOTE_TERMINAL_WINDOW_CHARS, TerminalStreams } from "./terminal/terminal-streams.js";
 
 export * from "./accounts/index.js";
@@ -804,9 +807,12 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     baseEnv: options.baseEnv,
   });
 
+  // Shared with whatever could start work in a folder that is being deleted.
+  const removing = new RemovingFolders();
   const sessionImportService = await SessionImportService.create({
     homeDir,
     scannerRoots: options.scannerRoots,
+    isRemoving: removing.has,
     onStateChanged: (snapshot) => {
       const message = { type: "sessions_updated", workspaces: snapshot.workspaces };
       broadcast({ ...message, importedSessions: snapshot.importedSessions });
@@ -878,6 +884,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (scheduleResponse) return scheduleResponse;
     const pluginResponse = await plugins!.handleApi(method, pathname, readBody);
     if (pluginResponse) return pluginResponse;
+
+    const worktreeResponse = await handleWorktreeApi(worktrees!, method, pathname, readBody);
+    if (worktreeResponse) return worktreeResponse;
 
     if (method === "GET" && pathname === "/api/workspaces") {
       return { status: 200, body: { workspaces: sessionImportService.listWorkspaces() } };
@@ -1788,6 +1797,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   };
 
   const ptyManager = new PtyTerminalManager({
+    isRemoving: removing.has,
     onListChanged: (terminals) => {
       broadcastEverywhere({
         type: "terminals_updated",
@@ -1808,6 +1818,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   });
 
   // Made after the runtime, which reports to it.
+  let worktrees: WorktreeService | undefined;
   let schedules: ReturnType<typeof createSchedules> | undefined;
   let plugins: ReturnType<typeof createPlugins> | undefined;
   const notifications = new NotificationCenter({
@@ -1830,6 +1841,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     turnRouterOptions: options.turnRouterOptions,
     modelsWithout: (provider, account, model) => providerRegistry.modelsWithout(provider, account, model),
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
+    isRemoving: removing.has,
     resolveImportedSession: (sessionId) =>
       sessionImportService
         .listImportedSessions({ includeArchived: true })
@@ -1847,7 +1859,21 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     },
   });
 
-  await agentTools.attach(chatRuntime);
+  worktrees = new WorktreeService({
+    homeDir,
+    workspaces: sessionImportService,
+    chat: chatRuntime,
+    isAwaiting: (sessionId) => agentTools.isAwaiting(sessionId),
+    stopWaiting: (sessionId) => agentTools.stopWaiting(sessionId),
+    // An imported chat that was never opened is only known to the importer.
+    archiveChat: async (sessionId) => {
+      if (chatRuntime.peekSession(sessionId)) await agentTools.archiveChat(sessionId);
+      else await agentTools.setImportedArchived(sessionId, true);
+    },
+    terminals: ptyManager,
+    removing,
+  });
+  await agentTools.attach(chatRuntime, worktrees);
   schedules = createSchedules({
     homeDir,
     chat: chatRuntime,
@@ -3251,6 +3277,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       closing = true;
       closePromise = (async () => {
         clearInterval(heartbeatTimer);
+        worktrees?.close();
         // Cut remote access first so paired devices cannot start work during teardown.
         for (const channel of authenticatedRemoteChannels.keys()) {
           channel.close(1001, "daemon_shutdown");

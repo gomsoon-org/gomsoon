@@ -37,8 +37,13 @@ import type {
   SidebarStatePatch,
   TerminalSessionSummary,
   UpdateScheduleRequest,
+  CreateWorktreeRequest,
   WorkspaceDiffResponse,
   WorkspaceRecord,
+  WorkspaceRemoval,
+  WorkspaceSetupDecision,
+  WorktreeOptions,
+  WorktreeSetup,
   WsClientMessage,
   AttachmentStatus,
 } from "@gomsoon/protocol";
@@ -52,6 +57,14 @@ import type { UploadApi } from "./attachments/upload";
 import type { ChatWsEvent } from "./workspace-state";
 
 export type { StoredRemoteHost } from "./remote-client";
+
+export interface CreatedWorktreeWorkspace {
+  workspace: WorkspaceRecord;
+  /** False when the branch was already checked out somewhere and that folder was opened. */
+  created: boolean;
+  setup: WorktreeSetup;
+  warnings: string[];
+}
 
 export function isNativeMobileRuntime(): boolean {
   const cap = (
@@ -167,6 +180,53 @@ export async function createWorkspace(input: {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+const workspacePath = (id: string) => `/api/workspaces/${encodeURIComponent(id)}`;
+
+export function fetchWorktreeOptions(workspaceId: string): Promise<WorktreeOptions> {
+  return requestJson<WorktreeOptions>(`${workspacePath(workspaceId)}/worktrees`);
+}
+
+/** `workspaceId` is any workspace of the repository. A large checkout takes a while. */
+export function createWorktreeWorkspace(
+  workspaceId: string,
+  input: CreateWorktreeRequest,
+): Promise<CreatedWorktreeWorkspace> {
+  return requestJson<CreatedWorktreeWorkspace>(
+    `${workspacePath(workspaceId)}/worktrees`,
+    { method: "POST", body: JSON.stringify(input) },
+    150_000,
+  );
+}
+
+/** Allows or skips the setup commands a new worktree's repository asks for. */
+export function decideWorkspaceSetup(
+  workspaceId: string,
+  decision: WorkspaceSetupDecision,
+): Promise<{ setup: WorktreeSetup }> {
+  return requestJson<{ setup: WorktreeSetup }>(`${workspacePath(workspaceId)}/setup`, {
+    method: "POST",
+    body: JSON.stringify(decision),
+  });
+}
+
+export function fetchWorkspaceRemoval(workspaceId: string): Promise<WorkspaceRemoval> {
+  return requestJson<WorkspaceRemoval>(
+    `${workspacePath(workspaceId)}/removal`,
+    undefined,
+    120_000,
+  );
+}
+
+/** `confirm` is the `confirmation` of the removal that was shown. */
+export async function archiveWorkspace(workspaceId: string, confirm?: string): Promise<void> {
+  await requestJson(
+    `${workspacePath(workspaceId)}/archive`,
+    { method: "POST", body: JSON.stringify({ confirm }) },
+    // Longer than the daemon gives git to delete a large folder.
+    660_000,
+  );
 }
 
 export function fetchWorkspaceDiff(

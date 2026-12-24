@@ -680,6 +680,65 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect((await back.waitForMessage((m) => m.type === "auth_error")).code).toBe("invalid_invite");
   }, 30_000);
 
+  it("makes a worktree workspace from a paired device and removes it again", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-remote-worktree-"));
+    tempDirs.push(root);
+    const repo = join(root, "shop");
+    await mkdir(repo, { recursive: true });
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+        cwd: repo,
+      });
+    git("init", "-q", "-b", "main");
+    await writeFile(join(repo, "cart.ts"), "export const total = 0;\n");
+    git("add", ".");
+    git("commit", "-qm", "test: add cart");
+
+    relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    daemon = await startDaemon({
+      homeDir: join(root, "home"),
+      config: {
+        host: "127.0.0.1",
+        port: 0,
+        relayUrl: `ws://${relay.host}:${relay.port}/relay`,
+      },
+      scannerRoots: {
+        claudeDir: join(root, "claude"),
+        codexDir: join(root, "codex"),
+        geminiDir: join(root, "gemini"),
+      },
+      autoDiscoverDefaultAccounts: false,
+    });
+    const offer = parsePairingUri(daemon.createPairingOffer().uri);
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+    const client = await connectEncryptedClient(offer);
+    const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+    await send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+    await client.waitForMessage((m) => m.type === "auth_ok");
+
+    let seq = 0;
+    const rpc = async (method: string, path: string, body?: unknown) => {
+      const id = `rpc-${(seq += 1)}`;
+      await send({ type: "rpc_request", id, method, path, body });
+      const res = await client.waitForMessage((m) => m.type === "rpc_response" && m.id === id, 15_000);
+      return res as unknown as { status: number; body: any };
+    };
+
+    const opened = await rpc("POST", "/api/workspaces", { cwd: repo });
+    expect(opened.status).toBe(201);
+    const made = await rpc("POST", `/api/workspaces/${opened.body.workspace.id}/worktrees`, {
+      branch: { kind: "new", name: "from-phone" },
+    });
+    expect(made.status).toBe(201);
+    expect(made.body.workspace.git).toMatchObject({ branch: "from-phone", linked: true });
+    const folder: string = made.body.workspace.cwd;
+    expect((await stat(folder)).isDirectory()).toBe(true);
+
+    const removed = await rpc("POST", `/api/workspaces/${made.body.workspace.id}/archive`);
+    expect(removed.status).toBe(200);
+    await expect(stat(folder)).rejects.toThrow();
+  }, 30_000);
+
   it("does not restart the relay from a config write that is still queued at shutdown", async () => {
     const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-relay-close-"));
     tempDirs.push(homeDir);

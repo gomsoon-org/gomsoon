@@ -1,0 +1,537 @@
+/**
+ * Worktree workspaces through a running daemon: the HTTP routes and the agent tools, with a fake
+ * Claude and real git on throwaway repositories.
+ */
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ProviderConfigSchema, type ChatSessionState, type WorkspaceRecord } from "@gomsoon/protocol";
+import { startDaemon, type RunningDaemon } from "../index.js";
+import {
+  commit,
+  git,
+  makeSandbox,
+  shimGit,
+  useTestGitConfig,
+  write,
+  type Sandbox,
+} from "./test-support.js";
+
+/**
+ * `WRITE <file> <text>` writes in the chat's folder once `<file>.go` exists beside the sandbox,
+ * `HOLD` never answers, and `TOOL {"name":…,"args":…}` calls an agent tool.
+ */
+const FAKE_CLAUDE = `#!/usr/bin/env node
+import { existsSync, writeFileSync } from "node:fs";
+import readline from "node:readline";
+const argv = process.argv.slice(2);
+const at = argv.indexOf("--mcp-config");
+const server = at >= 0 ? JSON.parse(argv[at + 1]).mcpServers.gomsoon : null;
+const out = (m) => console.log(JSON.stringify(m));
+const reply = (text) => {
+  out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+  out({ type: "result", subtype: "success", is_error: false });
+};
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type !== "user") return;
+  const prompt = msg.message.content;
+  if (prompt.startsWith("TOOL ")) {
+    const { name, args } = JSON.parse(prompt.slice(5));
+    const authorization = server.headers.Authorization.replace("\${GOMSOON_MCP_TOKEN}", process.env.GOMSOON_MCP_TOKEN);
+    const res = await fetch(server.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const body = await res.text();
+    const data = body.startsWith("{") ? body : body.split("\\n").find((l) => l.startsWith("data: ")).slice(6);
+    const answer = JSON.parse(data);
+    return reply(JSON.stringify(answer.result ?? answer.error));
+  }
+  if (prompt.startsWith("WRITE ")) {
+    const [, gate, file, ...text] = prompt.split(" ");
+    const timer = setInterval(() => {
+      if (!existsSync(gate)) return;
+      clearInterval(timer);
+      writeFileSync(file, text.join(" ") + "\\n");
+      reply("written");
+    }, 20);
+    return;
+  }
+  if (prompt !== "HOLD") reply("claude says: " + prompt);
+});
+`;
+
+let restoreEnv: () => void;
+let sandbox: Sandbox;
+let daemon: RunningDaemon;
+let home: string;
+let shop: string;
+
+beforeAll(() => {
+  restoreEnv = useTestGitConfig();
+});
+afterAll(() => restoreEnv());
+
+async function boot(): Promise<RunningDaemon> {
+  const cli = join(sandbox.dir, "fake-claude.mjs");
+  writeFileSync(cli, FAKE_CLAUDE);
+  chmodSync(cli, 0o755);
+  return startDaemon({
+    homeDir: home,
+    autoDiscoverDefaultAccounts: false,
+    accountRoots: { homeDir: join(sandbox.dir, "userhome") },
+    scannerRoots: {
+      claudeDir: join(sandbox.dir, "claude"),
+      codexDir: join(sandbox.dir, "codex"),
+      geminiDir: join(sandbox.dir, "gemini"),
+    },
+    config: {
+      port: 0,
+      catalogRefreshTimeoutMs: 3_000,
+      providers: { claude: ProviderConfigSchema.parse({ command: cli }) },
+    },
+  });
+}
+
+const api = async (method: string, path: string, body?: unknown) => {
+  const res = await fetch(`http://127.0.0.1:${daemon.port}${path}`, {
+    method,
+    headers: body ? { "content-type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, body: (await res.json()) as any };
+};
+
+beforeEach(async () => {
+  sandbox = makeSandbox();
+  home = join(sandbox.dir, "home");
+  daemon = await boot();
+  shop = (await api("POST", "/api/workspaces", { cwd: sandbox.repo })).body.workspace.id;
+});
+afterEach(async () => {
+  await daemon.close();
+  sandbox.remove();
+});
+
+async function newWorktree(name?: string, extra: Record<string, unknown> = {}): Promise<WorkspaceRecord> {
+  const res = await api("POST", `/api/workspaces/${shop}/worktrees`, {
+    branch: { kind: "new", ...(name ? { name } : {}), ...extra },
+  });
+  expect(res.status, JSON.stringify(res.body)).toBe(201);
+  return res.body.workspace;
+}
+
+const listed = async (): Promise<WorkspaceRecord[]> =>
+  (await api("GET", "/api/workspaces")).body.workspaces;
+
+async function waitFor<T>(probe: () => Promise<T | undefined | false>, label: string): Promise<T> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const value = await probe();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+async function chatIn(workspaceId: string): Promise<string> {
+  const res = await api("POST", "/api/chat/sessions", { workspaceId, provider: "claude", mode: "auto" });
+  return res.body.session.sessionId;
+}
+const session = async (id: string): Promise<ChatSessionState> =>
+  (await api("GET", `/api/chat/sessions/${id}`)).body.session;
+const say = async (id: string, prompt: string) =>
+  expect((await api("POST", `/api/chat/sessions/${id}/turns`, { prompt })).status).toBe(202);
+const idle = (id: string) => waitFor(async () => (await session(id)).status === "idle", "the turn");
+
+async function callTool(caller: string, name: string, args: unknown = {}) {
+  await idle(caller);
+  const prompt = `TOOL ${JSON.stringify({ name, args })}`;
+  await say(caller, prompt);
+  const answer = await waitFor(async () => {
+    const { messages } = await session(caller);
+    const at = messages.findLastIndex((m) => m.text === prompt);
+    const reply = messages[at + 1];
+    return reply && !reply.streaming && reply.text;
+  }, `${name} to answer`);
+  const parsed = JSON.parse(answer) as { isError?: boolean; content: Array<{ text: string }> };
+  const text = parsed.content[0]!.text;
+  return { isError: parsed.isError === true, text, data: parsed.isError ? null : JSON.parse(text) };
+}
+
+const removal = async (id: string) => (await api("GET", `/api/workspaces/${id}/removal`)).body;
+const archive = (id: string, body: unknown = {}) => api("POST", `/api/workspaces/${id}/archive`, body);
+
+describe("worktree workspaces", () => {
+  it("lets two agents change the same file at once in separate worktrees", async () => {
+    const [one, two] = [await newWorktree("feat/one"), await newWorktree("feat/two")];
+    expect([one.git?.branch, two.git?.branch]).toEqual(["feat/one", "feat/two"]);
+    expect(one.git?.repositoryId).toBe((await listed())[0]!.git?.repositoryId);
+
+    const gate = join(sandbox.dir, "go");
+    const [first, second] = [await chatIn(one.id), await chatIn(two.id)];
+    await say(first, `WRITE ${gate} cart.ts from the first agent`);
+    await say(second, `WRITE ${gate} cart.ts from the second agent`);
+    await waitFor(async () => {
+      const states = [await session(first), await session(second)];
+      return states.every((s) => s.status === "running");
+    }, "both turns to run");
+    writeFileSync(gate, "");
+    await Promise.all([idle(first), idle(second)]);
+
+    expect(readFileSync(join(one.cwd, "cart.ts"), "utf8")).toBe("from the first agent\n");
+    expect(readFileSync(join(two.cwd, "cart.ts"), "utf8")).toBe("from the second agent\n");
+    expect(git(sandbox.repo, "status", "--porcelain").trim()).toBe("");
+  }, 30_000);
+
+  it("names a branch when none is given", async () => {
+    const made = await newWorktree();
+    expect(made.git?.branch).toMatch(/^[a-z]+-[a-z]+$/);
+    expect(made.name).toBe(made.git?.branch);
+    expect(made.cwd.startsWith(join(realpathSync(home), "worktrees") + "/")).toBe(true);
+    const options = await api("GET", `/api/workspaces/${made.id}/worktrees`);
+    expect(options.body.suggestedName).toMatch(/^[a-z]+-[a-z]+$/);
+    expect(options.body.local).not.toContain(options.body.suggestedName);
+  });
+
+  it.each([
+    ["uncommitted work", (folder: string) => write(folder, "idea.md", "mine\n"), { untracked: ["idea.md"] }],
+    ["an unpushed commit", (folder: string) => commit(folder, "cart.ts", "mine\n", "my commit"), {
+      commits: { count: 1, subjects: ["my commit"] },
+    }],
+  ])("does not remove %s without confirmation", async (_name, work, shown) => {
+    const made = await newWorktree("topic");
+    work(made.cwd);
+
+    const refused = await archive(made.id);
+    expect(refused.status).toBe(409);
+    expect(refused.body.removal).toMatchObject({ removesFolder: true, ...shown });
+    expect(existsSync(made.cwd)).toBe(true);
+    expect((await listed()).map((w) => w.id)).toContain(made.id);
+
+    // A confirmation of something else does not count.
+    write(made.cwd, "later.md", "newer\n");
+    expect((await archive(made.id, { confirm: refused.body.removal.confirmation })).status).toBe(409);
+    expect(existsSync(join(made.cwd, "later.md"))).toBe(true);
+
+    const confirm = (await removal(made.id)).confirmation;
+    expect((await archive(made.id, { confirm })).body).toMatchObject({ removedFolder: true });
+    expect(existsSync(made.cwd)).toBe(false);
+    expect((await listed()).map((w) => w.id)).toEqual([shop]);
+    expect(git(sandbox.repo, "branch", "--list", "topic").trim()).toBe("topic");
+  });
+
+  it("removes a worktree with nothing to lose straight away", async () => {
+    const made = await newWorktree("topic");
+    write(made.cwd, ".env", "KEY=1\n");
+    const session1 = await chatIn(made.id);
+    expect((await archive(made.id)).body).toMatchObject({ status: "archived", removedFolder: true });
+    expect(existsSync(made.cwd)).toBe(false);
+    const chats = (await api("GET", "/api/chat/sessions")).body.sessions as ChatSessionState[];
+    expect(chats.map((s) => s.sessionId)).not.toContain(session1);
+  });
+
+  it("asks before stopping a running agent and terminal, then stops them", async () => {
+    const made = await newWorktree("topic");
+    const busy = await chatIn(made.id);
+    await say(busy, "HOLD");
+    const terminal = await api("POST", "/api/terminals", { workspaceId: made.id });
+    expect(terminal.status).toBe(201);
+
+    const refused = await archive(made.id);
+    expect(refused.status).toBe(409);
+    expect(refused.body.removal).toMatchObject({ runningChats: 1, runningTerminals: 1, chats: 1 });
+    expect((await session(busy)).status).toBe("running");
+
+    const done = await archive(made.id, { confirm: refused.body.removal.confirmation });
+    expect(done.body).toMatchObject({ removedFolder: true });
+    expect(daemon.listTerminals(made.id)).toEqual([]);
+    expect(existsSync(made.cwd)).toBe(false);
+  }, 30_000);
+
+  it("starts nothing new in a folder while it is being removed", async () => {
+    const made = await newWorktree("topic");
+    const chat = await chatIn(made.id);
+    const started = join(sandbox.dir, "removing");
+    const undo = shimGit(sandbox.dir, "worktree remove", `touch '${started}'; sleep 1`);
+    try {
+      const confirm = (await removal(made.id)).confirmation;
+      const removing = archive(made.id, { confirm });
+      await waitFor(async () => existsSync(started), "git to start removing");
+
+      const attempts = await Promise.all([
+        api("POST", "/api/terminals", { workspaceId: made.id }),
+        api("POST", `/api/chat/sessions/${chat}/turns`, { prompt: "HOLD" }),
+        api("POST", "/api/chat/sessions", { workspaceId: made.id, provider: "claude" }),
+        api("POST", "/api/workspaces", { cwd: made.cwd }),
+      ]);
+      expect(attempts.map((a) => a.status)).toEqual([400, 409, 404, 400]);
+      // Still listed, so that quitting now would not lose sight of the folder.
+      expect((await listed()).map((w) => w.id)).toContain(made.id);
+      // And that must not read as done.
+      expect((await api("GET", `/api/workspaces/${made.id}/removal`)).status).toBe(409);
+      expect(existsSync(made.cwd), "the attempts came too late to show anything").toBe(true);
+      expect((await removing).body).toMatchObject({ removedFolder: true });
+      expect((await listed()).map((w) => w.id)).not.toContain(made.id);
+      expect(daemon.listTerminals(made.id)).toEqual([]);
+    } finally {
+      undo();
+    }
+  }, 30_000);
+
+  it("does not archive a worktree that is still being set up", async () => {
+    write(sandbox.repo, ".worktreeinclude", ".env\n");
+    write(sandbox.repo, ".env", "KEY=1\n");
+    const undo = shimGit(sandbox.dir, "ls-files -z --others", "sleep 1");
+    try {
+      const creating = api("POST", `/api/workspaces/${shop}/worktrees`, {
+        branch: { kind: "new", name: "topic" },
+      });
+      const id = await waitFor(
+        async () => (await listed()).find((w) => w.name === "topic")?.id,
+        "the workspace to be listed",
+      );
+      expect((await archive(id)).status).toBe(409);
+      expect((await creating).status).toBe(201);
+    } finally {
+      undo();
+    }
+  }, 30_000);
+
+  it("says so when a listed file could not be copied, and keeps the worktree", async () => {
+    write(sandbox.repo, ".worktreeinclude", ".env\n");
+    write(sandbox.repo, ".env", "KEY=1\n");
+    const undo = shimGit(sandbox.dir, "ls-files -z --others", "exit 128");
+    try {
+      const res = await api("POST", `/api/workspaces/${shop}/worktrees`, {
+        branch: { kind: "new", name: "topic" },
+      });
+      expect(res.status).toBe(201);
+      expect(res.body.warnings.join()).toContain("not copied");
+      expect((await listed()).map((w) => w.id)).toContain(res.body.workspace.id);
+    } finally {
+      undo();
+    }
+  });
+
+  it("leaves no worktree or branch behind when the workspace cannot be recorded", async () => {
+    // A folder where the list is kept makes saving it fail.
+    rmSync(join(home, "workspaces.json"));
+    mkdirSync(join(home, "workspaces.json", "in-the-way"), { recursive: true });
+    const res = await api("POST", `/api/workspaces/${shop}/worktrees`, {
+      branch: { kind: "new", name: "topic" },
+    });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(git(sandbox.repo, "worktree", "list").trim().split("\n")).toHaveLength(1);
+    expect(git(sandbox.repo, "branch", "--list", "topic").trim()).toBe("");
+    const folders = readdirSync(join(home, "worktrees"));
+    expect(folders.flatMap((folder) => readdirSync(join(home, "worktrees", folder)))).toEqual([]);
+  });
+
+  it("starts setup commands once when allowed twice at once", async () => {
+    commit(sandbox.repo, "gomsoon.json", JSON.stringify({ worktree: { setup: "sleep 30" } }));
+    git(sandbox.repo, "push", "-q", "origin", "main");
+    const first = await api("POST", `/api/workspaces/${shop}/worktrees`, {
+      branch: { kind: "new", name: "one" },
+    });
+    const { id } = first.body.workspace;
+    const decision = { hash: first.body.setup.hash, run: true };
+    const answers = await Promise.all([
+      api("POST", `/api/workspaces/${id}/setup`, decision),
+      api("POST", `/api/workspaces/${id}/setup`, decision),
+    ]);
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 409]);
+    expect(daemon.listTerminals(id)).toHaveLength(1);
+  });
+
+  it("explains a branch whose worktree folder was deleted", async () => {
+    const outside = join(sandbox.dir, "by-hand");
+    git(sandbox.repo, "worktree", "add", "-q", "-b", "by-hand", outside);
+    rmSync(outside, { recursive: true });
+    const res = await api("POST", `/api/workspaces/${shop}/worktrees`, {
+      branch: { kind: "existing", name: "by-hand" },
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toContain("git worktree prune");
+  });
+
+  it("leaves the terminals of a plain folder alone", async () => {
+    expect((await api("POST", "/api/terminals", { workspaceId: shop })).status).toBe(201);
+    expect(await removal(shop)).toMatchObject({ runningTerminals: 0, needsConfirmation: false });
+    expect((await archive(shop)).status).toBe(200);
+    expect(daemon.listTerminals(shop)).toHaveLength(1);
+  });
+
+  it("keeps the name of a workspace an agent only reopens", async () => {
+    const made = await newWorktree("topic");
+    const caller = await chatIn(shop);
+    const again = await callTool(caller, "create_workspace", {
+      worktree: true,
+      existingBranch: "topic",
+      name: "Renamed",
+    });
+    expect(again.isError, again.text).toBe(false);
+    expect((await listed()).find((w) => w.id === made.id)?.name).toBe("topic");
+  }, 30_000);
+
+  it("counts and stops what still runs in a folder that was taken off the list", async () => {
+    const made = await newWorktree("topic");
+    mkdirSync(join(made.cwd, "web"));
+    const sub = (await api("POST", "/api/workspaces", { cwd: join(made.cwd, "web") })).body.workspace;
+    const chat = await chatIn(sub.id);
+    expect((await archive(sub.id)).status).toBe(200);
+    // Its chat and a terminal can still be started again.
+    await say(chat, "HOLD");
+    expect((await api("POST", "/api/terminals", { workspaceId: sub.id })).status).toBe(201);
+
+    const refused = await archive(made.id);
+    expect(refused.status).toBe(409);
+    expect(refused.body.removal).toMatchObject({ runningChats: 1, runningTerminals: 1 });
+    await archive(made.id, { confirm: refused.body.removal.confirmation });
+    expect(existsSync(made.cwd)).toBe(false);
+    expect(daemon.listTerminals(sub.id)).toEqual([]);
+    const chats = (await api("GET", "/api/chat/sessions")).body.sessions as ChatSessionState[];
+    expect(chats.map((s) => s.sessionId)).not.toContain(chat);
+  }, 30_000);
+
+  it("opens a worktree made elsewhere and never removes it", async () => {
+    const outside = join(sandbox.dir, "by-hand");
+    git(sandbox.repo, "worktree", "add", "-q", "-b", "by-hand", outside);
+    const options = (await api("GET", `/api/workspaces/${shop}/worktrees`)).body;
+    expect(options.worktrees).toEqual([{ path: outside, branch: "by-hand" }]);
+
+    const opened = (await api("POST", "/api/workspaces", { cwd: outside })).body.workspace;
+    expect(await removal(opened.id)).toMatchObject({ removesFolder: false, needsConfirmation: false });
+    expect((await archive(opened.id)).body).toMatchObject({ removedFolder: false });
+    expect(existsSync(join(outside, "cart.ts"))).toBe(true);
+    expect((await listed()).map((w) => w.id)).toEqual([shop]);
+  });
+
+  it("opens the folder that already has the branch instead of making another", async () => {
+    const made = await newWorktree("topic");
+    const again = await api("POST", `/api/workspaces/${shop}/worktrees`, {
+      branch: { kind: "existing", name: "topic" },
+    });
+    expect(again.status).toBe(200);
+    expect(again.body).toMatchObject({ created: false, workspace: { id: made.id } });
+  });
+
+  it("keeps a folder it cannot account for and only takes it off the list", async () => {
+    const made = await newWorktree("topic");
+    git(sandbox.repo, "worktree", "lock", made.cwd);
+    const refused = await archive(made.id);
+    expect(refused.body.removal).toMatchObject({ removesFolder: false, needsConfirmation: true });
+    expect(refused.body.removal.keptReason).toContain("locked");
+    const done = await archive(made.id, { confirm: refused.body.removal.confirmation });
+    expect(done.body).toMatchObject({ removedFolder: false });
+    expect(existsSync(join(made.cwd, "cart.ts"))).toBe(true);
+  });
+
+  it("follows the branch checked out in a workspace", async () => {
+    const made = await newWorktree("topic");
+    git(made.cwd, "checkout", "-q", "-b", "moved");
+    expect((await listed()).find((w) => w.id === made.id)?.git?.branch).toBe("moved");
+  });
+
+  it("still knows its worktrees after a restart", async () => {
+    const made = await newWorktree("topic");
+    await daemon.close();
+    daemon = await boot();
+    expect(await removal(made.id)).toMatchObject({ removesFolder: true, needsConfirmation: false });
+  });
+
+  it("asks before running a repository's setup commands, once per list", async () => {
+    commit(sandbox.repo, "gomsoon.json", JSON.stringify({ worktree: { setup: ["touch $GOMSOON_WORKTREE_PATH/ready"] } }));
+    write(sandbox.repo, ".worktreeinclude", ".env\n");
+    write(sandbox.repo, ".env", "KEY=1\n");
+    git(sandbox.repo, "push", "-q", "origin", "main");
+
+    const first = await api("POST", `/api/workspaces/${shop}/worktrees`, {
+      branch: { kind: "new", name: "one" },
+    });
+    expect(first.body.setup).toMatchObject({
+      status: "needs_approval",
+      commands: ["touch $GOMSOON_WORKTREE_PATH/ready"],
+    });
+    const { cwd, id } = first.body.workspace;
+    expect(readFileSync(join(cwd, ".env"), "utf8")).toBe("KEY=1\n");
+    expect(existsSync(join(cwd, "ready"))).toBe(false);
+
+    const stale = await api("POST", `/api/workspaces/${id}/setup`, { hash: "other", run: true });
+    expect(stale.status).toBe(409);
+    const allowed = await api("POST", `/api/workspaces/${id}/setup`, {
+      hash: first.body.setup.hash,
+      run: true,
+    });
+    expect(allowed.body.setup.status).toBe("running");
+    await waitFor(async () => existsSync(join(cwd, "ready")), "the setup command");
+
+    const second = await api("POST", `/api/workspaces/${shop}/worktrees`, {
+      branch: { kind: "new", name: "two" },
+    });
+    expect(second.body.setup.status).toBe("running");
+    await waitFor(async () => existsSync(join(second.body.workspace.cwd, "ready")), "the setup command");
+
+    commit(sandbox.repo, "gomsoon.json", JSON.stringify({ worktree: { setup: "touch other" } }));
+    const third = await api("POST", `/api/workspaces/${shop}/worktrees`, {
+      branch: { kind: "new", name: "three", base: "main" },
+    });
+    expect(third.body.setup).toMatchObject({ status: "needs_approval", commands: ["touch other"] });
+  }, 30_000);
+
+  it("lets an agent make a worktree, and refuses to delete its work unless forced", async () => {
+    const caller = await chatIn(shop);
+    const made = await callTool(caller, "create_workspace", { worktree: true, branch: "agent/task" });
+    expect(made.data.workspace).toMatchObject({ branch: "agent/task", worktree: true });
+    const { id, path } = made.data.workspace;
+    expect((await callTool(caller, "list_workspaces")).text).toContain("agent/task");
+
+    write(path, "idea.md", "mine\n");
+    const refused = await callTool(caller, "archive_workspace", { workspaceId: id });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("1 untracked file");
+    expect(existsSync(join(path, "idea.md"))).toBe(true);
+
+    const forced = await callTool(caller, "archive_workspace", { workspaceId: id, force: true });
+    expect(forced.data).toMatchObject({ archived: true, removedFolder: true });
+    expect(existsSync(path)).toBe(false);
+  }, 30_000);
+
+  it("does not let an agent remove a worktree it cannot account for, even forced", async () => {
+    const made = await newWorktree("topic");
+    git(sandbox.repo, "worktree", "lock", made.cwd);
+    const caller = await chatIn(shop);
+    const forced = await callTool(caller, "archive_workspace", { workspaceId: made.id, force: true });
+    expect(forced.data).toMatchObject({ removedFolder: false });
+    expect(existsSync(join(made.cwd, "cart.ts"))).toBe(true);
+  }, 30_000);
+
+  it("tells a schedule whose folder was removed", async () => {
+    const made = await newWorktree("topic");
+    const planned = await api("POST", "/api/schedules", {
+      prompt: "Report",
+      cwd: made.cwd,
+      provider: "claude",
+      cron: "0 9 1 * *",
+      timeZone: "UTC",
+    });
+    expect(planned.status).toBe(201);
+    await archive(made.id);
+    const run = await api("POST", `/api/schedules/${planned.body.schedule.id}/run`);
+    expect(run.status).toBe(400);
+    expect(run.body.message).toContain("Folder not found");
+    expect(existsSync(made.cwd)).toBe(false);
+  }, 30_000);
+});

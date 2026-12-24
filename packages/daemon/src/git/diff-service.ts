@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { lstat, open, readlink, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import type {
@@ -8,12 +7,12 @@ import type {
   WorkspaceDiffResponse,
 } from "@gomsoon/protocol";
 import { WorkspaceDiffResponseSchema } from "@gomsoon/protocol";
+import { resolveFilterNeutralizationEnv, runGit } from "./run-git.js";
 
 const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const DEFAULT_MAX_FILE_PATCH_BYTES = 128 * 1024;
 const DEFAULT_MAX_TOTAL_PATCH_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 150;
-const GIT_TIMEOUT_MS = 15_000;
 const BINARY_PROBE_BYTES = 8192;
 
 export class GitDiffError extends Error {
@@ -30,124 +29,6 @@ export interface ComputeGitDiffOptions {
   maxFilePatchBytes?: number;
   maxTotalPatchBytes?: number;
   maxFiles?: number;
-}
-
-interface GitExecResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  maxBufferExceeded: boolean;
-}
-
-const BASE_SAFE_GIT_ARGS: readonly string[] = [
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "core.hooksPath=/dev/null",
-  "-c",
-  "safe.bareRepository=explicit",
-  "-c",
-  "diff.external=",
-  "-c",
-  "diff.submodule=short",
-  "-c",
-  "core.quotepath=false",
-];
-
-function runGit(
-  cwd: string,
-  args: string[],
-  maxBuffer = 16 * 1024 * 1024,
-  extraEnv?: Record<string, string>,
-): Promise<GitExecResult> {
-  return new Promise((resolvePromise) => {
-    execFile(
-      "git",
-      [...BASE_SAFE_GIT_ARGS, ...args],
-      {
-        cwd,
-        timeout: GIT_TIMEOUT_MS,
-        maxBuffer,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          GIT_TERMINAL_PROMPT: "0",
-          GIT_OPTIONAL_LOCKS: "0",
-          GIT_NO_LAZY_FETCH: "1",
-          ...(extraEnv ?? {}),
-        },
-      },
-      (error, stdout, stderr) => {
-        if (!error) {
-          resolvePromise({ exitCode: 0, stdout, stderr, maxBufferExceeded: false });
-          return;
-        }
-        const errWithCode = error as NodeJS.ErrnoException & { code?: number | string };
-        const maxBufferExceeded = errWithCode.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-        const code = typeof errWithCode.code === "number" ? errWithCode.code : 1;
-        resolvePromise({
-          exitCode: code,
-          stdout: stdout ?? "",
-          stderr: stderr ?? "",
-          maxBufferExceeded,
-        });
-      },
-    );
-  });
-}
-
-async function resolveFilterNeutralizationEnv(
-  repoRoot: string,
-): Promise<Record<string, string>> {
-  const res = await runGit(repoRoot, [
-    "config",
-    "--includes",
-    "--show-scope",
-    "--name-only",
-    "-z",
-    "--get-regexp",
-    "^filter\\..*\\.(clean|smudge|process|required)$",
-  ]);
-  // git config --get-regexp exits 1 when no keys match; any other non-zero exit fails closed.
-  if (res.exitCode !== 0 && res.exitCode !== 1) {
-    throw new GitDiffError(
-      res.stderr.trim() || "Failed to inspect repository git filter configuration",
-    );
-  }
-  if (res.exitCode === 1 || !res.stdout) {
-    return {};
-  }
-  const tokens = res.stdout.split("\0");
-  const names = new Set<string>();
-  for (let i = 0; i + 1 < tokens.length; i += 2) {
-    const scope = tokens[i];
-    const key = tokens[i + 1];
-    if (scope !== "local" && scope !== "worktree") continue;
-    if (!key) continue;
-    const match = /^filter\.(.+)\.(?:clean|smudge|process|required)$/i.exec(key);
-    if (match?.[1]) {
-      names.add(match[1]);
-    }
-  }
-  if (names.size === 0) {
-    return {};
-  }
-  // Use GIT_CONFIG_COUNT/KEY_n/VALUE_n so filter names containing '=' are neutralized safely.
-  const env: Record<string, string> = {};
-  let idx = 0;
-  const pushOverride = (key: string, value: string) => {
-    env[`GIT_CONFIG_KEY_${idx}`] = key;
-    env[`GIT_CONFIG_VALUE_${idx}`] = value;
-    idx += 1;
-  };
-  for (const name of names) {
-    pushOverride(`filter.${name}.clean`, "");
-    pushOverride(`filter.${name}.smudge`, "");
-    pushOverride(`filter.${name}.process`, "");
-    pushOverride(`filter.${name}.required`, "false");
-  }
-  env["GIT_CONFIG_COUNT"] = String(idx);
-  return env;
 }
 
 function truncateUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
@@ -440,7 +321,9 @@ export async function computeWorkspaceGitDiff(
     }
   }
 
-  const filterNeutralizeEnv = await resolveFilterNeutralizationEnv(repoRoot);
+  const filterNeutralizeEnv = await resolveFilterNeutralizationEnv(repoRoot).catch((error) => {
+    throw new GitDiffError(error instanceof Error ? error.message : String(error));
+  });
   const diffBaseArgs = [
     "--literal-pathspecs",
     "diff",

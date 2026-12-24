@@ -7,6 +7,7 @@ import {
   SessionAlreadyImportedError,
   SessionImportService,
   SessionNotFoundError,
+  WorkspaceMismatchError,
 } from "./session-importer.js";
 
 describe("SessionImportService", () => {
@@ -172,6 +173,27 @@ describe("SessionImportService", () => {
     const transcript = await reloaded.getTranscript(claudeRecord.id);
     expect(transcript?.messages).toHaveLength(2);
     expect(transcript?.messages[0]?.text).toBe("Claude prompt in alpha");
+  });
+
+  it("does not import into a folder that is being removed", async () => {
+    const env = await seedAllProviders();
+    const service = await SessionImportService.create({
+      homeDir: env.homeDir,
+      scannerRoots: {
+        claudeDir: env.claudeDir,
+        codexDir: env.codexDir,
+        geminiDir: env.geminiDir,
+      },
+      isRemoving: (folder) => folder.endsWith("repo-alpha"),
+    });
+
+    const bulk = await service.importAllActiveSessions();
+    expect(bulk.importedCount).toBe(1);
+    expect(bulk.failedSessions.map((s) => s.provider).sort()).toEqual(["claude", "codex"]);
+    expect(service.listWorkspaces().map((w) => w.name)).toEqual(["repo-beta"]);
+    await expect(
+      service.importSingleSession({ provider: "claude", nativeId: "c1" }),
+    ).rejects.toBeInstanceOf(WorkspaceMismatchError);
   });
 
   it("rejects active duplicates on single import, skips archived sessions in bulk import, restores on explicit single import, and blocks path traversal", async () => {

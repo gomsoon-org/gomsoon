@@ -3,6 +3,7 @@ import type { SidebarWorkspaceSort, WorkspaceSummary } from "@gomsoon/protocol";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ArchiveIcon,
+  BranchIcon,
   CheckIcon,
   ChevronIcon,
   ClockIcon,
@@ -16,8 +17,17 @@ import {
 } from "./SidebarIcons";
 import { SortableDragHandle, SortableList } from "./SortableList";
 import { moveAmongSiblings, nestByParent, type NestedRow } from "./nestChats";
+import {
+  archiveLabel,
+  branchLabel,
+  projectOrder,
+  repositoryBlocks,
+  type GitPlace,
+} from "./repoBlocks";
 import { formatRelativeAge } from "./sidebarActions";
 import type { SidebarSyncController } from "./useDaemonSidebarSync";
+
+const NO_PLACES: ReadonlyMap<string, GitPlace> = new Map();
 
 const SORT_OPTIONS: ReadonlyArray<{ value: SidebarWorkspaceSort; label: string }> = [
   { value: "updated", label: "Last updated" },
@@ -41,6 +51,9 @@ export function Sidebar({
   onOpenImport,
   onAddWorkspace,
   onNewChatInProject,
+  places = NO_PLACES,
+  onNewWorktree,
+  onArchiveWorkspace,
   onRestoreWorkspace,
   onOpenSchedules,
   schedulesActive,
@@ -53,6 +66,10 @@ export function Sidebar({
   onOpenImport?: () => void;
   onAddWorkspace?: () => void;
   onNewChatInProject?: (projectId: string) => void;
+  /** Where each project's folder stands in git, by project id. */
+  places?: ReadonlyMap<string, GitPlace>;
+  onNewWorktree?: (projectId: string) => void;
+  onArchiveWorkspace?: (projectId: string) => void;
   onRestoreWorkspace?: (workspaceId: string) => void;
   onOpenSchedules?: () => void;
   schedulesActive?: boolean;
@@ -251,6 +268,187 @@ export function Sidebar({
     );
   };
 
+  const newChat = (projectId: string) => {
+    onNewChatInProject?.(projectId);
+    onCloseMobile?.();
+  };
+
+  const renderNewChatButton = (projectId: string, where: string) =>
+    onNewChatInProject && (
+      <button
+        type="button"
+        className="sb-more-btn sb-more-btn-inline"
+        aria-label={`New chat in ${where}`}
+        title={`New chat in ${where}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          newChat(projectId);
+        }}
+      >
+        <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1 }}>
+          +
+        </span>
+      </button>
+    );
+
+  const renderMenu = (
+    menuKey: string,
+    label: string,
+    items: ReadonlyArray<{ label: string; disabled?: boolean; onSelect: () => void } | false>,
+  ) => {
+    const open = openRowMenu === menuKey;
+    return (
+      <>
+        <button
+          type="button"
+          className="sb-more-btn sb-more-btn-inline"
+          aria-label={label}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={(e) => {
+            e.stopPropagation();
+            setDisplayMenuOpen(false);
+            setOpenRowMenu(open ? null : menuKey);
+          }}
+        >
+          <MoreIcon size={12} />
+        </button>
+        {open && (
+          <div role="menu" aria-label={label} className="sb-row-menu" onClick={(e) => e.stopPropagation()}>
+            {items.map(
+              (item) =>
+                item && (
+                  <button
+                    key={item.label}
+                    type="button"
+                    role="menuitem"
+                    className="sb-menu-item"
+                    disabled={item.disabled}
+                    onClick={() => {
+                      item.onSelect();
+                      setOpenRowMenu(null);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ),
+            )}
+          </div>
+        )}
+      </>
+    );
+  };
+
+  const archiveItem = (projectId: string) => {
+    const label = archiveLabel(places.get(projectId));
+    return (
+      Boolean(onArchiveWorkspace) &&
+      label !== null && {
+        label,
+        onSelect: () => {
+          onArchiveWorkspace?.(projectId);
+          onCloseMobile?.();
+        },
+      }
+    );
+  };
+
+  const renderChats = ({ project, workspaces, totalCount }: (typeof projected.projectGroups)[number]) => {
+    if (workspaces.length === 0) {
+      return <div className="sb-empty-note">{totalCount > 0 ? "Chats are in Pinned" : "No chats"}</div>;
+    }
+    const rows = nestByParent(workspaces);
+    return (
+      <SortableList
+        items={rows}
+        getKey={(row) => row.ws.id}
+        enabled={isManualSort}
+        onReorder={(nextIds) => controller.reorderProjectWorkspaces(project.id, nextIds)}
+        className="sb-rows-list"
+        renderItem={(row) => renderWorkspaceRow(rows, row, project.id, isManualSort)}
+      />
+    );
+  };
+
+  const renderRepository = (
+    id: string,
+    name: string,
+    groups: typeof projected.projectGroups,
+    index: number,
+  ) => {
+    const collapsed = collapsedProjects.has(id);
+    // The main checkout sorts first; without one, any folder of the repository will do.
+    const home = groups[0]!.project.id;
+    const menuKey = `proj:${id}`;
+    const moveBy = (delta: number) => moveBlockTo(arrayMove(blockIds, index, index + delta));
+    return (
+      <section aria-label={name}>
+        <div className="sb-project-header" data-menu-open={openRowMenu === menuKey ? "true" : undefined}>
+          <SortableDragHandle ariaLabel={`Reorder project ${name}`} />
+          <button
+            type="button"
+            className="sb-project-toggle"
+            aria-expanded={!collapsed}
+            onClick={() => toggleProjectCollapsed(id)}
+          >
+            <FolderIcon size={14} style={{ color: "var(--ink-muted)", flexShrink: 0 }} />
+            <span className="sb-project-name">{name}</span>
+            <ChevronIcon size={11} rotated={collapsed} />
+          </button>
+          <div className="sb-trailing">
+            {renderNewChatButton(home, name)}
+            {renderMenu(menuKey, `Project actions for ${name}`, [
+              Boolean(onNewChatInProject) && { label: "New chat", onSelect: () => newChat(home) },
+              Boolean(onNewWorktree) && {
+                label: "New worktree",
+                onSelect: () => {
+                  onNewWorktree?.(home);
+                  onCloseMobile?.();
+                },
+              },
+              { label: "Move project up", disabled: index === 0, onSelect: () => moveBy(-1) },
+              {
+                label: "Move project down",
+                disabled: index === blocks.length - 1,
+                onSelect: () => moveBy(1),
+              },
+            ])}
+          </div>
+        </div>
+        {!collapsed &&
+          groups.map((group) => {
+            const projectId = group.project.id;
+            const label = branchLabel({ git: places.get(projectId)!.git! }, group.project.name);
+            const branchKey = `branch:${projectId}`;
+            return (
+              <div key={projectId} className="sb-branch" role="group" aria-label={label}>
+                <div
+                  className="sb-branch-header"
+                  data-menu-open={openRowMenu === branchKey ? "true" : undefined}
+                >
+                  <BranchIcon />
+                  <span className="sb-branch-name" title={group.project.path}>
+                    {label}
+                  </span>
+                  <div className="sb-trailing">
+                    {renderNewChatButton(projectId, label)}
+                    {renderMenu(branchKey, `Branch actions for ${label}`, [
+                      Boolean(onNewChatInProject) && {
+                        label: "New chat",
+                        onSelect: () => newChat(projectId),
+                      },
+                      archiveItem(projectId),
+                    ])}
+                  </div>
+                </div>
+                {renderChats(group)}
+              </div>
+            );
+          })}
+      </section>
+    );
+  };
+
   const syncDotClass =
     connectionStatus === "connected"
       ? "sb-status-active"
@@ -267,7 +465,9 @@ export function Sidebar({
           ? `Saving v${sidebarState.version}...`
           : `v${sidebarState.version} synced`;
 
-  const visibleProjectIds = projected.projectGroups.map((g) => g.project.id);
+  const blocks = repositoryBlocks(projected.projectGroups, places);
+  const blockIds = blocks.map((block) => block.id);
+  const moveBlockTo = (order: string[]) => controller.reorderProjects(projectOrder(blocks, order));
   const pinnedRows = nestByParent(projected.pinnedWorkspaces);
 
   return (
@@ -468,30 +668,31 @@ export function Sidebar({
               <div className="sb-empty-note">All projects are hidden by current view filters.</div>
             ) : (
               <SortableList
-                items={projected.projectGroups}
-                getKey={(group) => group.project.id}
+                items={blocks}
+                getKey={(block) => block.id}
                 enabled
-                onReorder={controller.reorderProjects}
+                onReorder={moveBlockTo}
                 className="sb-projects-list"
-                renderItem={(group, pIndex) => {
-                  const { project, workspaces, totalCount } = group;
+                renderItem={(block, pIndex) => {
+                  if (block.kind === "repository") {
+                    return renderRepository(block.id, block.name, block.groups, pIndex);
+                  }
+                  const { group } = block;
+                  const { project } = group;
                   const collapsed = collapsedProjects.has(project.id);
                   const projMenuKey = `proj:${project.id}`;
-                  const isProjMenuOpen = openRowMenu === projMenuKey;
-                  const rows = nestByParent(workspaces);
 
                   const moveProjectBy = (delta: number) => {
                     const target = pIndex + delta;
-                    if (target < 0 || target >= visibleProjectIds.length) return;
-                    controller.reorderProjects(arrayMove(visibleProjectIds, pIndex, target));
-                    setOpenRowMenu(null);
+                    if (target < 0 || target >= blockIds.length) return;
+                    moveBlockTo(arrayMove(blockIds, pIndex, target));
                   };
 
                   return (
                     <section aria-label={project.name}>
                       <div
                         className="sb-project-header"
-                        data-menu-open={isProjMenuOpen ? "true" : undefined}
+                        data-menu-open={openRowMenu === projMenuKey ? "true" : undefined}
                       >
                         <SortableDragHandle ariaLabel={`Reorder project ${project.name}`} />
 
@@ -507,101 +708,28 @@ export function Sidebar({
                         </button>
 
                         <div className="sb-trailing">
-                          {onNewChatInProject && (
-                            <button
-                              type="button"
-                              className="sb-more-btn sb-more-btn-inline"
-                              aria-label={`New chat in ${project.name}`}
-                              title={`New chat in ${project.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onNewChatInProject(project.id);
-                                onCloseMobile?.();
-                              }}
-                            >
-                              <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1 }}>
-                                +
-                              </span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="sb-more-btn sb-more-btn-inline"
-                            aria-label={`Project actions for ${project.name}`}
-                            aria-haspopup="menu"
-                            aria-expanded={isProjMenuOpen}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDisplayMenuOpen(false);
-                              setOpenRowMenu(isProjMenuOpen ? null : projMenuKey);
-                            }}
-                          >
-                            <MoreIcon size={12} />
-                          </button>
-
-                          {isProjMenuOpen && (
-                            <div
-                              role="menu"
-                              aria-label={`Project actions for ${project.name}`}
-                              className="sb-row-menu"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              {onNewChatInProject && (
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  className="sb-menu-item"
-                                  onClick={() => {
-                                    onNewChatInProject(project.id);
-                                    setOpenRowMenu(null);
-                                    onCloseMobile?.();
-                                  }}
-                                >
-                                  New chat
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="sb-menu-item"
-                                disabled={pIndex === 0}
-                                onClick={() => moveProjectBy(-1)}
-                              >
-                                Move project up
-                              </button>
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="sb-menu-item"
-                                disabled={pIndex === visibleProjectIds.length - 1}
-                                onClick={() => moveProjectBy(1)}
-                              >
-                                Move project down
-                              </button>
-                            </div>
-                          )}
+                          {renderNewChatButton(project.id, project.name)}
+                          {renderMenu(projMenuKey, `Project actions for ${project.name}`, [
+                            Boolean(onNewChatInProject) && {
+                              label: "New chat",
+                              onSelect: () => newChat(project.id),
+                            },
+                            archiveItem(project.id),
+                            {
+                              label: "Move project up",
+                              disabled: pIndex === 0,
+                              onSelect: () => moveProjectBy(-1),
+                            },
+                            {
+                              label: "Move project down",
+                              disabled: pIndex === blockIds.length - 1,
+                              onSelect: () => moveProjectBy(1),
+                            },
+                          ])}
                         </div>
                       </div>
 
-                      {!collapsed &&
-                        (workspaces.length === 0 ? (
-                          <div className="sb-empty-note">
-                            {totalCount > 0 ? "Chats are in Pinned" : "No chats"}
-                          </div>
-                        ) : (
-                          <SortableList
-                            items={rows}
-                            getKey={(row) => row.ws.id}
-                            enabled={isManualSort}
-                            onReorder={(nextIds) =>
-                              controller.reorderProjectWorkspaces(project.id, nextIds)
-                            }
-                            className="sb-rows-list"
-                            renderItem={(row) =>
-                              renderWorkspaceRow(rows, row, project.id, isManualSort)
-                            }
-                          />
-                        ))}
+                      {!collapsed && renderChats(group)}
                     </section>
                   );
                 }}

@@ -856,3 +856,48 @@ input:focus-visible {
     scroll-behavior: auto !important;
   }
 }
+
+/* A repository shows its branches as sub-headers, with their chats under them. */
+.sb-branch-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 1px 24px;
+  border-radius: 7px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.sb-branch-header:hover {
+  background-color: var(--bg-hover);
+}
+
+.sb-branch-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-branch .sb-rows-list {
+  padding-left: 12px;
+}
+
+.sb-branch .sb-empty-note {
+  padding-left: 48px;
+}
+
+.sb-branch-header:hover .sb-more-btn,
+.sb-branch-header:focus-within .sb-more-btn,
+.sb-branch-header[data-menu-open="true"] .sb-more-btn {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .sb-branch-header .sb-more-btn {
+    opacity: 0.85;
+  }
+}
