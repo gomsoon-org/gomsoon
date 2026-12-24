@@ -34,6 +34,7 @@ import {
 import {
   acpMcpServers,
   AGENT_TOOLS_SERVER,
+  acpRequestedMcpServer,
   claudeMcpArgs,
   codexExecArgs,
   codexThreadConfig,
@@ -3661,6 +3662,8 @@ export class ChatRuntimeManager {
       { resolve: (v: unknown) => void; reject: (e: Error) => void }
     >();
     let acpSessionId: string | undefined;
+    // Without them, a server of the same name is the user's own.
+    let hasAgentTools = false;
     let acpNativePersisted = false;
     const commitAcpNativeId = () => {
       if (!run.cancelled && !acpNativePersisted && acpSessionId) {
@@ -3819,16 +3822,22 @@ export class ChatRuntimeManager {
                 : "Tool";
           const optionsList = Array.isArray(params["options"]) ? params["options"] : [];
           const info = summarizeInput(toolCall["rawInput"] ?? toolCall);
+          // The daemon applies the access mode to its own tools.
+          const isOwnTool =
+            hasAgentTools && acpRequestedMcpServer(provider, toolCall) === AGENT_TOOLS_SERVER;
+          const answer: Promise<PermissionDecision> = isOwnTool
+            ? Promise.resolve("allow_once")
+            : this.requestPermissionFromUser(state, run.turnId, input.mode, {
+                toolName,
+                summary: info.summary || `Approve ${toolName}`,
+                command: info.command,
+                filePath: info.filePath,
+                cwd: info.cwd,
+                input: info.formatted,
+                rawInput: toolCall["rawInput"] ?? toolCall,
+              });
 
-          void this.requestPermissionFromUser(state, run.turnId, input.mode, {
-            toolName,
-            summary: info.summary || `Approve ${toolName}`,
-            command: info.command,
-            filePath: info.filePath,
-            cwd: info.cwd,
-            input: info.formatted,
-            rawInput: toolCall["rawInput"] ?? toolCall,
-          }).then((decision) => {
+          void answer.then((decision) => {
             const pickOption = (preferredKinds: string[]): string | null => {
               for (const kind of preferredKinds) {
                 const found = optionsList.find(
@@ -3995,6 +4004,7 @@ export class ChatRuntimeManager {
 
       let supportsSetMode = false;
       const mcpServers = acpMcpServers(run.agentTools, caps);
+      hasAgentTools = mcpServers.length > 0;
       const extraDirectories =
         run.attachments && acpAcceptsDirectories(caps)
           ? { additionalDirectories: [run.attachments.directory] }
