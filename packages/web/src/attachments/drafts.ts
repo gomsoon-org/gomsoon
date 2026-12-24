@@ -23,7 +23,12 @@ export interface DraftDeps {
   prepare(file: File): Promise<PreparedFile>;
   upload(sessionId: string, file: UploadFile, options: UploadOptions): Promise<ChatAttachment>;
   remove(sessionId: string, id: string): Promise<unknown>;
+  /** Resolves when a lost connection to the Mac is back; null while there is none to wait for. */
+  reconnection?(): Promise<void> | null;
 }
+
+/** A connection that keeps dropping without taking new bytes is not worth another try. */
+const MAX_DROPS_WITHOUT_PROGRESS = 3;
 
 interface Entry {
   sessionId: string;
@@ -168,22 +173,7 @@ export class AttachmentDrafts {
         throw new Error(`Larger than ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB`);
       }
       entry.started = true;
-      const upload = this.deps.upload(
-        sessionId,
-        { id, name, mimeType, blob, preview },
-        {
-          signal: abort.signal,
-          onProgress: (sent, size) =>
-            this.update(sessionId, id, { progress: size ? sent / size : 0 }),
-        },
-      );
-      void upload
-        .catch(() => undefined)
-        .then(() => {
-          if (abort.signal.aborted) return this.deps.remove(sessionId, id);
-        })
-        .catch(() => undefined);
-      await Promise.race([upload, aborted(abort.signal)]);
+      await this.uploadThroughDrops(id, entry, { id, name, mimeType, blob, preview });
       if (abort.signal.aborted) return;
       this.update(sessionId, id, { status: "done", progress: 1 });
     } catch (err) {
@@ -192,6 +182,43 @@ export class AttachmentDrafts {
         status: "failed",
         error: err instanceof Error ? err.message : String(err),
       });
+    }
+  }
+
+  /** A phone can lose the connection while another screen, such as the file picker, is open. */
+  private async uploadThroughDrops(id: string, entry: Entry, file: UploadFile): Promise<void> {
+    const { sessionId, abort } = entry;
+    let held = 0;
+    let drops = 0;
+    for (;;) {
+      const upload = this.deps.upload(sessionId, file, {
+        signal: abort.signal,
+        onProgress: (sent, size) => {
+          if (sent > held) {
+            held = sent;
+            drops = 0;
+          }
+          this.update(sessionId, id, { progress: size ? sent / size : 0 });
+        },
+      });
+      void upload
+        .catch(() => undefined)
+        .then(() => {
+          if (abort.signal.aborted) return this.deps.remove(sessionId, id);
+        })
+        .catch(() => undefined);
+      try {
+        await Promise.race([upload, aborted(abort.signal)]);
+        return;
+      } catch (err) {
+        const back = abort.signal.aborted ? null : this.deps.reconnection?.();
+        if (!back || drops >= MAX_DROPS_WITHOUT_PROGRESS) throw err;
+        drops += 1;
+        this.update(sessionId, id, { status: "waiting" });
+        await Promise.race([back, aborted(abort.signal)]);
+        if (abort.signal.aborted) return;
+        this.update(sessionId, id, { status: "uploading" });
+      }
     }
   }
 }

@@ -483,6 +483,57 @@ describe("RemoteRelayClient", () => {
     client.disconnectAndForget();
   });
 
+  it("tells when a lost connection is back, and stops waiting once the Mac is unpaired", async () => {
+    const daemonKeys = generateKeyPair();
+    const daemonPublicKey = exportPublicKey(daemonKeys.publicKey);
+    const keyFingerprint = computePublicKeyFingerprint(daemonPublicKey);
+    const host: StoredRemoteHost = {
+      hostName: "Mac",
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"d".repeat(52)}`,
+      daemonPublicKey,
+      keyFingerprint,
+      deviceId: "dev_1",
+      deviceName: "Phone",
+      deviceToken: "devtok_1",
+    };
+    const daemonSides: Transport[] = [];
+    const client = new RemoteRelayClient({
+      storage: { getItem: () => JSON.stringify(host), setItem: () => {}, removeItem: () => {} },
+      createTransport: () => {
+        const { clientTransport, daemonTransport } = createInMemoryLinkedTransports();
+        daemonSides.push(daemonTransport);
+        void openDaemonSecureChannel(daemonTransport, { daemonKeyPair: daemonKeys }).then((ch) => {
+          ch.onMessage(() => {
+            const device = { id: "dev_1", name: "Phone", pairedAt: "2026-12-23T01:00:00.000Z", lastSeenAt: "2026-12-23T01:00:00.000Z" };
+            const daemonInfo = { hostName: "Mac", protocolVersion: 1, keyFingerprint };
+            void ch.send(JSON.stringify({ type: "auth_ok", device, daemonInfo }));
+          });
+        });
+        return Promise.resolve(clientTransport);
+      },
+    });
+    await client.connectStoredHost();
+    expect(client.reconnection()).toBeNull();
+
+    daemonSides[0]!.close(1006, "gone");
+    await vi.waitFor(() => expect(client.isConnected()).toBe(false));
+    let back = false;
+    const waiting = client.reconnection()!.then(() => (back = true));
+    await Promise.resolve();
+    expect(back).toBe(false);
+    await client.connectStoredHost();
+    await waiting;
+    expect(client.isConnected()).toBe(true);
+
+    daemonSides[1]!.close(1006, "gone");
+    await vi.waitFor(() => expect(client.isConnected()).toBe(false));
+    const unpaired = client.reconnection()!;
+    client.disconnectAndForget();
+    await unpaired;
+    expect(client.reconnection()).toBeNull();
+  });
+
   it("ignores stale reconnect invalid_token after re-pairing and shares in-flight connectStoredHost promise (P2-M4, P2-M6)", async () => {
     const oldKeys = generateKeyPair();
     const newKeys = generateKeyPair();

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { attachmentUploadApi, removeAttachment } from "../api";
 import { newRequestId } from "../failed-sends";
+import { sharedRemoteClient } from "../remote-client";
 import { AttachmentDrafts } from "./drafts";
 import { prepareFile } from "./prepare";
 import { uploadAttachment } from "./upload";
@@ -12,6 +13,7 @@ export const attachmentDrafts = new AttachmentDrafts({
   upload: (sessionId, file, options) =>
     uploadAttachment(attachmentUploadApi, sessionId, file, options),
   remove: removeAttachment,
+  reconnection: () => sharedRemoteClient.reconnection(),
 });
 
 export function useAttachmentDrafts(sessionId: string) {

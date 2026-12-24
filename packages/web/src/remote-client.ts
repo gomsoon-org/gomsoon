@@ -365,6 +365,24 @@ export class RemoteRelayClient {
     };
   }
 
+  /**
+   * Resolves once a lost connection is back or the Mac is unpaired. Null when nothing is lost:
+   * the connection works, or the app talks to its own computer.
+   */
+  reconnection(): Promise<void> | null {
+    if (!this.storedHost || this.isConnected()) return null;
+    return new Promise((resolve) => {
+      const callbacks: RemoteClientCallbacks = {
+        onStatusChange: (connected) => {
+          if (!connected && this.storedHost) return;
+          this.listeners.delete(callbacks);
+          resolve();
+        },
+      };
+      this.listeners.add(callbacks);
+    });
+  }
+
   private emitStatus(connected: boolean): void {
     for (const cb of this.listeners) {
       cb.onStatusChange?.(connected);
