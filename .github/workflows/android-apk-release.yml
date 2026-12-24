@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "$SOURCE_TAG" =~ ^(android-)?v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "$SOURCE_TAG" =~ ^(android-)?v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Invalid release tag '$SOURCE_TAG' (expected vX.Y.Z or android-vX.Y.Z)."
             exit 1
           fi
@@ -96,7 +96,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ ! "$SOURCE_TAG" =~ ^(android-)?v([0-9]+)\.([0-9]+)\.([0-9]+)([.-][0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "$SOURCE_TAG" =~ ^(android-)?v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Invalid release tag '$SOURCE_TAG'."
             exit 1
           fi
@@ -105,7 +105,17 @@ jobs:
           patch="${BASH_REMATCH[4]}"
           suffix="${BASH_REMATCH[5]:-}"
           version="${major}.${minor}.${patch}${suffix}"
-          version_code=$(( 10#$major * 10000 + 10#$minor * 100 + 10#$patch ))
+          # Android only installs an update with a higher version code, which two digits per part keeps in order.
+          if (( 10#$minor > 99 || 10#$patch > 99 )); then
+            echo "::error::Minor and patch versions must be 99 or lower in '$SOURCE_TAG'."
+            exit 1
+          fi
+          # A prerelease ranks below its final release, so the final can be installed over it.
+          rank=99
+          if [[ -n "$suffix" ]]; then
+            rank=0
+          fi
+          version_code=$(( (10#$major * 10000 + 10#$minor * 100 + 10#$patch) * 100 + rank ))
           if (( version_code < 1 )); then
             version_code=1
           fi
@@ -128,7 +138,7 @@ jobs:
             fi
           fi
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12.21.0
 
@@ -142,7 +152,10 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          # The action's default list includes the "tools" package, which the SDK no longer offers.
+          packages: platform-tools
 
       - name: Install dependencies, build web bundle, and sync Capacitor Android
         run: |
@@ -175,11 +188,14 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew testReleaseUnitTest assembleRelease --no-daemon
 
       - name: Verify APK signature and stage release artifact
         id: stage
         shell: bash
+        env:
+          # Public fingerprint of the release key. An APK signed with any other key cannot update an installed app.
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           set -euo pipefail
           apk_dir="packages/mobile/android/app/build/outputs/apk/release"
@@ -197,7 +213,16 @@ jobs:
               echo "::error::Could not locate apksigner in Android build-tools"
               exit 1
             fi
-            "$apksigner_bin" verify --verbose "$src_apk"
+            expected="$(printf '%s' "$ANDROID_SIGNING_CERT_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+            if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Set the ANDROID_SIGNING_CERT_SHA256 repository variable to the release certificate fingerprint."
+              exit 1
+            fi
+            actual="$("$apksigner_bin" verify --print-certs "$src_apk" | sed -nE '/Source Stamp/!s/^.*Signer.*certificate SHA-256 digest: //p' | sort -u)"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::The APK is signed with a different key than the release key."
+              exit 1
+            fi
             asset_name="Gomsoon-${RELEASE_VERSION}-android.apk"
           fi
           if [[ -z "$src_apk" || ! -f "$src_apk" ]]; then

@@ -857,6 +857,37 @@ input:focus-visible {
   }
 }
 
+/* A new version, told at the foot of the sidebar. */
+.sb-update {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px;
+  padding: 12px;
+  border: 1px solid var(--gm-accent);
+  border-radius: 10px;
+  background: var(--gm-accent-soft);
+}
+.sb-update strong {
+  font-size: 13.5px;
+}
+.sb-update span {
+  color: var(--gm-muted);
+  font-size: 12px;
+}
+.app-mobile-bar .sb-icon-btn {
+  position: relative;
+}
+.sb-update-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--gm-accent);
+}
+
 /* A repository shows its branches as sub-headers, with their chats under them. */
 .sb-branch-header {
   position: relative;

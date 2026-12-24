@@ -13,10 +13,13 @@
     "clean": "rm -rf dist release tsconfig.tsbuildinfo"
   },
   "dependencies": {
-    "@gomsoon/daemon": "workspace:*"
+    "@gomsoon/daemon": "workspace:*",
+    "@gomsoon/protocol": "workspace:*",
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "electron": "^45.8.2",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "js-yaml": "^4.3.3"
   }
 }

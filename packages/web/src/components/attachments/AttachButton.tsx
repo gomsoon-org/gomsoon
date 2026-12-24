@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isNativeMobileRuntime } from "../../api";
+import { useBackHandler } from "../../lib/back-stack";
 import "./attachments.css";
 
 /** A file picker on the desktop; on the phone a menu for photos, the camera, and files. */
@@ -9,6 +10,7 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
   const camera = useRef<HTMLInputElement | null>(null);
   const files = useRef<HTMLInputElement | null>(null);
   const button = useRef<HTMLButtonElement | null>(null);
+  useBackHandler(menuOpen, () => setMenuOpen(false));
 
   useEffect(() => {
     if (!menuOpen) return;

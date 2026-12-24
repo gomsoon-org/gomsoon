@@ -1,10 +1,10 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace "dev.gomsoon.app"
+    namespace "com.gomsoon.app"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "dev.gomsoon.app"
+        applicationId "com.gomsoon.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode((System.getenv("GOMSOON_ANDROID_VERSION_CODE") ?: "1").toInteger())

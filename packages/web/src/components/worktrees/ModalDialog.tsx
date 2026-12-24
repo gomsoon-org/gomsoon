@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { useBackHandler } from "../../lib/back-stack";
 
 export function ModalDialog({
   open,
@@ -23,6 +24,10 @@ export function ModalDialog({
     if (open && !dialog.open) dialog.showModal();
     else if (!open && dialog.open) dialog.close();
   }, [open]);
+  // Android's back button closes it too, and does nothing while something is under way.
+  useBackHandler(open, () => {
+    if (!busy) onClose();
+  });
 
   return (
     <dialog

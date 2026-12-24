@@ -22,6 +22,7 @@ import {
   type StoredRemoteHost,
 } from "../api";
 import { formatRelativeTime } from "../sessions-view-model";
+import { QrScanScreen } from "../components/QrScanScreen";
 
 export interface RemoteAccessSectionProps {
   relayUrl: string;
@@ -33,6 +34,8 @@ export interface RemoteAccessSectionProps {
   onRelayUrlChange: (next: string) => void;
   onSaveRelayUrl: () => void;
   onBanner: (banner: { kind: "success" | "error" | "info"; text: string } | null) => void;
+  /** A scanned pairing link, which the app asks the user to confirm before pairing. */
+  onScannedLink: (uri: string) => void;
 }
 
 function statusBadgeTone(status: RelayConnectionStatus): "ok" | "warn" | "err" | "idle" {
@@ -85,6 +88,7 @@ export function RemoteAccessSection({
   onRelayUrlChange,
   onSaveRelayUrl,
   onBanner,
+  onScannedLink,
 }: RemoteAccessSectionProps) {
   const [remoteHost, setRemoteHost] = useState<StoredRemoteHost | null>(() =>
     getActiveRemoteHost(),
@@ -120,6 +124,8 @@ export function RemoteAccessSection({
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const pairInputRef = useRef<HTMLInputElement>(null);
 
   // Accessible copy feedback (modern-web-guidance: separate live region + VoiceOver repeat dedup)
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
@@ -381,13 +387,17 @@ export function RemoteAccessSection({
             <div>
               <div className="gm-setting-label">Pair with your Mac</div>
               <div className="gm-setting-desc">
-                Scan the QR code in Gomsoon Desktop with your camera, or paste the one-time{" "}
-                <code className="gm-mono">gomsoon://pair#offer=…</code> link below.
+                Scan the QR code in Gomsoon on your Mac, or paste the pairing link.
               </div>
             </div>
           </div>
           <div className="gm-remote-pair-form">
+            <button type="button" className="gm-primary-btn gm-scan-open" onClick={() => setScanning(true)}>
+              Scan QR code
+            </button>
+            <div className="gm-scan-or">or paste the link</div>
             <input
+              ref={pairInputRef}
               type="text"
               className="gm-input gm-mono"
               aria-label="Pairing offer link"
@@ -740,7 +750,16 @@ export function RemoteAccessSection({
               Gomsoon Desktop to connect this browser or Android app over E2EE relay.
             </div>
             <div className="gm-remote-pair-form">
+              {nativeMobile && (
+                <>
+                  <button type="button" className="gm-primary-btn gm-scan-open" onClick={() => setScanning(true)}>
+                    Scan QR code
+                  </button>
+                  <div className="gm-scan-or">or paste the link</div>
+                </>
+              )}
               <input
+                ref={pairInputRef}
                 type="text"
                 className="gm-input gm-mono"
                 aria-label="Pairing offer link"
@@ -768,6 +787,20 @@ export function RemoteAccessSection({
             {pairError && <div className="gm-field-error">{pairError}</div>}
           </div>
         </details>
+      )}
+
+      {scanning && (
+        <QrScanScreen
+          onClose={() => setScanning(false)}
+          onPasteInstead={() => {
+            setScanning(false);
+            pairInputRef.current?.focus();
+          }}
+          onLink={(uri) => {
+            setScanning(false);
+            onScannedLink(uri);
+          }}
+        />
       )}
     </div>
   );

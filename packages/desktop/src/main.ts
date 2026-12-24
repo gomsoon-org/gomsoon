@@ -8,6 +8,7 @@ import { systemPermission } from "./notification-permission.js";
 import { macNotificationSender, targetFragment } from "./notifications.js";
 import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
+import { startMacUpdates } from "./update-wiring.js";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 let runningDaemon: RunningDaemon | undefined;
@@ -73,6 +74,7 @@ async function createMainWindow(daemonPort: number): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      preload: join(currentDir, "preload.cjs"),
     },
   });
   mainWindow = window;
@@ -136,6 +138,10 @@ app.whenReady().then(async () => {
     return;
   }
   detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon);
+  // Only a packaged build has a version and a signature that a release can replace.
+  if (app.isPackaged) {
+    startMacUpdates({ appOrigin: `http://127.0.0.1:${runningDaemon.port}`, beforeInstall: shutDownDaemon });
+  }
   // Started at login, the app only runs schedules until someone opens it or follows a link.
   if (!startedAtLogin(app) || pendingDeepLinkUrl || pendingTargetFragment) {
     await createMainWindow(runningDaemon.port);
@@ -154,24 +160,28 @@ app.on("window-all-closed", () => {
   }
 });
 
+async function shutDownDaemon(): Promise<void> {
+  detachPowerMonitor?.();
+  detachPowerMonitor = undefined;
+  const daemon = runningDaemon;
+  if (daemon) {
+    await Promise.race([
+      daemon.close().catch(() => undefined),
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 3000);
+        timer.unref();
+      }),
+    ]);
+  }
+  runningDaemon = undefined;
+  cleanupDone = true;
+}
+
 app.on("before-quit", (event) => {
   if (cleanupDone || !runningDaemon) return;
   // Always prevent immediate quit while daemon teardown is still running (even on repeated Cmd+Q).
   event.preventDefault();
   if (quitting) return;
   quitting = true;
-  detachPowerMonitor?.();
-  detachPowerMonitor = undefined;
-  const daemon = runningDaemon;
-  void Promise.race([
-    daemon.close().catch(() => undefined),
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 3000);
-      timer.unref();
-    }),
-  ]).finally(() => {
-    runningDaemon = undefined;
-    cleanupDone = true;
-    app.quit();
-  });
+  void shutDownDaemon().finally(() => app.quit());
 });

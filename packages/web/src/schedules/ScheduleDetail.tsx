@@ -22,6 +22,7 @@ import {
   type ScheduleBadge,
   waitingFor,
 } from "./format";
+import { useBackHandler } from "../lib/back-stack";
 
 /** A longer prompt is folded, so that the run history stays within reach. */
 const FOLDED_PROMPT_CHARS = 240;
@@ -117,6 +118,7 @@ function Prompt({ text }: { text: string }) {
 
 function DeleteDialog(props: { name: string; onCancel: () => void; onConfirm: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  useBackHandler(true, props.onCancel);
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (dialog && !dialog.open) dialog.showModal();

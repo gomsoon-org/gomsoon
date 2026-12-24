@@ -74,6 +74,8 @@ interface SettingsScreenProps {
   onConfigSynced: (next: RedactedDaemonConfig) => void;
   onBackToWorkspace: () => void;
   onOpenCommandCenter: () => void;
+  /** A pairing link read by the camera. */
+  onPairingLink: (uri: string) => void;
 }
 
 const PROVIDER_META: Record<
@@ -142,6 +144,7 @@ export function SettingsScreen({
   onConfigSynced,
   onBackToWorkspace,
   onOpenCommandCenter,
+  onPairingLink,
   pluginsRevision,
 }: SettingsScreenProps) {
   const nativeMobile = isNativeMobileRuntime();
@@ -1905,6 +1908,7 @@ export function SettingsScreen({
                 onRelayUrlChange={setRelayUrl}
                 onSaveRelayUrl={() => void handleSaveConfig()}
                 onBanner={setStatusBanner}
+                onScannedLink={onPairingLink}
               />
             )}
 

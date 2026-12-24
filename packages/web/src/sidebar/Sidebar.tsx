@@ -15,6 +15,7 @@ import {
   SettingsIcon,
   SlidersIcon,
 } from "./SidebarIcons";
+import { useBackHandler } from "../lib/back-stack";
 import { SortableDragHandle, SortableList } from "./SortableList";
 import { moveAmongSiblings, nestByParent, type NestedRow } from "./nestChats";
 import {
@@ -26,6 +27,7 @@ import {
 } from "./repoBlocks";
 import { formatRelativeAge } from "./sidebarActions";
 import type { SidebarSyncController } from "./useDaemonSidebarSync";
+import { UpdateCard } from "../components/UpdateCard";
 
 const NO_PLACES: ReadonlyMap<string, GitPlace> = new Map();
 
@@ -78,6 +80,10 @@ export function Sidebar({
 }) {
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const [openRowMenu, setOpenRowMenu] = useState<string | null>(null);
+  useBackHandler(displayMenuOpen || openRowMenu !== null, () => {
+    setDisplayMenuOpen(false);
+    setOpenRowMenu(null);
+  });
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set());
   const headerRef = useRef<HTMLDivElement>(null);
 
@@ -738,6 +744,8 @@ export function Sidebar({
           </>
         )}
       </nav>
+
+      <UpdateCard />
 
       {/* Footer */}
       <div className="sb-footer">

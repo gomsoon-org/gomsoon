@@ -23,6 +23,7 @@ import {
   toUpdate,
   type ScheduleFormState,
 } from "./form-model";
+import { useBackHandler } from "../lib/back-stack";
 
 export interface ScheduleFormDialogProps {
   /** Null makes a new one. */
@@ -93,6 +94,7 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
     if (JSON.stringify(form) === JSON.stringify(start)) props.onClose();
     else setKeptOpen(true);
   };
+  useBackHandler(true, dismiss);
 
   useEffect(() => {
     const preview = previewRuns({ cron: form.cron, timeZone: form.timeZone, endDate: null }, now, 1);

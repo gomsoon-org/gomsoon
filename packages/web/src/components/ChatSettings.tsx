@@ -1,4 +1,4 @@
-import { useId, useRef, type PointerEvent } from "react";
+import { useId, useRef, useState, type PointerEvent } from "react";
 import type {
   ChatSessionProvider,
   ModelDescriptor,
@@ -7,6 +7,7 @@ import type {
 } from "@gomsoon/protocol";
 import { changeModel, chatOptions, modeText, type ChatChoice } from "../lib/chat-options";
 import { effortLabel } from "../lib/providers";
+import { useBackHandler } from "../lib/back-stack";
 
 export interface ChatSettingsProps {
   provider: ChatSessionProvider;
@@ -38,6 +39,8 @@ export function ChatSettings({ provider, catalog, choice, disabled, onChange }: 
   const dialog = useRef<HTMLDialogElement>(null);
   const pressedOutside = useRef(false);
   const id = useId();
+  const [sheetOpen, setSheetOpen] = useState(false);
+  useBackHandler(sheetOpen, () => dialog.current?.close());
 
   const pickModel = (next: string) => onChange(changeModel(provider, catalog, choice, next));
   // The effort alone, so that a model the chat only reports is not remembered as the person's pick.
@@ -48,6 +51,7 @@ export function ChatSettings({ provider, catalog, choice, disabled, onChange }: 
     const sheet = dialog.current;
     if (!sheet) return;
     sheet.showModal();
+    setSheetOpen(true);
     // Also scrolls a long model list to the chosen model.
     sheet.querySelector<HTMLInputElement>("input:checked")?.focus();
   };
@@ -144,6 +148,7 @@ export function ChatSettings({ provider, catalog, choice, disabled, onChange }: 
         className="ws-settings-sheet"
         aria-label="Chat settings"
         {...({ closedby: "any" } as object)}
+        onClose={() => setSheetOpen(false)}
         onPointerDown={(e) => {
           pressedOutside.current = outside(e);
         }}

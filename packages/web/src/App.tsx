@@ -52,6 +52,8 @@ import {
   restoreChatSession,
 } from "./api";
 import { subscribePairingDeepLinks } from "./pairing-deeplink";
+import { useBackHandler } from "./lib/back-stack";
+import { useUpdateState } from "./components/UpdateCard";
 import { subscribeNotificationTargets } from "./notifications/open-target";
 import { usePresence } from "./notifications/use-presence";
 import { CommandCenterModal } from "./command-center/CommandCenterModal";
@@ -154,6 +156,7 @@ export function App() {
     getActiveRemoteHost(),
   );
   const nativeMobile = isNativeMobileRuntime();
+  const hasUpdate = useUpdateState().status !== "none";
   const [accountsStore] = useState(() => createAccountsStore(accountsApi));
 
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -509,30 +512,30 @@ export function App() {
   }, [accountsStore, loadStateFromHttp, sidebarController.applyExternalSidebarState]);
 
   // Handle incoming QR deep links with explicit user confirmation (never auto-pair or overwrite active modal)
-  useEffect(() => {
-    return subscribePairingDeepLinks((offerUri) => {
-      if (pendingDeepLinkLockRef.current) return;
-      try {
-        const offer = parsePairingUri(offerUri);
-        const fingerprint = computePublicKeyFingerprint(offer.daemonPublicKey);
-        const relayHost = new URL(normalizeRelayWebSocketBaseUrl(offer.relayUrl)).host;
-        const existingHost = getActiveRemoteHost();
-        pendingDeepLinkLockRef.current = true;
-        setPendingDeepLinkPair({
-          uri: offerUri,
-          hostName: offer.hostName,
-          relayHost,
-          fingerprint,
-          replacingHostName: existingHost ? existingHost.hostName : null,
-        });
-      } catch (err) {
-        setBanner({
-          kind: "error",
-          text: `Invalid pairing link: ${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-    });
+  const offerPairing = useCallback((offerUri: string) => {
+    if (pendingDeepLinkLockRef.current) return;
+    try {
+      const offer = parsePairingUri(offerUri);
+      const fingerprint = computePublicKeyFingerprint(offer.daemonPublicKey);
+      const relayHost = new URL(normalizeRelayWebSocketBaseUrl(offer.relayUrl)).host;
+      const existingHost = getActiveRemoteHost();
+      pendingDeepLinkLockRef.current = true;
+      setPendingDeepLinkPair({
+        uri: offerUri,
+        hostName: offer.hostName,
+        relayHost,
+        fingerprint,
+        replacingHostName: existingHost ? existingHost.hostName : null,
+      });
+    } catch (err) {
+      setBanner({
+        kind: "error",
+        text: `Invalid pairing link: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
   }, []);
+
+  useEffect(() => subscribePairingDeepLinks(offerPairing), [offerPairing]);
 
   const handleCancelDeepLinkPair = useCallback(() => {
     pendingDeepLinkLockRef.current = false;
@@ -569,6 +572,17 @@ export function App() {
         setConfirmingDeepLinkPair(false);
       });
   }, [confirmingDeepLinkPair, loadStateFromHttp, pendingDeepLinkPair]);
+
+  useBackHandler(activeView === "settings", () => setActiveView("workspace"));
+  useBackHandler(isMobileViewport && mobileOpen, () => setMobileOpen(false));
+  useBackHandler(addWsOpen, () => setAddWsOpen(false));
+  useBackHandler(dialogOpen, () => {
+    if (!importing) setDialogOpen(false);
+  });
+  useBackHandler(commandCenterOpen, () => setCommandCenterOpen(false));
+  useBackHandler(pendingDeepLinkPair !== null, () => {
+    if (!confirmingDeepLinkPair) handleCancelDeepLinkPair();
+  });
 
   // Global keyboard shortcuts: Cmd/Ctrl+K (Command Center), Cmd/Ctrl+, (Settings), Cmd+B (Sidebar), Esc (exit Settings)
   useEffect(() => {
@@ -1084,6 +1098,7 @@ export function App() {
           onConfigSynced={setLiveConfig}
           onBackToWorkspace={() => setActiveView("workspace")}
           onOpenCommandCenter={() => setCommandCenterOpen(true)}
+          onPairingLink={offerPairing}
         />
       ) : (
         <div
@@ -1095,10 +1110,11 @@ export function App() {
             <button
               type="button"
               className="sb-icon-btn"
-              aria-label="Open sidebar"
+              aria-label={hasUpdate ? "Open sidebar (update available)" : "Open sidebar"}
               onClick={() => setMobileOpen(true)}
             >
               <MenuIcon size={17} />
+              {hasUpdate && <span className="sb-update-dot" />}
             </button>
             <span className="sb-brand">Gomsoon</span>
             <span className="gm-status-pill gm-mono" style={{ marginLeft: "auto" }}>
@@ -1205,6 +1221,7 @@ export function App() {
                   if (isMobileViewport) setMobileOpen(true);
                   else setDesktopSidebarCollapsed(false);
                 }}
+                onClose={() => setActiveView("workspace")}
                 workspaces={workspaces}
                 catalogs={providerCatalogs}
                 chats={chatSessionsMap}
@@ -1213,6 +1230,7 @@ export function App() {
             ) : selectedWorkspace && selectedLiveSession ? (
               <WorkspaceWorkbench
                 workspace={selectedWorkspace}
+                isMobileViewport={isMobileViewport}
                 session={selectedLiveSession}
                 models={activeModels}
                 draft={draftsBySession[selectedLiveSession.sessionId] ?? ""}

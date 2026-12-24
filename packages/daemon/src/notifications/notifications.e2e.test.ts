@@ -289,6 +289,8 @@ describe("notifications from a running daemon", () => {
       return latest && latest.status !== "running" ? latest : undefined;
     }, "the run to end");
     expect(run.status).toBe("succeeded");
+    // The run is recorded before its chat is archived, and the notification goes after that.
+    await waitFor(async () => h.sent.length > 0, "the run's notification");
     expect(h.sent).toEqual([
       {
         kind: "finished",

@@ -7,6 +7,7 @@ import {
 import { WorkspaceGitSchema, WorkspaceWorktreeSchema } from "./worktrees.js";
 
 export * from "./attachments.js";
+export * from "./updates.js";
 export * from "./worktrees.js";
 
 /** Providers with managed accounts. */

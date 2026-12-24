@@ -12,6 +12,7 @@ import { MenuIcon } from "../sidebar/SidebarIcons";
 import { describeCron, lastRunNote, nextRunText, scheduleBadge, scheduleName } from "./format";
 import { Badge, ScheduleDetail, type ScheduleAction } from "./ScheduleDetail";
 import { ScheduleFormDialog } from "./ScheduleFormDialog";
+import { useBackHandler } from "../lib/back-stack";
 import "./schedules.css";
 
 export type ScheduleFilter = "active" | "ended";
@@ -78,6 +79,7 @@ export interface SchedulesScreenProps {
   narrow: boolean;
   sidebarHidden: boolean;
   onShowSidebar: () => void;
+  onClose: () => void;
   workspaces: readonly WorkspaceRecord[];
   catalogs: readonly ProviderCatalogSnapshot[];
   chats: Record<string, ChatSessionState>;
@@ -103,6 +105,10 @@ export function SchedulesScreen(props: SchedulesScreenProps) {
   const opened = schedules?.some((s) => s.id === openId) ? openId : null;
   // A wide screen always has something open; a phone shows the list until a row is tapped.
   const shownId = opened ?? (narrow ? null : (visible[0]?.id ?? null));
+
+  // The screen first, so that back closes a phone's open schedule before the screen.
+  useBackHandler(true, props.onClose);
+  useBackHandler(narrow && opened !== null, () => onOpenIdChange(null));
 
   useEffect(() => {
     let stale = false;

@@ -1,5 +1,5 @@
 npmRebuild: false
-appId: dev.gomsoon.desktop
+appId: com.gomsoon.desktop
 productName: Gomsoon
 executableName: Gomsoon
 protocols:

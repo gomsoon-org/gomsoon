@@ -27,10 +27,12 @@ import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatTimeline } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { PtyTerminal } from "./PtyTerminal";
+import { useBackHandler } from "../lib/back-stack";
 import { SetupCard } from "./worktrees/SetupCard";
 
 export interface WorkspaceWorkbenchProps {
   workspace: WorkspaceRecord;
+  isMobileViewport: boolean;
   session: ChatSessionState;
   models: ModelDescriptor[];
   draft: string;
@@ -62,6 +64,7 @@ export interface WorkspaceWorkbenchProps {
 
 export function WorkspaceWorkbench({
   workspace,
+  isMobileViewport,
   session,
   models,
   draft,
@@ -88,6 +91,8 @@ export function WorkspaceWorkbench({
   const [showDiffDesktop, setShowDiffDesktop] = useState(true);
   const [showTermDesktop, setShowTermDesktop] = useState(false);
   const [mobileTab, setMobileTab] = useState<"chat" | "diff" | "terminal">("chat");
+  // On a wide screen the tabs are not shown, so there is nothing to go back from.
+  useBackHandler(isMobileViewport && mobileTab !== "chat", () => setMobileTab("chat"));
 
   const [diffScope, setDiffScope] = useState<GitDiffScope>("uncommitted");
   const [diff, setDiff] = useState<WorkspaceDiffResponse | null>(null);

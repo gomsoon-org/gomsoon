@@ -53,6 +53,7 @@ import {
   type StoredRemoteHost,
 } from "./remote-client";
 import type { AccountsApi } from "./accounts/accounts-store";
+import { markPairingLinkUsed } from "./pairing-deeplink";
 import type { UploadApi } from "./attachments/upload";
 import type { ChatWsEvent } from "./workspace-state";
 
@@ -81,8 +82,10 @@ export function getActiveRemoteHost(): StoredRemoteHost | null {
   return sharedRemoteClient.getStoredHost();
 }
 
-export function pairWithRemoteOffer(uri: string, deviceName?: string): Promise<StoredRemoteHost> {
-  return sharedRemoteClient.pairWithOfferUri(uri, deviceName);
+export async function pairWithRemoteOffer(uri: string, deviceName?: string): Promise<StoredRemoteHost> {
+  const host = await sharedRemoteClient.pairWithOfferUri(uri, deviceName);
+  markPairingLinkUsed(uri);
+  return host;
 }
 
 export function disconnectRemoteHost(): void {

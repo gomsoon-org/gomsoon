@@ -1,8 +1,10 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useBackHandler } from "../lib/back-stack";
 
 /** A modal that closes on Escape and gives the focus back where it was. */
 export function Dialog(props: { labelledBy: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  useBackHandler(true, props.onClose);
   // Closed before it leaves the page, so that the browser restores the focus.
   useLayoutEffect(() => {
     const dialog = ref.current;

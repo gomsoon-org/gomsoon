@@ -1,4 +1,4 @@
-package dev.gomsoon.app;
+package com.gomsoon.app;
 
 import android.graphics.Color;
 import android.os.Build;
@@ -13,6 +13,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(AppUpdatePlugin.class);
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             fitBetweenSystemBarsAndKeyboard();
