@@ -424,6 +424,8 @@ export const NotificationPreferencesSchema = z.object({
   permission: z.boolean().default(true),
   /** Messages that agents write themselves with `notify_user`. */
   agentMessages: z.boolean().default(true),
+  /** Messages that plugins send. */
+  pluginMessages: z.boolean().default(true),
 });
 export type NotificationPreferences = z.infer<typeof NotificationPreferencesSchema>;
 
@@ -1303,3 +1305,4 @@ export {
 
 export * from "./cron.js";
 export * from "./schedules.js";
+export * from "./plugins.js";

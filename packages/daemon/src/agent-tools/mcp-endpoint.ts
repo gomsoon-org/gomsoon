@@ -46,7 +46,9 @@ export function createMcpEndpoint(options: McpEndpointOptions) {
     const name = typeof params["name"] === "string" ? params["name"] : "";
     try {
       const result = await registry.call(name, params["arguments"], context);
-      return { content: [{ type: "text", text: JSON.stringify(result ?? {}) }] };
+      // Text is passed as it is; anything else as JSON.
+      const text = typeof result === "string" ? result : JSON.stringify(result ?? {});
+      return { content: [{ type: "text", text }] };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const text = err instanceof AgentToolError ? message : `${name} failed: ${message}`;

@@ -1,0 +1,7 @@
+{
+  "id": "ask-over-socket",
+  "name": "Ask over a socket",
+  "description": "Lets a program on this computer ask a question and wait for your answer.",
+  "version": "1.0.0",
+  "requirements": { "gomsoon": ">=0.1.0" }
+}

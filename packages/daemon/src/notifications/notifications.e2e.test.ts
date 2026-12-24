@@ -218,6 +218,7 @@ describe("notifications from a running daemon", () => {
       failed: true,
       permission: true,
       agentMessages: true,
+      pluginMessages: true,
     });
     await h.turn(id, "hello again");
     expect(h.sent).toEqual([

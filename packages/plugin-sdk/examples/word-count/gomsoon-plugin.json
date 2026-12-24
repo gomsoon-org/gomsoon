@@ -1,0 +1,7 @@
+{
+  "id": "word-count",
+  "name": "Word count",
+  "description": "Gives agents a tool that counts the words in a text.",
+  "version": "1.0.0",
+  "requirements": { "gomsoon": ">=0.1.0" }
+}

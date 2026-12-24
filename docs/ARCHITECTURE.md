@@ -50,6 +50,12 @@ The app and paired devices use `/api/schedules`, agents use the schedule tools, 
 
 Electron reports a notification as shown even when the user has not allowed them, so `packages/desktop/native` holds a small helper that reads the permission from macOS. The build compiles it on macOS only. macOS also refuses notifications from an app that is not signed or that runs from a temporary folder.
 
+#### Plugins
+
+`src/plugins` installs plugins into `~/.gomsoon/plugins` and runs each one in its own process and process group, so that a plugin that loops, leaks memory or exits takes down only itself. esbuild compiles the entry into one module; `zod` comes from the host. The process talks to the daemon in lines of JSON over its own pipe, not Node's IPC, which parses inside the daemon where junk would throw; the daemon checks every message, stops a plugin that sends more than 8 MB in one, and sends the app only the end of a long log. A plugin's tools are in the agent tool registry exactly while its process runs. A process that stops answering pings is killed, and one that is turned off gets a stop message, then `SIGTERM`, then `SIGKILL`, sent to its group and to the groups its descendants made. A failed plugin is not restarted by itself.
+
+The app and paired devices use `/api/plugins`, and a plugin's own screen reaches it at `/api/plugins/<id>/requests/<name>`. `packages/plugin-sdk` holds the types, the guide and the examples.
+
 ### `packages/relay`
 
 WebSocket relay that forwards encrypted frames between a daemon `route` and paired clients, and keeps no messages. Clients and daemons encrypt payloads end to end using X25519 and ChaCha20-Poly1305 with the daemon public key from the pairing QR code. It enforces per-route client limits and max payload sizes, limits connections, message rate, and bandwidth per route and address, and stops forwarding when a day's or month's transfer limit is reached. [`packages/relay/README.md`](../packages/relay/README.md) covers deploying it.

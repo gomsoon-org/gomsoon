@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -510,6 +511,18 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     });
     expect((await rpc("DELETE", `/api/schedules/${scheduleId}`)).body).toEqual({ deleted: true });
 
+    // Plugins: a paired device can add one, use it and remove it.
+    const example = fileURLToPath(
+      new URL("../../../plugin-sdk/examples/word-count/", import.meta.url),
+    );
+    const pluginAdded = await rpc("POST", "/api/plugins", { source: example, turnOn: true });
+    expect(pluginAdded).toMatchObject({ status: 201, body: { plugin: { status: "running" } } });
+    expect((await rpc("POST", "/api/plugins/word-count/requests/last")).body).toEqual({
+      output: null,
+    });
+    await client.waitForMessage((m) => m.type === "plugins_updated");
+    expect((await rpc("DELETE", "/api/plugins/word-count")).body).toEqual({ removed: true });
+
     // Chat: the same request ID never starts the CLI twice.
     const created = await rpc("POST", "/api/chat/sessions", { workspaceId, provider: "claude" });
     expect(created.status).toBe(201);
@@ -635,6 +648,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       "chat_turn_delta",
       "chat_turn_finished",
       "hello",
+      "plugins_updated",
       "rpc_response",
       "schedules_updated",
       "sessions_updated",

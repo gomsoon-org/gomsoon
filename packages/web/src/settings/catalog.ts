@@ -5,6 +5,7 @@ export type SettingsSectionId =
   | "providers"
   | "profiles"
   | "tools"
+  | "plugins"
   | "daemon"
   | "notifications"
   | "remote";
@@ -45,6 +46,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "Instructions & tools",
     description: "What every agent on this daemon is told, and whether it can run other agents.",
     keywords: ["tools", "agent tools", "instructions", "system prompt", "mcp", "orchestration"],
+  },
+  {
+    id: "plugins",
+    group: "Host & Agents",
+    label: "Plugins",
+    description: "Programs you add to Gomsoon: tools for agents and code that runs in the background.",
+    keywords: ["plugins", "extensions", "add-ons", "tools"],
   },
   {
     id: "daemon",
@@ -398,6 +406,30 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     description: "Titles and text that an agent sends itself.",
     controlId: "ctrl-notifications-agent",
     keywords: ["notify_user", "agent", "message", "notification"],
+  },
+  {
+    id: "notifications.pluginMessages",
+    section: "notifications",
+    title: "Plugin messages",
+    description: "Titles and text that a plugin sends.",
+    controlId: "ctrl-notifications-plugin",
+    keywords: ["plugin", "message", "notification"],
+  },
+  {
+    id: "plugins.enabled",
+    section: "plugins",
+    title: "Run plugins",
+    description: "Turn every plugin on or off.",
+    controlId: "ctrl-plugins-enabled",
+    keywords: ["plugin", "disable", "enable"],
+  },
+  {
+    id: "plugins.add",
+    section: "plugins",
+    title: "Add a plugin",
+    description: "Install from GitHub or from a folder.",
+    controlId: "ctrl-plugins-add",
+    keywords: ["plugin", "install", "github", "folder"],
   },
   {
     id: "notifications.test",

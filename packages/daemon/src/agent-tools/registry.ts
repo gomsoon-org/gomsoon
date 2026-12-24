@@ -132,6 +132,10 @@ export class AgentToolRegistry {
     };
   }
 
+  has(name: string): boolean {
+    return this.tools.has(name);
+  }
+
   list(): Array<Pick<AgentToolDefinition, "name" | "description" | "inputSchema">> {
     return [...this.tools.values()].map(({ name, description, inputSchema }) => ({
       name,

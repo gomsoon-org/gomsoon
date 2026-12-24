@@ -64,7 +64,7 @@ A schedule is a saved prompt with its folder, provider, model, effort, and acces
 
 The Mac app notifies when an agent finishes, fails, or waits for permission, and when an agent sends its own message with the `notify_user` tool. Picking a notification opens its chat.
 
-- Settings has a Notifications page with one switch for all of them, one for each event, one for agent messages, and a test button. Finished starts off; the others start on. Turning an event off does not affect `notify_user`.
+- Settings has a Notifications page with one switch for all of them, one for each event, one for agent messages, one for plugin messages, and a test button. Finished starts off; the others start on. Turning an event off does not affect `notify_user`.
 - Nothing is said about a chat that is on screen: its window is visible and focused, and there was input in the last three minutes.
 - A chat another agent started is reported to that agent. The user hears about it only when a permission request is still open after a minute.
 - A permission request that arrives while its chat is on screen is reported later if it is still open once the chat has been left.
@@ -75,10 +75,20 @@ The Mac app notifies when an agent finishes, fails, or waits for permission, and
 - Quitting the app removes its notifications from Notification Center.
 - Paired devices do not get notifications yet and cannot change these settings. While the Mac app shows another host, picking a notification only brings the app forward.
 
+## Plugins
+
+A plugin is a program the user adds to the daemon from a folder or a GitHub repository. It can give agents tools, answer its own screen, react to agent and schedule events, keep data, list agents, workspaces and providers, start agents and send notifications. [The guide](../packages/plugin-sdk/README.md) describes how to write one.
+
+- Plugins are trusted code. They run with the user's access; Gomsoon does not sandbox them.
+- A switch turns all plugins on or off. It is off until the user turns it on, and installing from the app turns it on after the user confirms.
+- A GitHub plugin stays at the commit that was installed. An update shows the new commit and installs that commit only.
+- Paired devices manage plugins like the Mac does. Agents manage them with the `gomsoon plugin` command.
+- A plugin that fails, hangs or exits does not stop the daemon; Settings shows its error.
+
 ## Later milestones
 
 - Local Wi-Fi (LAN) and direct HTTPS/WSS URL connections without relay
-- Extension and plugin support
+- Plugin screens, cards and controls in the app
 - Multi-host connections
 - Windows and Linux desktop builds
 - Google Play and Apple App Store releases

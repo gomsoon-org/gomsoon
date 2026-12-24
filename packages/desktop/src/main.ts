@@ -118,6 +118,8 @@ app.whenReady().then(async () => {
   try {
     runningDaemon = await startDaemon({
       staticDir,
+      // What plugins' version requirements are checked against.
+      appVersion: app.getVersion(),
       loginItem: loginItemFor(app),
       notificationSender: macNotificationSender({
         isSupported: () => Notification.isSupported(),

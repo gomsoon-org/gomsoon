@@ -46,6 +46,13 @@ const AGENT_MESSAGES: Row = {
   description: "Titles and text that an agent sends with notify_user.",
 };
 
+const PLUGIN_MESSAGES: Row = {
+  key: "pluginMessages",
+  control: "ctrl-notifications-plugin",
+  label: "Plugin messages",
+  description: "Titles and text that a plugin sends.",
+};
+
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export function NotificationSettings({
@@ -129,6 +136,8 @@ export function NotificationSettings({
       {EVENTS.map(row)}
       <h2 className="gm-section-label">From agents</h2>
       {row(AGENT_MESSAGES)}
+      <h2 className="gm-section-label">From plugins</h2>
+      {row(PLUGIN_MESSAGES)}
       <h2 className="gm-section-label">Check</h2>
       <div
         className={rowClass("ctrl-notifications-test")}

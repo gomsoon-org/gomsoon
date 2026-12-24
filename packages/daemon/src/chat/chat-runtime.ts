@@ -414,8 +414,13 @@ export function killAllTrackedChatChildGroups(): void {
 }
 
 function registerTrackedChildGroup(child: ChildProcessWithoutNullStreams): void {
-  if (typeof child.pid === "number" && child.pid > 0) {
-    liveChildGroupPids.add(child.pid);
+  if (typeof child.pid === "number" && child.pid > 0) trackChildGroup(child.pid);
+}
+
+/** Another feature's detached child: its group is killed with the chats' when the daemon exits. */
+export function trackChildGroup(pid: number): void {
+  if (pid > 0) {
+    liveChildGroupPids.add(pid);
     if (!exitCleanupRegistered) {
       exitCleanupRegistered = true;
       process.once("exit", () => {
@@ -423,6 +428,10 @@ function registerTrackedChildGroup(child: ChildProcessWithoutNullStreams): void 
       });
     }
   }
+}
+
+export function untrackChildGroup(pid: number): void {
+  liveChildGroupPids.delete(pid);
 }
 
 function isProcessGroupAlive(pid: number): boolean {

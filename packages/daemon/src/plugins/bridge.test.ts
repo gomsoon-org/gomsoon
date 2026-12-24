@@ -1,0 +1,125 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ChatSessionState, DaemonConfig } from "@gomsoon/protocol";
+import { PluginBridge, eventsForChat, type PluginBridgeDeps } from "./bridge.js";
+
+const STATE: ChatSessionState = {
+  sessionId: "chat-1",
+  workspaceId: "ws-1",
+  provider: "claude",
+  title: "Fix it",
+  cwd: "/repo",
+  mode: "auto",
+  status: "idle",
+  revision: 0,
+  pendingPermissions: [],
+  messages: [],
+  transcriptTruncated: false,
+  updatedAt: "2026-12-24T00:00:00.000Z",
+};
+
+function bridge(overrides: Partial<PluginBridgeDeps> = {}) {
+  let now = 0;
+  const notify = vi.fn(async () => ({ status: "sent" as const }));
+  const chat = {
+    listSessionSummaries: () => [STATE],
+    peekSession: () => STATE,
+    isArchived: () => false,
+    createSession: vi.fn(async (request: { provider: string; mode?: string; model?: string }) => ({
+      ...STATE,
+      sessionId: "chat-2",
+      provider: request.provider as ChatSessionState["provider"],
+      ...(request.model ? { model: request.model } : {}),
+    })),
+    sendTurn: vi.fn(async (sessionId: string) => ({ session: { ...STATE, sessionId }, turnId: "t" })),
+  };
+  const workspaces = {
+    listWorkspaces: () => [{ id: "ws-1", name: "repo", cwd: "/repo", createdAt: "", updatedAt: "" }],
+    getWorkspace: (id: string) => (id === "ws-1" ? { id, name: "repo", cwd: "/repo", createdAt: "", updatedAt: "" } : null),
+    createWorkspace: vi.fn(async ({ cwd }: { cwd: string }) => ({
+      workspace: { id: "ws-new", name: "new", cwd, createdAt: "", updatedAt: "" },
+      created: true,
+    })),
+  };
+  const created = new PluginBridge({
+    chat: chat as unknown as PluginBridgeDeps["chat"],
+    workspaces: workspaces as unknown as PluginBridgeDeps["workspaces"],
+    providers: { discoverAll: async () => [] },
+    data: { read: async () => undefined, write: async () => {}, remove: async () => {}, removeAll: async () => {} },
+    getConfig: () => ({ providers: {} }) as unknown as DaemonConfig,
+    notify,
+    now: () => now,
+    ...overrides,
+  });
+  return { bridge: created, notify, chat, workspaces, tick: (ms: number) => (now += ms) };
+}
+
+describe("plugin calls", () => {
+  it("cuts a notification to 160 and 500 characters", async () => {
+    const { bridge: calls, notify } = bridge();
+    await calls.handle("p", "notify", { title: "t".repeat(300), body: "b".repeat(900) });
+    const sent = (notify.mock.calls[0] as unknown as [{ title: string; body: string }])[0];
+    expect(sent.title).toHaveLength(160);
+    expect(sent.body).toHaveLength(500);
+  });
+
+  it("drops a notification whose key was sent in the last minute", async () => {
+    const { bridge: calls, tick } = bridge();
+    const note = { title: "Build", body: "done", key: "build" };
+    await expect(calls.handle("p", "notify", note)).resolves.toEqual({ status: "sent" });
+    await expect(calls.handle("p", "notify", note)).resolves.toEqual({ status: "deduplicated" });
+    await expect(calls.handle("other", "notify", note)).resolves.toEqual({ status: "sent" });
+    tick(60_000);
+    await expect(calls.handle("p", "notify", note)).resolves.toEqual({ status: "sent" });
+  });
+
+  it("lets a plugin send ten notifications at once, then one every six seconds", async () => {
+    const { bridge: calls, tick } = bridge();
+    const results = [];
+    for (let i = 0; i < 11; i++) results.push(await calls.handle("p", "notify", { title: `n${i}`, body: "" }));
+    expect(results.filter((result) => (result as { status: string }).status === "sent")).toHaveLength(10);
+    expect(results[10]).toEqual({ status: "rate_limited" });
+    tick(5_999);
+    await expect(calls.handle("p", "notify", { title: "x", body: "" })).resolves.toEqual({ status: "rate_limited" });
+    tick(1);
+    await expect(calls.handle("p", "notify", { title: "x", body: "" })).resolves.toEqual({ status: "sent" });
+  });
+
+  it("starts an agent in a new folder, in auto mode unless told otherwise", async () => {
+    const { bridge: calls, chat, workspaces } = bridge();
+    const agent = await calls.handle("p", "agents.start", { directory: "/elsewhere", prompt: "Do it" });
+    expect(workspaces.createWorkspace).toHaveBeenCalledWith({ cwd: "/elsewhere" });
+    expect(chat.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: "ws-new", provider: "claude", mode: "auto" }),
+    );
+    expect(chat.sendTurn).toHaveBeenCalledWith("chat-2", expect.objectContaining({ prompt: "Do it", mode: "auto" }));
+    expect(agent).toMatchObject({ id: "chat-2", directory: "/repo" });
+  });
+
+  it("refuses bad arguments with a message for the plugin", async () => {
+    const { bridge: calls } = bridge();
+    await expect(calls.handle("p", "agents.start", { prompt: "x" })).rejects.toThrow(
+      "Give workspaceId or directory, not both",
+    );
+    await expect(calls.handle("p", "agents.start", { workspaceId: "nope", prompt: "x" })).rejects.toThrow(
+      "Workspace not found: nope",
+    );
+    await expect(calls.handle("p", "agents.start", { workspaceId: "ws-1", prompt: "x", mode: "god" })).rejects.toThrow(
+      /mode/,
+    );
+    await expect(calls.handle("p", "workspaces.add", { directory: "relative" })).rejects.toThrow(/absolute/);
+    await expect(calls.handle("p", "nothing", {})).rejects.toThrow("Unknown call: nothing");
+  });
+
+  it("turns chat events into plugin events", () => {
+    const events = eventsForChat(
+      { type: "chat_turn_finished", sessionId: "chat-1", turnId: "t", status: "error", error: "boom", revision: 1 },
+      () => STATE,
+    );
+    expect(events).toEqual([
+      {
+        name: "agent.turn.finished",
+        payload: { agent: expect.objectContaining({ id: "chat-1", directory: "/repo" }), outcome: "error", error: "boom" },
+      },
+    ]);
+  });
+});

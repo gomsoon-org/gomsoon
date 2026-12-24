@@ -36,6 +36,7 @@ import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { LoginItemRow } from "./LoginItemRow";
 import { NotificationSettings } from "../notifications/NotificationSettings";
+import { PluginsSettings } from "../plugins/PluginsSettings";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./catalog";
 import { ArrowLeftIcon, PlusIcon, RefreshIcon, SearchIcon, SectionIcon } from "./icons";
@@ -60,6 +61,8 @@ export interface SettingsJumpTarget {
 }
 
 interface SettingsScreenProps {
+  /** Goes up whenever the daemon says plugins changed. */
+  pluginsRevision: number;
   settingsItems: readonly SettingsSearchItem[];
   sidebarState: SidebarState;
   liveConfig: RedactedDaemonConfig | null;
@@ -139,6 +142,7 @@ export function SettingsScreen({
   onConfigSynced,
   onBackToWorkspace,
   onOpenCommandCenter,
+  pluginsRevision,
 }: SettingsScreenProps) {
   const nativeMobile = isNativeMobileRuntime();
   const [section, setSection] = useState<SettingsSectionId>(
@@ -1782,7 +1786,8 @@ export function SettingsScreen({
                     <div className="gm-setting-label">Agent tools</div>
                     <div className="gm-setting-desc">
                       Agents can start and message other agents, answer their permission requests,
-                      and use workspaces and terminals. A change applies from the next turn.
+                      use workspaces and terminals, and use the tools plugins add. A change applies
+                      from the next turn.
                     </div>
                   </div>
                   <ToggleSwitch
@@ -1875,6 +1880,10 @@ export function SettingsScreen({
 
                 <LoginItemRow className={rowClass("ctrl-daemon-login")} />
               </div>
+            )}
+
+            {section === "plugins" && (
+              <PluginsSettings revision={pluginsRevision} rowClass={rowClass} />
             )}
 
             {section === "notifications" &&

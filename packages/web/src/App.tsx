@@ -140,6 +140,7 @@ export function filterSettings(
 export function App() {
   const [activeView, setActiveView] = useState<"workspace" | "settings" | "schedules">("workspace");
   const [schedulesRevision, setSchedulesRevision] = useState(0);
+  const [pluginsRevision, setPluginsRevision] = useState(0);
   const [openScheduleId, setOpenScheduleId] = useState<string | null>(null);
   // A chat opened from a run history, which may be archived and so in no list.
   const [openedRunChatId, setOpenedRunChatId] = useState<string | null>(null);
@@ -472,6 +473,7 @@ export function App() {
       },
       onSidebarState: sidebarController.applyExternalSidebarState,
       onSchedulesUpdated: () => setSchedulesRevision((n) => n + 1),
+      onPluginsUpdated: () => setPluginsRevision((n) => n + 1),
       onConfigUpdated: setLiveConfig,
       onRelayStatusUpdated: setLiveRelayStatus,
       onPairedDevicesInit: (devices) => {
@@ -1044,6 +1046,7 @@ export function App() {
       )}
       {activeView === "settings" ? (
         <SettingsScreen
+          pluginsRevision={pluginsRevision}
           settingsItems={settingsItems}
           sidebarState={sidebarController.sidebarState}
           liveConfig={liveConfig}

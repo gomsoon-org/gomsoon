@@ -11,7 +11,13 @@ import type {
 export type { NotificationDelivery, NotificationTarget } from "@gomsoon/protocol";
 
 /** `agent_message` is what an agent writes itself; the daemon writes the others. */
-export type NotificationKind = "finished" | "failed" | "permission" | "agent_message" | "test";
+export type NotificationKind =
+  | "finished"
+  | "failed"
+  | "permission"
+  | "agent_message"
+  | "plugin_message"
+  | "test";
 
 export interface Notification {
   kind: NotificationKind;
@@ -42,7 +48,9 @@ export function preferredChannel(
       const chosen = preferences();
       if (!chosen.enabled) return false;
       if (kind === "test") return true;
-      return chosen[kind === "agent_message" ? "agentMessages" : kind];
+      if (kind === "agent_message") return chosen.agentMessages;
+      if (kind === "plugin_message") return chosen.pluginMessages;
+      return chosen[kind];
     },
   };
 }

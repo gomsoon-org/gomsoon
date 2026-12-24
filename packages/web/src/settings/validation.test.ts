@@ -98,6 +98,7 @@ describe("settings validation & diff helpers", () => {
           failed: true,
           permission: true,
           agentMessages: true,
+          pluginMessages: true,
         },
         catalogRefreshTimeoutMs: 15000,
         relayUrl: "https://relay.gomsoon.dev",

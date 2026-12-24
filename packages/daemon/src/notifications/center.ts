@@ -25,6 +25,11 @@ export type AgentMessageResult =
   | { status: "suppressed"; reason: "on_screen" | "started_by_agent" | "turned_off" }
   | { status: "not_sent"; reason: string };
 
+export type PluginMessageResult =
+  | { status: "sent" }
+  | { status: "suppressed"; reason: "on_screen" | "turned_off" }
+  | { status: "not_sent"; reason: string };
+
 interface NotifiedChat {
   title: string;
   parentSessionId?: string;
@@ -245,6 +250,25 @@ export class NotificationCenter {
     if (last === undefined) this.messagedAt.delete(chatId);
     else this.messagedAt.set(chatId, last);
     return { status: "not_sent", reason: delivery.reason };
+  }
+
+  /** A plugin's message. How often a plugin may send is limited by the caller. */
+  async notifyFromPlugin(message: {
+    title: string;
+    body: string;
+    agentId?: string;
+  }): Promise<PluginMessageResult> {
+    if (message.agentId && this.onScreen(message.agentId)) {
+      return { status: "suppressed", reason: "on_screen" };
+    }
+    if (this.turnedOff("plugin_message")) return { status: "suppressed", reason: "turned_off" };
+    const delivery = await this.deliver({
+      kind: "plugin_message",
+      title: message.title,
+      body: message.body,
+      ...(message.agentId ? { target: { type: "chat", chatId: message.agentId } } : {}),
+    });
+    return delivery.sent ? { status: "sent" } : { status: "not_sent", reason: delivery.reason };
   }
 
   /** For the settings page, to show whether the system lets notifications through. */

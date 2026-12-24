@@ -12,6 +12,7 @@ describe("settings search engine", () => {
       "providers",
       "profiles",
       "tools",
+      "plugins",
       "daemon",
       "notifications",
       "remote",

@@ -7,6 +7,9 @@ import { holdHome } from "./home-lock.js";
 import { parseJsonFile } from "./json-file.js";
 import { loginItemStatus, setLoginItem, type LoginItemHost } from "./login-item.js";
 import { createSchedules, type ScheduleTiming } from "./schedules/index.js";
+import { createPlugins } from "./plugins/index.js";
+import type { PluginTiming } from "./plugins/process.js";
+import { createRequire } from "node:module";
 
 export type { LoginItemHost } from "./login-item.js";
 import { AgentToolsService } from "./agent-tools/service.js";
@@ -203,6 +206,10 @@ export interface DaemonOptions {
   accountRoots?: Partial<AccountRoots>;
   autoDiscoverDefaultAccounts?: boolean;
   scheduleTiming?: ScheduleTiming;
+  /** The app's version, which plugins' requirements are checked against. Defaults to the daemon's. */
+  appVersion?: string;
+  /** Tests shorten how long plugins are given. */
+  pluginTiming?: Partial<PluginTiming>;
   /** Tests shorten the wait for another daemon on the same folder. */
   lockWaitMs?: number;
   /** Lets the app settings turn opening at login on and off. */
@@ -313,6 +320,11 @@ export interface RunningDaemon {
   getWorkspaceDiff(workspaceId: string, scope?: "uncommitted" | "branch"): Promise<WorkspaceDiffResponse | null>;
   listTerminals(workspaceId?: string): TerminalSessionSummary[];
   close(): Promise<void>;
+}
+
+/** The version in the daemon's package.json, one folder up from this file in src and in dist. */
+function daemonVersion(): string {
+  return (createRequire(import.meta.url)("../package.json") as { version: string }).version;
 }
 
 export function resolveGomsoonHome(customHome?: string): string {
@@ -864,6 +876,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
     const scheduleResponse = await schedules!.handleApi(method, pathname, readBody);
     if (scheduleResponse) return scheduleResponse;
+    const pluginResponse = await plugins!.handleApi(method, pathname, readBody);
+    if (pluginResponse) return pluginResponse;
 
     if (method === "GET" && pathname === "/api/workspaces") {
       return { status: 200, body: { workspaces: sessionImportService.listWorkspaces() } };
@@ -1795,6 +1809,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
   // Made after the runtime, which reports to it.
   let schedules: ReturnType<typeof createSchedules> | undefined;
+  let plugins: ReturnType<typeof createPlugins> | undefined;
   const notifications = new NotificationCenter({
     channels: options.notificationSender
       ? [preferredChannel(options.notificationSender, () => config.notifications)]
@@ -1824,6 +1839,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       agentTools.onChatEvent(event);
       schedules?.onChatEvent(event);
       notifications.onChatEvent(event);
+      plugins?.onChatEvent(event);
       broadcast(event);
       if (authenticatedRemoteChannels.size === 0) return;
       const remoteEvent = toRemoteChatEvent(event);
@@ -1839,8 +1855,24 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     getConfig: () => config,
     agentTools,
     onChange: () => broadcastEverywhere({ type: "schedules_updated" }),
-    onRunFinished: (schedule, run) => notifications.onRunFinished(schedule, run),
+    onRunFinished: (schedule, run) => {
+      notifications.onRunFinished(schedule, run);
+      plugins?.onRunFinished(schedule, run);
+    },
     timing: options.scheduleTiming,
+  });
+  plugins = createPlugins({
+    homeDir,
+    appVersion: options.appVersion ?? daemonVersion(),
+    env: options.baseEnv ?? process.env,
+    registry: agentTools.registry,
+    chat: chatRuntime,
+    workspaces: sessionImportService,
+    providers: providerRegistry,
+    notifications,
+    getConfig: () => config,
+    broadcast: broadcastEverywhere,
+    timing: options.pluginTiming,
   });
 
   const updateSidebarState = (nextPatch: SidebarStatePatch): Promise<SidebarState> => {
@@ -2023,7 +2055,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (providersChanged || patch.catalogRefreshTimeoutMs !== undefined) {
         providerRegistry.invalidateCache();
       }
-      if (patch.agentTools !== undefined) void agentTools.flush();
+      if (patch.agentTools !== undefined) {
+        void agentTools.flush();
+        // The list of plugins says whether agents are offered their tools.
+        broadcastEverywhere({ type: "plugins_updated" });
+      }
       if (patch.relayUrl !== undefined) {
         await syncRelayRuntime();
       }
@@ -3129,6 +3165,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   await agentTools.start().catch((err) => {
     console.error("Could not restore agent notifications:", err);
   });
+  // Last, so that every built-in tool already holds its name.
+  await plugins.start().catch((err) => {
+    console.error("[gomsoon] the plugins could not be read:", err);
+  });
 
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : config.port;
@@ -3239,11 +3279,13 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         agentTools.beginClose();
         notifications.close();
         const schedulesClosed = schedules!.close();
+        const pluginsClosed = plugins!.close();
         // Dispose chatRuntime and providerRegistry BEFORE accountManager so in-flight turns can
         // persist quota_wait_cancelled / cooldowns cleanly before AccountManager rejects writes.
         await Promise.allSettled([
           relayStop,
           schedulesClosed,
+          pluginsClosed,
           mutationQueue,
           configWriteQueue,
           chatRuntime.dispose(),

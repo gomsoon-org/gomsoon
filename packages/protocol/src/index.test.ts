@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ApplyPluginUpdateRequestSchema,
   accessModesFor,
   AccountAuthUpdatedWsEventSchema,
   AccountKindSchema,
@@ -1020,6 +1021,7 @@ describe("notification settings", () => {
       failed: true,
       permission: true,
       agentMessages: true,
+      pluginMessages: true,
     });
   });
 
@@ -1038,5 +1040,12 @@ describe("client presence", () => {
     expect(schema.safeParse({ type: "client_presence", chatId: "chat-1" }).success).toBe(true);
     expect(schema.safeParse({ type: "client_presence", chatId: null }).success).toBe(true);
     expect(schema.safeParse({ type: "client_presence" }).success).toBe(false);
+  });
+});
+
+describe("applying a plugin update", () => {
+  it("says that the whole commit is needed", () => {
+    const parsed = ApplyPluginUpdateRequestSchema.safeParse({ commit: "abc1234" });
+    expect(parsed.error?.issues[0]?.message).toBe("Give the whole commit id that the update check showed");
   });
 });

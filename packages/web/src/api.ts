@@ -15,6 +15,10 @@ import type {
   NativeSessionProvider,
   NativeSessionsListResponse,
   PairedDevice,
+  PluginList,
+  PluginLogEntry,
+  PluginSummary,
+  PluginUpdateCheck,
   PairingOfferResponse,
   PermissionDecision,
   PermissionMode,
@@ -594,6 +598,8 @@ export interface DaemonWsCallbacks {
   onSidebarState?: (sidebarState: SidebarState) => void;
   /** A schedule changed, or the connection came back and may have missed a change. */
   onSchedulesUpdated?: () => void;
+  /** A plugin changed, or the connection came back and may have missed a change. */
+  onPluginsUpdated?: () => void;
   onConfigUpdated?: (config: RedactedDaemonConfig) => void;
   onRelayStatusUpdated?: (relayStatus: RelayStatusSnapshot) => void;
   onPairedDevicesInit?: (devices: PairedDevice[]) => void;
@@ -639,6 +645,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
   const dispatch = (msg: Record<string, unknown>) => {
     const type = msg["type"];
     if (type === "hello" || type === "schedules_updated") callbacks.onSchedulesUpdated?.();
+    if (type === "hello" || type === "plugins_updated") callbacks.onPluginsUpdated?.();
     if (
       (type === "hello" || type === "sidebar_state_updated") &&
       msg["sidebarState"] &&
@@ -851,4 +858,62 @@ export function sendTestNotification(): Promise<NotificationDelivery> {
 export function setLoginItem(openAtLogin: boolean): Promise<LoginItemStatus> {
   const init = { method: "PUT", body: JSON.stringify({ openAtLogin }) };
   return requestJson<LoginItemStatus>("/api/login-item", init);
+}
+
+/** A download, its build commands and the start of a plugin can take this long. */
+const PLUGIN_INSTALL_TIMEOUT_MS = 15 * 60_000;
+/** Longer than a plugin is given to start or to stop. */
+const PLUGIN_CHANGE_TIMEOUT_MS = 90_000;
+
+const pluginPath = (id: string, action = "") => `/api/plugins/${encodeURIComponent(id)}${action}`;
+const sending = (method: string, body?: unknown): RequestInit => ({
+  method,
+  ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+});
+
+export function fetchPlugins(): Promise<PluginList> {
+  return requestJson<PluginList>("/api/plugins");
+}
+
+/** Installs a plugin and turns plugins on: the person has just confirmed running it. */
+export async function installPlugin(source: string): Promise<PluginSummary> {
+  const res = await requestJson<{ plugin: PluginSummary }>(
+    "/api/plugins",
+    sending("POST", { source, turnOn: true }),
+    PLUGIN_INSTALL_TIMEOUT_MS,
+  );
+  return res.plugin;
+}
+
+export function setPluginsEnabled(enabled: boolean): Promise<PluginList> {
+  return requestJson<PluginList>(
+    "/api/plugins/enabled",
+    sending("PUT", { enabled }),
+    PLUGIN_CHANGE_TIMEOUT_MS,
+  );
+}
+
+export async function actOnPlugin(id: string, action: "enable" | "disable" | "reload"): Promise<void> {
+  await requestJson(pluginPath(id, `/${action}`), sending("POST"), PLUGIN_CHANGE_TIMEOUT_MS);
+}
+
+export async function removePlugin(id: string): Promise<void> {
+  await requestJson(pluginPath(id), sending("DELETE"), PLUGIN_CHANGE_TIMEOUT_MS);
+}
+
+export function checkPluginUpdate(id: string): Promise<PluginUpdateCheck> {
+  return requestJson<PluginUpdateCheck>(
+    pluginPath(id, "/update-check"),
+    sending("POST"),
+    PLUGIN_CHANGE_TIMEOUT_MS,
+  );
+}
+
+export async function applyPluginUpdate(id: string, commit: string): Promise<void> {
+  await requestJson(pluginPath(id, "/update"), sending("POST", { commit }), PLUGIN_INSTALL_TIMEOUT_MS);
+}
+
+export async function fetchPluginLogs(id: string): Promise<PluginLogEntry[]> {
+  const res = await requestJson<{ entries: PluginLogEntry[] }>(pluginPath(id, "/logs"));
+  return res.entries;
 }
