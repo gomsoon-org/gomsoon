@@ -466,25 +466,25 @@ describe("a plugin's process", () => {
     expect(saved.at(-1)).toBe("n1999");
   }, 30_000);
 
-  it("does not take a plugin busy with what it asked for as hung", async () => {
-    const big = "x".repeat(1_000_000);
-    const { process: plugin, crashes } = await launch(
+  it("still reads a plugin's answers while many of its calls wait", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { process: plugin } = await launch(
       `
       import { z } from "zod";
       export default (gomsoon) => {
-        gomsoon.tools.add({ name: "busy", description: "d", input: z.object({}), run: async () => {
-          await Promise.all(Array.from({ length: 1500 }, () => gomsoon.storage.get("a").then(() => {
-            for (const until = Date.now() + 10; Date.now() < until; );
-          })));
+        gomsoon.tools.add({ name: "many", description: "d", input: z.object({}), run: () => {
+          for (let i = 0; i < 2000; i++) void gomsoon.storage.get("a");
           return "done";
         } });
       };
     `,
-      { onSdk: async () => big, timing: { pingMs: 500, silenceMs: 1_500 } },
+      { onSdk: async () => held },
     );
-    await expect(plugin.call("busy", {}, AGENT)).resolves.toBe("done");
-    expect(crashes).toHaveLength(0);
-  }, 30_000);
+    // Its answer is behind the calls in the pipe: a plugin that is not read is taken for hung.
+    await expect(plugin.call("many", {}, AGENT)).resolves.toBe("done");
+    release();
+  }, 10_000);
 
   it("saves while cleaning up although other calls are still under way", async () => {
     const saved: unknown[] = [];
