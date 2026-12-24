@@ -135,3 +135,21 @@ export function acpMcpServers(
     },
   ];
 }
+
+/**
+ * The MCP server an ACP permission request is about, or null for any other tool. Read from the
+ * fields the CLI fills in itself, never from the title, which can hold the agent's own text.
+ */
+export function acpRequestedMcpServer(
+  provider: "gemini" | "antigravity",
+  toolCall: Record<string, unknown>,
+): string | null {
+  const read = (value: unknown, key: string) => (isRecord(value) ? value[key] : undefined);
+  let server: unknown;
+  if (provider === "gemini") {
+    server = read(read(read(toolCall["_meta"], "gemini-cli"), "mcp"), "server_name");
+  } else if (toolCall["name"] === "call_mcp_tool") {
+    server = read(toolCall["args"], "ServerName");
+  }
+  return typeof server === "string" ? server : null;
+}

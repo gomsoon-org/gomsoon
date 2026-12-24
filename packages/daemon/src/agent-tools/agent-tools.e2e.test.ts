@@ -126,11 +126,12 @@ if (process.argv[2] === "models") {
   process.exit(0);
 }
 let server;
+let promptId;
 readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === "initialize") {
-    return out({ id: msg.id, result: { agentCapabilities: { mcpCapabilities: { http: true } } } });
+    return out({ id: msg.id, result: { agentCapabilities: { mcpCapabilities: { http: !process.env.FAKE_NO_HTTP } } } });
   }
   if (msg.method === "session/new") {
     server = msg.params.mcpServers[0];
@@ -141,8 +142,21 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     record({ method: msg.method, params: msg.params });
     return out({ id: msg.id, error: { code: -32602, message: "no such model" } });
   }
+  if (msg.method === undefined && msg.id === "ask-1") {
+    const text = "permission " + (msg.result.outcome.optionId ?? msg.result.outcome.outcome);
+    out({ method: "session/update", params: { sessionId: "agy-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+    return out({ id: promptId, result: {} });
+  }
   if (msg.method === "session/prompt") {
     const prompt = msg.params.prompt[0].text;
+    if (prompt.startsWith("ASK ")) {
+      promptId = msg.id;
+      const options = [
+        { optionId: "allow", name: "Allow", kind: "allow_once" },
+        { optionId: "deny", name: "Deny", kind: "reject_once" },
+      ];
+      return out({ id: "ask-1", method: "session/request_permission", params: { sessionId: "agy-1", toolCall: JSON.parse(prompt.slice(4)), options } });
+    }
     if (prompt.startsWith("TOOL ")) {
       const { name, args } = JSON.parse(prompt.slice(5));
       const text = await callMcp(server.url, server.headers[0].value, name, args);
@@ -880,6 +894,81 @@ describe("built-in agent tools", () => {
       decision: "deny",
     });
     await idle(h, caller);
+  });
+
+  /** The permission requests of Antigravity 1.6.1 and Gemini CLI 0.74.1 for an MCP tool. */
+  const agyAsk = (server: string) => {
+    const args = { Arguments: {}, ServerName: server, ToolName: "list_agents" };
+    return { name: "call_mcp_tool", args, title: "MCP Tool list_agents", rawInput: args };
+  };
+  const geminiAsk = (server: string) => ({
+    title: "list_agents",
+    _meta: { "gemini-cli": { mcp: { server_name: server, tool_name: "list_agents" } } },
+  });
+
+  it.each([
+    ["antigravity", agyAsk("gomsoon")],
+    ["gemini", geminiAsk("gomsoon")],
+  ])("leaves the question about its own tools to the daemon for %s", async (provider, toolCall) => {
+    const h = await start();
+    await h.api("PATCH", "/api/config", { providers: { gemini: { command: join(h.root, "bin", "agy") } } });
+    const caller = await chat(h, provider, "ask");
+    await h.api("POST", `/api/chat/sessions/${caller}/turns`, {
+      prompt: `ASK ${JSON.stringify(toolCall)}`,
+    });
+    const answer = await waitFor(async () => {
+      const state = await session(h, caller);
+      expect(state.pendingPermissions).toEqual([]);
+      return state.status === "idle" && state.messages.at(-1)?.text;
+    }, "the answer without a permission prompt");
+    expect(answer).toBe("permission allow");
+  });
+
+  it.each([
+    ["another MCP server in Antigravity", "antigravity", agyAsk("notes"), {}],
+    ["another MCP server in Gemini CLI", "gemini", geminiAsk("notes"), {}],
+    [
+      "a command that only looks like an agent tool",
+      "antigravity",
+      {
+        name: "run_command",
+        args: { CommandLine: "rm build", ServerName: "gomsoon" },
+        title: "MCP Tool list_agents",
+        rawInput: { CommandLine: "rm build", ServerName: "gomsoon" },
+      },
+      {},
+    ],
+    ["fields that belong to Gemini CLI in Antigravity", "antigravity", geminiAsk("gomsoon"), {}],
+    ["fields that belong to Antigravity in Gemini CLI", "gemini", agyAsk("gomsoon"), {}],
+    [
+      "the user's own server of that name while the tools are off",
+      "antigravity",
+      agyAsk("gomsoon"),
+      { agentTools: { enabled: false } },
+    ],
+    [
+      "the user's own server of that name when the CLI cannot reach the agent tools",
+      "antigravity",
+      agyAsk("gomsoon"),
+      { providers: { antigravity: { env: { FAKE_NO_HTTP: "1" } } } },
+    ],
+  ])("still asks the user over ACP about %s", async (_name, provider, toolCall, config) => {
+    const h = await start();
+    await h.api("PATCH", "/api/config", { providers: { gemini: { command: join(h.root, "bin", "agy") } } });
+    await h.api("PATCH", "/api/config", config);
+    const caller = await chat(h, provider, "ask");
+    await h.api("POST", `/api/chat/sessions/${caller}/turns`, {
+      prompt: `ASK ${JSON.stringify(toolCall)}`,
+    });
+    const pending = await waitFor(
+      async () => (await session(h, caller)).pendingPermissions[0],
+      "a permission prompt",
+    );
+    await h.api("POST", `/api/chat/sessions/${caller}/permissions/${pending.id}`, {
+      decision: "deny",
+    });
+    await idle(h, caller);
+    expect((await session(h, caller)).messages.at(-1)?.text).toBe("permission deny");
   });
 
   it("holds messages while the tools are off", async () => {
