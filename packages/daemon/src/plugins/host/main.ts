@@ -181,6 +181,7 @@ function gomsoonFor(plugin: { id: string; directory: string }, z: Parameters<typ
     agents: Object.freeze({
       list: () => call("agents.list", {}),
       start: (input: unknown) => call("agents.start", input),
+      note: (agentId: string, note: object) => call("agents.note", { ...note, agentId }).then(() => undefined),
     }),
     workspaces: Object.freeze({
       list: () => call("workspaces.list", {}),

@@ -53,6 +53,12 @@ export interface Gomsoon {
     /** The chats that are not archived, newest first. */
     list(): Promise<Agent[]>;
     start(input: StartAgent): Promise<Agent>;
+    /**
+     * Keeps one line in a chat, such as what the user chose. The user sees it under the plugin's
+     * name; the model never does. The same `key` replaces the plugin's earlier line. Cut at 500
+     * characters.
+     */
+    note(agentId: string, note: { text: string; key?: string }): Promise<void>;
   };
   workspaces: {
     list(): Promise<Workspace[]>;

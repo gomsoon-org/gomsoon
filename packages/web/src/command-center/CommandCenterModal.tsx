@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { ScreenRef } from "../plugins/app/surfaces";
 import { BoltIcon, MessageIcon, SearchIcon, SectionIcon } from "../settings/icons";
 import type { SettingsSearchItem } from "../settings/search";
+import { usePlugins } from "../plugins/app/instance";
+import { offered, pluginCommands, runCommand, shortcuts, useShortcutOverrides, APP_SHORTCUTS } from "../shortcuts/app";
+import { comboLabel } from "../shortcuts/shortcuts";
 import {
   buildCommandCenterSections,
   type CommandCenterItem,
@@ -15,6 +19,8 @@ interface CommandCenterModalProps {
   onSelectSession: (sessionId: string) => void;
   onSelectSetting: (item: SettingsSearchItem) => void;
   onRunAction: (actionId: "open-settings" | "import-sessions" | "refresh-providers") => void;
+  /** The plugin screen that is open, whose own commands are offered. */
+  pluginScreen?: ScreenRef | null;
 }
 
 function describeEntry(entry: CommandCenterItem): {
@@ -23,6 +29,8 @@ function describeEntry(entry: CommandCenterItem): {
   badge: string | null;
 } {
   switch (entry.kind) {
+    case "command":
+      return { title: entry.title, subtitle: entry.subtitle, badge: entry.shortcut };
     case "action":
       return { title: entry.title, subtitle: entry.subtitle, badge: null };
     case "session":
@@ -48,15 +56,35 @@ export function CommandCenterModal({
   onSelectSession,
   onSelectSetting,
   onRunAction,
+  pluginScreen = null,
 }: CommandCenterModalProps) {
+  const { loaded } = usePlugins();
+  const overrides = useShortcutOverrides();
+  const commands = useMemo(() => {
+    const all = pluginCommands(loaded);
+    const rows = shortcuts.rows([...APP_SHORTCUTS, ...all]);
+    return offered(all, pluginScreen).map((entry) => {
+      const row = rows.find((candidate) => candidate.id === entry.id)!;
+      const lost = row.shadowedBy;
+      return {
+        kind: "command" as const,
+        id: entry.id,
+        title: entry.title,
+        subtitle: lost ? `${entry.group} · ${comboLabel(row.current)} is used by ${lost}` : entry.group,
+        shortcut: lost || !row.current ? null : comboLabel(row.current),
+        run: () => runCommand(entry),
+      };
+    });
+    // `overrides` changes what `rows` says.
+  }, [loaded, overrides, pluginScreen]);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
 
   const sections = useMemo(
-    () => buildCommandCenterSections({ query, sessions, settingsItems }),
-    [query, sessions, settingsItems],
+    () => buildCommandCenterSections({ query, sessions, settingsItems, commands }),
+    [query, sessions, settingsItems, commands],
   );
 
   const flatItems = useMemo(
@@ -87,7 +115,9 @@ export function CommandCenterModal({
 
   const executeItem = (entry: CommandCenterItem) => {
     onClose();
-    if (entry.kind === "action") {
+    if (entry.kind === "command") {
+      entry.run();
+    } else if (entry.kind === "action") {
       onRunAction(entry.actionId);
     } else if (entry.kind === "session") {
       onSelectSession(entry.session.id);
@@ -212,7 +242,7 @@ export function CommandCenterModal({
                       onClick={() => executeItem(entry)}
                     >
                       <span className="gm-cmdk-item-left">
-                        {entry.kind === "action" && <BoltIcon size={15} />}
+                        {(entry.kind === "action" || entry.kind === "command") && <BoltIcon size={15} />}
                         {entry.kind === "session" && <MessageIcon size={15} />}
                         {entry.kind === "setting" && (
                           <SectionIcon id={entry.item.section} size={15} />

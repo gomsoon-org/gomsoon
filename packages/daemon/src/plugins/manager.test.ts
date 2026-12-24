@@ -229,6 +229,20 @@ describe("plugin manager", () => {
     expect(() => plugins.get("local")).toThrow("No plugin named local is installed");
   });
 
+  it("tells the apps a plugin is gone even when what it left cannot be cleared", async () => {
+    const { manager: plugins, changes } = manager({
+      onRemoved: async () => {
+        throw new Error("cannot delete");
+      },
+    });
+    await plugins.start();
+    await plugins.install(await folder("leftover"));
+    const before = changes.length;
+    await expect(plugins.remove("leftover")).rejects.toThrow("cannot delete");
+    expect(changes.length).toBeGreaterThan(before);
+    expect(plugins.list().plugins).toEqual([]);
+  });
+
   it("keeps at most one process per plugin, with tools exactly while it runs, whatever the order of changes", async () => {
     const { manager: plugins, registry } = manager();
     await plugins.start();

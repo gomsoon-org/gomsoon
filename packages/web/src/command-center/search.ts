@@ -37,7 +37,19 @@ export interface CommandCenterSettingItem {
   item: SettingsSearchItem;
 }
 
+/** A command a plugin added. */
+export interface CommandCenterCommandItem {
+  kind: "command";
+  id: string;
+  title: string;
+  subtitle: string;
+  /** Its shortcut as shown, when it has one that works. */
+  shortcut: string | null;
+  run: () => void;
+}
+
 export type CommandCenterItem =
+  | CommandCenterCommandItem
   | CommandCenterActionItem
   | CommandCenterSessionItem
   | CommandCenterSettingItem;
@@ -82,6 +94,7 @@ export interface BuildCommandCenterSectionsInput {
   settingsItems?: readonly SettingsSearchItem[];
   maxSessions?: number;
   maxSettings?: number;
+  commands?: readonly CommandCenterCommandItem[];
 }
 
 export function buildCommandCenterSections(
@@ -93,13 +106,14 @@ export function buildCommandCenterSections(
   const settingsItems = input.settingsItems ?? buildSettingsSearchItems();
 
   const sections: CommandCenterSection[] = [];
+  const commands = input.commands ?? [];
 
   if (!trimmed) {
     sections.push({
       id: "actions",
       title: "Actions",
-      totalCount: BUILTIN_ACTIONS.length,
-      items: BUILTIN_ACTIONS,
+      totalCount: BUILTIN_ACTIONS.length + commands.length,
+      items: [...BUILTIN_ACTIONS, ...commands],
     });
     if (input.sessions.length > 0) {
       sections.push({
@@ -117,12 +131,15 @@ export function buildCommandCenterSections(
   }
 
   // Filter actions
-  const matchedActions: Array<{ item: CommandCenterActionItem; score: SearchScore; idx: number }> =
-    [];
-  BUILTIN_ACTIONS.forEach((action, idx) => {
+  const matchedActions: Array<{
+    item: CommandCenterActionItem | CommandCenterCommandItem;
+    score: SearchScore;
+    idx: number;
+  }> = [];
+  [...BUILTIN_ACTIONS, ...commands].forEach((action, idx) => {
     const score = scoreSearchFields(trimmed, {
       visible: [action.title, action.subtitle],
-      hidden: action.keywords,
+      hidden: action.kind === "action" ? action.keywords : [],
     });
     if (score) matchedActions.push({ item: action, score, idx });
   });

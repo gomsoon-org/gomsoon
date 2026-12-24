@@ -13,6 +13,7 @@ type Response = { status: number; body: unknown };
 type ReadBody = (options?: { allowEmpty?: boolean }) => Promise<unknown>;
 
 const ITEM = /^\/api\/plugins\/([a-z0-9-]+)(?:\/(enable|disable|reload|logs|update|update-check))?$/;
+const APP = /^\/api\/plugins\/([a-z0-9-]+)\/app\/([0-9a-f]{64})\/(\d{1,9})$/;
 const REQUEST = /^\/api\/plugins\/([a-z0-9-]+)\/requests\/([A-Za-z0-9_.:-]{1,64})$/;
 
 function parse<T>(schema: { safeParse(value: unknown): { success: true; data: T } | { success: false; error: { issues: Array<{ message: string }> } } }, value: unknown): T {
@@ -68,6 +69,10 @@ export async function handlePluginApi(
         // The plugin's own refusal, for its own screen.
         return ok({ error: "plugin_request_failed", message: (error as Error).message }, 422);
       }
+    }
+    const app = APP.exec(pathname);
+    if (app) {
+      return method === "GET" ? ok({ data: plugins.appSlice(app[1]!, app[2]!, Number(app[3])) }) : null;
     }
     const match = ITEM.exec(pathname);
     if (!match) return null;

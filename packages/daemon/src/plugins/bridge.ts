@@ -39,17 +39,24 @@ const PROVIDER_NAMES: Record<string, string> = {
 export interface PluginBridgeDeps {
   chat: Pick<
     ChatRuntimeManager,
-    "listSessionSummaries" | "peekSession" | "isArchived" | "createSession" | "sendTurn"
+    "listSessionSummaries" | "peekSession" | "isArchived" | "createSession" | "sendTurn" | "addPluginNote"
   >;
   workspaces: Pick<SessionImportService, "listWorkspaces" | "getWorkspace" | "createWorkspace">;
   providers: Pick<ProviderRegistry, "discoverAll">;
   data: PluginDataStore;
+  /** The name shown beside what a plugin leaves in a chat. */
+  pluginName: (pluginId: string) => string;
   getConfig: () => DaemonConfig;
   notify: (message: { title: string; body: string; agentId?: string }) => Promise<PluginMessageResult>;
   now?: () => number;
 }
 
 const NameArgs = z.object({ name: z.string() });
+const NoteArgs = z.object({
+  agentId: z.string().min(1),
+  text: z.string().trim().min(1, "text is empty"),
+  key: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/, "key may hold letters, digits, _ . : -").optional(),
+});
 const StartAgentArgs = z
   .object({
     workspaceId: z.string().min(1).optional(),
@@ -144,6 +151,11 @@ export class PluginBridge {
           .map(agentView);
       case "agents.start":
         return this.startAgent(parse(StartAgentArgs, args));
+      case "agents.note": {
+        const { agentId, text, key } = parse(NoteArgs, args);
+        await deps.chat.addPluginNote(agentId, { id: pluginId, name: deps.pluginName(pluginId) }, { text, key });
+        return null;
+      }
       case "workspaces.list":
         return deps.workspaces.listWorkspaces().map(workspaceView);
       case "workspaces.add": {

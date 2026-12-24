@@ -153,6 +153,7 @@ import {
   toRemoteChatSummaries,
   toRemoteImportedSessions,
   toRemoteSession,
+  toRemoteText,
 } from "./relay/remote-view.js";
 import {
   ProviderScanError,
@@ -787,10 +788,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   const authenticatedRemoteChannels = new Map<SecureChannel, { deviceId: string }>();
   const broadcastRemote = (message: object) => {
     if (authenticatedRemoteChannels.size === 0) return;
-    const payload = JSON.stringify(message);
     for (const channel of authenticatedRemoteChannels.keys()) {
       if (!channel.isOpen()) continue;
-      if (channel.outboundWireByteLength(payload) > MAX_RELAY_WIRE_BYTES) continue;
+      const payload = toRemoteText(message, (text) => channel.outboundWireByteLength(text) <= MAX_RELAY_WIRE_BYTES);
+      if (payload === null) continue;
       void channel.send(payload).catch(() => {
         // ignore closed channel
       });

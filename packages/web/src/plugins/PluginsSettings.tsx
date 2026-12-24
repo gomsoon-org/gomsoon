@@ -6,15 +6,27 @@ import { ToggleSwitch } from "../settings/ToggleSwitch";
 import { sourceText, statusBadge } from "./format";
 import { InstallDialog } from "./InstallDialog";
 import { PluginDetail } from "./PluginDetail";
+import { PluginSettingsScreen } from "./app/surfaces";
+import { usePlugins } from "./app/instance";
 import "./plugins.css";
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const CogIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+    <circle cx="12" cy="12" r="3" />
+    <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z" />
+  </svg>
+);
 
 export function PluginRows(props: {
   plugins: readonly PluginSummary[];
   pending: string | null;
   onOpen: (id: string) => void;
   onToggle: (id: string, enabled: boolean) => void;
+  /** Plugins that have a settings screen on this device. */
+  configurable?: ReadonlySet<string>;
+  onSettings?: (id: string) => void;
 }) {
   return (
     <ul className="plg-list">
@@ -34,6 +46,17 @@ export function PluginRows(props: {
                 <span className="plg-meta">{sourceText(plugin)}</span>
               )}
             </button>
+            {props.configurable?.has(plugin.id) && (
+              <button
+                type="button"
+                className="gm-ghost-btn plg-cog"
+                aria-label={`Settings of ${plugin.name}`}
+                title="Settings"
+                onClick={() => props.onSettings?.(plugin.id)}
+              >
+                <CogIcon />
+              </button>
+            )}
             <ToggleSwitch
               label={`Run ${plugin.name}`}
               checked={plugin.enabled}
@@ -50,7 +73,10 @@ export function PluginRows(props: {
 export function PluginsSettings({
   revision,
   rowClass,
+  jumpTarget,
 }: {
+  /** `plugin:<id>` opens that plugin's settings. */
+  jumpTarget?: { controlId: string | null; nonce: number } | null;
   /** Goes up whenever the daemon says plugins changed. */
   revision: number;
   rowClass: (controlId: string) => string;
@@ -58,6 +84,9 @@ export function PluginsSettings({
   const [list, setList] = useState<PluginList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [settingsId, setSettingsId] = useState<string | null>(null);
+  const { loaded } = usePlugins();
+  const configurable = new Set(loaded.filter((plugin) => plugin.settings.length > 0).map((plugin) => plugin.id));
   const [adding, setAdding] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const latest = useRef(0);
@@ -76,6 +105,13 @@ export function PluginsSettings({
   useEffect(() => {
     void load();
   }, [load, revision]);
+
+  useEffect(() => {
+    const id = jumpTarget?.controlId?.startsWith("plugin:") ? jumpTarget.controlId.slice("plugin:".length) : null;
+    if (!id) return;
+    setOpenId(id);
+    setSettingsId(null);
+  }, [jumpTarget?.nonce, jumpTarget?.controlId]);
 
   const run = async (id: string, work: () => Promise<unknown>) => {
     setPending(id);
@@ -104,7 +140,9 @@ export function PluginsSettings({
           </button>
         </div>
       )}
-      {open ? (
+      {settingsId && configurable.has(settingsId) ? (
+        <PluginSettingsScreen pluginId={settingsId} onBack={() => setSettingsId(null)} />
+      ) : open ? (
         <PluginDetail
           key={open.id}
           plugin={open}
@@ -113,6 +151,7 @@ export function PluginsSettings({
           revision={revision}
           pending={pending === open.id}
           onBack={() => setOpenId(null)}
+          onSettings={configurable.has(open.id) ? () => setSettingsId(open.id) : undefined}
           onToggle={(enabled) => toggle(open.id, enabled)}
           onRun={(work) => void run(open.id, work)}
         />
@@ -165,6 +204,8 @@ export function PluginsSettings({
               pending={pending}
               onOpen={setOpenId}
               onToggle={toggle}
+              configurable={configurable}
+              onSettings={setSettingsId}
             />
           )}
         </>

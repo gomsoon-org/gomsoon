@@ -1,0 +1,7 @@
+{
+  "id": "issue-list",
+  "name": "Issue list",
+  "description": "Shows a list of issues and starts an agent on one.",
+  "version": "1.0.0",
+  "requirements": { "gomsoon": ">=0.1.0" }
+}

@@ -1,7 +1,8 @@
 # Writing a Gomsoon plugin
 
 A plugin is a folder with a manifest and a `daemon.ts`. It gives agents tools, answers requests
-from its own screen, reacts to what agents and schedules do, and keeps its own data.
+from its own screen, reacts to what agents and schedules do, and keeps its own data. With an
+`app.tsx` it also adds that screen to the app, and cards, controls and commands.
 
 A plugin runs on your computer with your access to files, programs and the network. Only install
 code you trust.
@@ -54,16 +55,17 @@ Full examples are in [`examples/`](examples).
 | | |
 | --- | --- |
 | `tools.add` | A tool for agents. Add tools while the entry runs. |
-| `requests.handle`, `publish` | For the plugin's own screen (screens in the app come later; see below). |
+| `requests.handle`, `publish` | For the plugin's `app.tsx`, see below. |
 | `on` | `agent.turn.finished`, `agent.permission.requested`, `agent.permission.resolved`, `schedule.run.finished`. |
 | `storage` | Named JSON documents, deleted when the plugin is removed. |
 | `agents`, `workspaces`, `providers` | List them, add a workspace, start an agent. |
+| `agents.note` | Leaves one line in a chat, such as what was answered. The agent does not see it. A later note with the same `key` replaces it. Up to 500 characters, and 100 lines per plugin in a chat. |
 | `notify` | A notification on the Mac. A plugin can send a burst of 10, then one every 6 seconds. |
 
 The types in [`src/index.ts`](src/index.ts) describe each call.
 
-Until the app can show a plugin's screen, a request can be sent from the Mac itself. For the
-`ask-over-socket` example:
+A request can also be sent from the Mac itself, which is how the `ask-over-socket` example, a
+plugin without an `app.tsx`, is tried:
 
 ```bash
 curl -X POST http://127.0.0.1:7420/api/plugins/ask-over-socket/requests/questions
@@ -84,6 +86,101 @@ yours to stop: one that daemonized itself, or a detached one when the plugin cra
 An error nothing catches, as one thrown in your own timer or socket handler, ends the plugin's
 process, and the plugin stays stopped until you reload it. Catch errors in such handlers. A rejected
 promise that nothing awaits is only logged.
+
+## The part in the app: `app.tsx`
+
+`app.tsx` (or `app.ts`, `app.jsx`, `app.js`) is optional. It runs inside the Gomsoon app, on the Mac
+and on paired devices, and exports a function:
+
+```tsx
+import type { App, AppEntry } from "@gomsoon/plugin-sdk/app";
+
+export default ((app: App) => {
+  const { Button, Text } = app.ui;
+
+  function Count() {
+    const count = app.useRequest<number>("count", null, { refreshOn: ["changed"] });
+    return (
+      <>
+        <Text>{count.data ?? "…"}</Text>
+        <Button onPress={() => app.request("reset")}>Reset</Button>
+      </>
+    );
+  }
+
+  app.screens.add({ id: "count", title: "Count", component: Count });
+}) satisfies AppEntry;
+```
+
+| | |
+| --- | --- |
+| `screens.add` | A screen in the main area, with a sidebar row unless `sidebar: false`. |
+| `settings.add` | The plugin's settings screen, opened from its row under Settings → Plugins. |
+| `chat.addCard` | Shown at the end of every chat, with that chat's `agentId`. Render nothing when there is nothing to ask. It starts afresh when the chat is opened again, so keep what must last in `daemon.ts`. Give each question its own `ui.Card` with its id as `key`: a card takes no press for a moment when it is new, or where another button was just pressed, so a double click cannot answer the next one. |
+| `composer.addControl` | A small control in the message box. |
+| `composer.addAttachmentSource` | Something to pick from the attach button. The text picked is attached as a file, under the app's own attachment rules. |
+| `commands.add` | An entry in the command center, with an optional shortcut. With `screen`, only while that screen is open. |
+| `request`, `useRequest`, `subscribe` | Talk to `daemon.ts`. |
+| `openScreen`, `openChat`, `openUrl`, `toast` | |
+| `ui` | `Stack`, `Heading`, `Text`, `Card`, `Button`, `TextField`, `Toggle`, `Select`, `Chips`, `List`, `ListDetail`, `Markdown`, `Notice`. They follow the app's theme and work with a keyboard, a screen reader and touch. |
+
+The types in [`src/app.ts`](src/app.ts) describe each one. Add screens, cards and the rest while the
+entry runs. The function it returns runs when the plugin is turned off, updated or removed, or when
+the user takes back the permission below; clear your own timers and listeners there. After that,
+what the code still holds does nothing: `openScreen`, `openChat`, `openUrl` and `toast` are ignored,
+and `request` is refused.
+
+A request that failed may still have run, such as when a paired device lost the connection while
+waiting for the answer. Make a handler that starts something safe to call again.
+
+Import `react` as usual: it is the app's own. Other files and packages in the folder are bundled with
+`app.tsx`, up to 2 MB. Node's modules are not there, `react-dom` is not provided, and style sheets
+cannot be imported; use `app.ui`, or give elements a `style`.
+
+Three examples use it:
+
+- [`issue-list`](examples/issue-list): a screen with a list and details, settings, and commands that
+  start an agent.
+- [`confirm-card`](examples/confirm-card): a tool that waits for the user's answer to a card in the
+  chat that asked. The first answer counts, from whichever device.
+- [`snippets`](examples/snippets): an attachment source and a control in the message box.
+
+### What the user agrees to
+
+Each device asks before it first runs a plugin's `app.tsx`, once for each Mac it connects to.
+Updates run without asking again; removing a plugin and installing it again asks again. The plugin's
+details under Settings → Plugins show the answer and change it. Blocking, removing, turning off or
+switching to another Mac runs the function the entry returned; only reloading the app stops what the
+code did not clean up there.
+
+This code runs in the app's own page. It can do what the app can do on that device, so it is as
+trusted as `daemon.ts`.
+
+A plugin's failure stays in its own place when it is:
+
+- code that does not compile, or throws while it starts (it is then not run again until the
+  plugin starts anew or the user chooses Try again),
+- a render error in a screen, card or control,
+- an error or rejected promise from a handler of an `app.ui` part, or from a command.
+
+The rest is not kept apart. A loop that never ends freezes the whole app. A plugin is not run again
+on a device, until the user allows it, once the app has twice in a row stopped responding or been
+closed while or just after it started. Changes made to the page directly, such as a style added
+through `document`, reach the whole app.
+
+### Shortcuts
+
+Write a shortcut as `Mod+Shift+I`, where `Mod` is ⌘ on a Mac and Ctrl elsewhere. It needs `Mod`,
+`Ctrl` or `Alt`, or is one of `F1` to `F12`. Keys used for typing, editing and closing are not taken,
+such as `Mod+C`, `Mod+W`, `Mod+ArrowLeft`, or `Alt` alone with a key. Gomsoon's own shortcuts come first, then the plugin installed earlier. The
+user can change any of them under Settings → Keyboard shortcuts.
+
+### Paired devices
+
+A device reaches the plugin through the relay, one message at a time. An answer to a request has to
+fit in one, a little under 1 MiB, or the request fails there. Send long lists in pages, and large
+texts when they are asked for. A published payload that does not fit arrives there as `null`, so
+use it as a sign to ask again rather than as the only copy.
 
 ## Files and packages
 
@@ -136,25 +233,31 @@ prints, so do not print secrets.
 
 ## Versions
 
-The SDK's version is the version of the contract in `src/index.ts`; this is 0.1.0. A new method or
+The SDK's version is the version of the contract in `src/index.ts` and `src/app.ts`; this is 0.1.0. A new method or
 event raises it, and so does a release that changes one. Set `requirements.gomsoon` to the first
 Gomsoon version that has what the plugin uses.
 
 The package is not published to npm. It holds only types, which are erased when the plugin is
 compiled, so a plugin runs without it. For editor types, copy [`src/index.ts`](src/index.ts) into
-your plugin folder as `gomsoon-plugin-sdk.ts`, run `npm install -D typescript zod @types/node`, and
-add this `tsconfig.json`:
+your plugin folder as `gomsoon-plugin-sdk.ts` and [`src/app.ts`](src/app.ts) as
+`gomsoon-plugin-sdk-app.ts`, run `npm install -D typescript zod @types/node @types/react`, and add
+this `tsconfig.json`:
 
 ```json
 {
   "compilerOptions": {
     "target": "es2022",
     "module": "nodenext",
+    "lib": ["es2023", "dom"],
+    "jsx": "react-jsx",
     "strict": true,
     "noEmit": true,
     "types": ["node"],
-    "paths": { "@gomsoon/plugin-sdk": ["./gomsoon-plugin-sdk.ts"] }
+    "paths": {
+      "@gomsoon/plugin-sdk": ["./gomsoon-plugin-sdk.ts"],
+      "@gomsoon/plugin-sdk/app": ["./gomsoon-plugin-sdk-app.ts"]
+    }
   },
-  "include": ["*.ts"]
+  "include": ["*.ts", "*.tsx"]
 }
 ```

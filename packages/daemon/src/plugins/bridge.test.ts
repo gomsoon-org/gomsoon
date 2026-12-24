@@ -24,6 +24,7 @@ function bridge(overrides: Partial<PluginBridgeDeps> = {}) {
     listSessionSummaries: () => [STATE],
     peekSession: () => STATE,
     isArchived: () => false,
+    addPluginNote: vi.fn(async () => {}),
     createSession: vi.fn(async (request: { provider: string; mode?: string; model?: string }) => ({
       ...STATE,
       sessionId: "chat-2",
@@ -46,6 +47,7 @@ function bridge(overrides: Partial<PluginBridgeDeps> = {}) {
     providers: { discoverAll: async () => [] },
     data: { read: async () => undefined, write: async () => {}, remove: async () => {}, removeAll: async () => {} },
     getConfig: () => ({ providers: {} }) as unknown as DaemonConfig,
+    pluginName: () => "Mailer",
     notify,
     now: () => now,
     ...overrides,
@@ -54,6 +56,13 @@ function bridge(overrides: Partial<PluginBridgeDeps> = {}) {
 }
 
 describe("plugin calls", () => {
+  it("leaves a note under the plugin's own name", async () => {
+    const { bridge: calls, chat } = bridge();
+    await calls.handle("mailer", "agents.note", { agentId: "chat-1", text: "Sent", key: "a", plugin: "other" });
+    expect(chat.addPluginNote).toHaveBeenCalledWith("chat-1", { id: "mailer", name: "Mailer" }, { text: "Sent", key: "a" });
+    await expect(calls.handle("mailer", "agents.note", { agentId: "chat-1", text: " " })).rejects.toThrow("text is empty");
+  });
+
   it("cuts a notification to 160 and 500 characters", async () => {
     const { bridge: calls, notify } = bridge();
     await calls.handle("p", "notify", { title: "t".repeat(300), body: "b".repeat(900) });

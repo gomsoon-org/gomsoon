@@ -17,6 +17,8 @@ import { AccountSwitchNotice } from "./AccountSwitchNotice";
 import { ChatSettings } from "./ChatSettings";
 import { modeText, turnEffort } from "../lib/chat-options";
 import { AttachButton } from "./attachments/AttachButton";
+import { replyLength } from "./reply-length";
+import { PluginCards, PluginControls } from "../plugins/app/surfaces";
 import { ComposerAttachments } from "./attachments/ComposerAttachments";
 import { SentAttachments } from "./attachments/SentAttachments";
 import { readyToSend } from "./attachments/summary";
@@ -177,17 +179,21 @@ export function ChatTimeline({
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
+  // Where the chat last put itself.
+  const putTopRef = useRef(0);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTo({ top: el.scrollHeight, behavior });
+    // A glide is still where it started, which the reader may jump back to.
+    putTopRef.current = behavior === "auto" ? el.scrollTop : -1;
     stickToBottomRef.current = true;
     setShowJumpBottom(false);
   }, []);
 
   // Auto-follow streaming output only while user is anchored near bottom
-  const lastMsgTextLen = session.messages.at(-1)?.text.length ?? 0;
+  const lastMsgTextLen = replyLength(session.messages);
   useEffect(() => {
     if (stickToBottomRef.current) {
       scrollToBottom("auto");
@@ -211,6 +217,10 @@ export function ChatTimeline({
     });
     observer.observe(el);
     return () => observer.disconnect();
+  }, [scrollToBottom]);
+
+  const followCards = useCallback(() => {
+    if (stickToBottomRef.current) scrollToBottom("auto");
   }, [scrollToBottom]);
 
   // A file dropped outside the chat would otherwise replace the app with the file.
@@ -237,6 +247,8 @@ export function ChatTimeline({
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const atBottom = distance < 80;
+    // Its own scroll can be heard after more has arrived, which is not the reader leaving.
+    if (!atBottom && el.scrollTop === putTopRef.current) return;
     stickToBottomRef.current = atBottom;
     setShowJumpBottom(!atBottom);
   };
@@ -369,6 +381,13 @@ export function ChatTimeline({
             session.messages.map((msg) => {
               // A waiting turn is not streaming, although its reply is still open.
               const isStreaming = msg.streaming && !quotaWait;
+              if (msg.plugin) {
+                return (
+                  <p key={msg.id} className="pl-note">
+                    {msg.plugin.name} · {msg.text} · {formatMessageTimestamp(msg.timestamp)}
+                  </p>
+                );
+              }
               return (
                 <Fragment key={msg.id}>
                   <article
@@ -459,6 +478,8 @@ export function ChatTimeline({
               onCancelTurn={onCancelTurn}
             />
           )}
+
+          {!session.archivedAt && <PluginCards agentId={session.sessionId} onGrow={followCards} />}
 
           {session.error && (
             <div className="gm-banner error" role="alert">
@@ -561,6 +582,7 @@ export function ChatTimeline({
                 disabled={isRunning || session.status === "waiting_for_quota"}
                 onChange={(change) => void handleChangeSettings(change)}
               />
+              <PluginControls agentId={session.sessionId} />
             </div>
 
             <div className="ws-composer-actions">

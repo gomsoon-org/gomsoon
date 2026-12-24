@@ -12,6 +12,8 @@ export interface InstalledPlugin {
   directory: string;
   revision: PluginCommit | null;
   enabled: boolean;
+  /** Made at install. An update keeps it; removing and installing again does not. */
+  installId: string;
 }
 
 interface State {
@@ -120,6 +122,8 @@ function parse(data: unknown): State {
       throw new Error("shape");
     }
     if (plugin.revision !== null) PluginCommitSchema.parse(plugin.revision);
+    // Written before installations had names.
+    if (typeof plugin.installId !== "string") plugin.installId = "";
   }
   return { enabled, plugins };
 }

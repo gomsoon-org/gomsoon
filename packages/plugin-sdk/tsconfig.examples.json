@@ -3,7 +3,9 @@
   "compilerOptions": {
     "noEmit": true,
     "rootDir": ".",
-    "types": ["node"]
+    "types": ["node"],
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "DOM"]
   },
-  "include": ["examples/**/*.ts"]
+  "include": ["examples/**/*.ts", "examples/**/*.tsx"]
 }

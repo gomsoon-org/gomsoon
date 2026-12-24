@@ -11,6 +11,7 @@ import {
   toRemoteChatSummaries,
   toRemoteImportedSessions,
   toRemoteSession,
+  toRemoteText,
 } from "./remote-view.js";
 
 const NOW = "2026-12-23T01:00:00.000Z";
@@ -72,6 +73,27 @@ describe("remote view of a chat", () => {
         revision: 4,
       }),
     ).toBeNull();
+  });
+
+  it("keeps a reply too big to send whole when a plugin's note follows it", () => {
+    const note = (id: string): ChatMessage => ({
+      ...message(id, "Sent"),
+      role: "system",
+      plugin: { id: "mailer", name: "Mailer" },
+    });
+    const view = toRemoteSession(session([message("old", "a"), message("reply", "x".repeat(200_000)), note("n1")]));
+    expect(view.messages.map((m) => m.id)).toEqual(["reply", "n1"]);
+    expect(view.messages[0]!.text.length).toBeGreaterThan(10_000);
+    expect(view.transcriptTruncated).toBe(true);
+    expect(JSON.stringify(view.messages).length).toBeLessThanOrEqual(REMOTE_TRANSCRIPT_CHARS);
+  });
+
+  it("tells a paired device of a plugin's event that is too big to send, without what it carries", () => {
+    const event = { type: "plugin_event", pluginId: "a", name: "changed", payload: "x".repeat(100) };
+    const small = (text: string) => text.length < 90;
+    expect(JSON.parse(toRemoteText(event, small)!)).toEqual({ ...event, payload: null });
+    expect(toRemoteText(event, () => true)).toBe(JSON.stringify(event));
+    expect(toRemoteText({ type: "plugins_updated", note: "x".repeat(100) }, small)).toBeNull();
   });
 
   it("fits thousands of sessions into one hello and drops the archived and oldest ones first", () => {

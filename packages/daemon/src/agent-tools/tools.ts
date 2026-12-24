@@ -400,8 +400,10 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       handler: async (args) => {
         const state = await chat.getSession(String(args["agentId"]));
         if (!state) throw new AgentToolError(`Agent not found: ${String(args["agentId"])}`);
+        // A plugin's note is for the person reading the chat, not for an agent.
+        const said = state.messages.filter((m) => !m.plugin);
         if (args["messageId"] !== undefined) {
-          const message = state.messages.find((m) => m.id === args["messageId"]);
+          const message = said.find((m) => m.id === args["messageId"]);
           if (!message) throw new AgentToolError(`Message not found: ${String(args["messageId"])}`);
           const start = Math.max((args["offset"] as number | undefined) ?? 0, 0);
           let end = start + PAGE_CHARS;
@@ -417,7 +419,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         const limit = Math.min(Math.max((args["limit"] as number | undefined) ?? 10, 1), 50);
         return {
           status: state.status,
-          messages: state.messages.slice(-limit).map((message) => ({
+          messages: said.slice(-limit).map((message) => ({
             id: message.id,
             role: message.role,
             text: clipStart(message.text, MAX_TEXT_CHARS),

@@ -190,6 +190,8 @@ describe("RemoteRelayClient", () => {
           { type: "paired_devices_updated", pairedDevices: [] },
           { type: "chat_turn_delta", sessionId: "s1", delta: "hi" },
           { type: "terminal_output", terminalId: "t1", data: "12345" },
+          { type: "plugins_updated" },
+          { type: "plugin_event", pluginId: "p1", name: "changed", payload: null },
         ]) {
           void ch.send(JSON.stringify(frame));
         }
@@ -219,6 +221,8 @@ describe("RemoteRelayClient", () => {
       { type: "hello", workspaces: [] },
       { type: "chat_turn_delta", sessionId: "s1", delta: "hi" },
       { type: "terminal_output", terminalId: "t1", data: "12345" },
+      { type: "plugins_updated" },
+      { type: "plugin_event", pluginId: "p1", name: "changed", payload: null },
     ]);
     expect(received).toContainEqual({ type: "terminal_ack", terminalId: "t1", chars: 5 });
     expect(received).toContainEqual({ type: "terminal_input", terminalId: "t1", data: "ls" });

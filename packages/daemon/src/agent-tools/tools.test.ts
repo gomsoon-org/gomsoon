@@ -74,6 +74,28 @@ describe("built-in tools", () => {
     await expect(send("child", "parent")).rejects.toThrow(/waiting for your reply/);
   });
 
+  it("does not hand an agent the notes plugins leave in a chat", async () => {
+    const said = (id: string, role: string, text: string, plugin?: { id: string; name: string }) => ({
+      id,
+      role,
+      text,
+      toolCalls: [],
+      ...(plugin ? { plugin } : {}),
+    });
+    const chat = {
+      getSession: async () => ({
+        status: "idle",
+        messages: [said("m1", "assistant", "done"), said("n1", "system", "PRIVATE", { id: "a", name: "A" })],
+      }),
+    };
+    const tools = registry({ chat });
+    const read = (args: Record<string, unknown>) =>
+      tools.call("get_agent_activity", { agentId: "x", ...args }, context);
+    expect(JSON.stringify(await read({}))).toContain("done");
+    expect(JSON.stringify(await read({}))).not.toContain("PRIVATE");
+    await expect(read({ messageId: "n1" })).rejects.toThrow(/not found/);
+  });
+
   async function askedToApprove(name: string, args: Record<string, unknown>, deps: object) {
     let shown: unknown;
     const tools = new AgentToolRegistry({

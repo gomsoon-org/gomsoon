@@ -36,10 +36,11 @@ export function createPlugins(options: PluginsOptions) {
     workspaces: options.workspaces,
     providers: options.providers,
     data,
+    pluginName: (pluginId): string => manager.get(pluginId).name,
     getConfig: options.getConfig,
     notify: (message) => options.notifications.notifyFromPlugin(message),
   });
-  const manager = new PluginManager({
+  const manager: PluginManager = new PluginManager({
     dir,
     appVersion: options.appVersion,
     registry: options.registry,

@@ -83,6 +83,13 @@ export function BoltIcon({ size = 15, className }: IconProps) {
 
 export function SectionIcon({ id, size = 16 }: { id: SettingsSectionId; size?: number }) {
   switch (id) {
+    case "shortcuts":
+      return (
+        <svg {...svgProps(size)}>
+          <rect x="3" y="6" width="18" height="12" rx="2" />
+          <path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8" />
+        </svg>
+      );
     case "plugins":
       return (
         <svg {...svgProps(size)}>

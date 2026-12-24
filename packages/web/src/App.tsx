@@ -82,6 +82,10 @@ import {
 } from "./workspace-state";
 import { FailedSends, withoutSentDraft } from "./failed-sends";
 import { SchedulesScreen } from "./schedules/SchedulesScreen";
+import { pluginRuntime, switchPluginHost, syncPlugins } from "./plugins/app/instance";
+import { APP_SHORTCUTS, offered, pluginCommands, runCommand, shortcuts, type PluginCommand } from "./shortcuts/app";
+import type { Shortcut } from "./shortcuts/shortcuts";
+import { PluginConsent, PluginScreen, PluginSidebarItems, PluginToasts, type ScreenRef } from "./plugins/app/surfaces";
 import "./styles.css";
 import "./sidebar/sidebar.css";
 
@@ -104,15 +108,10 @@ export const INITIAL_SETTINGS_INDEX: readonly SettingItem[] = DEFAULT_SETTINGS_I
 }));
 
 export function isSidebarToggleShortcut(
-  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> & { code?: string },
   inTerminal: boolean,
 ): boolean {
-  if (event.altKey || event.shiftKey || event.key.toLowerCase() !== "b") {
-    return false;
-  }
-  const isMacCmd = event.metaKey && !event.ctrlKey;
-  const isNonMacCtrl = event.ctrlKey && !event.metaKey && !inTerminal;
-  return isMacCmd || isNonMacCtrl;
+  return shortcuts.match(APP_SHORTCUTS, { ...event, code: event.code ?? "" }, inTerminal)?.id === "app.sidebar";
 }
 
 export function filterSettings(
@@ -141,7 +140,8 @@ export function filterSettings(
 }
 
 export function App() {
-  const [activeView, setActiveView] = useState<"workspace" | "settings" | "schedules">("workspace");
+  const [activeView, setActiveView] = useState<"workspace" | "settings" | "schedules" | "plugin">("workspace");
+  const [pluginScreen, setPluginScreen] = useState<ScreenRef | null>(null);
   const [schedulesRevision, setSchedulesRevision] = useState(0);
   const [pluginsRevision, setPluginsRevision] = useState(0);
   const [openScheduleId, setOpenScheduleId] = useState<string | null>(null);
@@ -397,6 +397,7 @@ export function App() {
       const nextHostKey = host?.deviceId ?? null;
       if (nextHostKey === activeHostKeyRef.current) return;
       activeHostKeyRef.current = nextHostKey;
+      switchPluginHost();
       hostGenerationRef.current += 1;
       daemonBootIdRef.current = null;
       setWorkspaces([]);
@@ -477,7 +478,11 @@ export function App() {
       },
       onSidebarState: sidebarController.applyExternalSidebarState,
       onSchedulesUpdated: () => setSchedulesRevision((n) => n + 1),
-      onPluginsUpdated: () => setPluginsRevision((n) => n + 1),
+      onPluginsUpdated: () => {
+        setPluginsRevision((n) => n + 1);
+        void syncPlugins();
+      },
+      onPluginEvent: (pluginId, name, payload) => pluginRuntime.publish(pluginId, name, payload),
       onConfigUpdated: setLiveConfig,
       onRelayStatusUpdated: setLiveRelayStatus,
       onPairedDevicesInit: (devices) => {
@@ -573,7 +578,7 @@ export function App() {
       });
   }, [confirmingDeepLinkPair, loadStateFromHttp, pendingDeepLinkPair]);
 
-  useBackHandler(activeView === "settings", () => setActiveView("workspace"));
+  useBackHandler(activeView === "settings" || activeView === "plugin", () => setActiveView("workspace"));
   useBackHandler(isMobileViewport && mobileOpen, () => setMobileOpen(false));
   useBackHandler(addWsOpen, () => setAddWsOpen(false));
   useBackHandler(dialogOpen, () => {
@@ -588,7 +593,12 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const inTerminal = event.target instanceof Element && Boolean(event.target.closest(".xterm"));
-      if (isSidebarToggleShortcut(event, inTerminal)) {
+      const commands = offered(
+        pluginCommands(pluginRuntime.snapshot().loaded),
+        activeView === "plugin" ? pluginScreen : null,
+      );
+      const hit = shortcuts.match<Shortcut>([...APP_SHORTCUTS, ...commands], event, inTerminal);
+      if (hit?.id === "app.sidebar") {
         event.preventDefault();
         if (window.innerWidth <= 860) {
           setMobileOpen((v) => !v);
@@ -597,22 +607,28 @@ export function App() {
         }
         return;
       }
-
-      const mod = event.metaKey || event.ctrlKey;
-      if (mod && event.key.toLowerCase() === "k") {
+      if (hit?.id === "app.commandCenter") {
         event.preventDefault();
         setCommandCenterOpen((open) => !open);
         return;
       }
-      if (mod && event.key === ",") {
+      if (hit?.id === "app.settings") {
         event.preventDefault();
         setCommandCenterOpen(false);
         setSettingsJumpTarget(null);
         setActiveView("settings");
         return;
       }
-      // A handled Escape, such as cancelling a keyboard drag, must not also leave Settings.
-      if (event.defaultPrevented) return;
+      if (hit) {
+        // A command does not run behind a dialog, and a held key does not run it over and over.
+        if (event.defaultPrevented || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+        event.preventDefault();
+        if (!event.repeat) runCommand(hit as PluginCommand);
+        return;
+      }
+      // A handled Escape, such as cancelling a keyboard drag, must not also leave Settings. Nor
+      // must the one that closes a dialog.
+      if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
       if (event.key === "Escape" && activeView === "settings" && !commandCenterOpen) {
         const target = event.target as HTMLElement | null;
         if (
@@ -628,7 +644,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeView, commandCenterOpen]);
+  }, [activeView, commandCenterOpen, pluginScreen]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -937,6 +953,21 @@ export function App() {
     [sidebarController],
   );
 
+  const openPluginScreen = useCallback((screen: ScreenRef) => {
+    setMobileOpen(false);
+    setPluginScreen(screen);
+    setActiveView("plugin");
+  }, []);
+
+  useEffect(() => {
+    pluginRuntime.setNavigator({
+      openScreen: (pluginId, screenId) => openPluginScreen({ pluginId, screenId }),
+      // Also reaches a chat that is archived or not listed yet, such as one just started.
+      openChat: handleOpenRunChat,
+    });
+    return () => pluginRuntime.setNavigator(null);
+  }, [openPluginScreen, handleOpenRunChat]);
+
   usePresence(
     activeView === "workspace" ? selectedSessionId : null,
     (chatId) => wsClientRef.current?.send({ type: "client_presence", chatId }) ?? false,
@@ -983,6 +1014,11 @@ export function App() {
       controlId: item.controlId,
       nonce: ++jumpNonceRef.current,
     });
+    setActiveView("settings");
+  }, []);
+
+  const handleOpenPluginSettings = useCallback((pluginId: string) => {
+    setSettingsJumpTarget({ section: "plugins", controlId: `plugin:${pluginId}`, nonce: ++jumpNonceRef.current });
     setActiveView("settings");
   }, []);
 
@@ -1058,6 +1094,10 @@ export function App() {
       onRestoreWorkspace={(workspaceId) => void handleRestoreSession(workspaceId)}
       onOpenSchedules={handleOpenSchedules}
       schedulesActive={activeView === "schedules"}
+      pluginScreenActive={activeView === "plugin"}
+      pluginDestinations={
+        <PluginSidebarItems active={activeView === "plugin" ? pluginScreen : null} onOpen={openPluginScreen} />
+      }
       mobileOpen={isMobileViewport && mobileOpen}
       onCloseMobile={handleCloseMobile}
     />
@@ -1171,7 +1211,7 @@ export function App() {
               </div>
             )}
 
-            {activeView !== "schedules" && selectedImportedRecord?.archivedAt && (
+            {activeView === "workspace" && selectedImportedRecord?.archivedAt && (
               <div
                 className="gm-banner info"
                 role="status"
@@ -1188,7 +1228,7 @@ export function App() {
               </div>
             )}
 
-            {activeView !== "schedules" &&
+            {activeView === "workspace" &&
               selectedLiveSession?.archivedAt &&
               !selectedImportedRecord &&
               // A chat whose workspace is gone, such as with a deleted worktree, has nowhere to go back to.
@@ -1209,7 +1249,15 @@ export function App() {
                 </div>
               )}
 
-            {activeView === "schedules" ? (
+            {activeView === "plugin" && pluginScreen ? (
+              <PluginScreen
+                key={`${pluginScreen.pluginId}/${pluginScreen.screenId}`}
+                {...pluginScreen}
+                onBack={handleSelectWorkspace}
+                onSettings={handleOpenPluginSettings}
+                onShowSidebar={desktopSidebarCollapsed ? () => setDesktopSidebarCollapsed(false) : undefined}
+              />
+            ) : activeView === "schedules" ? (
               <SchedulesScreen
                 key={activeRemoteHost?.deviceId ?? "local"}
                 revision={schedulesRevision}
@@ -1433,6 +1481,7 @@ export function App() {
         }}
         onSelectSetting={handleJumpToSetting}
         onRunAction={handleCommandAction}
+        pluginScreen={activeView === "plugin" ? pluginScreen : null}
       />
 
       {pendingDeepLinkPair && (
@@ -1519,6 +1568,8 @@ export function App() {
           </div>
         </div>
       )}
+      <PluginConsent />
+      <PluginToasts />
     </>
   );
 }

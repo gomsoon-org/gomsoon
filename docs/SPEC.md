@@ -92,18 +92,22 @@ The Mac app notifies when an agent finishes, fails, or waits for permission, and
 
 ## Plugins
 
-A plugin is a program the user adds to the daemon from a folder or a GitHub repository. It can give agents tools, answer its own screen, react to agent and schedule events, keep data, list agents, workspaces and providers, start agents and send notifications. [The guide](../packages/plugin-sdk/README.md) describes how to write one.
+A plugin is a program the user adds to the daemon from a folder or a GitHub repository. It can give agents tools, add screens, cards and commands to the app, answer them, react to agent and schedule events, keep data, list agents, workspaces and providers, start agents and send notifications. [The guide](../packages/plugin-sdk/README.md) describes how to write one.
 
 - Plugins are trusted code. They run with the user's access; Gomsoon does not sandbox them.
 - A switch turns all plugins on or off. It is off until the user turns it on, and installing from the app turns it on after the user confirms.
 - A GitHub plugin stays at the commit that was installed. An update shows the new commit and installs that commit only.
 - Paired devices manage plugins like the Mac does. Agents manage them with the `gomsoon plugin` command.
 - A plugin that fails, hangs or exits does not stop the daemon; Settings shows its error.
+- A plugin can add screens with a sidebar row, a settings screen, cards in a chat, controls and attachment sources in the message box, and commands with shortcuts.
+- Its code in the app runs only after the user allows it on that device. It runs inside the app, not in a sandbox.
+- Turning a plugin off, removing or updating it changes every connected device without a reload. An open screen says what happened.
+- A card is shown in the chat that asked. Of two answers, the first one counts.
+- Shortcuts are per device. Gomsoon's own come first, then the plugin installed earlier, and the user can change any of them under Settings → Keyboard shortcuts.
 
 ## Later milestones
 
 - Local Wi-Fi (LAN) and direct HTTPS/WSS URL connections without relay
-- Plugin screens, cards and controls in the app
 - Multi-host connections
 - Windows and Linux desktop builds
 - Google Play and Apple App Store releases

@@ -45,6 +45,8 @@ const REMOTE_MESSAGE_TYPES = new Set([
   "chat_permission_resolved",
   "chat_turn_finished",
   "schedules_updated",
+  "plugins_updated",
+  "plugin_event",
 ]);
 
 /** Fields of the local hello that must not be filled in by another machine. */

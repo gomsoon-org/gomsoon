@@ -187,6 +187,28 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(await readFile(runLog, "utf8")).toBe("run\n");
   });
 
+  it("titles a chat from the first message even when a plugin's note came before it", async () => {
+    const dir = await makeTempDir("gomsoon-chat-note-title-");
+    const cli = await writeFakeCli(dir, "fake-claude-title.mjs", "process.exit(0);");
+    const runtime = await ChatRuntimeManager.create({
+      homeDir: join(dir, "home"),
+      getConfig: () => DaemonConfigSchema.parse({ providers: { claude: { command: cli } } }),
+      resolveWorkspace: (id) => ({
+        id,
+        name: "repo",
+        cwd: dir,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }),
+    });
+    runtimes.push(runtime);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.addPluginNote(sessionId, { id: "mailer", name: "Mailer" }, { text: "Ready" });
+    await runtime.sendTurn(sessionId, { prompt: "Sort the inbox" });
+    await runtime.waitForIdle(sessionId);
+    expect((await runtime.getSession(sessionId))?.title).toBe("Sort the inbox");
+  });
+
   it("accepts the next message as soon as a turn is reported finished", async () => {
     const dir = await makeTempDir("gomsoon-chat-next-");
     const cli = await writeFakeCli(

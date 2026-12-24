@@ -288,6 +288,7 @@
   padding: 10px 22px;
   font-size: 14px;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 .ws-chat-surface.att-drop .ws-composer-box {

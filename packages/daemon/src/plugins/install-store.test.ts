@@ -15,6 +15,7 @@ afterEach(async () => {
 
 const record: InstalledPlugin = {
   id: "word-count",
+  installId: "one",
   source: { kind: "folder", path: "/tmp/word-count" },
   directory: "/tmp/word-count",
   revision: null,

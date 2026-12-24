@@ -24,6 +24,7 @@ const plugin = (extra: Partial<PluginSummary> = {}): PluginSummary => ({
   status: "running",
   error: null,
   tools: ["count_words"],
+  app: null,
   ...extra,
 });
 const rows = (plugins: PluginSummary[]) =>

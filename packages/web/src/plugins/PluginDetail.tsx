@@ -10,6 +10,8 @@ import {
 } from "../api";
 import { ToggleSwitch } from "../settings/ToggleSwitch";
 import { Dialog } from "./Dialog";
+import { pluginRuntime, usePlugins } from "./app/instance";
+import { createAnswerGuard } from "./app/runtime";
 import { shortCommit, sourceText, statusBadge } from "./format";
 
 export function PluginFacts({ plugin, agentToolsOn = true }: { plugin: PluginSummary; agentToolsOn?: boolean }) {
@@ -64,7 +66,83 @@ export function UpdateProposal(props: {
   );
 }
 
+/** Whether this device runs the plugin's screens, and why not. */
+function OnThisDevice({ plugin }: { plugin: PluginSummary }) {
+  const { allowed, blocked, errors, loaded, ran } = usePlugins();
+  const mayRun = allowed.includes(plugin.id);
+  const [reloading, setReloading] = useState(false);
+  // "Block" turns into "Allow" under the finger, so a double click must not undo itself.
+  const [guard] = useState(() => createAnswerGuard());
+  const why = blocked[plugin.id];
+  if (!plugin.app && !errors[plugin.id] && !mayRun && !why) return null;
+  const running = loaded.some((entry) => entry.id === plugin.id);
+  // Blocking unloads it, which cannot take back what its code has already started.
+  const left = why === "refused" && ran.includes(plugin.id);
+  return (
+    <div className="gm-setting-row">
+      <div>
+        <div className="gm-setting-label">Screens on this device</div>
+        <div className="gm-setting-desc">
+          {why === "froze"
+            ? "Not run: twice in a row, the app stopped responding while this plugin started."
+            : why === "refused"
+              ? "Not allowed on this device."
+              : running
+                ? "Allowed: its code runs inside this app."
+                : "Its code is not running here."}
+        </div>
+        {left && <div className="gm-setting-desc">Reload the app to stop anything it already started.</div>}
+        {errors[plugin.id] && <p className="plg-error">{errors[plugin.id]}</p>}
+      </div>
+      <div className="plg-actions">
+        {left && (
+          <button type="button" className="gm-ghost-btn" onClick={() => setReloading(true)}>
+            Reload app
+          </button>
+        )}
+        {!why && errors[plugin.id] && (
+          <button type="button" className="gm-ghost-btn" onClick={() => void pluginRuntime.retry(plugin.id)}>
+            Try again
+          </button>
+        )}
+        {(why || mayRun) && (
+          <button
+            type="button"
+            className="gm-ghost-btn"
+            onClick={() => {
+              const quiet = guard.tap();
+              // Only allowing waits: a "no" is never held back.
+              if (why && !quiet) return;
+              void pluginRuntime.answer(plugin.id, Boolean(why));
+            }}
+          >
+            {why ? "Allow" : "Block"}
+          </button>
+        )}
+      </div>
+      {reloading && (
+        <Dialog labelledBy="plg-reload-title" onClose={() => setReloading(false)}>
+          <div className="gm-dialog-card plg-card">
+            <h2 id="plg-reload-title">Reload the app?</h2>
+            <p className="gm-setting-desc">Messages and attachments you have not sent are lost.</p>
+            <div className="plg-actions">
+              <button type="button" className="gm-ghost-btn" onClick={() => setReloading(false)}>
+                Cancel
+              </button>
+              <button type="button" className="gm-danger-btn" onClick={() => window.location.reload()}>
+                Reload
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
 export function PluginDetail(props: {
+  /** Set when the plugin has a settings screen. */
+  onSettings?: () => void;
   plugin: PluginSummary;
   pluginsOn: boolean;
   agentToolsOn: boolean;
@@ -75,6 +153,7 @@ export function PluginDetail(props: {
   onRun: (work: () => Promise<unknown>) => void;
 }) {
   const { plugin, pending, revision } = props;
+  const { ran } = usePlugins();
   const [check, setCheck] = useState<PluginUpdateCheck | null>(null);
   const [removing, setRemoving] = useState(false);
   const [log, setLog] = useState<PluginLogEntry[] | null>(null);
@@ -121,7 +200,13 @@ export function PluginDetail(props: {
         </div>
       )}
       <PluginFacts plugin={plugin} agentToolsOn={props.agentToolsOn} />
+      <OnThisDevice plugin={plugin} />
       <div className="plg-actions">
+        {props.onSettings && (
+          <button type="button" className="gm-ghost-btn" onClick={props.onSettings}>
+            Settings
+          </button>
+        )}
         <button
           type="button"
           className="gm-ghost-btn"
@@ -180,6 +265,7 @@ export function PluginDetail(props: {
             <p className="gm-setting-desc">
               Its tools and background work stop, and its saved settings and data are deleted.
               {plugin.source.kind === "folder" && " The folder itself stays."}
+              {ran.includes(plugin.id) && " What its code started in this app goes on until the app is reloaded."}
             </p>
             <div className="plg-actions">
               <button type="button" className="gm-ghost-btn" onClick={() => setRemoving(false)}>

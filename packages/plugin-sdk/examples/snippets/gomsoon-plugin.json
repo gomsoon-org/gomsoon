@@ -1,0 +1,7 @@
+{
+  "id": "snippets",
+  "name": "Snippets",
+  "description": "Attaches a saved piece of text to a message.",
+  "version": "1.0.0",
+  "requirements": { "gomsoon": ">=0.1.0" }
+}

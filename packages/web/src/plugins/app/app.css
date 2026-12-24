@@ -1,0 +1,349 @@
+/* What plugins add to the app. Theme colours come from the app's own variables. */
+.pl-stack {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pl-heading {
+  margin: 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.pl-text {
+  display: block;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pl-text.muted {
+  color: var(--gm-muted);
+}
+
+.pl-text.small {
+  font-size: 12px;
+}
+
+.pl-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 12px;
+  background: var(--gm-surface);
+}
+
+.pl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pl-label,
+.pl-toggle-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.pl-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.pl-select {
+  min-height: 32px;
+}
+
+.pl-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.pl-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pl-chip {
+  min-height: 28px;
+  padding: 3px 11px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 999px;
+  background: none;
+  color: var(--gm-ink-soft);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.pl-chip[aria-pressed="true"] {
+  border-color: var(--gm-accent);
+  background: var(--gm-accent-soft);
+  color: #d1fae5;
+}
+
+.pl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pl-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--gm-border);
+  border-radius: 10px;
+  background: var(--gm-panel);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.pl-item[aria-current="true"] {
+  border-color: var(--gm-accent);
+  background: var(--gm-accent-soft);
+}
+
+.pl-split {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  min-height: 0;
+}
+
+.pl-split-list,
+.pl-split-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+}
+
+.pl-split-list {
+  border-right: 1px solid var(--gm-border);
+}
+
+.pl-split-detail {
+  align-items: flex-start;
+  padding: 20px 24px;
+}
+
+.pl-split .pl-back {
+  display: none;
+}
+
+.pl-markdown {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.pl-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: auto;
+  padding: 24px;
+  max-width: 480px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.pl-notice-title {
+  margin: 0;
+  font-weight: 650;
+}
+
+.pl-notice.error .pl-notice-title {
+  color: #fecaca;
+}
+
+.pl-failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 10px;
+  background: var(--gm-danger-soft);
+  color: #fecaca;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+/* The plugin's screen, in place of the chat. */
+.pl-screen {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--gm-canvas);
+}
+
+.pl-screen-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--gm-border);
+}
+
+.pl-screen-head h1 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.pl-pill {
+  padding: 1px 8px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 999px;
+  color: var(--gm-muted);
+  font-size: 11.5px;
+}
+
+.pl-screen-head .ws-btn {
+  margin-left: auto;
+}
+
+.pl-screen-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+}
+
+/* A list with details reaches the edges and pads its own halves. */
+.pl-screen-body:has(> .pl-split) {
+  gap: 0;
+  padding: 0;
+}
+
+/* At the end of a chat. */
+.pl-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Out of the flow while empty, yet still there, so that a first card is read out. */
+.pl-cards:empty {
+  position: absolute;
+}
+
+/* A dialog's question takes the focus to be read, and is not something to press. */
+.plg-card h2:focus {
+  outline: none;
+}
+
+.ws-btn.pl-btn[aria-disabled="true"] {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.pl-note {
+  margin: 0;
+  color: var(--gm-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.pl-controls {
+  display: contents;
+}
+
+.pl-toasts {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 60;
+  /* Only words, so what is under them stays usable. */
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 32px));
+}
+
+.pl-toast {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 10px;
+  background: var(--gm-elevated);
+  overflow-wrap: anywhere;
+}
+
+/* A button in a column is as wide as its words where there is room. */
+@media (min-width: 861px) {
+  .pl-stack.column > .pl-btn {
+    align-self: flex-start;
+  }
+}
+
+@media (max-width: 860px) {
+  .pl-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pl-split-list {
+    border-right: 0;
+  }
+
+  .pl-split-detail,
+  .pl-split.open .pl-split-list {
+    display: none;
+  }
+
+  .pl-split.open .pl-split-detail {
+    display: flex;
+    padding: 12px;
+  }
+
+  .pl-split .pl-back {
+    display: inline-flex;
+    min-height: 44px;
+  }
+
+  .ws-btn.pl-btn,
+  .pl-chip,
+  .pl-screen-body .gm-input,
+  .pl-card .gm-input,
+  .pl-screen-head .ws-btn,
+  .pl-failure .ws-btn,
+  .plg-dialog .ws-btn {
+    min-height: 44px;
+  }
+}

@@ -562,6 +562,8 @@ export const ChatMessageSchema = z.object({
   streaming: z.boolean().default(false),
   toolCalls: z.array(ChatToolCallSchema).default([]),
   attachments: z.array(ChatAttachmentSchema).optional(),
+  /** Set on a `system` line that a plugin left in the chat. */
+  plugin: z.object({ id: z.string(), name: z.string() }).optional(),
 });
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 

@@ -37,6 +37,7 @@ import type { AccountsStore } from "../accounts/accounts-store";
 import { LoginItemRow } from "./LoginItemRow";
 import { NotificationSettings } from "../notifications/NotificationSettings";
 import { PluginsSettings } from "../plugins/PluginsSettings";
+import { ShortcutsSettings } from "../shortcuts/ShortcutsSettings";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./catalog";
 import { ArrowLeftIcon, PlusIcon, RefreshIcon, SearchIcon, SectionIcon } from "./icons";
@@ -1885,8 +1886,10 @@ export function SettingsScreen({
               </div>
             )}
 
+            {section === "shortcuts" && <ShortcutsSettings />}
+
             {section === "plugins" && (
-              <PluginsSettings revision={pluginsRevision} rowClass={rowClass} />
+              <PluginsSettings revision={pluginsRevision} rowClass={rowClass} jumpTarget={jumpTarget} />
             )}
 
             {section === "notifications" &&

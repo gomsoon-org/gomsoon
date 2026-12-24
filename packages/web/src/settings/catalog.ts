@@ -2,6 +2,7 @@ import type { ChatSessionProvider } from "@gomsoon/protocol";
 
 export type SettingsSectionId =
   | "sidebar"
+  | "shortcuts"
   | "providers"
   | "profiles"
   | "tools"
@@ -25,6 +26,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "Sidebar preferences",
     description: "Visibility toggles and synced layout summary shared across desktop and mobile.",
     keywords: ["sidebar", "navigation", "rail", "layout", "order", "pins"],
+  },
+  {
+    id: "shortcuts",
+    group: "Workspace",
+    label: "Keyboard shortcuts",
+    description: "The keys for Gomsoon's actions and for plugin commands, on this device.",
+    keywords: ["shortcuts", "keyboard", "keys", "keybindings", "hotkeys"],
   },
   {
     id: "providers",
@@ -51,7 +59,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     id: "plugins",
     group: "Host & Agents",
     label: "Plugins",
-    description: "Programs you add to Gomsoon: tools for agents and code that runs in the background.",
+    description: "Programs you add to Gomsoon: screens in the app, tools for agents and background work.",
     keywords: ["plugins", "extensions", "add-ons", "tools"],
   },
   {
@@ -107,6 +115,14 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     description: "Keep projects visible even when they have no active sessions.",
     controlId: "ctrl-sidebar-empty",
     keywords: ["empty", "projects", "visibility", "sidebar", "folders"],
+  },
+  {
+    id: "shortcuts.list",
+    section: "shortcuts",
+    title: "Keyboard shortcuts",
+    description: "Change the keys of Gomsoon's actions and of plugin commands on this device.",
+    controlId: "ctrl-shortcuts-list",
+    keywords: ["shortcuts", "keyboard", "keys", "keybindings", "hotkeys", "rebind"],
   },
   {
     id: "sidebar.compactMode",

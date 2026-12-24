@@ -9,6 +9,7 @@ describe("settings search engine", () => {
     const sectionIds = SETTINGS_SECTIONS.map((s) => s.id);
     expect(sectionIds).toEqual([
       "sidebar",
+      "shortcuts",
       "providers",
       "profiles",
       "tools",

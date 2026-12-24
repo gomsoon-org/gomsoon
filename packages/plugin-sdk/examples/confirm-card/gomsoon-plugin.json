@@ -1,0 +1,7 @@
+{
+  "id": "confirm-card",
+  "name": "Confirm card",
+  "description": "Lets an agent ask you to confirm something with two buttons in its chat.",
+  "version": "1.0.0",
+  "requirements": { "gomsoon": ">=0.1.0" }
+}

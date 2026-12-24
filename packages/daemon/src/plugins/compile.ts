@@ -82,11 +82,85 @@ function helperDied(error: unknown): boolean {
   return /service (?:was stopped|is no longer running)/i.test((error as Error).message);
 }
 
+/** The most an app part may weigh. Every device downloads and runs it. */
+export const APP_LIMIT = 2 * 1024 * 1024;
+
+/** The app gives these; a second copy of React in a plugin would not work. */
+const APP_MODULES = ["react", "react/jsx-runtime", "react/jsx-dev-runtime"];
+
+function appRules(): EsbuildPlugin {
+  return {
+    name: "gomsoon-app",
+    setup(build) {
+      // The SDK holds only types.
+      build.onResolve({ filter: /^@gomsoon\/plugin-sdk(\/.*)?$/ }, (args) => ({ path: args.path, namespace: "gomsoon-sdk" }));
+      build.onLoad({ filter: /.*/, namespace: "gomsoon-sdk" }, () => ({ contents: "export {};", loader: "js" }));
+      // A style sheet would reach the whole app.
+      build.onResolve({ filter: /\.(css|scss|sass|less)$/ }, (args) => ({
+        errors: [{ text: `A style sheet cannot be imported (${args.path}); give elements a style instead` }],
+      }));
+    },
+  };
+}
+
+/** The code the app runs, as one CommonJS module. */
+export async function compileApp(entry: string, directory: string): Promise<string> {
+  const code = await run(directory, (esbuild) =>
+    esbuild.build({
+      absWorkingDir: directory,
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      platform: "browser",
+      format: "cjs",
+      target: "es2022",
+      jsx: "automatic",
+      charset: "utf8",
+      define: { "process.env.NODE_ENV": '"production"' },
+      external: APP_MODULES,
+      logLevel: "silent",
+      plugins: [appRules()],
+    }),
+  );
+  const text = code.outputFiles![0]!.text;
+  if (Buffer.byteLength(text) > APP_LIMIT) {
+    throw new PluginError(`Could not compile the plugin: ${path.basename(entry)} is larger than 2 MB once bundled`);
+  }
+  return text;
+}
+
+/** Runs one build, again if esbuild's own process ended. Errors name the file. */
+async function run<Result>(
+  directory: string,
+  build: (esbuild: typeof import("esbuild")) => Promise<Result>,
+): Promise<Result> {
+  const esbuild = loadEsbuild();
+  try {
+    return await build(esbuild).catch(async (error: unknown) => {
+      if (!helperDied(error)) throw error;
+      // Otherwise every plugin would fail to load until Gomsoon is restarted.
+      await esbuild.stop();
+      return build(esbuild).catch(async (again: unknown) => {
+        if (helperDied(again)) await esbuild.stop();
+        throw again;
+      });
+    });
+  } catch (error) {
+    const first = (error as { errors?: Array<{ text: string; location?: { file: string; line: number; column: number } | null }> })
+      .errors?.[0];
+    if (!first) {
+      if (!helperDied(error)) throw error;
+      throw new PluginError("Could not compile the plugin: the compiler stopped working on this file");
+    }
+    const where = first.location ? `${first.location.file}:${first.location.line}:${first.location.column}: ` : "";
+    throw new PluginError(`Could not compile the plugin: ${where}${first.text}`);
+  }
+}
+
 /** Writes the module to `outFile`. A syntax or import error is a PluginError naming the file. */
 export async function compilePlugin(entry: string, directory: string, outFile: string): Promise<void> {
-  const esbuild = loadEsbuild();
   await mkdir(path.dirname(outFile), { recursive: true, mode: 0o700 });
-  const build = () =>
+  await run(directory, (esbuild) =>
     esbuild.build({
       absWorkingDir: directory,
       entryPoints: [entry],
@@ -103,25 +177,6 @@ export async function compilePlugin(entry: string, directory: string, outFile: s
         js: 'import { createRequire as __gomsoonRequire } from "node:module"; const require = __gomsoonRequire(import.meta.url);',
       },
       plugins: [hostModules()],
-    });
-  try {
-    await build().catch(async (error: unknown) => {
-      if (!helperDied(error)) throw error;
-      // Otherwise every plugin would fail to load until Gomsoon is restarted.
-      await esbuild.stop();
-      await build().catch(async (again: unknown) => {
-        if (helperDied(again)) await esbuild.stop();
-        throw again;
-      });
-    });
-  } catch (error) {
-    const first = (error as { errors?: Array<{ text: string; location?: { file: string; line: number; column: number } | null }> })
-      .errors?.[0];
-    if (!first) {
-      if (!helperDied(error)) throw error;
-      throw new PluginError("Could not compile the plugin: the compiler stopped working on this file");
-    }
-    const where = first.location ? `${first.location.file}:${first.location.line}:${first.location.column}: ` : "";
-    throw new PluginError(`Could not compile the plugin: ${where}${first.text}`);
-  }
+    }),
+  );
 }

@@ -667,6 +667,10 @@ function deriveTitle(prompt: string): string {
   return `${single.slice(0, 71)}…`;
 }
 
+const PLUGIN_NOTE_CHARS = 500;
+/** Per plugin and chat, so that a plugin in a loop cannot grow a chat without end. */
+const PLUGIN_NOTES_KEPT = 100;
+
 function cloneState(state: ChatSessionState): ChatSessionState {
   return {
     ...state,
@@ -823,6 +827,8 @@ export class ChatRuntimeManager {
   private readonly sessions = new Map<string, ChatSessionState>();
   private readonly hydrating = new Map<string, Promise<ChatSessionState | null>>();
   private readonly activeTurns = new Map<string, ActiveTurnRun>();
+  /** What each plugin note said when it was last saved, so that a failed save is tried again. */
+  private readonly savedNotes = new WeakMap<object, string>();
   private readonly sessionWriteQueues = new Map<string, Promise<void>>();
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly allowedGrantsBySession = new Map<string, Set<string>>();
@@ -966,6 +972,51 @@ export class ChatRuntimeManager {
         ? agyModelId(settings.model, settings.reasoningEffort)
         : settings.model;
     state.reasoningEffort = settings.reasoningEffort;
+  }
+
+  /**
+   * Adds a line a plugin wants kept in the chat. The same key replaces that plugin's earlier line.
+   * It is never sent to the model: hand-offs skip `system` messages.
+   */
+  async addPluginNote(
+    sessionId: string,
+    plugin: { id: string; name: string },
+    note: { text: string; key?: string },
+  ): Promise<void> {
+    const state =
+      this.sessions.get(sessionId) ?? (await this.hydrateImportedSessionIfPresent(sessionId));
+    if (this.disposed) throw new Error("Chat runtime is shutting down");
+    if (!state) throw new ChatSessionNotFoundError(sessionId);
+    if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
+    const line = note.text.replace(/\s+/g, " ").trim();
+    const text = line.length > PLUGIN_NOTE_CHARS ? `${line.slice(0, PLUGIN_NOTE_CHARS - 1)}…` : line;
+    if (!text) throw new Error("A note needs text");
+    // A plugin id has no colon, so two plugins cannot arrive at the same id.
+    const id = `note-${plugin.id}:${note.key ?? randomUUID()}`;
+    const earlier = state.messages.find((message) => message.id === id);
+    if (earlier) {
+      // Saying again what is already saved writes and sends nothing.
+      if (earlier.text === text && this.savedNotes.get(earlier) === text) return;
+      earlier.text = text;
+    } else {
+      state.messages.push({
+        id,
+        role: "system",
+        text,
+        plugin,
+        timestamp: new Date().toISOString(),
+        streaming: false,
+        toolCalls: [],
+      });
+      const notes = state.messages.filter((message) => message.plugin?.id === plugin.id);
+      if (notes.length > PLUGIN_NOTES_KEPT) state.messages.splice(state.messages.indexOf(notes[0]!), 1);
+    }
+    const written = state.messages.find((message) => message.id === id)!;
+    state.updatedAt = new Date().toISOString();
+    this.bumpRevision(state);
+    await this.persistSession(state);
+    this.savedNotes.set(written, text);
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
   }
 
   /** Saves new settings without a message, so a turn that something else starts cannot use old ones. */
@@ -1309,7 +1360,7 @@ export class ChatRuntimeManager {
     const requestId = request.clientRequestId ?? randomUUID();
     const turnId = `turn-${requestId}`;
 
-    if (state.messages.length === 0 && state.title === "New chat") {
+    if (state.messages.every((m) => m.plugin) && state.title === "New chat") {
       state.title = deriveTitle(request.prompt || files[0]!.name);
     }
     const hasFiles = files.length > 0 || state.messages.some((m) => m.attachments?.length);
@@ -1824,7 +1875,8 @@ export class ChatRuntimeManager {
     const turnRouter = this.turnRouter!;
     // Snapshot prior messages BEFORE the current turn's user+assistant messages.
     const priorMessagesSnapshot = withAttachmentPaths(
-      state.messages.slice(0, Math.max(0, state.messages.length - 2)),
+      // Counted from this turn's own message: a plugin's note may have landed after it.
+      state.messages.slice(0, Math.max(0, state.messages.indexOf(assistantMessage) - 1)),
       this.attachments.sessionDir(state.sessionId),
     );
 

@@ -7,6 +7,7 @@ import { assertPluginId } from "./ids.js";
 
 export const MANIFEST_FILE = "gomsoon-plugin.json";
 const ENTRY_FILES = ["daemon.ts", "daemon.js"];
+const APP_FILES = ["app.tsx", "app.ts", "app.jsx", "app.js"];
 
 export interface PluginManifest {
   id: string;
@@ -59,6 +60,15 @@ export async function findEntry(directory: string): Promise<string> {
     if (file) return file;
   }
   throw new PluginError(`${ENTRY_FILES[0]} was not found in the plugin folder`);
+}
+
+/** The file the app runs, or null for a plugin with nothing on screen. */
+export async function findAppEntry(directory: string): Promise<string | null> {
+  for (const name of APP_FILES) {
+    const file = await inside(directory, name);
+    if (file) return file;
+  }
+  return null;
 }
 
 /** The path of a file in the plugin folder, or null. A link that leads out of it is refused. */

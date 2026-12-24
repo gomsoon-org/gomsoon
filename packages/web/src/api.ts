@@ -663,6 +663,8 @@ export interface DaemonWsCallbacks {
   onSchedulesUpdated?: () => void;
   /** A plugin changed, or the connection came back and may have missed a change. */
   onPluginsUpdated?: () => void;
+  /** Something a plugin's daemon part published. */
+  onPluginEvent?: (pluginId: string, name: string, payload: unknown) => void;
   onConfigUpdated?: (config: RedactedDaemonConfig) => void;
   onRelayStatusUpdated?: (relayStatus: RelayStatusSnapshot) => void;
   onPairedDevicesInit?: (devices: PairedDevice[]) => void;
@@ -709,6 +711,9 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
     const type = msg["type"];
     if (type === "hello" || type === "schedules_updated") callbacks.onSchedulesUpdated?.();
     if (type === "hello" || type === "plugins_updated") callbacks.onPluginsUpdated?.();
+    if (type === "plugin_event" && typeof msg["pluginId"] === "string" && typeof msg["name"] === "string") {
+      callbacks.onPluginEvent?.(msg["pluginId"], msg["name"], msg["payload"]);
+    }
     if (
       (type === "hello" || type === "sidebar_state_updated") &&
       msg["sidebarState"] &&
@@ -974,6 +979,21 @@ export function checkPluginUpdate(id: string): Promise<PluginUpdateCheck> {
 
 export async function applyPluginUpdate(id: string, commit: string): Promise<void> {
   await requestJson(pluginPath(id, "/update"), sending("POST", { commit }), PLUGIN_INSTALL_TIMEOUT_MS);
+}
+
+export async function fetchPluginAppSlice(id: string, hash: string, offset: number): Promise<string> {
+  const res = await requestJson<{ data: string }>(pluginPath(id, `/app/${hash}/${offset}`));
+  return res.data;
+}
+
+/** A call from a plugin's app part to its daemon part. */
+export async function requestPlugin(id: string, name: string, input: unknown): Promise<unknown> {
+  const res = await requestJson<{ output: unknown }>(
+    pluginPath(id, `/requests/${encodeURIComponent(name)}`),
+    sending("POST", { input }),
+    PLUGIN_CHANGE_TIMEOUT_MS,
+  );
+  return res.output;
 }
 
 export async function fetchPluginLogs(id: string): Promise<PluginLogEntry[]> {

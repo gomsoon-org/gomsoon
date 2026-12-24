@@ -65,10 +65,16 @@ export function toRemoteSession(session: ChatSessionState): ChatSessionState {
     ...visible
   } = session;
   const { kept } = takeTail(visible.messages, REMOTE_TRANSCRIPT_CHARS);
-  const newest = visible.messages.at(-1);
-  const messages =
-    kept.length === 0 && newest ? [fitMessage(newest, REMOTE_TRANSCRIPT_CHARS)] : kept;
-  const trimmed = messages.length < visible.messages.length || (kept.length === 0 && !!newest);
+  // A plugin's notes after a message too big to send whole must not be all that is sent.
+  const last = visible.messages.findLastIndex((m) => !m.plugin);
+  const newest = visible.messages[last];
+  const notes = visible.messages.slice(last + 1);
+  let messages = kept;
+  if (newest && kept.length <= notes.length) {
+    const after = takeTail(notes, REMOTE_TRANSCRIPT_CHARS / 2).kept;
+    messages = [fitMessage(newest, REMOTE_TRANSCRIPT_CHARS - jsonLength(after)), ...after];
+  }
+  const trimmed = messages.length < visible.messages.length || messages !== kept;
   return {
     ...visible,
     messages,
@@ -111,6 +117,18 @@ export function toRemoteChatSummaries(
     summaries.filter((s) => !archived.has(s.sessionId)).map(toRemoteSession),
     REMOTE_CHAT_SUMMARIES_BYTES,
   );
+}
+
+/**
+ * What a paired device is sent of a message to all apps, or null when it cannot be sent. A plugin's
+ * event that is too big still arrives, without what it carries, so that its screens ask again.
+ */
+export function toRemoteText(message: object, fits: (text: string) => boolean): string | null {
+  const text = JSON.stringify(message);
+  if (fits(text)) return text;
+  if ((message as { type?: unknown }).type !== "plugin_event") return null;
+  const bare = JSON.stringify({ ...message, payload: null });
+  return fits(bare) ? bare : null;
 }
 
 /** Returns null for events that describe provider accounts. */

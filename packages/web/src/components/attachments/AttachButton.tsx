@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { isNativeMobileRuntime } from "../../api";
 import { useBackHandler } from "../../lib/back-stack";
+import { PluginSourceDialog, usePluginSources, type SourceRef } from "../../plugins/app/surfaces";
 import "./attachments.css";
 
-/** A file picker on the desktop; on the phone a menu for photos, the camera, and files. */
+/**
+ * A file picker on the desktop; a menu on the phone, for photos, the camera and files, and anywhere
+ * once a plugin has something to attach.
+ */
 export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [picking, setPicking] = useState<SourceRef | null>(null);
+  const sources = usePluginSources();
+  const native = isNativeMobileRuntime();
   const photos = useRef<HTMLInputElement | null>(null);
   const camera = useRef<HTMLInputElement | null>(null);
   const files = useRef<HTMLInputElement | null>(null);
@@ -43,7 +50,7 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
         aria-label="Attach files"
         aria-expanded={menuOpen}
         onClick={() => {
-          if (isNativeMobileRuntime()) setMenuOpen((open) => !open);
+          if (native || sources.length > 0) setMenuOpen((open) => !open);
           else files.current?.click();
         }}
       >
@@ -58,17 +65,39 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
             onClick={() => setMenuOpen(false)}
           />
           <span className="att-menu">
-            <button type="button" onClick={() => choose(photos.current)}>
-              Photos
-            </button>
-            <button type="button" onClick={() => choose(camera.current)}>
-              Camera
-            </button>
+            {native && (
+              <>
+                <button type="button" onClick={() => choose(photos.current)}>
+                  Photos
+                </button>
+                <button type="button" onClick={() => choose(camera.current)}>
+                  Camera
+                </button>
+              </>
+            )}
             <button type="button" onClick={() => choose(files.current)}>
               Files
             </button>
+            {sources.map((entry) => (
+              <button
+                key={entry.key}
+                type="button"
+                onClick={() => {
+                  // The menu's button goes away, so the dialog gives the focus back to this one.
+                  button.current?.focus();
+                  setMenuOpen(false);
+                  setPicking(entry);
+                }}
+              >
+                {entry.source.title}…
+              </button>
+            ))}
           </span>
         </>
+      )}
+      {/* Closed with its plugin: a source that is gone can give nothing. */}
+      {picking && sources.some((entry) => entry.source === picking.source) && (
+        <PluginSourceDialog picking={picking} onPick={(file) => onFiles([file])} onClose={() => setPicking(null)} />
       )}
       <input ref={photos} type="file" accept="image/*" multiple hidden onChange={(e) => picked(e.target)} />
       <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => picked(e.target)} />

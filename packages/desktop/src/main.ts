@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, Notification, powerMonitor } from "electron";
+import { app, BrowserWindow, dialog, Notification, powerMonitor, shell } from "electron";
 import { startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
+import { openOutside } from "./external-links.js";
 import { loginItemFor, startedAtLogin } from "./login-item.js";
 import { systemPermission } from "./notification-permission.js";
 import { macNotificationSender, targetFragment } from "./notifications.js";
@@ -78,6 +79,7 @@ async function createMainWindow(daemonPort: number): Promise<void> {
     },
   });
   mainWindow = window;
+  window.webContents.setWindowOpenHandler((details) => openOutside(details, (url) => shell.openExternal(url)));
   window.on("closed", () => {
     if (mainWindow === window) mainWindow = undefined;
   });

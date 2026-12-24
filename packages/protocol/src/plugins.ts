@@ -25,6 +25,26 @@ export const PluginCommitSchema = z.object({
 });
 export type PluginCommit = z.infer<typeof PluginCommitSchema>;
 
+/**
+ * The version of what the app gives a plugin's app part. It rises when a plugin could ask for
+ * something an older app does not have.
+ */
+export const PLUGIN_APP_API = 1;
+
+/** The most text the daemon sends of an app part at once. Paired devices get 1 MiB frames. */
+export const PLUGIN_APP_SLICE = 192 * 1024;
+
+export const PluginAppPartSchema = z.object({
+  /** SHA-256 of the code. */
+  hash: z.string(),
+  /** In characters; the app reads it in slices. */
+  length: z.number().int().nonnegative(),
+  api: z.number().int().positive(),
+  /** New for every install, so that an answer about one is never used for another. */
+  install: z.string(),
+});
+export type PluginAppPart = z.infer<typeof PluginAppPartSchema>;
+
 export const PluginSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -40,6 +60,8 @@ export const PluginSummarySchema = z.object({
   error: z.string().nullable(),
   /** The tools it gives agents while it runs. */
   tools: z.array(z.string()),
+  /** The code the app runs for this plugin, while the plugin runs. */
+  app: PluginAppPartSchema.nullable().default(null),
 });
 export type PluginSummary = z.infer<typeof PluginSummarySchema>;
 

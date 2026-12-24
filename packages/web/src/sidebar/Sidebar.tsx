@@ -1,6 +1,6 @@
 import { arrayMove } from "@dnd-kit/sortable";
 import type { SidebarWorkspaceSort, WorkspaceSummary } from "@gomsoon/protocol";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   ArchiveIcon,
   BranchIcon,
@@ -59,6 +59,8 @@ export function Sidebar({
   onRestoreWorkspace,
   onOpenSchedules,
   schedulesActive,
+  pluginScreenActive,
+  pluginDestinations,
   mobileOpen,
   onCloseMobile,
 }: {
@@ -75,6 +77,10 @@ export function Sidebar({
   onRestoreWorkspace?: (workspaceId: string) => void;
   onOpenSchedules?: () => void;
   schedulesActive?: boolean;
+  /** A plugin's screen has the main area, so no chat is the current one. */
+  pluginScreenActive?: boolean;
+  /** Rows for the screens plugins add, below Schedules. */
+  pluginDestinations?: ReactNode;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
@@ -141,7 +147,7 @@ export function Sidebar({
     scope: "pinned" | string,
     canReorder: boolean,
   ) => {
-    const selected = !schedulesActive && controller.selectedWorkspaceId === ws.id;
+    const selected = !schedulesActive && !pluginScreenActive && controller.selectedWorkspaceId === ws.id;
     const pinned = controller.isPinned(ws.id);
     const menuKey = `${scope}:${ws.id}`;
     const isMenuOpen = openRowMenu === menuKey;
@@ -609,6 +615,7 @@ export function Sidebar({
             <ClockIcon size={14} />
             <span>Schedules</span>
           </button>
+          {pluginDestinations}
         </div>
       )}
 

@@ -3,18 +3,25 @@
  * the registry exactly while their plugin runs.
  */
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import type { PluginList, PluginLogEntry, PluginSummary, PluginUpdateCheck } from "@gomsoon/protocol";
+import {
+  PLUGIN_APP_API,
+  PLUGIN_APP_SLICE,
+  type PluginList,
+  type PluginLogEntry,
+  type PluginSummary,
+  type PluginUpdateCheck,
+} from "@gomsoon/protocol";
 import type { AgentToolRegistry } from "../agent-tools/registry.js";
 import { trackChildGroup, untrackChildGroup } from "../chat/chat-runtime.js";
-import { compilePlugin } from "./compile.js";
+import { compileApp, compilePlugin } from "./compile.js";
 import { PluginError } from "./errors.js";
 import type { CallingAgent } from "./host/messages.js";
 import { InstallStore, type InstalledPlugin } from "./install-store.js";
 import { PluginLog } from "./logs.js";
-import { findEntry, readManifest, type PluginManifest } from "./manifest.js";
+import { findAppEntry, findEntry, readManifest, type PluginManifest } from "./manifest.js";
 import { PluginProcess, signalGroup, type PluginTiming } from "./process.js";
 import { checkRequirement } from "./requirement.js";
 import { fetchCommit, latestCommit, parseSource, type PluginSource } from "./source.js";
@@ -53,7 +60,15 @@ interface Runtime {
   log: PluginLog;
   /** Set while the plugin's entry runs, to give up on it. */
   loading: AbortController | null;
+  app: AppPart | null;
 }
+
+interface AppPart {
+  code: string;
+  hash: string;
+}
+
+const appPart = (code: string): AppPart => ({ code, hash: createHash("sha256").update(code).digest("hex") });
 
 export class PluginManager {
   readonly store: InstallStore;
@@ -222,13 +237,17 @@ export class PluginManager {
       } catch (error) {
         throw this.unsaved([id], error);
       }
-      // A folder the user pointed at stays; only the downloaded copy goes.
-      if (plugin.source.kind === "github") await rm(this.installedDir(id), { recursive: true, force: true });
-      await this.options.onRemoved(id);
-      this.runtimes.delete(id);
-      this.shown.delete(id);
+      try {
+        // A folder the user pointed at stays; only the downloaded copy goes.
+        if (plugin.source.kind === "github") await rm(this.installedDir(id), { recursive: true, force: true });
+        await this.options.onRemoved(id);
+      } finally {
+        // It is off the list whatever is left behind, and the apps must stop running it.
+        this.runtimes.delete(id);
+        this.shown.delete(id);
+        this.options.onChange();
+      }
     });
-    this.options.onChange();
   }
 
   async checkUpdate(id: string): Promise<PluginUpdateCheck> {
@@ -355,6 +374,7 @@ export class PluginManager {
         directory,
         revision: null,
         enabled: true,
+        installId: randomUUID(),
       };
       await this.store.put(plugin);
       this.runtime(plugin.id).manifest = manifest;
@@ -382,6 +402,7 @@ export class PluginManager {
         directory: dest,
         revision: prepared.revision,
         enabled: true,
+        installId: randomUUID(),
       };
       await this.store.put(plugin);
       this.runtime(id).manifest = prepared.manifest;
@@ -422,6 +443,8 @@ export class PluginManager {
     const bundle = path.join(this.staging(), `${randomUUID()}.mjs`);
     try {
       await compilePlugin(await findEntry(directory), directory, bundle);
+      const app = await findAppEntry(directory);
+      if (app) await compileApp(app, directory);
     } finally {
       await rm(bundle, { force: true });
     }
@@ -535,6 +558,8 @@ export class PluginManager {
       const entry = await findEntry(plugin.directory);
       const bundle = path.join(this.options.dir, "run", `${id}.mjs`);
       await compilePlugin(entry, plugin.directory, bundle);
+      const appEntry = await findAppEntry(plugin.directory);
+      runtime.app = appEntry ? appPart(await compileApp(appEntry, plugin.directory)) : null;
       runtime.log.system("Starting");
       let started: Awaited<ReturnType<typeof PluginProcess.start>> | null = null;
       started = await PluginProcess.start({
@@ -664,7 +689,21 @@ export class PluginManager {
       status,
       error: status === "failed" ? runtime.error : null,
       tools: [...runtime.tools],
+      app:
+        status === "running" && runtime.app
+          ? { hash: runtime.app.hash, length: runtime.app.code.length, api: PLUGIN_APP_API, install: plugin.installId }
+          : null,
     };
+  }
+
+  /** Part of the code the app runs, of the version the app was told about. */
+  appSlice(id: string, hash: string, offset: number): string {
+    const summary = this.get(id);
+    const app = this.runtimes.get(id)?.app;
+    if (!app || summary.app?.hash !== hash) {
+      throw new PluginError("The plugin changed since the app asked for it", 409);
+    }
+    return app.code.slice(offset, offset + PLUGIN_APP_SLICE);
   }
 
   private installed(id: string): InstalledPlugin {
@@ -676,7 +715,7 @@ export class PluginManager {
   private runtime(id: string): Runtime {
     let runtime = this.runtimes.get(id);
     if (!runtime) {
-      runtime = { status: "stopped", error: null, manifest: null, process: null, tools: [], unregister: [], log: new PluginLog(), loading: null };
+      runtime = { status: "stopped", error: null, manifest: null, process: null, tools: [], unregister: [], log: new PluginLog(), loading: null, app: null };
       this.runtimes.set(id, runtime);
     }
     return runtime;
