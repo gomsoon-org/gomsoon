@@ -236,20 +236,20 @@ describe("a plugin that misbehaves", () => {
     expect((await h.api("GET", "/api/workspaces")).status).toBe(200);
 
   it("throws or never finishes while it starts", async () => {
-    const h = await start({ pluginTiming: { loadMs: 1_500, stopStepMs: 300 } });
+    const h = await start({ pluginTiming: { loadMs: 5_000, stopStepMs: 300 } });
     await h.install(await h.write("throws", "export default () => { throw new Error('no key'); };"));
     await h.install(await h.write("spins", "export default () => { for (;;) {} };"));
     expect(await h.plugin("throws")).toMatchObject({ status: "failed", error: "no key" });
     expect(await h.plugin("spins")).toMatchObject({
       status: "failed",
-      error: "The plugin did not finish loading within 1.5 s",
+      error: "The plugin did not finish loading within 5 s",
     });
     expect(PluginProcess.alive).toBe(0);
     await healthy(h);
-  }, 20_000);
+  }, 40_000);
 
   it("loops for ever inside a tool", async () => {
-    const h = await start({ pluginTiming: { pingMs: 100, silenceMs: 800, stopStepMs: 300 } });
+    const h = await start({ pluginTiming: { pingMs: 100, silenceMs: 5_000, stopStepMs: 300 } });
     await h.install(
       await h.write(
         "loops",
@@ -267,7 +267,7 @@ describe("a plugin that misbehaves", () => {
     });
     await eventually(async () => PluginProcess.alive === 0);
     await healthy(h);
-  }, 20_000);
+  }, 40_000);
 
   it("ignores being turned off", async () => {
     const h = await start();

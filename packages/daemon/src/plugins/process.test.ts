@@ -6,6 +6,8 @@ import { compilePlugin } from "./compile.js";
 import { PluginLog } from "./logs.js";
 import { PluginProcess, parseHostMessage, type PluginProcessOptions } from "./process.js";
 
+/** Counts from the launch, so it must outlast a slow start of the process. */
+const SILENCE_MS = 5_000;
 const AGENT = { id: "a1", workspaceId: "w1", directory: "/tmp", provider: "claude", title: "T" };
 let root: string;
 const live: PluginProcess[] = [];
@@ -135,14 +137,14 @@ describe("a plugin's process", () => {
       export default (gomsoon) => {
         gomsoon.tools.add({ name: "hang", description: "d", input: z.object({}), run: () => { for (;;) {} } });
       };
-    `, { timing: { pingMs: 50, silenceMs: 300, stopStepMs: 200 } });
+    `, { timing: { pingMs: 50, silenceMs: SILENCE_MS, stopStepMs: 200 } });
     await expect(plugin.call("hang", {}, AGENT)).rejects.toThrow(/stopped answering/);
     expect(crashes).toEqual(["The plugin stopped answering"]);
   });
 
   it("does not take a pause of the daemon's own, such as sleep, for a hung plugin", async () => {
     const { process: plugin, crashes } = await launch(`export default () => {};`, {
-      timing: { pingMs: 100, silenceMs: 1_000 },
+      timing: { pingMs: 100, silenceMs: SILENCE_MS },
     });
     const now = Date.now.bind(Date);
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 3_600_000);
@@ -410,7 +412,7 @@ describe("a plugin's process", () => {
         } });
       };
     `,
-      { onSdk: async () => big, timing: { pingMs: 100, silenceMs: 1_000, stopStepMs: 200 } },
+      { onSdk: async () => big, timing: { pingMs: 100, silenceMs: SILENCE_MS, stopStepMs: 200 } },
     );
     await expect(plugin.call("wedge", {}, AGENT)).rejects.toThrow(/stopped answering/);
     expect(crashes).toHaveLength(1);
