@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "958828049119",
+    "project_id": "gomsoon",
+    "storage_bucket": "gomsoon.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:958828049119:android:7e7654f389486e370e6f6a",
+        "android_client_info": {
+          "package_name": "com.gomsoon.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDDsS7u_es01MWuVmsVBNhxtOlietjZDrA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
