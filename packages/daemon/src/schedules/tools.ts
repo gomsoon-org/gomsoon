@@ -139,7 +139,13 @@ export function scheduleTools({
       description: "List the saved schedules: prompts that run on a cron schedule.",
       access: "read",
       inputSchema: object({}),
-      handler: () => ({ schedules: service.list().map(view) }),
+      handler: () => {
+        try {
+          return { schedules: service.list().map(view) };
+        } catch (error) {
+          throw asToolError(error);
+        }
+      },
     },
     {
       name: "get_schedule",

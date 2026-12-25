@@ -38,6 +38,7 @@ const REMOTE_MESSAGE_TYPES = new Set([
   "terminal_snapshot",
   "terminal_output",
   "terminal_exit",
+  "terminal_size",
   "chat_session_updated",
   "chat_turn_delta",
   "chat_tool_call",
@@ -612,6 +613,7 @@ export class RemoteRelayClient {
           type: "pair_redeem",
           inviteToken: offer.inviteToken,
           deviceName: cleanDeviceName,
+          pagedSessions: true,
         },
       });
       newChannel = channel;
@@ -690,6 +692,7 @@ export class RemoteRelayClient {
           authFrame: {
             type: "device_auth",
             deviceToken: host.deviceToken,
+            pagedSessions: true,
           },
         });
         openedChannel = channel;
@@ -744,6 +747,23 @@ export class RemoteRelayClient {
         this.connectPromiseEpoch = -1;
       }
     }
+  }
+
+  /** Connects anew. The Mac says all it has, such as its chats, only at the start of a connection. */
+  async reconnect(): Promise<void> {
+    if (!this.storedHost) return;
+    const previous = this.channel;
+    this.channel = null;
+    this.authenticated = false;
+    this.failPendingRpcs("Reconnecting to the paired Mac");
+    try {
+      previous?.close(1000, "restart");
+    } catch {
+      // Already closed.
+    }
+    this.emitStatus(false);
+    this.clearReconnect();
+    await this.connectStoredHost();
   }
 
   disconnectAndForget(): void {

@@ -13,7 +13,8 @@ export type RetryAccount = (
 
 /** Leaves out the countdown, which a screen reader would read out every second. */
 export function announceQuotaWait(wait: ChatQuotaWaitState): string {
-  return `Waiting for quota until ${formatMessageTimestamp(wait.resumeAt)}. ${wait.targetAccountLabel} resets first.`;
+  const until = `Waiting for quota until ${formatMessageTimestamp(wait.resumeAt)}.`;
+  return wait.targetAccountId ? `${until} ${wait.targetAccountLabel} resets first.` : until;
 }
 
 /** The daemon ends the wait, so the card stays until the session no longer has one. */
@@ -30,10 +31,11 @@ export function QuotaWaitCard({
   const [busy, setBusy] = useState<"retry" | "cancel" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const retry = async () => {
+  const { provider, targetAccountId } = wait;
+  const retry = async (accountId: string) => {
     setBusy("retry");
     setError(null);
-    setError(await onRetryAccount(wait.provider, wait.targetAccountId));
+    setError(await onRetryAccount(provider, accountId));
     setBusy(null);
   };
   const cancel = async () => {
@@ -49,7 +51,8 @@ export function QuotaWaitCard({
       nowMs={nowMs}
       busy={busy}
       error={error}
-      onRetry={() => void retry()}
+      // Accounts stay on the Mac, so a paired device does not know which one to try.
+      onRetry={targetAccountId ? () => void retry(targetAccountId) : null}
       onCancel={() => void cancel()}
     />
   );
@@ -72,7 +75,7 @@ export function QuotaWaitCardView({
   nowMs: number;
   busy: "retry" | "cancel" | null;
   error: string | null;
-  onRetry: () => void;
+  onRetry: (() => void) | null;
   onCancel: () => void;
 }) {
   const resumeTime = formatMessageTimestamp(wait.resumeAt);
@@ -97,7 +100,10 @@ export function QuotaWaitCardView({
           )}
         </p>
         <p>
-          {wait.targetAccountLabel} resets first, at {resumeTime}. A new message also ends the wait.
+          {wait.targetAccountId
+            ? `${wait.targetAccountLabel} resets first, at ${resumeTime}.`
+            : `The reply goes on at ${resumeTime}.`}{" "}
+          A new message also ends the wait.
         </p>
         {error && (
           <p ref={scrollCardIntoView} className="ca-wait-error" role="alert">
@@ -106,9 +112,11 @@ export function QuotaWaitCardView({
         )}
       </div>
       <div className="ca-wait-actions">
-        <button type="button" className="ws-btn" disabled={busy !== null} onClick={onRetry}>
-          {busy === "retry" ? "Retrying…" : "Retry now"}
-        </button>
+        {onRetry && (
+          <button type="button" className="ws-btn" disabled={busy !== null} onClick={onRetry}>
+            {busy === "retry" ? "Retrying…" : "Retry now"}
+          </button>
+        )}
         <button type="button" className="ws-btn" disabled={busy !== null} onClick={onCancel}>
           {busy === "cancel" ? "Cancelling…" : "Cancel"}
         </button>

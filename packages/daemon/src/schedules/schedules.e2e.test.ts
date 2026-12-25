@@ -1,5 +1,5 @@
 /** A real daemon with a fake Claude CLI, running schedules through the chat runtime. */
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -443,11 +443,33 @@ describe("schedules in a running daemon", () => {
     expect(await h.prompts()).toHaveLength(2);
   });
 
+  it("says that the schedules could not be read, and runs them once they can be", async () => {
+    let now = Date.parse("2026-12-24T08:00:00Z");
+    const h = await start({ scheduleTiming: { now: () => new Date(now) } });
+    const { id } = await h.create();
+    const folder = join(h.home, "schedules");
+    await rename(folder, `${folder}-kept`);
+    await writeFile(folder, "");
+    await h.restart();
+
+    const body = { error: "schedules_unreadable", message: "Unable to load schedules" };
+    const unread = { status: 503, body };
+    expect(await h.api("GET", "/api/schedules")).toEqual(unread);
+    expect(await h.api("GET", `/api/schedules/${id}`)).toMatchObject(unread);
+    expect(await h.api("POST", "/api/schedules", {})).toMatchObject(unread);
+
+    await rm(folder);
+    await rename(`${folder}-kept`, folder);
+    await waitFor(async () => (await h.api("GET", "/api/schedules")).status === 200, "the list");
+    now = Date.parse("2026-12-24T09:00:00Z");
+    expect(await h.ended(id)).toMatchObject({ trigger: "schedule", status: "succeeded" });
+  });
+
   it("refuses a second daemon on the same data folder", async () => {
     const h = await start({ lockWaitMs: 50 });
     await h.create();
     await expect(h.secondDaemon()).rejects.toThrow(
-      /Another Gomsoon daemon is already using .*GOMSOON_HOME and GOMSOON_PORT/,
+      /Another Gomsoon daemon is already using .*GOMSOON_HOME whose config\.json has another "port"/,
     );
     expect((await h.api("GET", "/api/schedules")).body.schedules).toHaveLength(1);
   });

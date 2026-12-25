@@ -58,7 +58,7 @@ export interface ScheduleServiceOptions {
 export class ScheduleError extends Error {
   constructor(
     message: string,
-    readonly statusCode: 400 | 404 | 409 = 400,
+    readonly statusCode: 400 | 404 | 409 | 503 = 400,
   ) {
     super(message);
     this.name = "ScheduleError";
@@ -77,6 +77,8 @@ export class ScheduleService {
   private readonly unsaved = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
+  /** The answer to every request while the saved schedules could not be read. */
+  private unread: ScheduleError | null = null;
 
   constructor(private readonly options: ScheduleServiceOptions) {
     this.now = options.now ?? (() => new Date());
@@ -84,49 +86,64 @@ export class ScheduleService {
 
   /** Reads the saved schedules and settles what an earlier daemon left behind. */
   load(): Promise<void> {
-    return this.change(async () => {
-      const interrupted: { schedule: Schedule; run: ScheduleRun }[] = [];
-      for (const saved of await this.options.store.load()) {
-        // One schedule that cannot be settled must not keep the others from running.
-        try {
-          const now = this.now();
-          const schedule = structuredClone(saved);
-          this.checkTiming(schedule);
-          const ended = schedule.runs.filter((run) => run.status === "running");
-          for (const run of ended) {
-            Object.assign(run, { status: "failed", error: INTERRUPTED, endedAt: now.toISOString() });
-          }
-          // Times that passed with no daemon are not made up. (A sleeping Mac keeps the daemon.)
-          // A time already waiting behind a run passed with one, so it stays.
-          if (
-            schedule.status === "active" &&
-            !schedule.runPending &&
-            schedule.nextRunAt &&
-            Date.parse(schedule.nextRunAt) <= now.getTime()
-          ) {
-            schedule.nextRunAt = this.nextSlot(schedule);
-          }
-          completeIfDone(schedule);
-          this.schedules.set(schedule.id, schedule);
-          const changed = JSON.stringify(schedule) !== JSON.stringify(saved);
-          // Closing, so this is not saved: the next start finds the same runs and reports them.
-          if (changed && this.closed) continue;
-          interrupted.push(...ended.map((run) => ({ schedule, run })));
-          if (changed) {
-            this.unsaved.add(schedule.id);
-            await this.write(schedule);
-            this.unsaved.delete(schedule.id);
-          }
-        } catch (error) {
-          console.warn(`[gomsoon] the schedule ${saved.id} could not be settled:`, error);
+    return this.change(() => this.read());
+  }
+
+  private async read(): Promise<void> {
+    const interrupted: { schedule: Schedule; run: ScheduleRun }[] = [];
+    for (const saved of await this.readStore()) {
+      // One schedule that cannot be settled must not keep the others from running.
+      try {
+        const now = this.now();
+        const schedule = structuredClone(saved);
+        this.checkTiming(schedule);
+        const ended = schedule.runs.filter((run) => run.status === "running");
+        for (const run of ended) {
+          Object.assign(run, { status: "failed", error: INTERRUPTED, endedAt: now.toISOString() });
         }
+        // Times that passed with no daemon are not made up. (A sleeping Mac keeps the daemon.)
+        // A time already waiting behind a run passed with one, so it stays.
+        if (
+          schedule.status === "active" &&
+          !schedule.runPending &&
+          schedule.nextRunAt &&
+          Date.parse(schedule.nextRunAt) <= now.getTime()
+        ) {
+          schedule.nextRunAt = this.nextSlot(schedule);
+        }
+        completeIfDone(schedule);
+        this.schedules.set(schedule.id, schedule);
+        const changed = JSON.stringify(schedule) !== JSON.stringify(saved);
+        // Closing, so this is not saved: the next start finds the same runs and reports them.
+        if (changed && this.closed) continue;
+        interrupted.push(...ended.map((run) => ({ schedule, run })));
+        if (changed) {
+          this.unsaved.add(schedule.id);
+          await this.write(schedule);
+          this.unsaved.delete(schedule.id);
+        }
+      } catch (error) {
+        console.warn(`[gomsoon] the schedule ${saved.id} could not be settled:`, error);
       }
-      for (const { schedule, run } of interrupted) {
-        if (run.sessionId) await this.interrupted(run.sessionId);
-        if (run.sessionId && schedule.archiveOnFinish) await this.archive(run.sessionId);
-        this.report(schedule, run);
-      }
-    });
+    }
+    for (const { schedule, run } of interrupted) {
+      if (run.sessionId) await this.interrupted(run.sessionId);
+      if (run.sessionId && schedule.archiveOnFinish) await this.archive(run.sessionId);
+      this.report(schedule, run);
+    }
+  }
+
+  /** Until this works, nothing is listed or changed: an empty list would look like lost schedules. */
+  private async readStore(): Promise<Schedule[]> {
+    try {
+      const saved = await this.options.store.load();
+      this.unread = null;
+      return saved;
+    } catch (error) {
+      // Whoever starts the service logs the reason.
+      this.unread = new ScheduleError("Unable to load schedules", 503);
+      throw error;
+    }
   }
 
   start(intervalMs = 1000): void {
@@ -163,6 +180,15 @@ export class ScheduleService {
   tick(): Promise<void> {
     return this.change(async () => {
       if (this.closed) return;
+      if (this.unread) {
+        // The failure was logged when it first happened.
+        const failed = await this.read().then(
+          () => false,
+          () => true,
+        );
+        if (failed) return;
+        this.options.onChange?.();
+      }
       const now = this.now().getTime();
       await this.saveUnsaved();
       for (const current of [...this.schedules.values()]) {
@@ -188,6 +214,7 @@ export class ScheduleService {
   }
 
   list(): ScheduleSummary[] {
+    if (this.unread) throw this.unread;
     return [...this.schedules.values()]
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
       .map(summarize);
@@ -331,11 +358,13 @@ export class ScheduleService {
   private mutate<T>(work: () => Promise<T>): Promise<T> {
     return this.change(async () => {
       if (this.closed) throw new ScheduleError("Gomsoon is shutting down", 409);
+      if (this.unread) throw this.unread;
       return work();
     });
   }
 
   private find(id: string): Schedule {
+    if (this.unread) throw this.unread;
     const schedule = this.schedules.get(id);
     if (!schedule) throw new ScheduleError("Schedule not found", 404);
     return schedule;

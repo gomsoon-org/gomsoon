@@ -682,6 +682,105 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect((await back.waitForMessage((m) => m.type === "auth_error")).code).toBe("invalid_invite");
   }, 30_000);
 
+  it("gives a paired device a long session list in parts, older messages, and only what changed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-remote-list-"));
+    tempDirs.push(root);
+    const homeDir = join(root, "home");
+    const now = "2026-12-25T01:00:00.000Z";
+    const workspace = { id: "ws-1", name: "repo", cwd: root, createdAt: now, updatedAt: now };
+    await mkdir(join(homeDir, "chat-sessions"), { recursive: true });
+    await writeFile(join(homeDir, "workspaces.json"), JSON.stringify([workspace]));
+    await writeFile(
+      join(homeDir, "imported-sessions.json"),
+      JSON.stringify(
+        Array.from({ length: 1_000 }, (_, i) => ({
+          id: `sess-${i}`,
+          workspaceId: "ws-1",
+          provider: "claude",
+          nativeId: `native-${i}`,
+          cwd: root,
+          title: `Session ${i}`,
+          firstPromptPreview: "Add a test for the cart total. ".repeat(5),
+          lastPromptPreview: null,
+          updatedAt: new Date(Date.parse(now) - i * 1000).toISOString(),
+          importedAt: now,
+          archivedAt: null,
+          messageCount: 1,
+          transcriptTruncated: false,
+        })),
+      ),
+    );
+    await writeFile(
+      join(homeDir, "chat-sessions", "chat-long.json"),
+      JSON.stringify({
+        sessionId: "chat-long",
+        workspaceId: "ws-1",
+        provider: "claude",
+        title: "Long chat",
+        cwd: root,
+        messages: Array.from({ length: 60 }, (_, i) => ({
+          id: `m${i}`,
+          role: i % 2 ? "assistant" : "user",
+          text: `${i} `.repeat(1_000),
+          timestamp: now,
+        })),
+        updatedAt: now,
+      }),
+    );
+    relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    daemon = await startDaemon({
+      homeDir,
+      config: { host: "127.0.0.1", port: 0, relayUrl: `ws://${relay.host}:${relay.port}/relay` },
+      scannerRoots: {
+        claudeDir: join(root, "claude"),
+        codexDir: join(root, "codex"),
+        geminiDir: join(root, "gemini"),
+      },
+      autoDiscoverDefaultAccounts: false,
+    });
+    const offer = parsePairingUri(daemon.createPairingOffer().uri);
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+    const client = await connectEncryptedClient(offer);
+    const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+    const auth = { type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" };
+    await send({ ...auth, pagedSessions: true });
+
+    type Page = { importedSessions: { id: string }[]; next: object | null };
+    const hello = await client.waitForMessage((m) => m.type === "hello");
+    expect(JSON.stringify(hello).length).toBeLessThan(48 * 1024);
+    let seq = 0;
+    const get = async (path: string) => {
+      const id = `rpc-${(seq += 1)}`;
+      await send({ type: "rpc_request", id, method: "GET", path });
+      return (await client.waitForMessage((m) => m.id === id)) as { status: number; body: unknown };
+    };
+    const ids = (hello.importedSessions as { id: string }[]).map((s) => s.id);
+    let next = hello.nextSessions as Record<string, string> | null;
+    while (next) {
+      const page = (await get(`/api/sessions/page?${new URLSearchParams(next)}`)).body as Page;
+      ids.push(...page.importedSessions.map((s) => s.id));
+      next = page.next as never;
+    }
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.length).toBeGreaterThan(400);
+    expect(ids[0]).toBe("sess-0");
+    expect((await get("/api/sessions/page?chats=x")).status).toBe(400);
+
+    await daemon.archiveSession("sess-3");
+    const update = await client.waitForMessage((m) => m.type === "sessions_updated");
+    expect(update).not.toHaveProperty("importedSessions");
+    expect(update.changedSessions).toMatchObject([{ id: "sess-3", archivedAt: expect.any(String) }]);
+
+    const chat = "/api/chat/sessions/chat-long";
+    const { session } = (await get(chat)).body as { session: { messages: { id: string }[] } };
+    const first = session.messages[0]!.id;
+    expect(session).toMatchObject({ hasOlderMessages: true });
+    const older = (await get(`${chat}/older-messages?before=${first}`)).body as typeof session;
+    expect(older.messages.at(-1)!.id).toBe(`m${Number(first.slice(1)) - 1}`);
+    expect((await get(`${chat}/older-messages?before=nope`)).status).toBe(404);
+    expect((await get("/api/chat/sessions/none/older-messages?before=m1")).status).toBe(404);
+  }, 20_000);
+
   it("makes a worktree workspace from a paired device and removes it again", async () => {
     const root = await mkdtemp(join(tmpdir(), "gomsoon-remote-worktree-"));
     tempDirs.push(root);

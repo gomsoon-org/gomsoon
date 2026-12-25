@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { AgentToolError } from "../agent-tools/registry.js";
+import { ScheduleError } from "./service.js";
 import { scheduleTools, type ScheduleToolDeps } from "./tools.js";
+
+it("tells an agent that asks for the list why there is none", () => {
+  const list = () => {
+    throw new ScheduleError("The schedules folder could not be read", 503);
+  };
+  const tool = scheduleTools({ service: { list } } as unknown as ScheduleToolDeps).find(
+    (item) => item.name === "list_schedules",
+  )!;
+  expect(() => tool.handler({}, { callerSessionId: "chat-1", mode: "ask" })).toThrow(AgentToolError);
+});
 
 describe("what a permission card shows", () => {
   it("shows the folder a change moves a schedule to", () => {

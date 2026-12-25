@@ -2,7 +2,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ChatSessionStateSchema, type ChatSessionState, type ModelDescriptor } from "@gomsoon/protocol";
 import { findButton } from "../test-support/find-button";
+import { AppErrorView } from "./AppErrorBoundary";
+import { ChatErrorView } from "./ChatError";
 import { ChatTimeline } from "./ChatTimeline";
+import { draftWithPrompt } from "./InterruptedNotice";
+import { OlderMessagesView } from "./OlderMessages";
 import { QuotaWaitCardView } from "./QuotaWaitCard";
 
 const T = (minute: number) => `2026-12-23T10:${String(minute).padStart(2, "0")}:00.000Z`;
@@ -45,9 +49,88 @@ function render(overrides: Partial<ChatSessionState> = {}, models: ModelDescript
       onCancelTurn={async () => undefined}
       onRespondPermission={async () => undefined}
       onRetryAccount={async () => null}
+      onLoadOlder={async () => undefined}
     />,
   );
 }
+
+describe("a chat with a part on the paired Mac", () => {
+  const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  it("does not claim to start where the loaded part starts", () => {
+    const part = { transcriptTruncated: true, importedAt: T(0) };
+    expect(render({ ...part, hasOlderMessages: true })).toContain('class="ws-older"');
+    expect(render({ ...part, hasOlderMessages: true })).not.toContain("History imported");
+    expect(render({ ...part, hasOlderMessages: false })).toContain("History imported");
+    expect(render()).not.toContain('class="ws-older"');
+  });
+
+  it("says that earlier messages load, or could not be loaded", () => {
+    const view = (state: "idle" | "loading" | "failed", onRetry = () => undefined) =>
+      OlderMessagesView({ state, onRetry });
+    expect(renderToStaticMarkup(view("loading"))).toContain("Loading earlier messages…");
+    expect(renderToStaticMarkup(view("idle"))).not.toContain("Loading");
+    const retry = vi.fn();
+    findButton(view("failed", retry), "Try again").props.onClick();
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it("says that a reply was interrupted, and offers its message only at the end of the chat", () => {
+    const messages = [
+      { id: "u1", role: "user" as const, text: "Fix it", timestamp: T(0), streaming: false, toolCalls: [] },
+      { id: "a1", role: "assistant" as const, text: "I am", timestamp: T(0), streaming: false, toolCalls: [], interrupted: true },
+    ];
+    expect(text(render({ messages }))).toContain("Interrupted. Gomsoon stopped before this reply was finished. Edit and resend");
+    expect(render({ messages, status: "running" })).not.toContain("Edit and resend");
+    const cut = messages.map((m) => ({ ...m, ...(m.role === "user" ? { omitted: { textChars: 9, toolCalls: 0 } } : {}) }));
+    expect(render({ messages: cut })).toContain("Interrupted.");
+    expect(render({ messages: cut })).not.toContain("Edit and resend");
+    const later = [...messages, { ...messages[0]!, id: "u2", text: "Go on" }];
+    expect(render({ messages: later })).toContain("Interrupted.");
+    expect(render({ messages: later })).not.toContain("Edit and resend");
+  });
+
+  it("puts the message back without losing what is being written", () => {
+    expect(draftWithPrompt("  ", "Fix it")).toBe("Fix it");
+    expect(draftWithPrompt("Also this\n", "Fix it")).toBe("Also this\n\nFix it");
+    expect(draftWithPrompt("Also this\n\nFix it", "Fix it")).toBe("Also this\n\nFix it");
+  });
+
+  it("shows a wait for quota without an account", () => {
+    const html = render({
+      status: "waiting_for_quota",
+      quotaWait: { ...WAIT, targetAccountId: undefined, targetAccountLabel: "An account" },
+    });
+    expect(text(html)).toMatch(/The reply goes on at .*\. A new message also ends the wait\./);
+    expect(html).not.toContain("An account");
+    expect(html).not.toContain("Retry now");
+    expect(html).toContain("Cancel");
+  });
+});
+
+describe("what cannot be shown", () => {
+  it("is replaced in the chat only, with a way to load it again", () => {
+    const reload = vi.fn();
+    const view = ChatErrorView({ loading: false, error: "Could not load it: out of touch.", onReload: reload });
+    expect(renderToStaticMarkup(view)).toContain("Could not load it: out of touch.");
+    findButton(view, "Load again").props.onClick();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(findButton(ChatErrorView({ loading: true, error: null, onReload: reload }), "Loading…").props.disabled).toBe(true);
+  });
+
+  it("offers to disconnect only from a paired Mac", () => {
+    const disconnect = vi.fn();
+    const error = new TypeError("messages is not a list");
+    const paired = AppErrorView({ error, onRetry: () => undefined, onDisconnect: disconnect });
+    expect(renderToStaticMarkup(paired)).toContain("TypeError: messages is not a list");
+    findButton(paired, "Disconnect").props.onClick();
+    expect(disconnect).toHaveBeenCalledOnce();
+    const local = renderToStaticMarkup(AppErrorView({ error, onRetry: () => undefined, onDisconnect: null }));
+    expect(local).toContain("Try again");
+    expect(local).not.toContain("Disconnect");
+    expect(local).not.toContain("paired Mac");
+  });
+});
 
 describe("ChatTimeline account events", () => {
   it("shows a switch notice between the reply it happened in and the next message", () => {
