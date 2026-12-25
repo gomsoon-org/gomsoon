@@ -13,6 +13,19 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.1",
+    date: "2026-12-25",
+    summary: "Better chats and terminals on a paired phone, above all on a slow connection.",
+    changes: [
+      "Scroll up on the phone to load older messages, back to the start of the chat.",
+      "A reply that was cut off because Gomsoon stopped now says so, and a message that never ran is no longer reported as sent.",
+      "The phone shows when a chat waits for quota, and lets you cancel the wait.",
+      "A terminal open on the Mac and the phone takes the size of the device you use.",
+      "On a slow connection the open chat loads first, and busy terminals no longer send their whole history again and again.",
+      "Gomsoon says when schedules cannot be loaded.",
+    ],
+  },
+  {
     version: "0.1.0",
     date: "2026-12-25",
     summary: "The first public release, for Mac and Android.",
