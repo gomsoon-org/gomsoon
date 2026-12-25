@@ -173,9 +173,10 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     id: "providers.accounts.priority",
     section: "providers",
     title: "Account priority order",
-    description: "Drag accounts to choose which one runs first and where fallback goes next.",
+    description:
+      "Drag accounts to choose the default order and where fallback goes next. Per-workspace orders are opened from each workspace in the sidebar.",
     controlId: "ctrl-providers-account-priority",
-    keywords: ["account", "priority", "reorder", "queue", "active", "order"],
+    keywords: ["account", "priority", "reorder", "queue", "active", "order", "workspace"],
   },
   {
     id: "providers.accounts.autoFallback",

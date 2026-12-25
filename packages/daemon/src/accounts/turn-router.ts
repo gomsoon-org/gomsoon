@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import type {
-  AccountSwitchReason,
-  AccountStatus,
-  AccountsState,
-  ContinuityMode,
-  ProviderAccount,
-  ProviderId,
-  QuotaWaitCancelReason,
+import {
+  resolveProviderAccountOrder,
+  type AccountSwitchReason,
+  type AccountStatus,
+  type AccountsState,
+  type ContinuityMode,
+  type ProviderAccount,
+  type ProviderId,
+  type QuotaWaitCancelReason,
 } from "@gomsoon/protocol";
 import {
   classifyProviderError,
@@ -145,6 +146,7 @@ export interface TurnAttemptResult {
 
 export interface ExecuteTurnParams {
   provider: ProviderId;
+  workspaceKey?: string | null;
   cancelSignal?: AbortSignal;
   getCancelReason?: () => QuotaWaitCancelReason;
   onAccountSelected?: (account: ProviderAccount) => void;
@@ -292,6 +294,7 @@ export class TurnRouter {
    */
   private watchWait(
     provider: ProviderId,
+    workspaceKey: string | null | undefined,
     eligibleAtStart: readonly ProviderAccount[],
     target: { account: ProviderAccount; resumeAtMs: number },
   ): { signal: AbortSignal; check: () => void; stop: () => void } {
@@ -301,7 +304,8 @@ export class TurnRouter {
     let knownReadyIds = readyIdsOf(eligibleAtStart);
     const check = () => {
       const pool = this.accountStore.getState().providers[provider];
-      const eligible = getEligibleAccountsForPool(pool.accounts, pool.policy.autoFallbackEnabled);
+      const orderedAccounts = resolveProviderAccountOrder(pool, workspaceKey).accounts;
+      const eligible = getEligibleAccountsForPool(orderedAccounts, pool.policy.autoFallbackEnabled);
       const readyIds = readyIdsOf(eligible);
       const hasNewReady = [...readyIds].some((id) => !knownReadyIds.has(id));
       knownReadyIds = readyIds;
@@ -339,7 +343,7 @@ export class TurnRouter {
   }
 
   async executeTurn(params: ExecuteTurnParams): Promise<ExecuteTurnOutcome> {
-    const { provider } = params;
+    const { provider, workspaceKey } = params;
     const cancelSignal = params.cancelSignal ?? new AbortController().signal;
     const getCancelReason = params.getCancelReason ?? (() => "user_cancel" as const);
 
@@ -377,7 +381,8 @@ export class TurnRouter {
       }
 
       const pool = this.accountStore.getState().providers[provider];
-      const eligible = getEligibleAccountsForPool(pool.accounts, pool.policy.autoFallbackEnabled);
+      const orderedAccounts = resolveProviderAccountOrder(pool, workspaceKey).accounts;
+      const eligible = getEligibleAccountsForPool(orderedAccounts, pool.policy.autoFallbackEnabled);
       const maxTotalAttempts = Math.max(eligible.length * (this.maxWaitCycles + 2), 24);
       if (allAttempted.length < maxTotalAttempts) {
         for (const id of expiredIds) {
@@ -452,7 +457,7 @@ export class TurnRouter {
           startedAt,
         });
 
-        const waitWatch = this.watchWait(provider, eligible, earliest);
+        const waitWatch = this.watchWait(provider, workspaceKey, eligible, earliest);
         const sleepSignal = AbortSignal.any([cancelSignal, waitWatch.signal]);
         try {
           // Covers an account change between reading the pool and announcing the wait.
@@ -498,8 +503,9 @@ export class TurnRouter {
         if (!wokenEarly) waitCycles += 1;
 
         const refreshedPool = this.accountStore.getState().providers[provider];
+        const refreshedOrdered = resolveProviderAccountOrder(refreshedPool, workspaceKey).accounts;
         const refreshedEligible = getEligibleAccountsForPool(
-          refreshedPool.accounts,
+          refreshedOrdered,
           refreshedPool.policy.autoFallbackEnabled,
         );
         // Without this check, losing the wait target would run an account that already failed.

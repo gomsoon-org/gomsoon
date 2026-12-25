@@ -10,10 +10,12 @@ import {
   ProviderAccountPolicySchema,
   ProviderAccountSchema,
   ReorderProviderAccountsRequestSchema,
+  SetWorkspaceAccountOrderRequestSchema,
   StartAccountOnboardingRequestSchema,
   SubmitAccountOnboardingInputRequestSchema,
   UpdateProviderAccountPatchSchema,
   UpdateProviderAccountPolicyPatchSchema,
+  WorkspaceAccountOrderKeySchema,
   isSupportedOAuthLoginMode,
   type AccountKind,
   type AccountOnboardingSession,
@@ -571,6 +573,26 @@ export class AccountManager {
         if (!result.changed) {
           return result.value;
         }
+        // Keep every workspace order aligned with the shared account pool:
+        // drop removed accounts and append newly added accounts at the end.
+        for (const provider of PROVIDER_IDS) {
+          const pool = draft.state.providers[provider];
+          const currentIds = pool.accounts.map((acc) => acc.id);
+          const currentSet = new Set(currentIds);
+          for (const [workspaceKey, order] of Object.entries(pool.workspaceOrders)) {
+            const kept: string[] = [];
+            const seen = new Set<string>();
+            for (const id of order) {
+              if (!currentSet.has(id) || seen.has(id)) continue;
+              seen.add(id);
+              kept.push(id);
+            }
+            for (const id of currentIds) {
+              if (!seen.has(id)) kept.push(id);
+            }
+            pool.workspaceOrders[workspaceKey] = kept;
+          }
+        }
         const unlinkedList = [...draft.unlinkedDefaults];
         const nextState = AccountsStateSchema.parse({
           ...draft.state,
@@ -816,6 +838,64 @@ export class AccountManager {
       }
 
       pool.accounts = reordered;
+      return { changed: true, broadcast: true, value: draft.state };
+    }).then(() => this.getState());
+  }
+
+  setWorkspaceAccountOrder(
+    provider: ProviderId,
+    workspaceKeyInput: string,
+    accountIdsInput: string[],
+  ): Promise<AccountsState> {
+    this.assertNotDisposed();
+    const parsed = SetWorkspaceAccountOrderRequestSchema.safeParse({
+      workspaceKey: workspaceKeyInput,
+      accountIds: accountIdsInput,
+    });
+    if (!parsed.success) {
+      throw new AccountValidationError(
+        parsed.error.issues[0]?.message ?? "Invalid workspace account order",
+      );
+    }
+    const { workspaceKey, accountIds } = parsed.data;
+    return this.enqueueTransaction((draft) => {
+      const pool = draft.state.providers[provider];
+      const existingIds = new Set(pool.accounts.map((acc) => acc.id));
+      if (accountIds.length !== pool.accounts.length) {
+        throw new AccountValidationError(
+          `Workspace order list for '${provider}' must contain exactly ${pool.accounts.length} account IDs`,
+        );
+      }
+      for (const id of accountIds) {
+        if (!existingIds.has(id)) {
+          throw new AccountValidationError(
+            `Unknown account ID '${id}' in workspace order list for '${provider}'`,
+          );
+        }
+      }
+      pool.workspaceOrders[workspaceKey] = [...accountIds];
+      return { changed: true, broadcast: true, value: draft.state };
+    }).then(() => this.getState());
+  }
+
+  clearWorkspaceAccountOrder(
+    provider: ProviderId,
+    workspaceKeyInput: string,
+  ): Promise<AccountsState> {
+    this.assertNotDisposed();
+    const parsedKey = WorkspaceAccountOrderKeySchema.safeParse(workspaceKeyInput);
+    if (!parsedKey.success) {
+      throw new AccountValidationError(
+        parsedKey.error.issues[0]?.message ?? "Invalid workspace key",
+      );
+    }
+    const workspaceKey = parsedKey.data;
+    return this.enqueueTransaction((draft) => {
+      const pool = draft.state.providers[provider];
+      if (!Object.prototype.hasOwnProperty.call(pool.workspaceOrders, workspaceKey)) {
+        return { changed: false, broadcast: false, value: draft.state };
+      }
+      delete pool.workspaceOrders[workspaceKey];
       return { changed: true, broadcast: true, value: draft.state };
     }).then(() => this.getState());
   }

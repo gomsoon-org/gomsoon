@@ -57,6 +57,8 @@ export function Sidebar({
   onNewWorktree,
   onArchiveWorkspace,
   onRestoreWorkspace,
+  onOpenWorkspaceAccountOrder,
+  customOrderScopes,
   onOpenSchedules,
   schedulesActive,
   pluginScreenActive,
@@ -75,6 +77,9 @@ export function Sidebar({
   onNewWorktree?: (projectId: string) => void;
   onArchiveWorkspace?: (projectId: string) => void;
   onRestoreWorkspace?: (workspaceId: string) => void;
+  onOpenWorkspaceAccountOrder?: (workspaceKey: string, workspaceName: string) => void;
+  /** Scope keys that currently have a custom per-workspace account order. */
+  customOrderScopes?: ReadonlySet<string>;
   onOpenSchedules?: () => void;
   schedulesActive?: boolean;
   /** A plugin's screen has the main area, so no chat is the current one. */
@@ -285,6 +290,35 @@ export function Sidebar({
     onCloseMobile?.();
   };
 
+  const accountOrderMenuItem = (scopeKey: string, name: string) =>
+    Boolean(onOpenWorkspaceAccountOrder) && {
+      label: "Account order",
+      onSelect: () => {
+        onOpenWorkspaceAccountOrder?.(scopeKey, name);
+        onCloseMobile?.();
+      },
+    };
+
+  const renderAccountOrderButton = (scopeKey: string, name: string) => {
+    if (!onOpenWorkspaceAccountOrder) return null;
+    const hasCustom = customOrderScopes?.has(scopeKey) ?? false;
+    return (
+      <button
+        type="button"
+        className={`sb-more-btn sb-more-btn-inline${hasCustom ? " sb-has-custom-order" : ""}`}
+        aria-label={`Account order for ${name}`}
+        title={hasCustom ? `Custom account order for ${name}` : `Account order for ${name}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenWorkspaceAccountOrder(scopeKey, name);
+          onCloseMobile?.();
+        }}
+      >
+        <SettingsIcon size={12} />
+      </button>
+    );
+  };
+
   const renderNewChatButton = (projectId: string, where: string) =>
     onNewChatInProject && (
       <button
@@ -393,6 +427,7 @@ export function Sidebar({
     const home = groups[0]!.project.id;
     const menuKey = `proj:${id}`;
     const moveBy = (delta: number) => moveBlockTo(arrayMove(blockIds, index, index + delta));
+    const scopeKey = places.get(home)?.orderScopeId ?? id;
     return (
       <section aria-label={name}>
         <div className="sb-project-header" data-menu-open={openRowMenu === menuKey ? "true" : undefined}>
@@ -408,9 +443,11 @@ export function Sidebar({
             <ChevronIcon size={11} rotated={collapsed} />
           </button>
           <div className="sb-trailing">
+            {renderAccountOrderButton(scopeKey, name)}
             {renderNewChatButton(home, name)}
             {renderMenu(menuKey, `Project actions for ${name}`, [
               Boolean(onNewChatInProject) && { label: "New chat", onSelect: () => newChat(home) },
+              accountOrderMenuItem(scopeKey, name),
               Boolean(onNewWorktree) && {
                 label: "New worktree",
                 onSelect: () => {
@@ -701,6 +738,7 @@ export function Sidebar({
                     moveBlockTo(arrayMove(blockIds, pIndex, target));
                   };
 
+                  const scopeKey = places.get(project.id)?.orderScopeId ?? project.id;
                   return (
                     <section aria-label={project.name}>
                       <div
@@ -721,12 +759,14 @@ export function Sidebar({
                         </button>
 
                         <div className="sb-trailing">
+                          {renderAccountOrderButton(scopeKey, project.name)}
                           {renderNewChatButton(project.id, project.name)}
                           {renderMenu(projMenuKey, `Project actions for ${project.name}`, [
                             Boolean(onNewChatInProject) && {
                               label: "New chat",
                               onSelect: () => newChat(project.id),
                             },
+                            accountOrderMenuItem(scopeKey, project.name),
                             archiveItem(project.id),
                             {
                               label: "Move project up",

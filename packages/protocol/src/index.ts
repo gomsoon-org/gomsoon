@@ -988,11 +988,14 @@ export const ProviderAccountPolicySchema = z.object({
 });
 export type ProviderAccountPolicy = z.infer<typeof ProviderAccountPolicySchema>;
 
+export const WorkspaceAccountOrderKeySchema = z.string().trim().min(1).max(4096);
+
 export const ProviderAccountsPoolSchema = z
   .object({
     provider: ProviderIdSchema,
     policy: ProviderAccountPolicySchema.default({}),
     accounts: z.array(ProviderAccountSchema).default([]),
+    workspaceOrders: z.record(WorkspaceAccountOrderKeySchema, z.array(AccountIdSchema)).default({}),
   })
   .superRefine((pool, ctx) => {
     const seenIds = new Set<string>();
@@ -1014,8 +1017,60 @@ export const ProviderAccountsPoolSchema = z
       }
       seenIds.add(account.id);
     }
+    for (const [workspaceKey, order] of Object.entries(pool.workspaceOrders)) {
+      const seenOrder = new Set<string>();
+      for (let index = 0; index < order.length; index += 1) {
+        const id = order[index]!;
+        if (seenOrder.has(id)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["workspaceOrders", workspaceKey, index],
+            message: `Duplicate account ID '${id}' in workspace order '${workspaceKey}'`,
+          });
+        }
+        seenOrder.add(id);
+      }
+    }
   });
 export type ProviderAccountsPool = z.infer<typeof ProviderAccountsPoolSchema>;
+
+/** Canonical scope key for per-workspace account orders: shared across a git repository's worktrees. */
+export function accountOrderScopeId(
+  workspace: Pick<WorkspaceRecord, "id" | "git" | "worktree">,
+): string {
+  const repoId = workspace.git?.repositoryId ?? workspace.worktree?.commonDir;
+  return repoId ? `repo:${repoId}` : workspace.id;
+}
+
+/**
+ * Resolves the effective account priority list for a workspace. Accounts added later appear at the
+ * end; removed accounts are omitted.
+ */
+export function resolveProviderAccountOrder(
+  pool: Pick<ProviderAccountsPool, "accounts" | "workspaceOrders">,
+  workspaceKey?: string | null,
+): { accounts: ProviderAccount[]; isCustom: boolean } {
+  if (
+    !workspaceKey ||
+    !pool.workspaceOrders ||
+    !Object.prototype.hasOwnProperty.call(pool.workspaceOrders, workspaceKey)
+  ) {
+    return { accounts: pool.accounts, isCustom: false };
+  }
+  const byId = new Map(pool.accounts.map((account) => [account.id, account]));
+  const ordered: ProviderAccount[] = [];
+  const seen = new Set<string>();
+  for (const id of pool.workspaceOrders[workspaceKey]!) {
+    const account = byId.get(id);
+    if (!account || seen.has(id)) continue;
+    seen.add(id);
+    ordered.push(account);
+  }
+  for (const account of pool.accounts) {
+    if (!seen.has(account.id)) ordered.push(account);
+  }
+  return { accounts: ordered, isCustom: true };
+}
 
 function makeDefaultProviderPool(provider: ProviderId): ProviderAccountsPool {
   return {
@@ -1025,6 +1080,7 @@ function makeDefaultProviderPool(provider: ProviderId): ProviderAccountsPool {
       waitOnAllExhaustedEnabled: true,
     },
     accounts: [],
+    workspaceOrders: {},
   };
 }
 
@@ -1066,6 +1122,29 @@ export const ReorderProviderAccountsRequestSchema = z
   });
 export type ReorderProviderAccountsRequest = z.infer<
   typeof ReorderProviderAccountsRequestSchema
+>;
+
+export const SetWorkspaceAccountOrderRequestSchema = z
+  .object({
+    workspaceKey: WorkspaceAccountOrderKeySchema,
+    accountIds: z.array(AccountIdSchema),
+  })
+  .superRefine((req, ctx) => {
+    const seen = new Set<string>();
+    for (let index = 0; index < req.accountIds.length; index += 1) {
+      const id = req.accountIds[index]!;
+      if (seen.has(id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["accountIds", index],
+          message: `Duplicate account ID '${id}' in workspace reorder list`,
+        });
+      }
+      seen.add(id);
+    }
+  });
+export type SetWorkspaceAccountOrderRequest = z.infer<
+  typeof SetWorkspaceAccountOrderRequestSchema
 >;
 
 export const UpdateProviderAccountPatchSchema = z.object({
