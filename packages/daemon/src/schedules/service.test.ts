@@ -744,6 +744,48 @@ describe("editing and deleting", () => {
     expect(get(id)).toMatchObject({ endDate: null, timeZone: "UTC" });
   });
 
+  it("does not answer from a list it is still filling after a failed read", async () => {
+    harness.runner.mode = "hold";
+    const { id } = await harness.service.create(scheduleRequest());
+    await harness.service.runOnce(id);
+    await vi.waitFor(() => expect(harness.runner.prompts).toHaveLength(1));
+    harness.service.abandon();
+
+    const files = createScheduleStore(harness.dir);
+    let readable = false;
+    const meanwhile: unknown[] = [];
+    const service = new ScheduleService({
+      runner: harness.runner,
+      now: harness.now,
+      store: {
+        ...files,
+        load: async () => {
+          if (!readable) throw new Error("EACCES");
+          return files.load();
+        },
+        // The run the first daemon left behind is settled, and saved, while the list fills.
+        save: async (schedule) => {
+          meanwhile.push(listed());
+          await files.save(schedule);
+        },
+      },
+    });
+    const listed = () => {
+      try {
+        return service.list().map((schedule) => schedule.id);
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    await expect(service.load()).rejects.toThrow("EACCES");
+    readable = true;
+    await service.tick();
+
+    expect(meanwhile).toEqual(["Unable to load schedules"]);
+    expect(listed()).toEqual([id]);
+    await service.close();
+  });
+
   it("refuses changes once it is closing, instead of dropping them", async () => {
     const { id } = await harness.service.create(scheduleRequest());
     await harness.service.close();
