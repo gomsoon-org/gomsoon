@@ -94,6 +94,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
           if [[ ! "$SOURCE_TAG" =~ ^(android-)?v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -127,13 +128,13 @@ jobs:
 
           if [[ "$IS_UNSIGNED_DRY_RUN" != "true" ]]; then
             missing=()
-            for key in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            for key in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_GOOGLE_SERVICES_JSON_BASE64; do
               if [[ -z "${!key:-}" ]]; then
                 missing+=("$key")
               fi
             done
             if (( ${#missing[@]} > 0 )); then
-              echo "::error::Missing required Android release signing secrets: ${missing[*]}. Configure secrets or run workflow_dispatch with allow_unsigned=true for a dry-run artifact."
+              echo "::error::Missing required Android release secrets: ${missing[*]}. Configure secrets or run workflow_dispatch with allow_unsigned=true for a dry-run artifact."
               exit 1
             fi
           fi
@@ -176,6 +177,17 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
           chmod 600 "$keystore_path"
           echo "ANDROID_KEYSTORE_PATH=$keystore_path" >> "$GITHUB_ENV"
+
+      - name: Decode Firebase Android config
+        if: env.IS_UNSIGNED_DRY_RUN != 'true'
+        env:
+          ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          config_path="packages/mobile/android/app/google-services.json"
+          printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > "$config_path"
+          chmod 600 "$config_path"
 
       - name: Build Android release APK
         working-directory: packages/mobile/android
