@@ -1,0 +1,87 @@
+/** The settings page for what this phone notifies about. A switch applies as soon as it is flipped. */
+import { useEffect, useState } from "react";
+import { NotificationRows, type NotificationRow } from "./NotificationRows";
+import type { PhoneNotifications } from "./phone";
+import { usePhoneNotifications } from "./this-phone";
+
+const MAIN: NotificationRow = {
+  key: "enabled",
+  control: "ctrl-notifications-all",
+  label: "Notifications on this phone",
+  description: "They arrive while Gomsoon is closed. Other devices keep their own settings.",
+};
+
+export function PhoneNotificationSettings({
+  phone,
+  rowClass,
+}: {
+  phone: PhoneNotifications;
+  rowClass: (controlId: string) => string;
+}) {
+  const { available, permission, preferences, busy, error } = usePhoneNotifications(phone);
+  const [testing, setTesting] = useState(false);
+  const [tested, setTested] = useState<string | null>(null);
+
+  useEffect(() => void phone.refresh(), [phone]);
+
+  const test = async () => {
+    setTesting(true);
+    setTested(null);
+    try {
+      const result = await phone.sendTest();
+      setTested(result.sent ? "Sent to this phone." : `Not sent: ${result.reason}`);
+    } catch (err) {
+      setTested(`Not sent: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const blocked = permission === "denied";
+  return (
+    <div className="gm-setting-stack">
+      {!available ? (
+        <div className="gm-banner error" role="alert">
+          <span>Notifications need Google Play services, which this phone does not have.</span>
+        </div>
+      ) : (
+        blocked && (
+          <div className="gm-banner error" role="alert">
+            <span>Android does not let Gomsoon send notifications.</span>
+            <button type="button" className="gm-ghost-btn" onClick={() => void phone.openSettings()}>
+              Open Android settings
+            </button>
+          </div>
+        )
+      )}
+      {error && (
+        <div className="gm-banner error" role="alert">
+          <span>{error}</span>
+        </div>
+      )}
+      <NotificationRows
+        main={MAIN}
+        // Nothing arrives while Android says no, whatever the Mac has.
+        preferences={
+          preferences && {
+            ...preferences,
+            enabled: preferences.enabled && available && permission === "granted",
+          }
+        }
+        disabled={busy}
+        mainDisabled={busy || !available || blocked}
+        rowClass={rowClass}
+        onChange={(key, next) => {
+          setTested(null);
+          if (key !== "enabled") void phone.choose(key, next);
+          else void (next ? phone.turnOn() : phone.turnOff());
+        }}
+        test={{
+          note: tested ?? "Sends one notification to this phone.",
+          disabled: testing,
+          send: () => void test(),
+        }}
+      />
+    </div>
+  );
+}

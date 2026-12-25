@@ -54,7 +54,11 @@ The app and paired devices use `/api/schedules`, agents use the schedule tools, 
 
 #### Notifications
 
-`src/notifications` decides what the user is told and hands it to channels. A channel says which kinds it wants and whether it delivered; the Mac app is the only one so far, passed to the daemon as `notificationSender`, and a daemon started on its own has none. Clients report the chat on screen with a `client_presence` message, which is forgotten when the connection closes.
+`src/notifications` decides what the user is told and hands it to channels. A channel says which kinds it wants and whether it delivered; the Mac app is the only one, passed to the daemon as `notificationSender`, and a daemon started on its own has none. Clients report the chat on screen with a `client_presence` message, which is forgotten when the connection closes.
+
+Phones are not a channel, because they are told later and can be told to forget. `phones.ts` keeps each phone's address, key and choices in `push-devices.json` (readable by the user only), encrypts every message with AES-256-GCM under the key that phone made, pads it, and posts it to `/push` on the hosted relay. That is also so for a Mac that uses its own relay, because Google only takes messages from the project the app was built with. The relay passes the message to Firebase Cloud Messaging and stores nothing. The desktop app tells the daemon whether the user is at the Mac (`userIsHere`); the center then holds a notification back from the phones for a minute. When the user has seen one, the phones that got it are sent a `dismiss` with its id. A phone reads and changes only its own entry, at `/api/push`, and the daemon takes the device from the encrypted channel, never from the request.
+
+On the phone, `PushService` decrypts, and `PushInbox` remembers the ids it has shown and the ids taken back, because Google may repeat messages and does not keep their order. One that Google kept for a while is shown silently first and rings three seconds later, unless the message that takes it back has arrived by then.
 
 Electron reports a notification as shown even when the user has not allowed them, so `packages/desktop/native` holds a small helper that reads the permission from macOS. The build compiles it on macOS only. macOS also refuses notifications from an app that is not signed or that runs from a temporary folder.
 

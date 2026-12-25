@@ -2,55 +2,13 @@
 import { useEffect, useState } from "react";
 import type { NotificationPreferences, RedactedDaemonConfig } from "@gomsoon/protocol";
 import { fetchDaemonConfig, patchDaemonConfig, sendTestNotification } from "../api";
-import { ToggleSwitch } from "../settings/ToggleSwitch";
+import { NotificationRows, type NotificationRow } from "./NotificationRows";
 
-type Row = {
-  key: keyof NotificationPreferences;
-  control: string;
-  label: string;
-  description: string;
-};
-
-const MAIN: Row = {
+const MAIN: NotificationRow = {
   key: "enabled",
   control: "ctrl-notifications-all",
   label: "Notifications on this Mac",
   description: "Turning this off silences everything below.",
-};
-
-const EVENTS: Row[] = [
-  {
-    key: "finished",
-    control: "ctrl-notifications-finished",
-    label: "Finished",
-    description: "An agent you started completes its work.",
-  },
-  {
-    key: "failed",
-    control: "ctrl-notifications-failed",
-    label: "Failed",
-    description: "An agent or a scheduled run stops with an error.",
-  },
-  {
-    key: "permission",
-    control: "ctrl-notifications-permission",
-    label: "Waiting for permission",
-    description: "An agent cannot go on until you allow something.",
-  },
-];
-
-const AGENT_MESSAGES: Row = {
-  key: "agentMessages",
-  control: "ctrl-notifications-agent",
-  label: "Agent messages",
-  description: "Titles and text that an agent sends with notify_user.",
-};
-
-const PLUGIN_MESSAGES: Row = {
-  key: "pluginMessages",
-  control: "ctrl-notifications-plugin",
-  label: "Plugin messages",
-  description: "Titles and text that a plugin sends.",
 };
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -108,22 +66,6 @@ export function NotificationSettings({
     }
   };
 
-  const off = preferences?.enabled === false;
-  const row = ({ key, control, label, description }: Row) => (
-    <div key={key} className={rowClass(control)} data-control-id={control} tabIndex={-1}>
-      <div>
-        <div className="gm-setting-label">{label}</div>
-        <div className="gm-setting-desc">{description}</div>
-      </div>
-      <ToggleSwitch
-        label={label}
-        checked={preferences?.[key] ?? false}
-        disabled={!preferences || saving || (key !== "enabled" && off)}
-        onChange={(next) => void change(key, next)}
-      />
-    </div>
-  );
-
   return (
     <div className="gm-setting-stack">
       {error && (
@@ -131,34 +73,18 @@ export function NotificationSettings({
           <span>{error}</span>
         </div>
       )}
-      {row(MAIN)}
-      <h2 className="gm-section-label">Tell me when an agent is</h2>
-      {EVENTS.map(row)}
-      <h2 className="gm-section-label">From agents</h2>
-      {row(AGENT_MESSAGES)}
-      <h2 className="gm-section-label">From plugins</h2>
-      {row(PLUGIN_MESSAGES)}
-      <h2 className="gm-section-label">Check</h2>
-      <div
-        className={rowClass("ctrl-notifications-test")}
-        data-control-id="ctrl-notifications-test"
-        tabIndex={-1}
-      >
-        <div>
-          <div className="gm-setting-label">Test notification</div>
-          <div className="gm-setting-desc" role="status">
-            {tested ?? "Shows one notification now."}
-          </div>
-        </div>
-        <button
-          type="button"
-          className="gm-ghost-btn"
-          disabled={!preferences || off || testing}
-          onClick={() => void test()}
-        >
-          Send test
-        </button>
-      </div>
+      <NotificationRows
+        main={MAIN}
+        preferences={preferences}
+        disabled={saving}
+        rowClass={rowClass}
+        onChange={(key, next) => void change(key, next)}
+        test={{
+          note: tested ?? "Shows one notification now.",
+          disabled: testing,
+          send: () => void test(),
+        }}
+      />
     </div>
   );
 }

@@ -33,10 +33,12 @@ final class PushNotices {
 
     private void createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        // Creating it again changes nothing the user has set.
-        manager.createNotificationChannel(new NotificationChannel(
+        NotificationChannel channel = new NotificationChannel(
             CHANNEL, context.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_HIGH
-        ));
+        );
+        channel.enableVibration(true);
+        // Creating it again changes nothing the user has set.
+        manager.createNotificationChannel(channel);
     }
 
     /** Whether Android shows what this app sends. */

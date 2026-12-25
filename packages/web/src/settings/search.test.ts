@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SETTINGS_CATALOG, SETTINGS_SECTIONS } from "./catalog";
-import { buildSettingsSearchItems, searchSettings } from "./search";
+import { buildSettingsSearchItems, searchSettings, forPhone } from "./search";
 
 describe("settings search engine", () => {
   const items = buildSettingsSearchItems();
@@ -124,5 +124,17 @@ describe("settings search engine", () => {
     ]);
     const hits = searchSettings(extended, "quota fallback");
     expect(hits[0]?.controlId).toBe("ctrl-providers-auto-fallback");
+  });
+
+  it("talks about the phone on a phone, on the notifications page only", () => {
+    const items = buildSettingsSearchItems();
+    const onPhone = items.map((item) => forPhone(item.section, item));
+    expect(searchSettings(onPhone, "notifications on this phone")[0]?.controlId).toBe(
+      "ctrl-notifications-all",
+    );
+    const words = (list: typeof items, section: string) =>
+      list.filter((item) => item.section === section).map((i) => `${i.title} ${i.description}`);
+    expect(words(onPhone, "notifications").join()).not.toContain("Mac");
+    expect(words(onPhone, "remote")).toEqual(words(items, "remote"));
   });
 });

@@ -155,6 +155,16 @@ export function compareSearchScores(left: SearchScore, right: SearchScore): numb
   return left.fieldRank - right.fieldRank || left.matchRank - right.matchRank;
 }
 
+/** The same item on a phone, whose notifications page is about the phone. */
+export function forPhone<T extends { title: string; description: string }>(
+  section: SettingsSectionId,
+  item: T,
+): T {
+  if (section !== "notifications") return item;
+  const reword = (text: string) => text.replace("this Mac", "this phone");
+  return { ...item, title: reword(item.title), description: reword(item.description) };
+}
+
 export function buildSettingsSearchItems(
   extraEntries: readonly SettingsCatalogEntry[] = [],
 ): SettingsSearchItem[] {
