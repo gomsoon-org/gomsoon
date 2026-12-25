@@ -32,6 +32,7 @@ public class PushPlugin extends Plugin {
 
     private static volatile WeakReference<PushPlugin> current = new WeakReference<>(null);
     private static volatile String visibleChat;
+    private static volatile boolean inFront;
     /** Giving up the last address. A new one is only asked for after that, or it would go too. */
     private static volatile Task<Void> addressDeleted = Tasks.forResult(null);
 
@@ -39,12 +40,19 @@ public class PushPlugin extends Plugin {
         return chatId.equals(visibleChat);
     }
 
-    /** False when no page is there to tell the Mac. */
+    /** False when no page is in front, which may then be unable to tell the Mac. */
     static boolean tokenChanged() {
         PushPlugin plugin = current.get();
         if (plugin == null) return false;
         plugin.notifyListeners("tokenChanged", new JSObject());
-        return true;
+        return inFront;
+    }
+
+    /** Gives up this phone's address, so that Google takes nothing more for it. */
+    static void deleteAddress() {
+        FirebaseMessaging messaging = FirebaseMessaging.getInstance();
+        messaging.setAutoInitEnabled(false);
+        addressDeleted = messaging.deleteToken();
     }
 
     @Override
@@ -59,7 +67,13 @@ public class PushPlugin extends Plugin {
     }
 
     @Override
+    protected void handleOnResume() {
+        inFront = true;
+    }
+
+    @Override
     protected void handleOnPause() {
+        inFront = false;
         visibleChat = null;
     }
 
@@ -70,7 +84,8 @@ public class PushPlugin extends Plugin {
 
     private void open(Intent intent) {
         String id = intent == null ? null : intent.getStringExtra(PushNotices.EXTRA_ID);
-        if (id == null) return;
+        // From the list of recent apps, Android hands over the tap that once started the app.
+        if (id == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
         String type = intent.getStringExtra(PushNotices.EXTRA_TYPE);
         String target = intent.getStringExtra(PushNotices.EXTRA_TARGET);
         if (!PushInbox.isTarget(type, target) || !new PushStore(getContext()).openOnce(id)) return;
@@ -130,6 +145,7 @@ public class PushPlugin extends Plugin {
                 return;
             }
             String key = new PushStore(getContext()).keyFor(deviceId);
+            new PushNotices(getContext()).cancel(PushService.RECONNECT);
             call.resolve(new JSObject().put("token", task.getResult()).put("key", key));
         });
     }
@@ -139,12 +155,8 @@ public class PushPlugin extends Plugin {
     public void unregister(PluginCall call) {
         new PushStore(getContext()).forget();
         new PushNotices(getContext()).cancelAll();
-        if (available()) {
-            FirebaseMessaging messaging = FirebaseMessaging.getInstance();
-            messaging.setAutoInitEnabled(false);
-            // The Mac hears that the address is gone the next time it uses it.
-            addressDeleted = messaging.deleteToken();
-        }
+        // The Mac hears that the address is gone the next time it uses it.
+        if (available()) deleteAddress();
         call.resolve();
     }
 

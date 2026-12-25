@@ -146,6 +146,8 @@ app.whenReady().then(async () => {
     return;
   }
   detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon);
+  powerMonitor.on("lock-screen", () => runningDaemon?.userLeftMac());
+  powerMonitor.on("suspend", () => runningDaemon?.userLeftMac());
   // Only a packaged build has a version and a signature that a release can replace.
   if (app.isPackaged) {
     startMacUpdates({ appOrigin: `http://127.0.0.1:${runningDaemon.port}`, beforeInstall: shutDownDaemon });

@@ -99,13 +99,18 @@ const DEFAULT_MONTHLY_TRANSFER_BYTES = 500_000_000_000;
 const SAVE_USAGE_INTERVAL_MS = 10_000;
 const DEFAULT_PUSH_TIMEOUT_MS = 10_000;
 /** Push requests handled at once, so that a slow push service cannot pile them up in memory. */
-const MAX_PUSHES_AT_ONCE = 64;
+const MAX_PUSHES_AT_ONCE = 256;
 
 interface AddressState {
   connections: number;
   attempts: TokenBucket;
   pushes: TokenBucket;
   throttle: Throttle;
+}
+
+interface NetworkPushes {
+  rate: TokenBucket;
+  inProgress: number;
 }
 
 interface Frame {
@@ -175,6 +180,7 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
   const daily = new DailyQuota();
   /** Connections held by each IPv6 /48 (an IPv4 address counts as its own network). */
   const networkConnections = new Map<string, number>();
+  const networkPushes = new Map<string, NetworkPushes>();
   // New Macs may fill only part of the total, so the phones of Macs already here can still connect.
   const maxControlConnections = maxTotalConnections - Math.floor(maxTotalConnections / 4);
 
@@ -266,6 +272,18 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
         throttle: new Throttle(limits.address),
       };
       addresses.set(address, state);
+    }
+    return state;
+  };
+
+  const pushesOf = (network: string): NetworkPushes => {
+    let state = networkPushes.get(network);
+    if (!state) {
+      state = {
+        rate: new TokenBucket(limits.networkPushesPerSecond, limits.networkPushBurst),
+        inProgress: 0,
+      };
+      networkPushes.set(network, state);
     }
     return state;
   };
@@ -461,9 +479,17 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
   const pushTimeoutMs = options.pushTimeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS;
 
   const push = async (sender: PushSender, address: string, req: IncomingMessage): Promise<void> => {
-    if (!addressState(address).pushes.tryTake(1)) throw new PushRequestError(429, "rate_limited");
+    const network = pushesOf(quotaKey(address));
+    if (
+      network.inProgress >= limits.pushesPerNetwork ||
+      !addressState(address).pushes.tryTake(1) ||
+      !network.rate.tryTake(1)
+    ) {
+      throw new PushRequestError(429, "rate_limited");
+    }
     if (pushesInProgress >= MAX_PUSHES_AT_ONCE) throw new PushRequestError(503, "relay_busy");
     pushesInProgress += 1;
+    network.inProgress += 1;
     try {
       const message = await readPushMessage(req, pushTimeoutMs);
       const refusal = spendTransfer(address, message.token.length + message.data.length);
@@ -481,6 +507,7 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
       pushes += 1;
     } finally {
       pushesInProgress -= 1;
+      network.inProgress -= 1;
     }
   };
 
@@ -571,6 +598,9 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
         if (state.connections === 0 && state.attempts.isFull() && state.pushes.isFull() && state.throttle.isIdle()) {
           addresses.delete(address);
         }
+      }
+      for (const [network, state] of networkPushes) {
+        if (state.inProgress === 0 && state.rate.isFull()) networkPushes.delete(network);
       }
     },
     options.summaryIntervalMs ?? 10 * 60_000,

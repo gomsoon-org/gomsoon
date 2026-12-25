@@ -17,6 +17,8 @@ import org.json.JSONObject;
 /** Receives what the paired Mac sends, also while the app is closed. */
 public class PushService extends FirebaseMessagingService {
 
+    static final String RECONNECT = "reconnect";
+
     /** How long a late notification stays silent, for the message that takes it back to arrive. */
     private static final long WAIT_MS = 3_000;
 
@@ -52,6 +54,7 @@ public class PushService extends FirebaseMessagingService {
             case "unpair":
                 store.forget();
                 notices.cancelAll();
+                PushPlugin.deleteAddress();
                 break;
             default:
                 break;
@@ -114,7 +117,7 @@ public class PushService extends FirebaseMessagingService {
         if (PushPlugin.tokenChanged() || new PushStore(this).key() == null) return;
         // Only the page can tell the Mac, which it does when it next connects.
         new PushNotices(this).show(
-            "reconnect",
+            RECONNECT,
             getString(R.string.app_name),
             getString(R.string.notifications_reconnect),
             System.currentTimeMillis(), null, null, false

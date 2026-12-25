@@ -113,15 +113,21 @@ export class NotificationCenter {
     this.presence.delete(client);
   }
 
+  /** The user has left the Mac, so the phones are told now of what is still unopened. */
+  userLeft(): void {
+    const { phones } = this.options;
+    for (const notification of this.beforePhones.values()) {
+      void phones?.send(notification).then((delivery) => this.logged(delivery));
+    }
+    this.beforePhones.clear();
+  }
+
   close(): void {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.unseen.clear();
     // Quitting the Mac app takes away what it shows, and nobody would tell the phones later.
-    for (const notification of this.beforePhones.values()) {
-      void this.options.phones?.send(notification);
-    }
-    this.beforePhones.clear();
+    this.userLeft();
   }
 
   /** The user has seen these, so no phone needs to say them any more. */

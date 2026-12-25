@@ -49,7 +49,8 @@ git -C "$root" archive HEAD package.json pnpm-lock.yaml pnpm-workspace.yaml tsco
   ssh "$target" "mkdir -p $remote && rm -rf $remote/packages/relay/src && tar -xf - -C $remote"
 if [[ -n $credentials ]]; then
   # Only the user the relay runs as in its container may read the key.
-  ssh "$target" "cd $remote/packages/relay/deploy && mkdir -p secrets && umask 077 &&
+  ssh "$target" "cd $remote/packages/relay/deploy && umask 077 && mkdir -p secrets &&
+    chown 1000:1000 secrets && chmod 700 secrets &&
     cat > secrets/fcm.json.new && chown 1000:1000 secrets/fcm.json.new &&
     mv secrets/fcm.json.new secrets/fcm.json" < "$credentials"
 fi

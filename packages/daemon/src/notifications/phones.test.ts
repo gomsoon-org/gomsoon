@@ -43,16 +43,18 @@ async function setup(options: { homeDir?: string; paired?: Set<string>; closeWai
   const homeDir = options.homeDir ?? (await mkdtemp(join(tmpdir(), "gomsoon-phones-")));
   if (!options.homeDir) roots.push(homeDir);
   const paired = options.paired ?? new Set(["dev-a", "dev-b"]);
-  const requests: Array<{ url: string; token: string; data: string }> = [];
+  const requests: Array<{ url: string; token: string; data: string; quiet?: true }> = [];
+  const inits: RequestInit[] = [];
   const answers: Array<number | Error | (() => Promise<number>)> = [];
   const phones = await Phones.create({
     homeDir,
     url: "https://push.example/push",
     isPaired: (deviceId) => paired.has(deviceId),
     now: () => 1_700_000_000_000,
-    retryDelaysMs: options.closeWaitMs ? [60_000] : [1, 1],
+    retryDelaysMs: options.closeWaitMs ? [60_000] : [1, 1, 1, 1],
     closeWaitMs: options.closeWaitMs,
     fetch: async (url, init) => {
+      inits.push(init!);
       requests.push({ url: String(url), ...JSON.parse(String(init!.body)) });
       const next = answers.shift() ?? 200;
       if (next instanceof Error) throw next;
@@ -62,7 +64,7 @@ async function setup(options: { homeDir?: string; paired?: Set<string>; closeWai
     },
   });
   open.push(phones);
-  return { homeDir, paired, requests, answers, phones };
+  return { homeDir, paired, requests, inits, answers, phones };
 }
 
 describe("phones that get notifications", () => {
@@ -289,6 +291,50 @@ describe("a notification the user has seen elsewhere", () => {
 });
 
 describe("a phone that cannot be reached", () => {
+  it("is tried for longer when nobody waits to hear whether it was sent", async () => {
+    const { phones, requests, answers } = await setup();
+    await phones.register("dev-a", phoneA);
+    answers.push(502, 502, 502, 502);
+    expect(await phones.send(failed)).toEqual({ sent: true });
+    expect(requests).toHaveLength(5);
+    for (const send of [
+      () => phones.send({ ...failed, id: "n-2", kind: "agent_message" }),
+      () => phones.sendTest("dev-a"),
+    ]) {
+      requests.length = 0;
+      answers.push(502, 502, 502);
+      expect(await send()).toMatchObject({ sent: false });
+      expect(requests).toHaveLength(3);
+    }
+  });
+
+  it("is not told any more of what the user has seen since the first try", async () => {
+    const { phones, requests, answers } = await setup();
+    await phones.register("dev-a", phoneA);
+    let fail!: (status: number) => void;
+    answers.push(() => new Promise((resolve) => (fail = resolve)));
+    const first = phones.send(failed);
+    const second = phones.send({ ...failed, id: "n-2" });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    const settling = phones.settle({ chatId: "chat-1" });
+    fail(502);
+    await Promise.all([first, second, settling]);
+    // The first may have arrived although its answer did not, so that one is taken back.
+    expect(requests.map((r) => decrypt(r.data, phoneA.key))).toMatchObject([
+      { type: "show", id: "n-1" },
+      { type: "dismiss", ids: ["n-1"] },
+    ]);
+  });
+
+  it("is only woken for what it shows, and its messages go nowhere else", async () => {
+    const { phones, requests, inits } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.send(failed);
+    await phones.settle({ chatId: "chat-1" });
+    expect(requests.map((r) => r.quiet)).toEqual([undefined, true]);
+    for (const init of inits) expect(init.redirect).toBe("error");
+  });
+
   it("is tried again with the same notification", async () => {
     const { phones, requests, answers } = await setup();
     await phones.register("dev-a", phoneA);
@@ -302,15 +348,15 @@ describe("a phone that cannot be reached", () => {
   it("is given up after a few tries, without naming the content", async () => {
     const { phones, requests, answers } = await setup();
     await phones.register("dev-a", phoneA);
-    answers.push(502, 503, 429);
+    answers.push(502, 503, 429, 502, 502);
     expect(await phones.send(failed)).toEqual({
       sent: false,
       reason: "The push service could not be reached",
     });
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(5);
     // An answer that got lost may still have reached the phone, so it is taken back all the same.
     await phones.settle({ chatId: "chat-1" });
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(6);
   });
 
   it("is not tried again with what the push service refuses", async () => {

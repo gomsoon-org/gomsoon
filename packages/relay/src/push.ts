@@ -11,6 +11,11 @@ export interface PushMessage {
   token: string;
   /** Ciphertext only the phone can read, in base64. */
   data: string;
+  /**
+   * Set when the phone will show nothing for it. The push service holds back all messages to an app
+   * that is often woken for nothing, so these do not wake the phone.
+   */
+  quiet?: true;
 }
 
 /**
@@ -65,15 +70,16 @@ export async function readPushMessage(
     });
   });
   try {
-    const { token, data } = JSON.parse(text) as Record<string, unknown>;
+    const { token, data, quiet } = JSON.parse(text) as Record<string, unknown>;
     if (
       typeof token === "string" &&
       TOKEN_PATTERN.test(token) &&
       typeof data === "string" &&
       data.length <= MAX_PUSH_DATA_CHARS &&
-      BASE64_PATTERN.test(data)
+      BASE64_PATTERN.test(data) &&
+      (quiet === undefined || quiet === true)
     ) {
-      return { token, data };
+      return { token, data, ...(quiet ? { quiet } : {}) };
     }
   } catch {
     // answered below
@@ -185,7 +191,7 @@ export function fcmSender(
         message: {
           token: message.token,
           data: { m: message.data },
-          android: { priority: "HIGH" },
+          android: { priority: message.quiet ? "NORMAL" : "HIGH" },
         },
       }),
       signal,

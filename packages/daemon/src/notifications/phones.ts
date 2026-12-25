@@ -32,7 +32,10 @@ const PADDING_BYTES = 256;
 const MAX_PAYLOAD_BYTES = 11 * PADDING_BYTES;
 const MAX_TITLE_CHARS = 200;
 const REQUEST_TIMEOUT_MS = 25_000;
-const RETRY_DELAYS_MS = [1_000, 4_000];
+/** Two minutes in all, for a relay that restarts or a Mac that has just woken up. */
+const RETRY_DELAYS_MS = [1_000, 4_000, 10_000, 15_000, 30_000, 30_000, 30_000];
+/** Retries when an agent, a plugin or the user waits to hear whether it was sent. */
+const AWAITED_RETRIES = 2;
 /** Notifications remembered for each phone, to be taken back once the user has seen them. */
 const MAX_SHOWN = 100;
 /** Ids that fit in one message. */
@@ -141,19 +144,29 @@ export interface PhonesOptions {
   closeWaitMs?: number;
 }
 
-type Outcome = "sent" | "gone" | "refused" | "unreachable" | "revoked";
+/** A notification on its way to one phone. */
+interface Sending {
+  deviceId: string;
+  item: Shown;
+  /** The user has seen it elsewhere, so it is no longer worth sending. */
+  seen: boolean;
+}
+
+/** `stopped`: the phone was unpaired, or the user has seen the notification. */
+type Outcome = "sent" | "gone" | "refused" | "unreachable" | "stopped";
 
 const REASONS: Record<Exclude<Outcome, "sent">, string> = {
   gone: "The phone no longer has the app or a valid registration",
   refused: "The push service refused the notification",
   unreachable: "The push service could not be reached",
-  revoked: "The phone is no longer paired",
+  stopped: "The phone is no longer paired, or the user has already seen it",
 };
 
 export class Phones {
   private readonly phones = new Map<string, Phone>();
   /** One message at a time for each phone, so that one is never taken back before it is sent. */
   private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly sending = new Set<Sending>();
   private writing: Promise<void> = Promise.resolve();
   private readonly closing = new AbortController();
 
@@ -287,7 +300,7 @@ export class Phones {
     const saved = this.save();
     const { registration } = phone;
     if (registration) {
-      await this.enqueue(deviceId, () => this.post(registration, { type: "unpair" }, () => true));
+      await this.enqueue(deviceId, () => this.post(registration, { type: "unpair" }));
     }
     await saved;
   }
@@ -332,18 +345,22 @@ export class Phones {
       ...(target ? { target } : {}),
     };
     const outcomes = await Promise.all(
-      phones.map(({ deviceId }) =>
-        this.enqueue(deviceId, async () => {
-          const outcome = await this.deliver(deviceId, payload);
+      phones.map(({ deviceId }) => {
+        const sending: Sending = { deviceId, item: shownFrom(notification), seen: false };
+        this.sending.add(sending);
+        return this.enqueue(deviceId, async () => {
+          if (sending.seen) return "stopped";
+          const outcome = await this.deliver(deviceId, payload, () => !sending.seen);
           const phone = this.phones.get(deviceId);
           // An answer that got lost may still have reached the phone.
-          if (phone && kind !== "test" && (outcome === "sent" || outcome === "unreachable")) {
-            phone.shown = [...phone.shown, shownFrom(notification)].slice(-MAX_SHOWN);
+          const mayBeThere = outcome === "sent" || outcome === "unreachable" || sending.seen;
+          if (phone && kind !== "test" && mayBeThere) {
+            phone.shown = [...phone.shown, sending.item].slice(-MAX_SHOWN);
             this.saveShown();
           }
           return outcome;
-        }),
-      ),
+        }).finally(() => this.sending.delete(sending));
+      }),
     );
     if (outcomes.includes("sent")) return { sent: true };
     const failed = outcomes.find((outcome) => outcome !== "sent");
@@ -355,6 +372,7 @@ export class Phones {
 
   /** Takes back what the user has seen elsewhere. `seenOn` clears its own notifications itself. */
   async settle(seen: Seen, seenOn?: string): Promise<void> {
+    for (const sending of this.sending) if (isSeen(sending.item, seen)) sending.seen = true;
     await Promise.all(
       [...this.phones.keys()].map((deviceId) =>
         this.enqueue(deviceId, async () => {
@@ -373,13 +391,18 @@ export class Phones {
     );
   }
 
-  /** Sends to a phone for as long as it is paired and registered. */
-  private async deliver(deviceId: string, payload: PushPayload): Promise<Outcome> {
+  /** Sends to a phone for as long as it is paired and registered, and `wanted` holds. */
+  private async deliver(
+    deviceId: string,
+    payload: PushPayload,
+    wanted: () => boolean = () => true,
+  ): Promise<Outcome> {
     const current = () =>
       this.options.isPaired(deviceId) ? this.phones.get(deviceId)?.registration : undefined;
     const registration = current();
-    if (!registration) return "revoked";
-    const outcome = await this.post(registration, payload, () => current() !== undefined);
+    if (!registration) return "stopped";
+    const allowed = () => current() !== undefined && wanted();
+    const outcome = await this.post(registration, payload, allowed);
     const phone = this.phones.get(deviceId);
     if (outcome === "gone" && phone?.registration?.token === registration.token) {
       delete phone.registration;
@@ -392,17 +415,29 @@ export class Phones {
   private async post(
     { token, key }: PushRegistration,
     payload: PushPayload,
-    allowed: () => boolean,
+    allowed: () => boolean = () => true,
   ): Promise<Outcome> {
     // Every try carries the same message, which the phone shows once.
-    const body = JSON.stringify({ token, data: encrypt(payload, key) });
-    const delays = this.options.retryDelaysMs ?? RETRY_DELAYS_MS;
+    const body = JSON.stringify({
+      token,
+      data: encrypt(payload, key),
+      ...(payload.type === "dismiss" ? { quiet: true } : {}),
+    });
+    const awaited =
+      payload.type === "show" &&
+      ["agent_message", "plugin_message", "test"].includes(payload.kind);
+    const delays = (this.options.retryDelaysMs ?? RETRY_DELAYS_MS).slice(
+      0,
+      awaited ? AWAITED_RETRIES : undefined,
+    );
     for (let attempt = 0; ; attempt += 1) {
-      if (!allowed()) return "revoked";
+      if (!allowed()) return "stopped";
       try {
         const res = await (this.options.fetch ?? fetch)(this.options.url, {
           method: "POST",
           headers: { "content-type": "application/json" },
+          // Followed, a redirect could make this Mac call its own local services.
+          redirect: "error",
           body,
           signal: AbortSignal.any([this.closing.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
         });

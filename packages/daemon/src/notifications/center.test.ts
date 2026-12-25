@@ -730,6 +730,16 @@ describe("a paired phone", () => {
     expect(macOff.phone).toHaveLength(1);
   });
 
+  it("is told at once of what is unopened when the user locks the Mac or it sleeps", async () => {
+    const { center, mac, phone } = withPhone();
+    center.onChatEvent(finished("chat-1", "error"));
+    await pass(1_000);
+    center.userLeft();
+    expect(phone).toEqual([mac[0]!.notification]);
+    await pass(120_000);
+    expect(phone).toHaveLength(1);
+  });
+
   it("is told at once of what the Mac app leaves unopened when it quits", async () => {
     const { center, mac, phone } = withPhone();
     center.onChatEvent(finished("chat-1", "error"));

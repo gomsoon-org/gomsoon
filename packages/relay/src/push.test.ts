@@ -127,6 +127,36 @@ describe("POST /push", () => {
     expect(sent).toHaveLength(3);
   });
 
+  it("limits a network that sends from many addresses", async () => {
+    const { post, sent } = await relayWith({
+      trustProxy: true,
+      limits: { pushBurst: 2, pushesPerSecond: 0.001, networkPushBurst: 3, networkPushesPerSecond: 0.001 },
+    });
+    const from = (address: string) => post(message, { "x-forwarded-for": address });
+    for (const part of [1, 2, 3]) expect((await from(`2001:db8:1:${part}::7`)).status).toBe(200);
+    expect(await from("2001:db8:1:4::7")).toEqual({ status: 429, body: { error: "rate_limited" } });
+    expect((await from("2001:db8:2:1::7")).status).toBe(200);
+    expect(sent).toHaveLength(4);
+  });
+
+  it("does not let one network take the place of all others with slow requests", async () => {
+    const { url, post } = await relayWith({ trustProxy: true, limits: { pushesPerNetwork: 2 } });
+    const slow = [1, 2].map((part) => {
+      const req = request(`${url}/push`, {
+        method: "POST",
+        headers: { "content-length": "50", "x-forwarded-for": `2001:db8:1:${part}::7` },
+      });
+      req.on("error", () => undefined);
+      req.write("{");
+      return req;
+    });
+    const from = (address: string) => post(message, { "x-forwarded-for": address });
+    await expect.poll(async () => (await from("2001:db8:1:3::7")).status).toBe(429);
+    expect((await from("2001:db8:2:1::7")).status).toBe(200);
+    for (const req of slow) req.destroy();
+    await expect.poll(async () => (await from("2001:db8:1:3::7")).status).toBe(200);
+  });
+
   it("stops sending once the transfer limit is reached", async () => {
     const { post, sent } = await relayWith({ monthlyTransferBytes: 10 });
     expect(await post(message)).toEqual({
@@ -159,6 +189,13 @@ describe("POST /push", () => {
     expect(summary).toMatchObject({ pushes: 1, rejected: { invalid_push: 1 } });
     const text = JSON.stringify(logs);
     for (const secret of [message.token, message.data, "127.0.0.1"]) expect(text).not.toContain(secret);
+  });
+
+  it("passes on that a message shows nothing", async () => {
+    const { post, sent } = await relayWith();
+    expect((await post({ ...message, quiet: true })).status).toBe(200);
+    expect(sent).toEqual([{ ...message, quiet: true }]);
+    expect((await post({ ...message, quiet: "yes" })).status).toBe(400);
   });
 });
 
@@ -221,6 +258,12 @@ describe("the push service client", () => {
         android: { priority: "HIGH" },
       },
     });
+  });
+
+  it("does not wake the phone for a message that shows nothing", async () => {
+    const { sender, sends } = service();
+    await sender.send({ ...message, quiet: true });
+    expect(JSON.parse(String(sends()[0]!.init.body)).message.android).toEqual({ priority: "NORMAL" });
   });
 
   it("signs in once for many messages, and again before the sign-in runs out", async () => {

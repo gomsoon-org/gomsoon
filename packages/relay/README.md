@@ -50,7 +50,8 @@ Later deploys keep it. `/healthz` reports `"push":true` when it is in use.
 | Routes per address | 16 |
 | Connections per address, per IPv6 /48 | 64, 128 |
 | New connections per address | 60 at once, then 1 per second |
-| Notifications per address | 60 at once, then 1 per second |
+| Notifications per address, per IPv6 /48 | 60, 120 at once, then 1, 2 per second |
+| Notifications of one /48 handled at once | 8 |
 | Routes, connections in total | 512, 512 (new Macs may take 384) |
 | Clients per route | 8 |
 | Frame size | 1 MiB |

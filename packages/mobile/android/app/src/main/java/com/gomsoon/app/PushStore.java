@@ -71,7 +71,9 @@ final class PushStore {
     }
 
     boolean mayStillRing(String id) {
-        return inbox().mayStillRing(id);
+        synchronized (LOCK) {
+            return inbox().mayStillRing(id);
+        }
     }
 
     /** Whether Android's permission question has been shown. */

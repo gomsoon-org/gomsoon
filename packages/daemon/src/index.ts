@@ -337,6 +337,8 @@ export interface RunningDaemon {
   unarchiveSession(sessionId: string): Promise<ImportedSessionRecord | null>;
   getRelayStatus(): RelayStatusSnapshot;
   reconnectRelayNow(): void;
+  /** Tells phones now of what they would hear once the user had time to look at the Mac. */
+  userLeftMac(): void;
   rotateRelayRoute(): Promise<RelayStatusSnapshot>;
   createPairingOffer(options?: { rotate?: boolean; ttlMs?: number }): PairingOfferResponse;
   listPairedDevices(): PairedDevice[];
@@ -3399,6 +3401,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     unarchiveSession: (sessionId) => agentTools.setImportedArchived(sessionId, false),
     getRelayStatus,
     reconnectRelayNow,
+    userLeftMac: () => notifications.userLeft(),
     rotateRelayRoute: rotateRelayRouteNow,
     createPairingOffer,
     listPairedDevices: () => pairingStore.listDevices(),
