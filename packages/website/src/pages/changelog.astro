@@ -1,0 +1,73 @@
+---
+import NightTop from "../components/NightTop.astro";
+import { RELEASES, REPO } from "../data/site";
+import Base from "../layouts/Base.astro";
+
+const day = (date: string) =>
+  new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", { dateStyle: "long", timeZone: "UTC" });
+---
+
+<Base
+  title="Gomsoon changelog: what is new in each version"
+  description="Every Gomsoon release for Mac and Android, with its date and what changed, newest first."
+>
+  <NightTop title="What is new">
+    <p>Every release, newest first.</p>
+  </NightTop>
+  <div class="wrap">
+    {
+      RELEASES.map((release) => (
+        <article id={`v${release.version}`}>
+          <header>
+            <h2>{release.version}</h2>
+            <time datetime={release.date}>{day(release.date)}</time>
+          </header>
+          <div>
+            <p>{release.summary}</p>
+            <ul>
+              {release.changes.map((change) => (
+                <li>{change}</li>
+              ))}
+            </ul>
+            <p>
+              <a href={`${REPO}/releases/tag/v${release.version}`}>Version {release.version} on GitHub</a>
+            </p>
+          </div>
+        </article>
+      ))
+    }
+  </div>
+</Base>
+
+<style>
+  .wrap {
+    padding-block: 4rem 6rem;
+  }
+  article {
+    display: grid;
+    grid-template-columns: 1fr 2.2fr;
+    gap: 1rem 3rem;
+    padding: 2rem 0;
+    border-top: 1px solid var(--rule);
+  }
+  time {
+    display: block;
+    margin-top: 0.5rem;
+  }
+  ul {
+    display: grid;
+    gap: 0.5rem;
+    margin: 1rem 0 1.4rem;
+    padding-left: 1.2em;
+    max-width: 66ch;
+  }
+  article p:first-child {
+    font-size: 1.25rem;
+    font-weight: 700;
+  }
+  @media (max-width: 820px) {
+    article {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

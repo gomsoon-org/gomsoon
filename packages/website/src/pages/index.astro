@@ -1,0 +1,472 @@
+---
+import { getImage } from "astro:assets";
+import accounts from "../assets/screens/d-accounts.webp";
+import branch from "../assets/screens/d-branch.webp";
+import schedules from "../assets/screens/d-schedules.webp";
+import desktop from "../assets/screens/d-seat.webp";
+import approval from "../assets/screens/m-release.webp";
+import branchPhone from "../assets/screens/m-branch.webp";
+import schedulesPhone from "../assets/screens/m-schedules.webp";
+import phone from "../assets/screens/m-seat.webp";
+import Bear from "../components/Bear.astro";
+import Landscape from "../components/Landscape.astro";
+import Ridge from "../components/Ridge.astro";
+import Shot from "../components/Shot.astro";
+import { STARS } from "../data/landscape";
+import { DESCRIPTION, LATEST, REPO, SPECS } from "../data/site";
+import Base from "../layouts/Base.astro";
+
+const heroSizes = "(max-width: 1240px) calc(100vw - 2.5rem), 1200px";
+const heroWide = await getImage({ src: desktop, format: "webp", widths: [900, 1200, 1800, 2400], sizes: heroSizes });
+const heroPhone = await getImage({ src: phone, format: "webp", widths: [351, 702], sizes: "310px" });
+
+const app = {
+  "@type": "SoftwareApplication",
+  "@id": "https://gomsoon.com/#app",
+  name: "Gomsoon",
+  description: DESCRIPTION,
+  url: "https://gomsoon.com/",
+  applicationCategory: "DeveloperApplication",
+  operatingSystem: "macOS 13 or later, Android 7 or later",
+  softwareVersion: LATEST.version,
+  datePublished: LATEST.date,
+  downloadUrl: "https://gomsoon.com/download/",
+  license: "https://www.apache.org/licenses/LICENSE-2.0",
+  screenshot: "https://gomsoon.com/og.png",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  publisher: { "@id": "https://gomsoon.com/#organization" },
+  featureList: [
+    "Runs Claude Code, Codex, Gemini CLI and Antigravity side by side",
+    "Moves a chat to the next account when one reaches its limit",
+    "Waits for the first reset when every account is used up",
+    "Continues chats, diffs and terminals on an Android phone",
+    "Git worktree for each branch",
+    "Scheduled agent runs",
+    "Agents that start other agents",
+    "Imports chats from Claude Code, Codex and Antigravity",
+    "Plugins",
+  ],
+};
+
+const daytime = [
+  ["Read the changes", "The workspace diff opens next to the chat."],
+  ["Use a terminal", "In the same window, on the Mac or on the phone."],
+  ["Get notified", "Your Mac tells you when an agent fails or waits for permission."],
+  ["Choose how each chat works", "Pick the model and how much access it gets."],
+  ["Send images and files", "Attach them in the message box."],
+  ["Bring your old chats", "Import them from Claude Code, Codex and Antigravity and continue them here."],
+  ["Search from anywhere", "Press Command K to find chats, actions and settings."],
+  ["Add plugins", "They bring new screens, cards, commands and agent tools."],
+] as const;
+---
+
+<Base title="Gomsoon: run coding agents on your Mac, answer by phone" description={DESCRIPTION} data={[app]}>
+  <div class="hero">
+    <svg class="stars" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+      {STARS.map((star) => <circle cx={star.x} cy={star.y} r={star.r} opacity={star.o} />)}
+    </svg>
+    <div class="moon"><Bear /></div>
+    <Landscape time="night" />
+    <div class="wrap">
+      <div class="say">
+        <h1><span>Go to bed.</span> <span>The work goes on.</span></h1>
+        <p>
+          Gomsoon runs Claude Code, Codex, Gemini CLI and Antigravity on your Mac, overnight if you leave it awake. When one has a question, you answer from your phone.
+        </p>
+        <div class="cta">
+          <a class="button" href="/download/">Download for Mac</a>
+          <a href="/download/#android">Android app</a>
+          <span>Free and open source</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="wrap">
+      <picture>
+        <source
+          media="(max-width: 820px)"
+          srcset={heroPhone.srcSet.attribute}
+          sizes="310px"
+          width={phone.width}
+          height={phone.height}
+        />
+        <img
+          src={heroWide.src}
+          srcset={heroWide.srcSet.attribute}
+          sizes={heroSizes}
+          width={desktop.width}
+          height={desktop.height}
+          fetchpriority="high"
+          alt="A chat in Gomsoon. An agent has fixed a booking bug, and a line says the chat switched from the Work account to the Personal account."
+        />
+      </picture>
+      <p class="sample">Real screens of the app, with a sample project.</p>
+    </div>
+  </div>
+
+  <div class="night-sky">
+    <section class="wrap hour">
+      <div>
+        <h2><time datetime="23:40">23:40</time> An account hits its limit, and the chat carries on.</h2>
+        <p>
+          Gomsoon moves it to your next account. When every account is used up, it waits for the first reset and then
+          continues by itself.
+        </p>
+      </div>
+      <Shot
+        src={accounts}
+        alt="Three Claude accounts in order. Work has reached its limit and is cooling down, Personal is active, and Studio is ready."
+      />
+    </section>
+
+    <section class="wrap hour flip">
+      <div>
+        <h2><time datetime="02:15">02:15</time> Every task is on its own branch.</h2>
+        <p>
+          Give each task a git worktree, and agents work on one repository without touching each other’s files. An agent
+          can also hand part of its job to another agent, and hear back when it is done.
+        </p>
+      </div>
+      <Shot
+        src={branch} phone={branchPhone}
+        alt="The sidebar lists chats under three branches of one repository: main, fix/double-booking and feat/map-keyboard."
+      />
+    </section>
+
+    <section class="wrap hour">
+      <div>
+        <h2><time datetime="07:10">07:10</time> One question is waiting. Answer from under the covers.</h2>
+        <p>
+          Scan a QR code once, and your phone shows the same chats, changes and terminals over an end-to-end encrypted
+          connection.
+        </p>
+      </div>
+      <Shot
+        src={approval}
+        alt="The phone app asks for permission to run git push origin v2.4.0, with the buttons Allow once, Allow exact command (session) and Deny."
+      />
+    </section>
+
+    <section class="wrap hour flip">
+      <div>
+        <h2><time datetime="08:00">08:00</time> The morning job has already started.</h2>
+        <p>Save a prompt with a time. Every run gets its own chat, and the history keeps the result.</p>
+      </div>
+      <Shot
+        src={schedules} phone={schedulesPhone}
+        alt="The Schedules screen. Morning triage, set for weekdays at 08:00, is running."
+      />
+    </section>
+    <Ridge color="var(--amber)" trees />
+  </div>
+
+  <section class="day">
+    <div class="wrap">
+      <h2>And in the daytime</h2>
+      <ul>
+        {
+          daytime.map(([name, text]) => (
+            <li>
+              <h3>{name}</h3>
+              {text}
+            </li>
+          ))
+        }
+      </ul>
+      <p class="more"><a href="/features/">See every feature</a></p>
+    </div>
+    <Ridge color="var(--sand)" />
+  </section>
+
+  <section class="need">
+    <div class="wrap">
+      <h2>What you need</h2>
+      <dl class="specs">
+        {
+          SPECS.map(([name, value]) => (
+            <Fragment>
+              <dt>{name}</dt>
+              <dd>{value}</dd>
+            </Fragment>
+          ))
+        }
+      </dl>
+      <p class="more"><a href="/faq/">Read the FAQ</a></p>
+    </div>
+  </section>
+
+  <section class="morning">
+    <div class="sun"><Bear /></div>
+    <Landscape time="dawn" />
+    <div class="wrap">
+      <h2>Sleep well tonight.</h2>
+      <a class="button dark" href="/download/">Download for Mac</a>
+      <p>
+        
+        <a href="/download/#android">Android app</a>
+        <a href={REPO}>Source on GitHub</a>
+      </p>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .hero {
+    position: relative;
+    isolation: isolate;
+    overflow: clip;
+    /* Past 2100px the hills keep growing, so the sky above them does too. */
+    --taller: max(0px, (100vw - 2100px) * 0.28);
+    height: calc(clamp(820px, 100svh, 1000px) + var(--taller));
+    color: var(--pale);
+    background: linear-gradient(var(--sky) 10%, var(--indigo) 55%, #4a3a86);
+  }
+  .stars {
+    position: absolute;
+    z-index: -3;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    fill: #fff;
+  }
+  .hero :global(.land) {
+    z-index: -1;
+  }
+  .moon {
+    position: absolute;
+    z-index: -2;
+    /* The far ridge crosses the lower edge of the moon at every window size. */
+    bottom: calc(min(21.5vw, 450px) + var(--taller));
+    right: max(4vw, (100vw - 1320px) / 2);
+    width: clamp(210px, 29vw, 420px);
+  }
+  .moon,
+  .sun {
+    display: grid;
+    place-items: center;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--moon);
+    color: var(--bear);
+  }
+  .moon :global(svg),
+  .sun :global(svg) {
+    width: 68%;
+  }
+  .say {
+    max-width: 860px;
+    padding-top: clamp(8rem, 17vh, 10rem);
+  }
+  .say h1 span {
+    display: block;
+  }
+  .say p {
+    margin-top: 1.4rem;
+    max-width: 40ch;
+    font-size: 1.25rem;
+  }
+  .cta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem 1.5rem;
+    align-items: center;
+    margin-top: 1.7rem;
+  }
+
+  .stage {
+    padding-bottom: 5rem;
+    color: var(--pale);
+    background: var(--night);
+  }
+  .stage img {
+    position: relative;
+    margin-top: -9rem;
+    width: 100%;
+    border-radius: 14px;
+    box-shadow: 0 30px 80px -20px #000;
+  }
+  .sample {
+    position: relative;
+    margin-top: 1rem;
+    font-size: 1rem;
+    color: #c5c2e6;
+  }
+
+  .night-sky {
+    position: relative;
+    color: var(--pale);
+    background: linear-gradient(var(--night), var(--indigo) 24%, var(--plum) 52%, var(--berry) 76%, var(--ember));
+    padding-bottom: clamp(7rem, 15vw, 13rem);
+  }
+  .hour {
+    display: grid;
+    grid-template-columns: 1fr 1.45fr;
+    gap: 4rem;
+    align-items: center;
+    padding-block: clamp(3.5rem, 7vw, 6.5rem);
+  }
+  .flip {
+    grid-template-columns: 1.45fr 1fr;
+  }
+  .flip > :first-child {
+    order: 2;
+  }
+  .hour h2 {
+    font-size: clamp(1.9rem, 3.6vw, 3rem);
+  }
+  .hour time {
+    display: block;
+    margin-bottom: 0.15em;
+    font-size: clamp(2.8rem, 6vw, 5rem);
+    letter-spacing: -0.04em;
+    color: var(--moon);
+    font-variant-numeric: tabular-nums;
+  }
+  .hour p {
+    margin-top: 1rem;
+    max-width: 42ch;
+    font-size: 1.18rem;
+  }
+
+  .day {
+    position: relative;
+    padding: 3rem 0 clamp(6rem, 12vw, 11rem);
+    background: var(--amber);
+  }
+  .day ul {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 4rem;
+    margin-top: 2.4rem;
+    padding: 0;
+    list-style: none;
+  }
+  .day li {
+    padding: 1rem 0 1.2rem;
+    border-top: 2px solid var(--rule);
+  }
+  .more {
+    margin-top: 1.8rem;
+    font-weight: 700;
+    font-size: 1.2rem;
+  }
+
+  .need {
+    padding: 3rem 0 4rem;
+  }
+  .need dl {
+    margin-top: 2rem;
+  }
+
+  .morning {
+    view-timeline: --dawn;
+    position: relative;
+    isolation: isolate;
+    overflow: clip;
+    /* The hills grow with the window, so the sky and the sun rise with them. */
+    height: max(860px, 528px + 23.7vw);
+    padding-top: 5rem;
+    text-align: center;
+    background: linear-gradient(var(--sand), var(--moon) 60%, #ffb765);
+  }
+  .morning :global(.land) {
+    z-index: -1;
+  }
+  .morning .button {
+    margin-top: 1.6rem;
+    font-size: 1.2rem;
+  }
+  .morning p {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.4rem 1.5rem;
+    margin-top: 1.2rem;
+  }
+  .sun {
+    position: absolute;
+    z-index: -2;
+    left: 50%;
+    bottom: max(200px, 23.7vw - 109px);
+    width: clamp(210px, 26vw, 360px);
+    translate: -50% 0;
+    background: #fff0c2;
+    color: #f2b04a;
+  }
+
+  @media (max-width: 820px) {
+    /* Stars between lines of text look like punctuation. */
+    .stars {
+      display: none;
+    }
+    .hero {
+      height: 920px;
+    }
+    .moon {
+      right: 7%;
+      bottom: 160px;
+      width: 180px;
+    }
+    .say {
+      padding-top: 7.5rem;
+    }
+    .stage img {
+      width: min(310px, 82%);
+      margin: -5rem auto 0;
+      border: 8px solid #150a22;
+      border-radius: 34px;
+    }
+    .sample {
+      text-align: center;
+    }
+    .hour,
+    .flip {
+      grid-template-columns: 1fr;
+      gap: 2rem;
+    }
+    .flip > :first-child {
+      order: 0;
+    }
+    .day ul {
+      grid-template-columns: 1fr;
+    }
+    .morning {
+      height: 720px;
+    }
+    .sun {
+      bottom: 105px;
+    }
+  }
+  @media (max-width: 360px) {
+    .hero {
+      height: 1040px;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    @supports ((animation-timeline: view()) and (animation-range: entry)) {
+      .moon {
+        animation: moonset linear both;
+        animation-timeline: scroll();
+        animation-range: 0 90vh;
+      }
+      .sun {
+        animation: sunrise linear both;
+        animation-timeline: --dawn;
+        animation-range: entry 40% entry 100%;
+      }
+    }
+  }
+  @keyframes moonset {
+    to {
+      transform: translateY(55vh);
+    }
+  }
+  @keyframes sunrise {
+    from {
+      transform: translateY(75%);
+    }
+  }
+</style>

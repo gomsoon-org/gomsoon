@@ -1,0 +1,115 @@
+---
+import "../styles/global.css";
+import font from "../assets/fonts/bricolage-grotesque-latin.woff2?url";
+import Bear from "../components/Bear.astro";
+import { REPO } from "../data/site";
+
+interface Props {
+  title: string;
+  description: string;
+  /** Page data for search engines, added to the organization. */
+  data?: Record<string, unknown>[];
+  noindex?: boolean;
+}
+
+const { title, description, data = [], noindex = false } = Astro.props;
+const url = new URL(Astro.url.pathname, Astro.site).href;
+const image = new URL("/og.png", Astro.site).href;
+const graph = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://gomsoon.com/#organization",
+      name: "Gomsoon",
+      url: "https://gomsoon.com/",
+      logo: "https://gomsoon.com/icon-512.png",
+      sameAs: ["https://github.com/gomsoon-org"],
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://gomsoon.com/#website",
+      name: "Gomsoon",
+      url: "https://gomsoon.com/",
+      publisher: { "@id": "https://gomsoon.com/#organization" },
+    },
+    ...data,
+  ],
+};
+const links = [
+  ["/features/", "Features"],
+  ["/faq/", "FAQ"],
+  ["/changelog/", "Changelog"],
+] as const;
+const here = Astro.url.pathname;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={url} />}
+    <meta name="theme-color" content="#10163f" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preload" href={font} as="font" type="font/woff2" crossorigin />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Gomsoon" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={url} />
+    <meta property="og:image" content={image} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="The Gomsoon bear in a full moon over a forest at night" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script is:inline type="application/ld+json" set:html={JSON.stringify(graph).replaceAll("<", "\\u003c")} />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site">
+      <nav class="wrap" aria-label="Main">
+        <a class="logo" href="/"><Bear /><span class="name">Gomsoon</span></a>
+        {
+          links.map(([href, label]) => (
+            <a class="wide" href={href} aria-current={here === href ? "page" : undefined}>
+              {label}
+            </a>
+          ))
+        }
+        <a class="wide" href={REPO}>GitHub</a>
+        <a href="/download/" aria-current={here === "/download/" ? "page" : undefined}>Download</a>
+        <details class="menu">
+          <summary>Menu</summary>
+          <div>
+            {
+              links.map(([href, label]) => (
+                <a href={href} aria-current={here === href ? "page" : undefined}>
+                  {label}
+                </a>
+              ))
+            }
+            <a href={REPO}>GitHub</a>
+          </div>
+        </details>
+      </nav>
+    </header>
+    <main id="main"><slot /></main>
+    <footer class="site-end">
+      <div class="wrap">
+        <p>Gomsoon is free and open source under the Apache 2.0 license.</p>
+        <nav aria-label="Footer">
+          <a href="/features/">Features</a>
+          <a href="/download/">Download</a>
+          <a href="/faq/">FAQ</a>
+          <a href="/changelog/">Changelog</a>
+          <a href={REPO}>GitHub</a>
+          <a href={`${REPO}/issues`}>Report a problem</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

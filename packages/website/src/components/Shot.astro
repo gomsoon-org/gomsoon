@@ -1,0 +1,65 @@
+---
+/** A screen of the app. With `phone`, narrow windows get the phone app's version of it. */
+import { getImage } from "astro:assets";
+
+interface Props {
+  src: ImageMetadata;
+  alt: string;
+  phone?: ImageMetadata;
+  /** Width beside the text on a wide window. */
+  width?: number;
+}
+
+const { src, alt, phone, width = 690 } = Astro.props;
+const portrait = src.height > src.width;
+const sizes = portrait ? "310px" : `(max-width: 820px) calc(100vw - 2.5rem), ${width}px`;
+const widths = [351, 702, 1000, 1400].filter((value) => value < src.width);
+const wide = await getImage({ src, format: "webp", widths: [...widths, Math.min(src.width, 1400)], sizes });
+const narrow = phone && (await getImage({ src: phone, format: "webp", widths: [351, 702], sizes: "310px" }));
+---
+
+<picture class:list={["shot", { portrait, swap: phone }]}>
+  {
+    narrow && phone && (
+      <source
+        media="(max-width: 820px)"
+        srcset={narrow.srcSet.attribute}
+        sizes="310px"
+        width={phone.width}
+        height={phone.height}
+      />
+    )
+  }
+  <img
+    src={wide.src}
+    srcset={wide.srcSet.attribute}
+    sizes={sizes}
+    width={src.width}
+    height={src.height}
+    loading="lazy"
+    decoding="async"
+    alt={alt}
+  />
+</picture>
+
+<style>
+  img {
+    width: 100%;
+    border-radius: 14px;
+    box-shadow: var(--shot-shadow, 0 24px 60px -20px #0009);
+  }
+  .portrait img {
+    width: min(310px, 78vw);
+    margin-inline: auto;
+    border: 8px solid #150a22;
+    border-radius: 34px;
+  }
+  @media (max-width: 820px) {
+    .swap img {
+      width: min(310px, 78vw);
+      margin-inline: auto;
+      border: 8px solid #150a22;
+      border-radius: 34px;
+    }
+  }
+</style>
