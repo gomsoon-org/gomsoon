@@ -69,6 +69,7 @@ import {
 } from "../accounts/index.js";
 import { AgyQuotaError, AgyQuotaGate, runAntigravityTurn } from "./antigravity-turn.js";
 import { agyModelId, isAgySignedOut } from "../providers/antigravity.js";
+import { stripUserRequestWrapper } from "../sessions/antigravity-scanner.js";
 import {
   acpAcceptsDirectories,
   acpPrompt,
@@ -862,8 +863,12 @@ export class ChatRuntimeManager {
     }
     for (const sess of loaded) {
       // A turn that ended, however it ended, was saved without this flag.
+      const cleanAntigravityWrapper = sess.provider === "antigravity" && Boolean(sess.importedAt);
       const messages = sess.messages.map((m) => ({
         ...m,
+        ...(cleanAntigravityWrapper && m.role === "user"
+          ? { text: stripUserRequestWrapper(m.text) }
+          : {}),
         ...(m.streaming ? { interrupted: true } : {}),
         toolCalls: m.toolCalls.map((t) => ({ ...t })),
       }));

@@ -22,6 +22,7 @@ import { parseJsonFile } from "../json-file.js";
 import {
   extractAntigravityTranscript,
   scanAntigravitySessions,
+  stripUserRequestWrapper,
 } from "./antigravity-scanner.js";
 import { extractClaudeTranscript, scanClaudeSessions } from "./claude-scanner.js";
 import { extractCodexTranscript, scanCodexSessions } from "./codex-scanner.js";
@@ -466,7 +467,16 @@ export class SessionImportService {
     }
     try {
       const raw = await readFile(targetPath, "utf8");
-      return SessionTranscriptSchema.parse(JSON.parse(raw));
+      const transcript = SessionTranscriptSchema.parse(JSON.parse(raw));
+      if (transcript.provider !== "antigravity") {
+        return transcript;
+      }
+      return {
+        ...transcript,
+        messages: transcript.messages.map((m) =>
+          m.role === "user" ? { ...m, text: stripUserRequestWrapper(m.text) } : m,
+        ),
+      };
     } catch (error) {
       if (isMissingFileError(error)) return null;
       throw error;
