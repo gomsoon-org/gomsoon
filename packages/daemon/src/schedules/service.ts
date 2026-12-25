@@ -126,6 +126,8 @@ export class ScheduleService {
         console.warn(`[gomsoon] the schedule ${saved.id} could not be settled:`, error);
       }
     }
+    // Only now is the list whole; until here, requests still get the error.
+    this.unread = null;
     for (const { schedule, run } of interrupted) {
       if (run.sessionId) await this.interrupted(run.sessionId);
       if (run.sessionId && schedule.archiveOnFinish) await this.archive(run.sessionId);
@@ -136,9 +138,7 @@ export class ScheduleService {
   /** Until this works, nothing is listed or changed: an empty list would look like lost schedules. */
   private async readStore(): Promise<Schedule[]> {
     try {
-      const saved = await this.options.store.load();
-      this.unread = null;
-      return saved;
+      return await this.options.store.load();
     } catch (error) {
       // Whoever starts the service logs the reason.
       this.unread = new ScheduleError("Unable to load schedules", 503);
