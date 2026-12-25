@@ -282,4 +282,328 @@ describe("@gomsoon/relay", () => {
     expect(fp).toMatch(/^sha256:[a-f0-9]{64}$/);
     expect(computePublicKeyFingerprint(pubB64)).toBe(fp);
   });
+
+  it("evicts the client with the most unanswered pings when a route is full and notifies the daemon first", async () => {
+    relay = await startRelay({
+      host: "127.0.0.1",
+      port: 0,
+      maxClientsPerRoute: 2,
+      heartbeatIntervalMs: 80,
+    });
+    const secret = generateRelayRouteSecret();
+    const routeId = deriveRelayRouteId(secret);
+    const base = `ws://${relay.host}:${relay.port}/relay?route=${routeId}`;
+
+    const controlEvents: Record<string, unknown>[] = [];
+    const controlWs = new WebSocket(`${base}&role=daemon&channel=control`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    controlWs.on("message", (data) => {
+      controlEvents.push(JSON.parse(Buffer.from(data as Buffer).toString("utf8")) as Record<string, unknown>);
+    });
+    await waitForOpen(controlWs);
+    await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(1), 2000);
+
+    // Connect silent1 and wait for its first unanswered ping
+    let silent1Pings = 0;
+    const silent1 = new WebSocket(`${base}&role=client`, { autoPong: false });
+    silent1.on("ping", () => {
+      silent1Pings += 1;
+    });
+    await waitForOpen(silent1);
+    await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(2), 2000);
+    const cid1 = String(controlEvents[1]!.connectionId);
+
+    const data1 = new WebSocket(`${base}&role=daemon&connectionId=${cid1}`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    await waitForOpen(data1);
+    await vi.waitFor(() => expect(silent1Pings).toBe(1), 2000);
+
+    // Connect silent2 and wait for one more heartbeat so silent1 has 2 unanswered pings and silent2 has 1
+    let silent2Pings = 0;
+    const silent2 = new WebSocket(`${base}&role=client`, { autoPong: false });
+    silent2.on("ping", () => {
+      silent2Pings += 1;
+    });
+    await waitForOpen(silent2);
+    await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(3), 2000);
+    const cid2 = String(controlEvents[2]!.connectionId);
+
+    const data2 = new WebSocket(`${base}&role=daemon&connectionId=${cid2}`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    await waitForOpen(data2);
+    await vi.waitFor(() => expect(silent1Pings).toBe(2), 2000);
+    await vi.waitFor(() => expect(silent2Pings).toBe(1), 2000);
+
+    const silent1Closed = new Promise<number>((resolve) => silent1.once("close", (code) => resolve(code)));
+    const data1Closed = new Promise<number>((resolve) => data1.once("close", (code) => resolve(code)));
+    const eventsBeforeEviction = controlEvents.length;
+
+    // Third client should evict silent1 (2 unanswered pings > silent2's 1)
+    const client3 = new WebSocket(`${base}&role=client`);
+    await waitForOpen(client3);
+
+    expect(await silent1Closed).toBe(1001);
+    expect(await data1Closed).toBe(1001);
+    expect(silent2.readyState).toBe(WebSocket.OPEN);
+    expect(client3.readyState).toBe(WebSocket.OPEN);
+
+    await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(eventsBeforeEviction + 2), 2000);
+    const afterEviction = controlEvents.slice(eventsBeforeEviction);
+    expect(afterEviction[0]).toEqual({ type: "disconnected", connectionId: cid1 });
+    expect(afterEviction[1]?.type).toBe("connected");
+    const cid3 = String(afterEviction[1]!.connectionId);
+    expect(cid3).not.toBe(cid1);
+    expect(cid3).not.toBe(cid2);
+
+    // Wait briefly to verify no duplicate disconnected event is sent for cid1
+    await new Promise((r) => setTimeout(r, 40));
+    const disconnectedForCid1 = controlEvents.filter(
+      (e) => e.type === "disconnected" && e.connectionId === cid1,
+    );
+    expect(disconnectedForCid1).toHaveLength(1);
+
+    client3.close();
+    silent2.close();
+    data2.close();
+    controlWs.close();
+  });
+
+  it("evicts the oldest client on a tie at 1 unanswered ping", async () => {
+    relay = await startRelay({
+      host: "127.0.0.1",
+      port: 0,
+      maxClientsPerRoute: 2,
+      heartbeatIntervalMs: 80,
+    });
+    const secret = generateRelayRouteSecret();
+    const routeId = deriveRelayRouteId(secret);
+    const base = `ws://${relay.host}:${relay.port}/relay?route=${routeId}`;
+
+    const controlEvents: Record<string, unknown>[] = [];
+    const controlWs = new WebSocket(`${base}&role=daemon&channel=control`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    controlWs.on("message", (data) => {
+      controlEvents.push(JSON.parse(Buffer.from(data as Buffer).toString("utf8")) as Record<string, unknown>);
+    });
+    await waitForOpen(controlWs);
+    await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(1), 2000);
+
+    let silent1Pings = 0;
+    let silent2Pings = 0;
+    const silent1 = new WebSocket(`${base}&role=client`, { autoPong: false });
+    silent1.on("ping", () => {
+      silent1Pings += 1;
+    });
+    const silent2 = new WebSocket(`${base}&role=client`, { autoPong: false });
+    silent2.on("ping", () => {
+      silent2Pings += 1;
+    });
+    await Promise.all([waitForOpen(silent1), waitForOpen(silent2)]);
+    await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(3), 2000);
+    const cid1 = String(controlEvents[1]!.connectionId);
+
+    // Wait for 1 unanswered ping on both
+    await vi.waitFor(() => expect(silent1Pings).toBe(1), 2000);
+    await vi.waitFor(() => expect(silent2Pings).toBe(1), 2000);
+
+    const silent1Closed = new Promise<number>((resolve) => silent1.once("close", (code) => resolve(code)));
+    const eventsBefore = controlEvents.length;
+
+    const client3 = new WebSocket(`${base}&role=client`);
+    await waitForOpen(client3);
+
+    expect(await silent1Closed).toBe(1001);
+    expect(silent2.readyState).toBe(WebSocket.OPEN);
+    expect(client3.readyState).toBe(WebSocket.OPEN);
+    await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(eventsBefore + 2), 2000);
+    expect(controlEvents[eventsBefore]).toEqual({ type: "disconnected", connectionId: cid1 });
+    expect(controlEvents[eventsBefore + 1]?.type).toBe("connected");
+
+    client3.close();
+    silent2.close();
+    controlWs.close();
+  });
+
+  it("does not evict a silent client when the incoming client is over its transfer limit", async () => {
+    relay = await startRelay({
+      host: "127.0.0.1",
+      port: 0,
+      maxClientsPerRoute: 1,
+      heartbeatIntervalMs: 80,
+      trustProxy: true,
+      limits: { dailyBytesPerAddress: 600 },
+    });
+
+    // Route A: daemon + silent1 from address 198.51.100.1
+    const secretA = generateRelayRouteSecret();
+    const routeA = deriveRelayRouteId(secretA);
+    const baseA = `ws://${relay.host}:${relay.port}/relay?route=${routeA}`;
+    const controlA = new WebSocket(`${baseA}&role=daemon&channel=control`, {
+      headers: {
+        Authorization: formatRelayPreimageAuthHeader(secretA),
+        "X-Forwarded-For": "198.51.100.1",
+      },
+    });
+    const syncA = waitForJson(controlA);
+    await waitForOpen(controlA);
+    await syncA;
+
+    let silent1Pings = 0;
+    const silent1 = new WebSocket(`${baseA}&role=client`, {
+      autoPong: false,
+      headers: { "X-Forwarded-For": "198.51.100.1" },
+    });
+    silent1.on("ping", () => {
+      silent1Pings += 1;
+    });
+    await waitForOpen(silent1);
+    await vi.waitFor(() => expect(silent1Pings).toBe(1), 2000);
+
+    // Route B: exhaust daily transfer limit of address 198.51.100.2
+    const secretB = generateRelayRouteSecret();
+    const routeB = deriveRelayRouteId(secretB);
+    const baseB = `ws://${relay.host}:${relay.port}/relay?route=${routeB}`;
+    const controlB = new WebSocket(`${baseB}&role=daemon&channel=control`, {
+      headers: {
+        Authorization: formatRelayPreimageAuthHeader(secretB),
+        "X-Forwarded-For": "198.51.100.3",
+      },
+    });
+    const syncB = waitForJson(controlB);
+    await waitForOpen(controlB);
+    await syncB;
+
+    const connB = waitForJson(controlB);
+    const spender = new WebSocket(`${baseB}&role=client`, {
+      headers: { "X-Forwarded-For": "198.51.100.2" },
+    });
+    await waitForOpen(spender);
+    const cidB = String((await connB).connectionId);
+    const dataB = new WebSocket(`${baseB}&role=daemon&connectionId=${cidB}`, {
+      headers: {
+        Authorization: formatRelayPreimageAuthHeader(secretB),
+        "X-Forwarded-For": "198.51.100.3",
+      },
+    });
+    await waitForOpen(dataB);
+    const spenderClosed = new Promise<number>((resolve) => spender.once("close", (code) => resolve(code)));
+    // Send two 300-byte frames: first spends ~415 bytes, second exceeds 600-byte daily limit
+    spender.send(Buffer.alloc(300, 0x41));
+    spender.send(Buffer.alloc(300, 0x42));
+    expect(await spenderClosed).toBe(1013);
+
+    // Now address 198.51.100.2 tries to connect to Route A (which is full with silent1 at 1 unanswered ping)
+    const overLimitClient = new WebSocket(`${baseA}&role=client`, {
+      headers: { "X-Forwarded-For": "198.51.100.2" },
+    });
+    const overLimitClose = await new Promise<{ code: number; reason: string }>((resolve) =>
+      overLimitClient.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") })),
+    );
+    expect(overLimitClose).toEqual({ code: 1013, reason: "address_transfer_limit" });
+    expect(silent1.readyState).toBe(WebSocket.OPEN);
+
+    silent1.close();
+    controlA.close();
+    dataB.close();
+    controlB.close();
+  });
+
+  it("refuses a new client with route_client_limit_reached when all clients answer heartbeats", async () => {
+    relay = await startRelay({
+      host: "127.0.0.1",
+      port: 0,
+      maxClientsPerRoute: 1,
+      heartbeatIntervalMs: 60,
+    });
+    const secret = generateRelayRouteSecret();
+    const routeId = deriveRelayRouteId(secret);
+    const base = `ws://${relay.host}:${relay.port}/relay?route=${routeId}`;
+
+    const controlWs = new WebSocket(`${base}&role=daemon&channel=control`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    const initSync = waitForJson(controlWs);
+    await waitForOpen(controlWs);
+    await initSync;
+
+    let pongsSent = 0;
+    const liveClient = new WebSocket(`${base}&role=client`);
+    liveClient.on("ping", () => {
+      pongsSent += 1;
+    });
+    await waitForOpen(liveClient);
+    await vi.waitFor(() => expect(pongsSent).toBeGreaterThanOrEqual(2), 2000);
+    // Give the last autoPong a moment to arrive at the relay before connecting
+    await new Promise((r) => setTimeout(r, 15));
+
+    const extraClient = new WebSocket(`${base}&role=client`);
+    const extraClose = await new Promise<{ code: number; reason: string }>((resolve) =>
+      extraClient.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") })),
+    );
+    expect(extraClose).toEqual({ code: 1013, reason: "route_client_limit_reached" });
+    expect(liveClient.readyState).toBe(WebSocket.OPEN);
+
+    liveClient.close();
+    controlWs.close();
+  });
+
+  it("does not evict a throttled paused client whose pong cannot be read yet", async () => {
+    relay = await startRelay({
+      host: "127.0.0.1",
+      port: 0,
+      maxClientsPerRoute: 1,
+      heartbeatIntervalMs: 80,
+      limits: {
+        socket: {
+          bytesPerSecond: 1000,
+          burstBytes: 500,
+          messagesPerSecond: 1000,
+          burstMessages: 1000,
+        },
+      },
+    });
+    const secret = generateRelayRouteSecret();
+    const routeId = deriveRelayRouteId(secret);
+    const base = `ws://${relay.host}:${relay.port}/relay?route=${routeId}`;
+
+    const controlWs = new WebSocket(`${base}&role=daemon&channel=control`, {
+      headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
+    });
+    const initSync = waitForJson(controlWs);
+    await waitForOpen(controlWs);
+    await initSync;
+
+    let pings = 0;
+    const throttled = new WebSocket(`${base}&role=client`, { autoPong: false });
+    throttled.on("ping", () => {
+      pings += 1;
+    });
+    await waitForOpen(throttled);
+    // Let 1 unanswered ping accumulate, then exceed socket burstBytes so relay pauses this socket
+    await vi.waitFor(() => expect(pings).toBe(1), 2000);
+    throttled.send(Buffer.alloc(400, 0x41));
+    throttled.send(Buffer.alloc(400, 0x42));
+    throttled.send(Buffer.alloc(400, 0x43));
+    await new Promise((r) => setTimeout(r, 30));
+
+    const extraClient = new WebSocket(`${base}&role=client`);
+    const outcome = await Promise.race([
+      new Promise<{ code: number; reason: string }>((resolve) =>
+        extraClient.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") })),
+      ),
+      new Promise<{ code: number; reason: string }>((resolve) =>
+        throttled.once("close", (code, reason) => resolve({ code, reason: `evicted:${reason.toString("utf8")}` })),
+      ),
+    ]);
+    expect(outcome).toEqual({ code: 1013, reason: "route_client_limit_reached" });
+    expect(throttled.readyState).toBe(WebSocket.OPEN);
+
+    extraClient.close();
+    throttled.close();
+    controlWs.close();
+  });
 });
