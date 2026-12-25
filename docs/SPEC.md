@@ -72,6 +72,7 @@ A schedule is a saved prompt with its folder, provider, model, effort, and acces
 - The history keeps each run's start, end, result, and chat.
 - Paired devices can do everything with schedules that the Mac can.
 - The app has a Schedules screen with the active and ended schedules, their settings, and their run history. The list adds one line to a schedule whose last run failed, or is waiting for an answer or an account quota. A run opens its chat, and an archived chat can be restored there.
+- When the saved schedules cannot be read, the screen says so. They come back without a restart once the folder can be read.
 - The time is picked from a few common patterns or written as a cron expression, with the next runs shown while editing.
 - The Mac app can be set to open at login. It then runs schedules without opening a window. Quitting the app stops them until it is opened again.
 

@@ -72,8 +72,9 @@ export function createSchedules(options: SchedulesOptions) {
     async start(): Promise<void> {
       try {
         await service.load();
-        service.start(options.timing?.tickMs);
       } finally {
+        // Also when that failed: the scheduler tries again each time it looks at the clock.
+        service.start(options.timing?.tickMs);
         markRead();
       }
     },
