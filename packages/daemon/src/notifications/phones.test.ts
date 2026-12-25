@@ -1,4 +1,4 @@
-import { createDecipheriv, randomBytes } from "node:crypto";
+import { createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,7 +39,7 @@ function decrypt(data: string, key: string): PushPayload {
   ) as PushPayload;
 }
 
-async function setup(options: { homeDir?: string; paired?: Set<string> } = {}) {
+async function setup(options: { homeDir?: string; paired?: Set<string>; closeWaitMs?: number } = {}) {
   const homeDir = options.homeDir ?? (await mkdtemp(join(tmpdir(), "gomsoon-phones-")));
   if (!options.homeDir) roots.push(homeDir);
   const paired = options.paired ?? new Set(["dev-a", "dev-b"]);
@@ -50,12 +50,14 @@ async function setup(options: { homeDir?: string; paired?: Set<string> } = {}) {
     url: "https://push.example/push",
     isPaired: (deviceId) => paired.has(deviceId),
     now: () => 1_700_000_000_000,
-    retryDelaysMs: [1, 1],
+    retryDelaysMs: options.closeWaitMs ? [60_000] : [1, 1],
+    closeWaitMs: options.closeWaitMs,
     fetch: async (url, init) => {
       requests.push({ url: String(url), ...JSON.parse(String(init!.body)) });
       const next = answers.shift() ?? 200;
       if (next instanceof Error) throw next;
       const status = typeof next === "number" ? next : await next();
+      init!.signal!.throwIfAborted();
       return Response.json({}, { status });
     },
   });
@@ -173,6 +175,33 @@ describe("phones that get notifications", () => {
     expect(await readFile(join(homeDir, "push-devices.json.damaged"), "utf8")).toBe("{broken");
   });
 
+  it("starts afresh when what was shown cannot be read", async () => {
+    const { homeDir, phones: before } = await setup();
+    await before.register("dev-a", phoneA);
+    const file = join(homeDir, "push-devices.json");
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    saved.phones[0].shown = [null];
+    await writeFile(file, JSON.stringify(saved));
+    const { phones } = await setup({ homeDir });
+    expect(phones.registered()).toBe(false);
+  });
+
+  it("finishes what is being sent when it closes, but does not wait long for it", async () => {
+    const quick = await setup();
+    await quick.phones.register("dev-a", phoneA);
+    quick.answers.push(() => new Promise((resolve) => setTimeout(() => resolve(200), 20)));
+    const sending = quick.phones.send(failed);
+    await quick.phones.close();
+    expect(await sending).toEqual({ sent: true });
+
+    const stuck = await setup({ closeWaitMs: 20 });
+    await stuck.phones.register("dev-a", phoneA);
+    stuck.answers.push(...Array.from({ length: 1000 }, () => 503));
+    const lost = stuck.phones.send(failed);
+    await stuck.phones.close();
+    expect(await lost).toMatchObject({ sent: false });
+  });
+
   it("moves a phone that was paired again instead of telling it twice", async () => {
     const { phones, requests } = await setup();
     await phones.register("dev-a", phoneA);
@@ -205,6 +234,18 @@ describe("a notification the user has seen elsewhere", () => {
     await phones.settle({ chatId: "chat-1" });
     expect(requests.map((r) => r.token)).toEqual([phoneA.token]);
     expect(decrypt(requests[0]!.data, phoneA.key)).toEqual({ type: "dismiss", ids: ["n-1", "n-2"] });
+  });
+
+  it("is taken off together with more others than one message holds", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    const ids = Array.from({ length: 100 }, () => randomUUID());
+    for (const id of ids) await phones.send({ ...failed, id });
+    requests.length = 0;
+    await phones.settle({ chatId: "chat-1" });
+    for (const { data } of requests) expect(data.length).toBeLessThanOrEqual(3800);
+    const taken = requests.map((r) => decrypt(r.data, phoneA.key));
+    expect(taken.flatMap((payload) => (payload.type === "dismiss" ? payload.ids : []))).toEqual(ids);
   });
 
   it("can be named by itself or by its permission request", async () => {

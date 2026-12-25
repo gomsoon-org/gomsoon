@@ -85,8 +85,8 @@ const lastReply = (chat: NotifiedChat | null) =>
   chat?.messages?.findLast((message) => message.role === "assistant")?.text;
 
 export class NotificationCenter {
-  /** The chat each connected client has on screen. */
-  private readonly presence = new Map<object, string>();
+  /** The chat each connected client has on screen, and whether that is the screen of this Mac. */
+  private readonly presence = new Map<object, { chatId: string; onMac: boolean }>();
   /** When each chat's agent last had a message delivered. */
   private readonly messagedAt = new Map<string, number>();
   /** Chats whose latest turn the user stopped. */
@@ -95,7 +95,7 @@ export class NotificationCenter {
   /** Permission requests the user has been told about, and their chats. */
   private readonly reported = new Map<string, string>();
   /** Notifications the phones have not been told of yet. */
-  private readonly beforePhones = new Map<string, ReturnType<typeof shownFrom>>();
+  private readonly beforePhones = new Map<string, Notification>();
   /** Chats with an open request that arrived while they were on screen. */
   private readonly unseen = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -104,7 +104,7 @@ export class NotificationCenter {
   /** `deviceId` names the phone when the client is one. */
   setPresence(client: object, chatId: string | null, deviceId?: string): void {
     if (chatId) {
-      this.presence.set(client, chatId);
+      this.presence.set(client, { chatId, onMac: deviceId === undefined });
       this.settle({ chatId }, deviceId);
     } else this.presence.delete(client);
   }
@@ -117,19 +117,27 @@ export class NotificationCenter {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.unseen.clear();
+    // Quitting the Mac app takes away what it shows, and nobody would tell the phones later.
+    for (const notification of this.beforePhones.values()) {
+      void this.options.phones?.send(notification);
+    }
     this.beforePhones.clear();
   }
 
   /** The user has seen these, so no phone needs to say them any more. */
   private settle(seen: Seen, seenOn?: string): void {
     for (const [id, item] of this.beforePhones) {
-      if (isSeen(item, seen)) this.beforePhones.delete(id);
+      if (isSeen(shownFrom(item), seen)) this.beforePhones.delete(id);
     }
     void this.options.phones?.settle(seen, seenOn);
   }
 
   private onScreen(chatId: string): boolean {
-    return [...this.presence.values()].includes(chatId);
+    // A chat stays open on a Mac that is locked.
+    const atMac = this.options.userIsHere?.() ?? true;
+    return [...this.presence.values()].some(
+      (shown) => shown.chatId === chatId && (atMac || !shown.onMac),
+    );
   }
 
   onChatEvent(event: ChatRuntimeEvent): void {
@@ -339,7 +347,7 @@ export class NotificationCenter {
     const { id } = notification;
     const { phones } = this.options;
     if (phones && this.phonesWant(notification.kind)) {
-      this.beforePhones.set(id, shownFrom(notification));
+      this.beforePhones.set(id, notification);
     }
     const onMac = await this.showOnMac(notification);
     // Nothing for the phones, or it was seen in the meantime.

@@ -22,6 +22,8 @@ export function PhoneOffer({ phone }: { phone: PhoneNotifications }) {
       ref={dialog}
       className="gm-offer"
       aria-labelledby="gm-offer-title"
+      aria-describedby="gm-offer-text"
+      aria-busy={busy}
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) phone.declineOffer();
@@ -29,7 +31,7 @@ export function PhoneOffer({ phone }: { phone: PhoneNotifications }) {
     >
       <p className="gm-offer-host">Paired with {offer}</p>
       <h2 id="gm-offer-title">Know when an agent needs you</h2>
-      <p>
+      <p id="gm-offer-text">
         This phone can tell you when an agent waits for permission or fails, even while Gomsoon is
         closed.
       </p>
@@ -44,7 +46,7 @@ export function PhoneOffer({ phone }: { phone: PhoneNotifications }) {
         disabled={busy}
         onClick={() => void phone.turnOn()}
       >
-        Turn on notifications
+        {busy ? "Turning on…" : "Turn on notifications"}
       </button>
       <button type="button" className="gm-ghost-btn" disabled={busy} onClick={phone.declineOffer}>
         Not now

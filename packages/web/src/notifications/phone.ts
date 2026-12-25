@@ -3,11 +3,12 @@
  * Android and Google decide whether anything can arrive. The key that notifications are encrypted
  * with is made and kept by the native side.
  */
-import type {
-  NotificationDelivery,
-  NotificationPreferences,
-  NotificationTarget,
-  PushPreferencesPatch,
+import {
+  NotificationPreferencesSchema,
+  type NotificationDelivery,
+  type NotificationPreferences,
+  type NotificationTarget,
+  type PushPreferencesPatch,
 } from "@gomsoon/protocol";
 
 export type PhonePermission = "granted" | "prompt" | "denied";
@@ -97,10 +98,10 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
   };
 
   const call = async (method: string, body?: unknown): Promise<void> => {
-    const answer = (await request(method, "/api/push", body)) as {
-      preferences: NotificationPreferences;
-    };
-    set({ preferences: answer.preferences });
+    const answer = (await request(method, "/api/push", body)) as { preferences?: unknown } | null;
+    const parsed = NotificationPreferencesSchema.safeParse(answer?.preferences);
+    if (!parsed.success) throw new Error("not_found");
+    set({ preferences: parsed.data });
   };
 
   const register = async (to: PhoneHost): Promise<void> => {
@@ -207,7 +208,7 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
       return (await request("POST", "/api/push/test")) as NotificationDelivery;
     },
     declineOffer: closeOffer,
-    openSettings: () => plugin.openSettings(),
+    openSettings: () => plugin.openSettings().catch(() => undefined),
     lookAt: (chatId: string | null) => void plugin.lookAt({ chatId }).catch(() => undefined),
   };
 }

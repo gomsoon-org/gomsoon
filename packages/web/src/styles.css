@@ -2256,10 +2256,15 @@ dialog.gm-dialog[open] {
   color: var(--gm-ink-soft);
   font-size: 14px;
   line-height: 1.55;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
 }
 
 .gm-offer[open] {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 

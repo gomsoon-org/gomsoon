@@ -35,6 +35,10 @@ const REQUEST_TIMEOUT_MS = 25_000;
 const RETRY_DELAYS_MS = [1_000, 4_000];
 /** Notifications remembered for each phone, to be taken back once the user has seen them. */
 const MAX_SHOWN = 100;
+/** Ids that fit in one message. */
+const MAX_DISMISSED = 60;
+/** How long closing waits for what is being sent. */
+const CLOSE_WAIT_MS = 3_000;
 
 interface Shown {
   id: string;
@@ -50,6 +54,15 @@ interface Phone {
   shown: Shown[];
 }
 
+function parseShown(raw: unknown): Shown {
+  const { id, chatId, requestId } = raw as Record<string, unknown>;
+  const isText = (value: unknown) => value === undefined || typeof value === "string";
+  if (typeof id !== "string" || !isText(chatId) || !isText(requestId)) {
+    throw new Error("Invalid push-devices notification");
+  }
+  return raw as Shown;
+}
+
 function parsePhones(raw: unknown): Phone[] {
   const { v, phones } = raw as { v?: unknown; phones?: unknown };
   if (v !== 1 || !Array.isArray(phones)) throw new Error("Invalid push-devices schema");
@@ -63,7 +76,7 @@ function parsePhones(raw: unknown): Phone[] {
       ...(phone.registration
         ? { registration: PushRegistrationSchema.parse(phone.registration) }
         : {}),
-      shown: phone.shown,
+      shown: phone.shown.map(parseShown),
     };
   });
 }
@@ -124,6 +137,8 @@ export interface PhonesOptions {
   now?: () => number;
   /** Tests shorten the waits between tries. */
   retryDelaysMs?: number[];
+  /** Tests shorten the wait of `close`. */
+  closeWaitMs?: number;
 }
 
 type Outcome = "sent" | "gone" | "refused" | "unreachable" | "revoked";
@@ -348,7 +363,11 @@ export class Phones {
           if (!phone || !ids?.length) return;
           phone.shown = phone.shown.filter((item) => !isSeen(item, seen));
           this.saveShown();
-          if (deviceId !== seenOn) await this.deliver(deviceId, { type: "dismiss", ids });
+          if (deviceId === seenOn) return;
+          for (let from = 0; from < ids.length; from += MAX_DISMISSED) {
+            const some = ids.slice(from, from + MAX_DISMISSED);
+            await this.deliver(deviceId, { type: "dismiss", ids: some });
+          }
         }),
       ),
     );
@@ -405,9 +424,13 @@ export class Phones {
     }
   }
 
+  /** Lets what is being sent go out first, unless that takes long. */
   async close(): Promise<void> {
+    const sent = Promise.all(this.queues.values());
+    const timer = setTimeout(() => this.closing.abort(), this.options.closeWaitMs ?? CLOSE_WAIT_MS);
+    await sent;
+    clearTimeout(timer);
     this.closing.abort();
-    await Promise.all(this.queues.values());
     await this.writing;
   }
 }

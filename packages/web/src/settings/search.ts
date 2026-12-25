@@ -161,7 +161,7 @@ export function forPhone<T extends { title: string; description: string }>(
   item: T,
 ): T {
   if (section !== "notifications") return item;
-  const reword = (text: string) => text.replace("this Mac", "this phone");
+  const reword = (text: string) => text.replaceAll("this Mac", "this phone");
   return { ...item, title: reword(item.title), description: reword(item.description) };
 }
 

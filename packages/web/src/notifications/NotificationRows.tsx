@@ -106,7 +106,7 @@ export function NotificationRows({
           disabled={!preferences || off || test.disabled}
           onClick={test.send}
         >
-          Send test
+          {test.disabled ? "Sending…" : "Send test"}
         </button>
       </div>
     </>

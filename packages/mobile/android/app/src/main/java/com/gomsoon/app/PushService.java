@@ -111,7 +111,13 @@ public class PushService extends FirebaseMessagingService {
 
     @Override
     public void onNewToken(@NonNull String token) {
-        // While the app is closed, the page tells the Mac when it next connects.
-        PushPlugin.tokenChanged();
+        if (PushPlugin.tokenChanged() || new PushStore(this).key() == null) return;
+        // Only the page can tell the Mac, which it does when it next connects.
+        new PushNotices(this).show(
+            "reconnect",
+            getString(R.string.app_name),
+            getString(R.string.notifications_reconnect),
+            System.currentTimeMillis(), null, null, false
+        );
     }
 }

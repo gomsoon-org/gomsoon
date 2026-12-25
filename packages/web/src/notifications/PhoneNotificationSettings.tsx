@@ -38,6 +38,7 @@ export function PhoneNotificationSettings({
   };
 
   const blocked = permission === "denied";
+  const loading = available && !preferences && !error;
   return (
     <div className="gm-setting-stack">
       {!available ? (
@@ -54,34 +55,45 @@ export function PhoneNotificationSettings({
           </div>
         )
       )}
-      {error && (
+      {available && error && (
         <div className="gm-banner error" role="alert">
           <span>{error}</span>
+          <button type="button" className="gm-ghost-btn" onClick={() => void phone.refresh()}>
+            Try again
+          </button>
         </div>
       )}
-      <NotificationRows
-        main={MAIN}
-        // Nothing arrives while Android says no, whatever the Mac has.
-        preferences={
-          preferences && {
-            ...preferences,
-            enabled: preferences.enabled && available && permission === "granted",
+      {loading ? (
+        <div className="gm-setting-stack" role="status" aria-label="Loading">
+          <div className="gm-skeleton-row" />
+          <div className="gm-skeleton-row" />
+          <div className="gm-skeleton-row" />
+        </div>
+      ) : (
+        <NotificationRows
+          main={MAIN}
+          // Nothing arrives while Android says no, whatever the Mac has.
+          preferences={
+            preferences && {
+              ...preferences,
+              enabled: preferences.enabled && available && permission === "granted",
+            }
           }
-        }
-        disabled={busy}
-        mainDisabled={busy || !available || blocked}
-        rowClass={rowClass}
-        onChange={(key, next) => {
-          setTested(null);
-          if (key !== "enabled") void phone.choose(key, next);
-          else void (next ? phone.turnOn() : phone.turnOff());
-        }}
-        test={{
-          note: tested ?? "Sends one notification to this phone.",
-          disabled: testing,
-          send: () => void test(),
-        }}
-      />
+          disabled={busy}
+          mainDisabled={busy || !available || blocked}
+          rowClass={rowClass}
+          onChange={(key, next) => {
+            setTested(null);
+            if (key !== "enabled") void phone.choose(key, next);
+            else void (next ? phone.turnOn() : phone.turnOff());
+          }}
+          test={{
+            note: tested ?? "Sends one notification to this phone.",
+            disabled: testing,
+            send: () => void test(),
+          }}
+        />
+      )}
     </div>
   );
 }

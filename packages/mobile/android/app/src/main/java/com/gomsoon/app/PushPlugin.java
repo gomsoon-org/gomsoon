@@ -1,6 +1,7 @@
 package com.gomsoon.app;
 
 import android.Manifest;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -16,6 +17,8 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import com.google.android.gms.common.ConnectionResult;
 import com.google.android.gms.common.GoogleApiAvailabilityLight;
+import com.google.android.gms.tasks.Task;
+import com.google.android.gms.tasks.Tasks;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.messaging.FirebaseMessaging;
 import java.lang.ref.WeakReference;
@@ -29,14 +32,19 @@ public class PushPlugin extends Plugin {
 
     private static volatile WeakReference<PushPlugin> current = new WeakReference<>(null);
     private static volatile String visibleChat;
+    /** Giving up the last address. A new one is only asked for after that, or it would go too. */
+    private static volatile Task<Void> addressDeleted = Tasks.forResult(null);
 
     static boolean isLookingAt(String chatId) {
         return chatId.equals(visibleChat);
     }
 
-    static void tokenChanged() {
+    /** False when no page is there to tell the Mac. */
+    static boolean tokenChanged() {
         PushPlugin plugin = current.get();
-        if (plugin != null) plugin.notifyListeners("tokenChanged", new JSObject());
+        if (plugin == null) return false;
+        plugin.notifyListeners("tokenChanged", new JSObject());
+        return true;
     }
 
     @Override
@@ -53,6 +61,11 @@ public class PushPlugin extends Plugin {
     @Override
     protected void handleOnPause() {
         visibleChat = null;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (current.get() == this) current = new WeakReference<>(null);
     }
 
     private void open(Intent intent) {
@@ -111,7 +124,7 @@ public class PushPlugin extends Plugin {
         }
         FirebaseMessaging messaging = FirebaseMessaging.getInstance();
         messaging.setAutoInitEnabled(true);
-        messaging.getToken().addOnCompleteListener(task -> {
+        addressDeleted.continueWithTask(deleted -> messaging.getToken()).addOnCompleteListener(task -> {
             if (!task.isSuccessful()) {
                 call.reject("no-token", "no-token");
                 return;
@@ -130,7 +143,7 @@ public class PushPlugin extends Plugin {
             FirebaseMessaging messaging = FirebaseMessaging.getInstance();
             messaging.setAutoInitEnabled(false);
             // The Mac hears that the address is gone the next time it uses it.
-            messaging.deleteToken();
+            addressDeleted = messaging.deleteToken();
         }
         call.resolve();
     }
@@ -150,7 +163,11 @@ public class PushPlugin extends Plugin {
         Intent settings = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app)
             : new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", app, null));
-        getActivity().startActivity(settings);
-        call.resolve();
+        try {
+            getActivity().startActivity(settings);
+            call.resolve();
+        } catch (ActivityNotFoundException e) {
+            call.reject("no-settings", "no-settings");
+        }
     }
 }

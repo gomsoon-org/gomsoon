@@ -730,12 +730,29 @@ describe("a paired phone", () => {
     expect(macOff.phone).toHaveLength(1);
   });
 
-  it("is not told after the daemon has closed", async () => {
-    const { center, phone } = withPhone();
+  it("is told at once of what the Mac app leaves unopened when it quits", async () => {
+    const { center, mac, phone } = withPhone();
     center.onChatEvent(finished("chat-1", "error"));
+    center.onChatEvent(finished("chat-2", "error"));
     await pass(1_000);
+    mac[0]!.open();
     center.close();
+    expect(phone).toEqual([mac[1]!.notification]);
     await pass(120_000);
-    expect(phone).toEqual([]);
+    expect(phone).toHaveLength(1);
+  });
+
+  it("is told of a chat left open on a Mac that is locked, but not of one it shows itself", async () => {
+    const { center, state, mac, phone } = withPhone();
+    center.setPresence({}, "chat-1");
+    center.setPresence({}, "chat-2", "dev-a");
+    center.onChatEvent(finished("chat-1", "error"));
+    await pass(0);
+    expect(mac).toEqual([]);
+    state.here = false;
+    center.onChatEvent(finished("chat-1", "error"));
+    center.onChatEvent(finished("chat-2", "error"));
+    await pass(0);
+    expect(phone.map((n) => n.title)).toEqual(["Fix the parser"]);
   });
 });

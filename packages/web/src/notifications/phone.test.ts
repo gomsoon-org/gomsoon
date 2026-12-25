@@ -104,6 +104,19 @@ describe("turning notifications on after pairing", () => {
     expect(older.notifications.state()).toMatchObject({ offer: null, preferences: null });
   });
 
+  it("does not use an answer that holds no choices", async () => {
+    for (const answer of [null, {}, { preferences: { enabled: "yes" } }]) {
+      const h = setup();
+      h.request.mockResolvedValue(answer);
+      await h.notifications.connected(one);
+      expect(h.notifications.state()).toMatchObject({
+        offer: null,
+        preferences: null,
+        error: "Update Gomsoon on the Mac to get notifications on this phone.",
+      });
+    }
+  });
+
   it("asks Android, then gives the Mac this phone's address and key", async () => {
     const h = setup();
     await h.notifications.connected(one);
