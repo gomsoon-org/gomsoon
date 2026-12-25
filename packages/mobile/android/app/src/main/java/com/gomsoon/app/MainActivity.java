@@ -1,5 +1,6 @@
 package com.gomsoon.app;
 
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -13,6 +14,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // Android brings the app back with the tap that first started it, which was handled then.
+        if (savedInstanceState != null) setIntent(new Intent(this, MainActivity.class));
         registerPlugin(AppUpdatePlugin.class);
         registerPlugin(PushPlugin.class);
         super.onCreate(savedInstanceState);

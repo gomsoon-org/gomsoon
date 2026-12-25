@@ -392,10 +392,11 @@ export class Phones {
 
   /** Takes back what the user has seen elsewhere. `seenOn` clears its own notifications itself. */
   async settle(seen: Seen, seenOn?: string): Promise<void> {
-    for (const sending of this.sending) if (isSeen(sending.item, seen)) sending.seen = true;
+    const waiting = [...this.sending].filter((sending) => isSeen(sending.item, seen));
+    for (const sending of waiting) sending.seen = true;
     const isAbout = ({ deviceId, shown }: Phone) =>
       shown.some((item) => isSeen(item, seen)) ||
-      [...this.sending].some((sending) => sending.seen && sending.deviceId === deviceId);
+      waiting.some((sending) => sending.deviceId === deviceId);
     const about = [...this.phones.values()].filter(isAbout);
     await Promise.all(
       about.map(({ deviceId }) =>
@@ -449,6 +450,7 @@ export class Phones {
       ...(payload.type === "dismiss" ? { quiet: true } : {}),
     });
     const delays = (this.options.retryDelaysMs ?? RETRY_DELAYS_MS).slice(0, retries);
+    const until = Date.now() + delays.reduce((sum, delay) => sum + delay, 0);
     for (let waited = 0; ; ) {
       if (!allowed()) return "stopped";
       try {
@@ -467,6 +469,7 @@ export class Phones {
       } catch {
         // tried again below
       }
+      if (!allowed()) return "stopped";
       const delay = delays[waited];
       if (delay === undefined || this.ending) return "unreachable";
       await new Promise<void>((resolve) => {
@@ -476,6 +479,8 @@ export class Phones {
         }, delay);
         this.waits.set(deviceId, () => {
           clearTimeout(timer);
+          // Tries that come early are extra, but only for as long as all the waits would take.
+          if (Date.now() >= until) waited = delays.length;
           resolve();
         });
       });

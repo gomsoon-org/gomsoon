@@ -335,6 +335,45 @@ describe("a phone that cannot be reached", () => {
     expect(requests.map((r) => decrypt(r.data, phoneA.key).type)).toEqual(["show", "unpair"]);
   });
 
+  it("does not wait for another try of what is no longer wanted when a try fails", async () => {
+    const { phones, paired, requests, answers } = await setup({ delays: [60_000] });
+    await phones.register("dev-a", phoneA);
+    let fail!: (status: number) => void;
+    answers.push(() => new Promise((resolve) => (fail = resolve)));
+    const sending = phones.send(failed);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    paired.delete("dev-a");
+    const forgotten = phones.forget("dev-a");
+    fail(502);
+    await forgotten;
+    expect(await sending).toMatchObject({ sent: false });
+    expect(requests.map((r) => decrypt(r.data, phoneA.key).type)).toEqual(["show", "unpair"]);
+  });
+
+  it("is given up on in time, however much comes after it", async () => {
+    const { phones, answers } = await setup({ delays: [100] });
+    await phones.register("dev-a", phoneA);
+    answers.push(...Array<number>(500).fill(502));
+    let given = false;
+    void phones.send(failed).then(() => (given = true));
+    let count = 1;
+    const more = setInterval(() => void phones.send({ ...failed, id: `n-${(count += 1)}` }), 10);
+    await vi.waitFor(() => expect(given).toBe(true), { timeout: 1_000 }).finally(() => clearInterval(more));
+  });
+
+  it("is not tried again because of a chat that nothing waits for", async () => {
+    const { phones, requests, answers } = await setup({ delays: [60_000] });
+    await phones.register("dev-a", phoneA);
+    answers.push(502, 502);
+    void phones.send(failed);
+    void phones.send({ ...failed, id: "n-2", target: { type: "chat", chatId: "chat-2" } });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    void phones.settle({ chatId: "chat-2" });
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    await phones.settle({ chatId: "chat-9" });
+    expect(requests).toHaveLength(2);
+  });
+
   it("gets one more try of everything that waits when the app quits", async () => {
     const { phones, requests, answers } = await setup({ delays: [60_000, 60_000] });
     await phones.register("dev-a", phoneA);
