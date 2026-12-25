@@ -52,6 +52,7 @@ import {
   RemoteClientFrameSchema,
   RemoteSessionCursorSchema,
   ReorderProviderAccountsRequestSchema,
+  SetWorkspaceAccountOrderRequestSchema,
   RespondPermissionRequestSchema,
   RevealEnvRequestSchema,
   SendTurnRequestSchema,
@@ -289,6 +290,12 @@ export interface RunningDaemon {
     options?: { forceRelink?: boolean },
   ): Promise<AccountsState>;
   reorderProviderAccounts(provider: ProviderId, accountIds: string[]): Promise<AccountsState>;
+  setWorkspaceAccountOrder(
+    provider: ProviderId,
+    workspaceKey: string,
+    accountIds: string[],
+  ): Promise<AccountsState>;
+  clearWorkspaceAccountOrder(provider: ProviderId, workspaceKey: string): Promise<AccountsState>;
   updateProviderAccount(
     provider: ProviderId,
     accountId: string,
@@ -2977,6 +2984,63 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return;
     }
 
+    const workspaceOrderMatch = /^\/api\/accounts\/([^/]+)\/workspace-orders$/.exec(pathname);
+    if ((method === "PUT" || method === "DELETE") && workspaceOrderMatch) {
+      const decodedProvider = safeDecodePathParam(workspaceOrderMatch[1]!);
+      const parsedProvider = ProviderIdSchema.safeParse(decodedProvider);
+      if (!parsedProvider.success) {
+        sendJson(req, res, 404, { error: "provider_not_found" });
+        return;
+      }
+      if (method === "PUT") {
+        const body = await readJsonBody(req);
+        const parsed = SetWorkspaceAccountOrderRequestSchema.safeParse(body);
+        if (!parsed.success) {
+          sendJson(req, res, 400, {
+            error: "invalid_workspace_account_order",
+            message: parsed.error.issues[0]?.message ?? "Invalid workspace account order",
+          });
+          return;
+        }
+        try {
+          const accounts = await accountManager.setWorkspaceAccountOrder(
+            parsedProvider.data,
+            parsed.data.workspaceKey,
+            parsed.data.accountIds,
+          );
+          sendJson(req, res, 200, { accounts });
+        } catch (err) {
+          if (err instanceof AccountValidationError) {
+            sendJson(req, res, 400, {
+              error: "invalid_workspace_account_order",
+              message: err.message,
+            });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+      const workspaceKey = url.searchParams.get("workspaceKey") ?? "";
+      try {
+        const accounts = await accountManager.clearWorkspaceAccountOrder(
+          parsedProvider.data,
+          workspaceKey,
+        );
+        sendJson(req, res, 200, { accounts });
+      } catch (err) {
+        if (err instanceof AccountValidationError) {
+          sendJson(req, res, 400, {
+            error: "invalid_workspace_account_order",
+            message: err.message,
+          });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
     const accountSubActionMatch =
       /^\/api\/accounts\/([^/]+)\/([^/]+)\/(reset-cooldown|reauth)$/.exec(pathname);
     if (method === "POST" && accountSubActionMatch) {
@@ -3372,6 +3436,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       accountManager.discoverDefaultAccounts(providers, discoverOptions),
     reorderProviderAccounts: (provider, accountIds) =>
       accountManager.reorderAccounts(provider, accountIds),
+    setWorkspaceAccountOrder: (provider, workspaceKey, accountIds) =>
+      accountManager.setWorkspaceAccountOrder(provider, workspaceKey, accountIds),
+    clearWorkspaceAccountOrder: (provider, workspaceKey) =>
+      accountManager.clearWorkspaceAccountOrder(provider, workspaceKey),
     updateProviderAccount: (provider, accountId, patch) =>
       accountManager.updateAccount(provider, accountId, patch),
     updateProviderAccountPolicy: (provider, patch) =>

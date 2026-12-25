@@ -622,6 +622,23 @@ export const accountsApi: AccountsApi = {
     });
     return res.accounts;
   },
+  async setWorkspaceAccountOrder(provider, workspaceKey, accountIds) {
+    const res = await requestJson<{ accounts: AccountsState }>(
+      `/api/accounts/${provider}/workspace-orders`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ workspaceKey, accountIds }),
+      },
+    );
+    return res.accounts;
+  },
+  async clearWorkspaceAccountOrder(provider, workspaceKey) {
+    const res = await requestJson<{ accounts: AccountsState }>(
+      `/api/accounts/${provider}/workspace-orders?workspaceKey=${encodeURIComponent(workspaceKey)}`,
+      { method: "DELETE" },
+    );
+    return res.accounts;
+  },
   async updateAccount(provider, accountId, patch) {
     const res = await requestJson<{ account: ProviderAccount }>(accountPath(provider, accountId), {
       method: "PATCH",

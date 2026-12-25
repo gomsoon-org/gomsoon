@@ -134,6 +134,53 @@ export function reorderAccounts(
   });
 }
 
+export function setWorkspaceAccountOrder(
+  state: AccountsState,
+  provider: ProviderId,
+  workspaceKey: string,
+  orderedIds: readonly string[],
+): AccountsState {
+  const pool = state.providers[provider];
+  const currentIds = pool.accounts.map((account) => account.id);
+  const merged = mergeAccountOrder(currentIds, orderedIds);
+  return {
+    ...state,
+    providers: {
+      ...state.providers,
+      [provider]: {
+        ...pool,
+        workspaceOrders: {
+          ...pool.workspaceOrders,
+          [workspaceKey]: merged,
+        },
+      },
+    },
+  };
+}
+
+export function clearWorkspaceAccountOrder(
+  state: AccountsState,
+  provider: ProviderId,
+  workspaceKey: string,
+): AccountsState {
+  const pool = state.providers[provider];
+  if (!Object.prototype.hasOwnProperty.call(pool.workspaceOrders, workspaceKey)) {
+    return state;
+  }
+  const nextOrders = { ...pool.workspaceOrders };
+  delete nextOrders[workspaceKey];
+  return {
+    ...state,
+    providers: {
+      ...state.providers,
+      [provider]: {
+        ...pool,
+        workspaceOrders: nextOrders,
+      },
+    },
+  };
+}
+
 export function applyPolicyPatch(
   state: AccountsState,
   provider: ProviderId,
@@ -176,9 +223,22 @@ export function removeAccount(
   provider: ProviderId,
   accountId: string,
 ): AccountsState {
-  return withAccounts(state, provider, (accounts) =>
-    accounts.filter((account) => account.id !== accountId),
-  );
+  const pool = state.providers[provider];
+  const nextWorkspaceOrders: Record<string, string[]> = {};
+  for (const [key, order] of Object.entries(pool.workspaceOrders)) {
+    nextWorkspaceOrders[key] = order.filter((id) => id !== accountId);
+  }
+  return {
+    ...state,
+    providers: {
+      ...state.providers,
+      [provider]: {
+        ...pool,
+        accounts: pool.accounts.filter((account) => account.id !== accountId),
+        workspaceOrders: nextWorkspaceOrders,
+      },
+    },
+  };
 }
 
 const SESSION_PROGRESS: Record<AccountOnboardingStatus, number> = {

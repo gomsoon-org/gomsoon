@@ -16,6 +16,7 @@ function buildSampleState(): AccountsState {
       claude: {
         provider: "claude",
         policy: { autoFallbackEnabled: true, waitOnAllExhaustedEnabled: true },
+        workspaceOrders: {},
         accounts: [
           {
             id: "default-claude",
@@ -74,6 +75,7 @@ function buildSampleState(): AccountsState {
       codex: {
         provider: "codex",
         policy: { autoFallbackEnabled: false, waitOnAllExhaustedEnabled: true },
+        workspaceOrders: {},
         accounts: [
           {
             id: "default-codex",
@@ -93,6 +95,7 @@ function buildSampleState(): AccountsState {
       gemini: {
         provider: "gemini",
         policy: { autoFallbackEnabled: true, waitOnAllExhaustedEnabled: false },
+        workspaceOrders: {},
         accounts: [],
       },
     },

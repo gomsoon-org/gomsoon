@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  ChatSessionState,
-  GitDiffScope,
-  ModelDescriptor,
-  PermissionDecision,
-  PermissionMode,
-  UpdateChatSettingsRequest,
-  ProviderId,
-  TerminalSessionSummary,
-  WorkspaceDiffResponse,
-  WorkspaceRecord,
+import {
+  accountOrderScopeId,
+  type ChatSessionState,
+  type GitDiffScope,
+  type ModelDescriptor,
+  type PermissionDecision,
+  type PermissionMode,
+  type UpdateChatSettingsRequest,
+  type ProviderId,
+  type TerminalSessionSummary,
+  type WorkspaceDiffResponse,
+  type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import {
   createTerminal,
@@ -63,7 +64,7 @@ export interface WorkspaceWorkbenchProps {
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
   accountsStore: AccountsStore;
   isRemoteHost: boolean;
-  onOpenAccountSettings: (provider: ProviderId) => void;
+  onOpenAccountSettings: (provider: ProviderId, workspaceKey?: string | null) => void;
   onArchiveSession?: (sessionId: string) => void;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
@@ -315,6 +316,7 @@ export function WorkspaceWorkbench({
           <ChatAccountStatus
             store={accountsStore}
             session={session}
+            workspaceKey={accountOrderScopeId(workspace)}
             isRemoteHost={isRemoteHost}
             onOpenSettings={onOpenAccountSettings}
           />

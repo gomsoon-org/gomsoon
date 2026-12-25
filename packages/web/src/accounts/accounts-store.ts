@@ -14,10 +14,12 @@ import {
   applyAccountUpdate,
   applyIncomingAccountsState,
   applyPolicyPatch,
+  clearWorkspaceAccountOrder,
   createEmptyAccountsState,
   mergeAccountOrder,
   removeAccount,
   reorderAccounts,
+  setWorkspaceAccountOrder,
   upsertOnboardingSession,
 } from "./accounts-state";
 
@@ -26,6 +28,12 @@ export interface AccountsApi {
   discoverDefaultAccounts(provider: ProviderId): Promise<AccountsState>;
   updatePolicy(provider: ProviderId, patch: Partial<ProviderAccountPolicy>): Promise<AccountsState>;
   reorderAccounts(provider: ProviderId, accountIds: string[]): Promise<AccountsState>;
+  setWorkspaceAccountOrder(
+    provider: ProviderId,
+    workspaceKey: string,
+    accountIds: string[],
+  ): Promise<AccountsState>;
+  clearWorkspaceAccountOrder(provider: ProviderId, workspaceKey: string): Promise<AccountsState>;
   updateAccount(
     provider: ProviderId,
     accountId: string,
@@ -188,6 +196,32 @@ export function createAccountsStore(api: AccountsApi) {
             await api.reorderAccounts(provider, mergeAccountOrder(currentIds, orderedIds)),
           );
         },
+      ),
+
+    setWorkspaceOrder: (
+      provider: ProviderId,
+      workspaceKey: string,
+      orderedIds: readonly string[],
+    ) =>
+      edit(
+        (state) => setWorkspaceAccountOrder(state, provider, workspaceKey, orderedIds),
+        async () => {
+          const currentIds = authoritative.providers[provider].accounts.map((a) => a.id);
+          receiveAccounts(
+            await api.setWorkspaceAccountOrder(
+              provider,
+              workspaceKey,
+              mergeAccountOrder(currentIds, orderedIds),
+            ),
+          );
+        },
+      ),
+
+    clearWorkspaceOrder: (provider: ProviderId, workspaceKey: string) =>
+      edit(
+        (state) => clearWorkspaceAccountOrder(state, provider, workspaceKey),
+        async () =>
+          receiveAccounts(await api.clearWorkspaceAccountOrder(provider, workspaceKey)),
       ),
 
     updateAccount: (provider: ProviderId, accountId: string, patch: UpdateProviderAccountPatch) =>

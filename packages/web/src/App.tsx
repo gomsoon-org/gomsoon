@@ -1,5 +1,6 @@
 import {
   PROTOCOL_VERSION,
+  accountOrderScopeId,
   normalizeRelayWebSocketBaseUrl,
   parsePairingUri,
   type ChatSessionProvider,
@@ -20,8 +21,9 @@ import {
   type UpdateChatSettingsRequest,
 } from "@gomsoon/protocol";
 import { computePublicKeyFingerprint } from "@gomsoon/relay/e2ee";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createAccountsStore } from "./accounts/accounts-store";
+import { WorkspaceAccountOrderModal } from "./accounts/WorkspaceAccountOrderModal";
 import {
   accountsApi,
   archiveSession,
@@ -167,6 +169,23 @@ export function App() {
   const nativeMobile = isNativeMobileRuntime();
   const hasUpdate = useUpdateState().status !== "none";
   const [accountsStore] = useState(() => createAccountsStore(accountsApi));
+  const accountsSnapshot = useSyncExternalStore(
+    accountsStore.subscribe,
+    accountsStore.getSnapshot,
+    accountsStore.getSnapshot,
+  );
+  const customOrderScopes = useMemo(() => {
+    const scopes = new Set<string>();
+    for (const pool of Object.values(accountsSnapshot.accounts.providers)) {
+      for (const key of Object.keys(pool.workspaceOrders)) scopes.add(key);
+    }
+    return scopes;
+  }, [accountsSnapshot.accounts]);
+  const [workspaceOrderModal, setWorkspaceOrderModal] = useState<{
+    workspaceKey: string;
+    workspaceName: string;
+    provider?: ProviderId;
+  } | null>(null);
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
@@ -1164,14 +1183,30 @@ export function App() {
     setActiveView("settings");
   }, []);
 
-  const handleOpenAccountSettings = useCallback((provider: ProviderId) => {
-    setSettingsJumpTarget({
-      section: "providers",
-      controlId: `ctrl-providers-tab-${provider}`,
-      nonce: ++jumpNonceRef.current,
-    });
-    setActiveView("settings");
-  }, []);
+  const handleOpenWorkspaceAccountOrder = useCallback(
+    (workspaceKey: string, workspaceName: string, provider?: ProviderId) => {
+      setWorkspaceOrderModal({ workspaceKey, workspaceName, provider });
+    },
+    [],
+  );
+
+  const handleOpenAccountSettings = useCallback(
+    (provider: ProviderId, workspaceKey?: string | null) => {
+      if (workspaceKey) {
+        const ws = workspaces.find((w) => accountOrderScopeId(w) === workspaceKey);
+        const name = ws?.git?.repository ?? ws?.name ?? "Workspace";
+        setWorkspaceOrderModal({ workspaceKey, workspaceName: name, provider });
+        return;
+      }
+      setSettingsJumpTarget({
+        section: "providers",
+        controlId: `ctrl-providers-tab-${provider}`,
+        nonce: ++jumpNonceRef.current,
+      });
+      setActiveView("settings");
+    },
+    [workspaces],
+  );
 
   const handleCommandAction = useCallback(
     (actionId: "open-settings" | "import-sessions" | "refresh-providers") => {
@@ -1234,6 +1269,10 @@ export function App() {
       onNewWorktree={worktrees.openNewWorktree}
       onArchiveWorkspace={(workspaceId) => void worktrees.archive(workspaceId)}
       onRestoreWorkspace={(workspaceId) => void handleRestoreSession(workspaceId)}
+      onOpenWorkspaceAccountOrder={
+        activeRemoteHost === null && !nativeMobile ? handleOpenWorkspaceAccountOrder : undefined
+      }
+      customOrderScopes={customOrderScopes}
       onOpenSchedules={handleOpenSchedules}
       schedulesActive={activeView === "schedules"}
       pluginScreenActive={activeView === "plugin"}
@@ -1717,6 +1756,16 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+      {workspaceOrderModal && (
+        <WorkspaceAccountOrderModal
+          store={accountsStore}
+          workspaceKey={workspaceOrderModal.workspaceKey}
+          workspaceName={workspaceOrderModal.workspaceName}
+          initialProvider={workspaceOrderModal.provider}
+          onOpenDefaultSettings={(provider) => handleOpenAccountSettings(provider)}
+          onClose={() => setWorkspaceOrderModal(null)}
+        />
       )}
       <PluginConsent />
       <PluginToasts />

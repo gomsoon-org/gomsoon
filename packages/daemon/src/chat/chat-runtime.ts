@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import {
   ACCESS_RANK,
   ChatSessionStateSchema,
+  accountOrderScopeId,
   type AccountSwitchedNotice,
   type AccountSwitchedWsEvent,
   type ChatMessage,
@@ -42,6 +43,7 @@ import {
   withToolToken,
   type AgentToolsConnection,
 } from "../agent-tools/launch.js";
+import { describeGit } from "../worktrees/describe.js";
 import {
   buildStructuredContextHandoff,
   classifyProviderError,
@@ -1917,8 +1919,17 @@ export class ChatRuntimeManager {
       this.attachments.sessionDir(state.sessionId),
     );
 
+    const workspace = this.options.resolveWorkspace(state.workspaceId);
+    const git = workspace?.git ?? describeGit(workspace?.cwd ?? state.cwd);
+    const workspaceKey = accountOrderScopeId({
+      id: state.workspaceId,
+      git,
+      worktree: workspace?.worktree,
+    });
+
     await turnRouter.executeTurn({
       provider,
+      workspaceKey,
       cancelSignal: run.abortController.signal,
       getCancelReason: () => run.cancelReason,
       onAccountSelected: (account) => {

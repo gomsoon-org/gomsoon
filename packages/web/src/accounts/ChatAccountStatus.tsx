@@ -1,5 +1,10 @@
 import { useId, useSyncExternalStore, type CSSProperties } from "react";
-import type { ChatSessionState, ProviderAccountsPool, ProviderId } from "@gomsoon/protocol";
+import {
+  resolveProviderAccountOrder,
+  type ChatSessionState,
+  type ProviderAccountsPool,
+  type ProviderId,
+} from "@gomsoon/protocol";
 import { PROVIDER_LABELS } from "../lib/provider-labels";
 import { useNow } from "../lib/use-now";
 import {
@@ -29,14 +34,17 @@ const HEADER_TONES = { active: "ok", waiting: "wait", none: "off" } as const;
 export function ChatAccountStatus({
   store,
   session,
+  workspaceKey,
   isRemoteHost,
   onOpenSettings,
 }: {
   store: AccountsStore;
   session: ChatSessionState;
+  /** Canonical scope key for this workspace's account order (shared across git worktrees). */
+  workspaceKey?: string | null;
   /** The store only ever holds this machine's accounts, so they are not shown for a paired Mac. */
   isRemoteHost: boolean;
-  onOpenSettings: (provider: ProviderId) => void;
+  onOpenSettings: (provider: ProviderId, workspaceKey?: string | null) => void;
 }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const { provider } = session;
@@ -56,6 +64,7 @@ export function ChatAccountStatus({
       session={session}
       provider={provider}
       pool={pool}
+      workspaceKey={workspaceKey}
       nowMs={nowMs}
       menuId={menuId}
       onOpenSettings={onOpenSettings}
@@ -67,6 +76,7 @@ export function ChatAccountStatusView({
   session,
   provider,
   pool,
+  workspaceKey = null,
   nowMs,
   menuId,
   onOpenSettings,
@@ -74,16 +84,28 @@ export function ChatAccountStatusView({
   session: ChatSessionState;
   provider: ProviderId;
   pool: ProviderAccountsPool;
+  workspaceKey?: string | null;
   nowMs: number;
   menuId: string;
-  onOpenSettings: (provider: ProviderId) => void;
+  onOpenSettings: (provider: ProviderId, workspaceKey?: string | null) => void;
 }) {
-  const header = describeHeaderAccount(session, pool, nowMs);
+  const { accounts: orderedAccounts, isCustom } = resolveProviderAccountOrder(pool, workspaceKey);
+  const effectivePool: ProviderAccountsPool = isCustom
+    ? { ...pool, accounts: orderedAccounts }
+    : pool;
+  const header = describeHeaderAccount(session, effectivePool, nowMs);
   const activeId = header.kind === "active" ? header.accountId : null;
   const providerLabel = PROVIDER_LABELS[provider];
   const anchorName = `--${menuId}`;
+  const openActiveOrder = () => {
+    if (isCustom && workspaceKey) {
+      onOpenSettings(provider, workspaceKey);
+    } else {
+      onOpenSettings(provider);
+    }
+  };
   const settingsLink = (text: string) => (
-    <button type="button" className="ca-link" onClick={() => onOpenSettings(provider)}>
+    <button type="button" className="ca-link" onClick={openActiveOrder}>
       {text}
     </button>
   );
@@ -125,19 +147,22 @@ export function ChatAccountStatusView({
         className="ca-menu"
         style={{ positionAnchor: anchorName } as CSSProperties}
       >
-        {pool.accounts.length === 0 ? (
+        {orderedAccounts.length === 0 ? (
           <p className="ca-menu-note">
-            No {providerLabel} accounts connected. {settingsLink("Add one in Settings")}
+            No {providerLabel} accounts connected.{" "}
+            <button type="button" className="ca-link" onClick={() => onOpenSettings(provider)}>
+              Add one in Settings
+            </button>
           </p>
         ) : (
           <>
             <p className="ca-menu-note">
-              Using the default order
+              {isCustom ? "Using this workspace's order" : "Using the default order"}
               {!pool.policy.autoFallbackEnabled &&
                 ". Auto-fallback is off, so only the first enabled account runs."}
             </p>
             <ol className="ca-list">
-              {pool.accounts.map((account, index) => {
+              {orderedAccounts.map((account, index) => {
                 const badge = deriveAccountBadge(account, activeId, nowMs);
                 const tone = BADGE_TONES[badge];
                 return (

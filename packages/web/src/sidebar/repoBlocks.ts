@@ -2,13 +2,15 @@
  * The sidebar keeps one project per workspace folder. Folders of the same git repository are
  * drawn together: the repository once, with a header for each branch.
  */
-import type { WorkspaceGit, WorkspaceRecord } from "@gomsoon/protocol";
+import { accountOrderScopeId, type WorkspaceGit, type WorkspaceRecord } from "@gomsoon/protocol";
 
 export interface GitPlace {
   /** Missing when the folder is gone or git no longer reads it. */
   git?: WorkspaceGit;
   /** Gomsoon made this worktree, so archiving it deletes the folder. */
   managed: boolean;
+  /** Canonical scope key for per-workspace account orders. */
+  orderScopeId?: string;
 }
 
 export function gitPlaces(
@@ -16,7 +18,13 @@ export function gitPlaces(
 ): Map<string, GitPlace> {
   const places = new Map<string, GitPlace>();
   for (const { id, git, worktree } of workspaces) {
-    if (git || worktree) places.set(id, { git, managed: worktree !== undefined });
+    if (git || worktree) {
+      places.set(id, {
+        git,
+        managed: worktree !== undefined,
+        orderScopeId: accountOrderScopeId({ id, git, worktree }),
+      });
+    }
   }
   return places;
 }
