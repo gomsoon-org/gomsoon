@@ -57,6 +57,8 @@ import { subscribePairingDeepLinks } from "./pairing-deeplink";
 import { useBackHandler } from "./lib/back-stack";
 import { useUpdateState } from "./components/UpdateCard";
 import { subscribeNotificationTargets } from "./notifications/open-target";
+import { PhoneOffer } from "./notifications/PhoneOffer";
+import { thisPhone } from "./notifications/this-phone";
 import { usePresence } from "./notifications/use-presence";
 import { CommandCenterModal } from "./command-center/CommandCenterModal";
 import type { CommandCenterSessionSummary } from "./command-center/search";
@@ -72,6 +74,7 @@ import {
   buildSettingsSearchItems,
   searchSettings,
   type SettingsSearchItem,
+  forPhone,
 } from "./settings/search";
 import { Sidebar } from "./sidebar/Sidebar";
 import { MenuIcon } from "./sidebar/SidebarIcons";
@@ -275,7 +278,10 @@ export function App() {
     };
   }, []);
 
-  const settingsItems = useMemo(() => buildSettingsSearchItems(), []);
+  const settingsItems = useMemo(() => {
+    const items = buildSettingsSearchItems();
+    return thisPhone ? items.map((item) => forPhone(item.section, item)) : items;
+  }, []);
 
   const unifiedSessions = useMemo(
     () => mergeSidebarSessions(importedSessions, Object.values(chatSessionsMap)),
@@ -1102,15 +1108,19 @@ export function App() {
 
   usePresence(
     activeView === "workspace" ? selectedSessionId : null,
-    (chatId) => wsClientRef.current?.send({ type: "client_presence", chatId }) ?? false,
+    (chatId) => {
+      thisPhone?.lookAt(chatId);
+      return wsClientRef.current?.send({ type: "client_presence", chatId }) ?? false;
+    },
     syncGeneration,
   );
 
   useEffect(
     () =>
       subscribeNotificationTargets(window, (target) => {
-        // The target is on this Mac; while another host is shown there is nothing to open.
-        if (getActiveRemoteHost()) return;
+        // A Mac names its own chats; while another host is shown there is nothing to open. A phone
+        // names those of the Mac it is paired with.
+        if (getActiveRemoteHost() && !thisPhone) return;
         setMobileOpen(false);
         if (target.type === "chat") {
           // Also reaches a chat that is archived or not listed yet.
@@ -1621,6 +1631,8 @@ export function App() {
         onRunAction={handleCommandAction}
         pluginScreen={activeView === "plugin" ? pluginScreen : null}
       />
+
+      {thisPhone && <PhoneOffer phone={thisPhone} />}
 
       {pendingDeepLinkPair && (
         <div

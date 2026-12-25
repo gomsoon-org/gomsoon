@@ -12,11 +12,12 @@ export function ToggleSwitch({
   onChange: (next: boolean) => void;
 }) {
   return (
-    <label className="gm-switch" aria-label={label}>
+    <label className="gm-switch">
       <input
         id={id}
         type="checkbox"
         role="switch"
+        aria-label={label}
         checked={checked}
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}

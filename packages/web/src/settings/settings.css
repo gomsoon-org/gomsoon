@@ -379,6 +379,11 @@ textarea {
   transition: border-color 180ms ease, background-color 180ms ease;
 }
 
+.gm-setting-row > .gm-ghost-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
 .gm-setting-row.col {
   flex-direction: column;
   align-items: stretch;

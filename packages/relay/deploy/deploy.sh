@@ -7,6 +7,9 @@
 # GOMSOON_RELAY_MONTHLY_GB (default 500) and GOMSOON_RELAY_DAILY_GB_PER_ADDRESS (default 5) set
 # the relay's transfer limits, and GOMSOON_RELAY_SERVER_GB (default 900) the transfer at which the
 # server stops serving. When one is unset, the server keeps the value it was last deployed with.
+#
+# GOMSOON_RELAY_FCM_CREDENTIALS names a Google service account key on this computer that lets the
+# relay send push notifications. Later deploys keep the key that is on the server.
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
@@ -34,11 +37,23 @@ setting() {
 monthly_gb=$(setting GOMSOON_RELAY_MONTHLY_GB 500)
 daily_gb=$(setting GOMSOON_RELAY_DAILY_GB_PER_ADDRESS 5)
 server_gb=$(setting GOMSOON_RELAY_SERVER_GB 900)
+credentials=${GOMSOON_RELAY_FCM_CREDENTIALS:-}
+if [[ -n $credentials && ! -r $credentials ]]; then
+  echo "cannot read GOMSOON_RELAY_FCM_CREDENTIALS: $credentials" >&2
+  exit 2
+fi
 trap 'echo "Deploy failed. To go back, check out the previous commit and deploy again." >&2' ERR
 
 ssh "$target" 'bash -s' < "$root/packages/relay/deploy/server-setup.sh"
 git -C "$root" archive HEAD package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json packages/relay |
   ssh "$target" "mkdir -p $remote && rm -rf $remote/packages/relay/src && tar -xf - -C $remote"
+if [[ -n $credentials ]]; then
+  # Only the user the relay runs as in its container may read the key.
+  ssh "$target" "cd $remote/packages/relay/deploy && umask 077 && mkdir -p secrets &&
+    chown 1000:1000 secrets && chmod 700 secrets &&
+    cat > secrets/fcm.json.new && chown 1000:1000 secrets/fcm.json.new &&
+    mv secrets/fcm.json.new secrets/fcm.json" < "$credentials"
+fi
 # The old containers keep serving while the new image builds.
 ssh "$target" "cd $remote/packages/relay/deploy &&
   printf 'GOMSOON_RELAY_DOMAIN=%s\nGOMSOON_RELAY_VERSION=%s\nGOMSOON_RELAY_MONTHLY_GB=%s\nGOMSOON_RELAY_DAILY_GB_PER_ADDRESS=%s\nGOMSOON_RELAY_SERVER_GB=%s\n' '$domain' '$version' '$monthly_gb' '$daily_gb' '$server_gb' > .env &&
@@ -62,6 +77,9 @@ for _ in $(seq 1 30); do
     echo "Deployed $version to https://$domain (limits: $monthly_gb GB a month, $daily_gb GB a day per address, server $server_gb GB)"
     if [[ $body == *'"forwarding":false'* ]]; then
       echo "Warning: the relay is up but has reached a transfer limit and is not forwarding." >&2
+    fi
+    if [[ $body == *'"push":false'* ]]; then
+      echo "Push notifications are off. Set GOMSOON_RELAY_FCM_CREDENTIALS to turn them on."
     fi
     exit 0
   fi

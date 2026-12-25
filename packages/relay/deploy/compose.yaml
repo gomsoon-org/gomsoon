@@ -18,8 +18,11 @@ services:
       GOMSOON_RELAY_TRUST_PROXY: "1"
       GOMSOON_RELAY_MONTHLY_GB: ${GOMSOON_RELAY_MONTHLY_GB:-500}
       GOMSOON_RELAY_DAILY_GB_PER_ADDRESS: ${GOMSOON_RELAY_DAILY_GB_PER_ADDRESS:-5}
+      # The relay runs without push notifications when this file is not there.
+      GOMSOON_RELAY_FCM_CREDENTIALS_FILE: /run/gomsoon-relay-secrets/fcm.json
     volumes:
       - usage:/var/lib/gomsoon-relay
+      - ./secrets:/run/gomsoon-relay-secrets:ro
     logging: &logging
       driver: json-file
       options:

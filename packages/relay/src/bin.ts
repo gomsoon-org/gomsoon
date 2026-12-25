@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { startRelay } from "./index.js";
+import { fcmSender, readFcmCredentials, startRelay } from "./index.js";
 
 function positiveNumber(name: string): number | undefined {
   const raw = process.env[name];
@@ -15,6 +15,8 @@ const port = Number(process.env["GOMSOON_RELAY_PORT"] || "8787");
 const stateDir = process.env["GOMSOON_RELAY_STATE_DIR"];
 const monthlyGb = positiveNumber("GOMSOON_RELAY_MONTHLY_GB");
 const dailyGb = positiveNumber("GOMSOON_RELAY_DAILY_GB_PER_ADDRESS");
+const credentialsFile = process.env["GOMSOON_RELAY_FCM_CREDENTIALS_FILE"];
+const credentials = credentialsFile ? readFcmCredentials(credentialsFile) : undefined;
 
 const relay = await startRelay({
   host,
@@ -23,6 +25,7 @@ const relay = await startRelay({
   monthlyTransferBytes: monthlyGb === undefined ? undefined : monthlyGb * 1_000_000_000,
   usageFile: stateDir ? join(stateDir, "usage.json") : undefined,
   limits: dailyGb === undefined ? {} : { dailyBytesPerAddress: dailyGb * 1_000_000_000 },
+  pushSender: credentials && fcmSender(credentials),
   version: process.env["GOMSOON_RELAY_VERSION"],
 });
 console.log(`Gomsoon relay listening on ws://${relay.host}:${relay.port}/relay`);

@@ -16,8 +16,10 @@ import {
   TransferBudget,
   type RelayLimits,
 } from "./limits.js";
+import { PushRequestError, readPushMessage, type PushSender } from "./push.js";
 
 export * from "./limits.js";
+export * from "./push.js";
 export * from "./e2ee.js";
 export * from "./route-auth.js";
 
@@ -43,6 +45,10 @@ export interface RelayOptions {
   /** Keeps the month's count across restarts. */
   usageFile?: string;
   summaryIntervalMs?: number;
+  /** Wakes phones. Without one, the relay only forwards. */
+  pushSender?: PushSender;
+  /** How long a push request, and then the push service, may take. */
+  pushTimeoutMs?: number;
   /** Shown on the health check, so a deploy can tell that the new build is serving. */
   version?: string;
   /** Receives counts only. Entries never hold addresses, route IDs, tokens, or content. */
@@ -91,11 +97,20 @@ const QUEUED_FRAME_MEMORY_BYTES = 512;
 const BUFFER_SWEEP_INTERVAL_MS = 1000;
 const DEFAULT_MONTHLY_TRANSFER_BYTES = 500_000_000_000;
 const SAVE_USAGE_INTERVAL_MS = 10_000;
+const DEFAULT_PUSH_TIMEOUT_MS = 10_000;
+/** Push requests handled at once, so that a slow push service cannot pile them up in memory. */
+const MAX_PUSHES_AT_ONCE = 256;
 
 interface AddressState {
   connections: number;
   attempts: TokenBucket;
+  pushes: TokenBucket;
   throttle: Throttle;
+}
+
+interface NetworkPushes {
+  rate: TokenBucket;
+  inProgress: number;
 }
 
 interface Frame {
@@ -165,6 +180,7 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
   const daily = new DailyQuota();
   /** Connections held by each IPv6 /48 (an IPv4 address counts as its own network). */
   const networkConnections = new Map<string, number>();
+  const networkPushes = new Map<string, NetworkPushes>();
   // New Macs may fill only part of the total, so the phones of Macs already here can still connect.
   const maxControlConnections = maxTotalConnections - Math.floor(maxTotalConnections / 4);
 
@@ -179,6 +195,8 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
   const unsent = new WeakMap<WebSocket, number>();
   const rejected: Record<string, number> = {};
   let slowed = 0;
+  let pushes = 0;
+  let pushesInProgress = 0;
   let loggedLimit = "";
 
   const countRejection = (reason: string): void => {
@@ -250,9 +268,22 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
       state = {
         connections: 0,
         attempts: new TokenBucket(limits.connectAttemptsPerSecond, limits.connectAttemptBurst),
+        pushes: new TokenBucket(limits.pushesPerSecond, limits.pushBurst),
         throttle: new Throttle(limits.address),
       };
       addresses.set(address, state);
+    }
+    return state;
+  };
+
+  const pushesOf = (network: string): NetworkPushes => {
+    let state = networkPushes.get(network);
+    if (!state) {
+      state = {
+        rate: new TokenBucket(limits.networkPushesPerSecond, limits.networkPushBurst),
+        inProgress: 0,
+      };
+      networkPushes.set(network, state);
     }
     return state;
   };
@@ -378,9 +409,11 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
       connections: admittedSockets.size,
       monthBytes: budget.usedBytes(),
       slowed,
+      pushes,
       rejected: { ...rejected },
     });
     slowed = 0;
+    pushes = 0;
     for (const reason of Object.keys(rejected)) delete rejected[reason];
   };
 
@@ -443,7 +476,69 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     }
   };
 
+  const pushTimeoutMs = options.pushTimeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS;
+
+  const push = async (sender: PushSender, address: string, req: IncomingMessage): Promise<void> => {
+    const network = pushesOf(quotaKey(address));
+    if (
+      network.inProgress >= limits.pushesPerNetwork ||
+      !addressState(address).pushes.tryTake(1) ||
+      !network.rate.tryTake(1)
+    ) {
+      throw new PushRequestError(429, "rate_limited");
+    }
+    if (pushesInProgress >= MAX_PUSHES_AT_ONCE) throw new PushRequestError(503, "relay_busy");
+    pushesInProgress += 1;
+    network.inProgress += 1;
+    try {
+      const message = await readPushMessage(req, pushTimeoutMs);
+      const refusal = spendTransfer(address, message.token.length + message.data.length);
+      if (refusal) throw new PushRequestError(503, refusal);
+      const signal = AbortSignal.timeout(pushTimeoutMs);
+      const result = await Promise.race([
+        sender.send(message, signal).catch(() => "unavailable" as const),
+        new Promise<"unavailable">((resolve) =>
+          signal.addEventListener("abort", () => resolve("unavailable"), { once: true }),
+        ),
+      ]);
+      if (result === "unregistered") throw new PushRequestError(410, "push_unregistered");
+      if (result === "rejected") throw new PushRequestError(400, "push_rejected");
+      if (result === "unavailable") throw new PushRequestError(502, "push_unavailable");
+      pushes += 1;
+    } finally {
+      pushesInProgress -= 1;
+      network.inProgress -= 1;
+    }
+  };
+
+  const answerPush = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    let status = 200;
+    let body: object = { ok: true };
+    try {
+      const { pushSender } = options;
+      if (!pushSender) throw new PushRequestError(503, "push_not_configured");
+      // A web page can only send this type after asking, and nothing here answers that question.
+      if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) {
+        throw new PushRequestError(415, "invalid_push");
+      }
+      await push(pushSender, clientAddress(req, trustProxy), req);
+    } catch (error) {
+      const known = error instanceof PushRequestError;
+      status = known ? error.status : 400;
+      body = { error: known ? error.code : "invalid_push" };
+      countRejection(known ? error.code : "invalid_push");
+    }
+    // A body that was not read to its end would be taken for the next request.
+    if (!req.complete) res.setHeader("connection", "close");
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    if (req.method === "POST" && req.url === "/push") {
+      void answerPush(req, res);
+      return;
+    }
     if (req.method === "GET" && req.url === "/healthz") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
@@ -453,6 +548,7 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
           version: options.version,
           // False once a transfer limit has stopped forwarding, so a monitor can tell.
           forwarding: !budget.isSpent(),
+          push: options.pushSender !== undefined,
           activeRoutes: routes.size,
         }),
       );
@@ -503,9 +599,12 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     () => {
       logSummary();
       for (const [address, state] of addresses) {
-        if (state.connections === 0 && state.attempts.isFull() && state.throttle.isIdle()) {
+        if (state.connections === 0 && state.attempts.isFull() && state.pushes.isFull() && state.throttle.isIdle()) {
           addresses.delete(address);
         }
+      }
+      for (const [network, state] of networkPushes) {
+        if (state.inProgress === 0 && state.rate.isFull()) networkPushes.delete(network);
       }
     },
     options.summaryIntervalMs ?? 10 * 60_000,

@@ -19,6 +19,14 @@ export interface RelayLimits {
   routesPerAddress: number;
   connectAttemptsPerSecond: number;
   connectAttemptBurst: number;
+  /** Notifications for phones. */
+  pushesPerSecond: number;
+  pushBurst: number;
+  /** The same for a whole IPv6 /48, whose addresses are free to take. */
+  networkPushesPerSecond: number;
+  networkPushBurst: number;
+  /** Push requests of one network handled at once. */
+  pushesPerNetwork: number;
   /** Transfer one address may send in a UTC day, so that it cannot use up everyone's month. */
   dailyBytesPerAddress: number;
   /** One socket. Lower than the route and address rates, so one client cannot use them up. */
@@ -36,6 +44,11 @@ export const DEFAULT_LIMITS: RelayLimits = {
   routesPerAddress: 16,
   connectAttemptsPerSecond: 1,
   connectAttemptBurst: 60,
+  pushesPerSecond: 1,
+  pushBurst: 60,
+  networkPushesPerSecond: 2,
+  networkPushBurst: 120,
+  pushesPerNetwork: 8,
   dailyBytesPerAddress: 5_000_000_000,
   // Terminal output and chat deltas are many small frames, so the message rates are far above what
   // one daemon sends. The bursts also cover attachments sent in chunks.

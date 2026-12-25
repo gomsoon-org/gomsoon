@@ -13,6 +13,8 @@ import { attachPowerMonitorReconnect } from "./power-reconnect.js";
 import { startMacUpdates } from "./update-wiring.js";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
+/** After this long without input, or once the screen is locked, the user is not at the Mac. */
+const AWAY_SECONDS = 3 * 60;
 let runningDaemon: RunningDaemon | undefined;
 let detachPowerMonitor: (() => void) | undefined;
 let mainWindow: BrowserWindow | undefined;
@@ -134,6 +136,7 @@ app.whenReady().then(async () => {
         create: (content) => new Notification(content),
         open: openTarget,
       }),
+      userIsHere: () => powerMonitor.getSystemIdleState(AWAY_SECONDS) === "active",
     });
   } catch (error) {
     // Such as another daemon on the same data folder, or its port being taken.
@@ -143,6 +146,8 @@ app.whenReady().then(async () => {
     return;
   }
   detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon);
+  powerMonitor.on("lock-screen", () => runningDaemon?.userLeftMac());
+  powerMonitor.on("suspend", () => runningDaemon?.userLeftMac());
   // Only a packaged build has a version and a signature that a release can replace.
   if (app.isPackaged) {
     startMacUpdates({ appOrigin: `http://127.0.0.1:${runningDaemon.port}`, beforeInstall: shutDownDaemon });
