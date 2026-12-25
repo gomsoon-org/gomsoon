@@ -1,0 +1,92 @@
+export const REPO = "https://github.com/gomsoon-org/gomsoon";
+
+export const DESCRIPTION =
+  "Gomsoon runs Claude Code, Codex, Gemini CLI and Antigravity side by side on your Mac, moves to your next account at a limit, and lets you answer from your phone.";
+
+export interface Release {
+  version: string;
+  date: string;
+  summary: string;
+  changes: string[];
+}
+
+/** Newest first. The first entry decides the download links. */
+export const RELEASES: Release[] = [
+  {
+    version: "0.1.0",
+    date: "2026-12-25",
+    summary: "The first public release, for Mac and Android.",
+    changes: [
+      "Chat with Claude Code, Codex, Gemini CLI and Antigravity, using the command line tools and accounts you already have.",
+      "Pair your phone by scanning a QR code. The connection is end-to-end encrypted.",
+      "Read diffs, answer permission requests and use a terminal, on the Mac or the phone.",
+      "Send images and files to an agent.",
+      "Choose the model and access mode for each chat, and the effort for Claude Code and Codex.",
+      "Add several subscription accounts for Claude Code, Codex or Gemini CLI. When one runs out of quota, the chat continues on the next.",
+      "Give each branch its own workspace with git worktrees.",
+      "Run agents on a schedule, and let agents start other agents.",
+      "Get a notification on the Mac when an agent needs you.",
+      "Add tools, screens and cards with plugins.",
+    ],
+  },
+];
+
+export const LATEST = RELEASES[0]!;
+
+const asset = (name: string) =>
+  `${REPO}/releases/download/v${LATEST.version}/Gomsoon-${LATEST.version}-${name}`;
+
+export const DOWNLOADS = {
+  appleSilicon: asset("arm64.dmg"),
+  intel: asset("x64.dmg"),
+  android: asset("android.apk"),
+};
+
+export const SPECS: [string, string][] = [
+  ["Mac", "macOS 13 or later, Apple silicon or Intel"],
+  ["Phone", "Android 7 or later"],
+  ["Agents", "Claude Code, Codex, Gemini CLI and Antigravity, with your own accounts"],
+  ["Where agents run", "On your Mac, which has to stay awake"],
+  ["Phone connection", "End-to-end encrypted, paired with a QR code"],
+  ["License", "Apache 2.0, source on GitHub"],
+  ["Price", "Free. You pay only for the AI plans you use"],
+];
+
+export const FAQ: { q: string; a: string }[] = [
+  {
+    q: "What is Gomsoon?",
+    a: "Gomsoon is a free, open source app for Mac and Android that runs AI coding agents. Claude Code, Codex, Gemini CLI and Antigravity work side by side on your Mac, and you follow and answer them from the Mac or from your phone.",
+  },
+  {
+    q: "What happens when an account reaches its limit?",
+    a: "The chat continues on the next account in the order you set. When every account is used up, Gomsoon waits for the first one to reset and then continues. You can turn off switching and waiting for Claude Code, Codex and Gemini CLI. Antigravity has a single sign-in, so it always waits for the reset.",
+  },
+  {
+    q: "Do I need new accounts or API keys?",
+    a: "No. Gomsoon uses the command line tools you already have, with the accounts you signed in to there. Install and sign in to the ones you want first. If you plan to use several accounts with one provider, check that its terms allow it.",
+  },
+  {
+    q: "Can it work while I sleep?",
+    a: "Yes, as long as the Mac stays awake. Agents run on your Mac, so they stop when it sleeps. Keep it plugged in and set it not to sleep.",
+  },
+  {
+    q: "Is there an iPhone, Windows or Linux app?",
+    a: "Not yet. Gomsoon runs on macOS 13 or later and Android 7 or later. Windows, Linux and the App Store are on the list for later.",
+  },
+  {
+    q: "Where does my code go?",
+    a: "Your projects stay on your Mac, and the agents run there. Each agent talks to its own AI provider, just as it does in a terminal. What passes between the Mac and the phone is end-to-end encrypted, and the relay in between cannot read it.",
+  },
+  {
+    q: "Does my phone get notifications?",
+    a: "Not yet. The Mac tells you when an agent fails or waits for permission, and can tell you when one finishes. On the phone, open the app to see what is waiting.",
+  },
+  {
+    q: "Is it safe to install a plugin?",
+    a: "Install only plugins you trust. A plugin runs with your access to files, programs and the network, and Gomsoon does not put it in a sandbox. Its setup commands run when you install it. Plugins are off until you install one in the app or turn them on.",
+  },
+  {
+    q: "What does it cost?",
+    a: "Gomsoon is free, and its source code is on GitHub under the Apache 2.0 license. You pay only for the AI plans you use with it.",
+  },
+];

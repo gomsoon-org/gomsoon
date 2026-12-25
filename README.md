@@ -13,6 +13,7 @@ Desktop and mobile client for running local AI coding agents (Claude Code, Codex
 | `packages/desktop` | Electron macOS app |
 | `packages/mobile` | Capacitor mobile wrapper |
 | `packages/plugin-sdk` | Types, a guide and examples for plugins |
+| `packages/website` | The gomsoon.com homepage, a static Astro site |
 
 ## Development
 

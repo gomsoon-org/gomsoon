@@ -1,0 +1,90 @@
+---
+import { RIDGES } from "../data/landscape";
+
+interface Props {
+  time: "night" | "dawn";
+}
+---
+
+<div class:list={["land", Astro.props.time]} aria-hidden="true">
+  {
+    RIDGES.map((path) => (
+      <svg viewBox="0 0 1600 700" preserveAspectRatio="xMidYMax slice">
+        <path d={path} />
+      </svg>
+    ))
+  }
+</div>
+
+<style>
+  .land {
+    position: absolute;
+    inset: auto 0 0;
+    height: 58%;
+    pointer-events: none;
+  }
+  svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .night {
+    --r1: #39307a;
+    --r2: #262a68;
+    --r3: #171c4b;
+    --r4: var(--night);
+  }
+  .dawn {
+    --r1: #f7a05f;
+    --r2: #d9744d;
+    --r3: #8f4350;
+    --r4: #3b1c45;
+  }
+  svg:nth-child(1) {
+    fill: var(--r1);
+    --drift: 110px;
+  }
+  svg:nth-child(2) {
+    fill: var(--r2);
+    --drift: 70px;
+  }
+  svg:nth-child(3) {
+    fill: var(--r3);
+    --drift: 34px;
+  }
+  svg:nth-child(4) {
+    fill: var(--r4);
+    --drift: 0px;
+  }
+  @media (max-width: 820px) {
+    .land {
+      height: 40%;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    @supports ((animation-timeline: view()) and (animation-range: entry)) {
+      .night svg {
+        animation: sink linear both;
+        animation-timeline: scroll();
+        animation-range: 0 100vh;
+      }
+      .dawn svg {
+        animation: rise linear both;
+        animation-timeline: view();
+        animation-range: entry 0% contain 60%;
+      }
+    }
+  }
+  @keyframes sink {
+    to {
+      transform: translateY(var(--drift));
+    }
+  }
+  @keyframes rise {
+    from {
+      transform: translateY(var(--drift));
+    }
+  }
+</style>

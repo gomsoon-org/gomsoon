@@ -1,0 +1,16 @@
+{
+  // Publish from packages/website: pnpm build && npx wrangler deploy
+  "name": "gomsoon-website",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "force-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "gomsoon.com", "custom_domain": true },
+    { "pattern": "www.gomsoon.com", "custom_domain": true }
+  ]
+}
