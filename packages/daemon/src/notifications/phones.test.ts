@@ -1,0 +1,345 @@
+import { createDecipheriv, randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PushPayload } from "@gomsoon/protocol";
+import { Phones } from "./phones.js";
+import type { Notification } from "./types.js";
+
+const roots: string[] = [];
+const open: Phones[] = [];
+beforeEach(() => {
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  while (open.length) await open.pop()!.close();
+  while (roots.length) await rm(roots.pop()!, { recursive: true, force: true });
+});
+
+const phoneA = { token: "token-of-phone-a:0001", key: randomBytes(32).toString("base64") };
+const phoneB = { token: "token-of-phone-b:0002", key: randomBytes(32).toString("base64") };
+
+const failed: Notification = {
+  id: "n-1",
+  kind: "failed",
+  title: "Fix the parser",
+  body: "Failed",
+  target: { type: "chat", chatId: "chat-1" },
+};
+
+function decrypt(data: string, key: string): PushPayload {
+  const raw = Buffer.from(data, "base64");
+  const decipher = createDecipheriv("aes-256-gcm", Buffer.from(key, "base64"), raw.subarray(0, 12));
+  decipher.setAAD(Buffer.from("gomsoon-push-v1"));
+  decipher.setAuthTag(raw.subarray(-16));
+  return JSON.parse(
+    Buffer.concat([decipher.update(raw.subarray(12, -16)), decipher.final()]).toString("utf8"),
+  ) as PushPayload;
+}
+
+async function setup(options: { homeDir?: string; paired?: Set<string> } = {}) {
+  const homeDir = options.homeDir ?? (await mkdtemp(join(tmpdir(), "gomsoon-phones-")));
+  if (!options.homeDir) roots.push(homeDir);
+  const paired = options.paired ?? new Set(["dev-a", "dev-b"]);
+  const requests: Array<{ url: string; token: string; data: string }> = [];
+  const answers: Array<number | Error | (() => Promise<number>)> = [];
+  const phones = await Phones.create({
+    homeDir,
+    url: "https://push.example/push",
+    isPaired: (deviceId) => paired.has(deviceId),
+    now: () => 1_700_000_000_000,
+    retryDelaysMs: [1, 1],
+    fetch: async (url, init) => {
+      requests.push({ url: String(url), ...JSON.parse(String(init!.body)) });
+      const next = answers.shift() ?? 200;
+      if (next instanceof Error) throw next;
+      const status = typeof next === "number" ? next : await next();
+      return Response.json({}, { status });
+    },
+  });
+  open.push(phones);
+  return { homeDir, paired, requests, answers, phones };
+}
+
+describe("phones that get notifications", () => {
+  it("sends nothing before a phone has registered", async () => {
+    const { phones, requests } = await setup();
+    expect(phones.registered()).toBe(false);
+    expect(phones.wants("failed")).toBe(false);
+    expect(phones.preferences("dev-a")).toEqual({
+      enabled: false,
+      finished: false,
+      failed: true,
+      permission: true,
+      agentMessages: true,
+      pluginMessages: true,
+    });
+    expect(await phones.send(failed)).toMatchObject({ sent: false });
+    expect(requests).toEqual([]);
+  });
+
+  it("sends a notification only the phone can read", async () => {
+    const { phones, requests } = await setup();
+    expect(await phones.register("dev-a", phoneA)).toMatchObject({ enabled: true, failed: true });
+    expect(await phones.send(failed)).toEqual({ sent: true });
+    expect(requests).toHaveLength(1);
+    const { url, token, data } = requests[0]!;
+    expect({ url, token }).toEqual({ url: "https://push.example/push", token: phoneA.token });
+    expect(decrypt(data, phoneA.key)).toEqual({
+      type: "show",
+      id: "n-1",
+      kind: "failed",
+      title: "Fix the parser",
+      body: "Failed",
+      at: 1_700_000_000_000,
+      target: { type: "chat", chatId: "chat-1" },
+    });
+    const readable = Buffer.from(data, "base64").toString("latin1");
+    for (const word of ["parser", "Failed", "chat-1"]) expect(readable).not.toContain(word);
+  });
+
+  it("does not tell the length of a message by the length of what it sends", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.send(failed);
+    await phones.send({ ...failed, id: "n-2", body: "Failed: a little longer" });
+    expect(requests[0]!.data.length).toBe(requests[1]!.data.length);
+    expect(requests[0]!.data).not.toBe(requests[1]!.data);
+  });
+
+  it("shortens a text the push service would refuse", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.send({ ...failed, title: "\u0001".repeat(160), body: "\u{1f600}".repeat(1500) });
+    expect(requests[0]!.data.length).toBeLessThanOrEqual(3800);
+    const payload = decrypt(requests[0]!.data, phoneA.key);
+    if (payload.type !== "show") throw new Error("not shown");
+    expect(payload.body).toMatch(/^(\u{1f600})+…$/u);
+    expect(payload.body.length).toBeGreaterThan(200);
+  });
+
+  it("lets each phone choose what it gets", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.register("dev-b", phoneB);
+    await phones.setPreferences("dev-a", { failed: false });
+    expect(phones.wants("failed")).toBe(true);
+    await phones.send(failed);
+    expect(requests.map((r) => r.token)).toEqual([phoneB.token]);
+    await phones.setPreferences("dev-b", { failed: false });
+    expect(phones.wants("failed")).toBe(false);
+    expect(phones.wants("permission")).toBe(true);
+  });
+
+  it("keeps the choices of a phone that turns notifications off, and sends it nothing", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.setPreferences("dev-a", { finished: true });
+    expect(await phones.unregister("dev-a")).toMatchObject({ enabled: false, finished: true });
+    await phones.send(failed);
+    expect(requests).toEqual([]);
+    expect(await phones.register("dev-a", phoneA)).toMatchObject({ enabled: true, finished: true });
+  });
+
+  it("keeps registrations over a restart, readable by this user only", async () => {
+    const first = await setup();
+    await first.phones.register("dev-a", phoneA);
+    await first.phones.send(failed);
+    await first.phones.close();
+    const file = join(first.homeDir, "push-devices.json");
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+
+    const second = await setup({ homeDir: first.homeDir });
+    expect(second.phones.wants("failed")).toBe(true);
+    // Shown before the restart, seen after it.
+    await second.phones.settle({ chatId: "chat-1" });
+    expect(decrypt(second.requests[0]!.data, phoneA.key)).toEqual({ type: "dismiss", ids: ["n-1"] });
+
+    await second.phones.close();
+    const third = await setup({ homeDir: first.homeDir, paired: new Set(["dev-b"]) });
+    expect(third.phones.registered()).toBe(false);
+    expect(await readFile(file, "utf8")).not.toContain(phoneA.token);
+  });
+
+  it("starts without registrations when the file is damaged, and keeps the damaged file", async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-phones-"));
+    roots.push(homeDir);
+    await writeFile(join(homeDir, "push-devices.json"), "{broken");
+    const { phones } = await setup({ homeDir });
+    expect(phones.registered()).toBe(false);
+    await phones.register("dev-a", phoneA);
+    expect(await readFile(join(homeDir, "push-devices.json.damaged"), "utf8")).toBe("{broken");
+  });
+
+  it("moves a phone that was paired again instead of telling it twice", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.register("dev-b", { token: phoneA.token, key: phoneB.key });
+    await phones.send(failed);
+    expect(requests).toHaveLength(1);
+    expect(decrypt(requests[0]!.data, phoneB.key)).toMatchObject({ type: "show" });
+  });
+
+  it("sends a test to the phone that asked, whatever it chose", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.register("dev-b", phoneB);
+    expect(await phones.sendTest("dev-b")).toEqual({ sent: true });
+    expect(requests.map((r) => r.token)).toEqual([phoneB.token]);
+    expect(await phones.sendTest("dev-unknown")).toMatchObject({ sent: false });
+  });
+});
+
+describe("a notification the user has seen elsewhere", () => {
+  it("is taken off the phones that were told, once", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.send(failed);
+    await phones.send({ ...failed, id: "n-2" });
+    await phones.send({ ...failed, id: "n-3", target: { type: "chat", chatId: "chat-2" } });
+    await phones.register("dev-b", phoneB);
+    requests.length = 0;
+    await phones.settle({ chatId: "chat-1" });
+    await phones.settle({ chatId: "chat-1" });
+    expect(requests.map((r) => r.token)).toEqual([phoneA.token]);
+    expect(decrypt(requests[0]!.data, phoneA.key)).toEqual({ type: "dismiss", ids: ["n-1", "n-2"] });
+  });
+
+  it("can be named by itself or by its permission request", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.send({ ...failed, id: "n-1", kind: "permission", requestId: "perm-1" });
+    await phones.send({ ...failed, id: "n-2" });
+    requests.length = 0;
+    await phones.settle({ requestId: "perm-1" });
+    await phones.settle({ id: "n-2" });
+    expect(requests.map((r) => decrypt(r.data, phoneA.key))).toEqual([
+      { type: "dismiss", ids: ["n-1"] },
+      { type: "dismiss", ids: ["n-2"] },
+    ]);
+  });
+
+  it("is not sent to the phone on which the user saw it, which clears it itself", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.register("dev-b", phoneB);
+    await phones.send(failed);
+    requests.length = 0;
+    await phones.settle({ chatId: "chat-1" }, "dev-a");
+    expect(requests.map((r) => r.token)).toEqual([phoneB.token]);
+  });
+
+  it("is taken back after it was sent, even when it is seen while being sent", async () => {
+    const { phones, requests, answers } = await setup();
+    await phones.register("dev-a", phoneA);
+    let finish!: (status: number) => void;
+    answers.push(() => new Promise((resolve) => (finish = resolve)));
+    const sending = phones.send(failed);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    const settling = phones.settle({ chatId: "chat-1" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(requests).toHaveLength(1);
+    finish(200);
+    await Promise.all([sending, settling]);
+    expect(requests.map((r) => decrypt(r.data, phoneA.key).type)).toEqual(["show", "dismiss"]);
+  });
+});
+
+describe("a phone that cannot be reached", () => {
+  it("is tried again with the same notification", async () => {
+    const { phones, requests, answers } = await setup();
+    await phones.register("dev-a", phoneA);
+    answers.push(new Error("offline"), 502);
+    expect(await phones.send(failed)).toEqual({ sent: true });
+    expect(requests).toHaveLength(3);
+    // The phone knows a repeat by its id.
+    expect(new Set(requests.map((r) => r.data)).size).toBe(1);
+  });
+
+  it("is given up after a few tries, without naming the content", async () => {
+    const { phones, requests, answers } = await setup();
+    await phones.register("dev-a", phoneA);
+    answers.push(502, 503, 429);
+    expect(await phones.send(failed)).toEqual({
+      sent: false,
+      reason: "The push service could not be reached",
+    });
+    expect(requests).toHaveLength(3);
+    // An answer that got lost may still have reached the phone, so it is taken back all the same.
+    await phones.settle({ chatId: "chat-1" });
+    expect(requests).toHaveLength(4);
+  });
+
+  it("is not tried again with what the push service refuses", async () => {
+    const { phones, requests, answers } = await setup();
+    await phones.register("dev-a", phoneA);
+    answers.push(400);
+    expect(await phones.send(failed)).toMatchObject({ sent: false });
+    expect(phones.wants("failed")).toBe(true);
+    await phones.settle({ chatId: "chat-1" });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("is forgotten when its app is gone, but keeps its choices for when it comes back", async () => {
+    const { phones, requests, answers } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.setPreferences("dev-a", { finished: true });
+    answers.push(410);
+    expect(await phones.send(failed)).toMatchObject({ sent: false });
+    expect(phones.wants("failed")).toBe(false);
+    await phones.send(failed);
+    expect(requests).toHaveLength(1);
+    // Still on: the phone registers again when it next connects.
+    expect(phones.preferences("dev-a")).toMatchObject({ enabled: true, finished: true });
+  });
+
+  it("does not lose a newer registration to an answer about the old one", async () => {
+    const { phones, requests, answers } = await setup();
+    await phones.register("dev-a", phoneA);
+    let finish!: (status: number) => void;
+    answers.push(() => new Promise((resolve) => (finish = resolve)));
+    const sending = phones.send(failed);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    await phones.register("dev-a", { ...phoneA, token: "token-of-phone-a:0009" });
+    finish(410);
+    await sending;
+    expect(phones.wants("failed")).toBe(true);
+  });
+});
+
+describe("a phone whose pairing is revoked", () => {
+  it("is told to forget this Mac and gets nothing after that", async () => {
+    const { phones, paired, requests, homeDir } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.send(failed);
+    requests.length = 0;
+    paired.delete("dev-a");
+    await phones.forget("dev-a");
+    expect(requests.map((r) => decrypt(r.data, phoneA.key))).toEqual([{ type: "unpair" }]);
+    await phones.send(failed);
+    await phones.settle({ chatId: "chat-1" });
+    expect(requests).toHaveLength(1);
+    expect(await readFile(join(homeDir, "push-devices.json"), "utf8")).not.toContain("token-of");
+  });
+
+  it("gets nothing from the moment it is revoked, also not what was being retried", async () => {
+    const { phones, paired, requests, answers } = await setup();
+    await phones.register("dev-a", phoneA);
+    answers.push(async () => {
+      paired.delete("dev-a");
+      return 502;
+    });
+    expect(await phones.send(failed)).toMatchObject({ sent: false });
+    expect(requests).toHaveLength(1);
+    expect(phones.wants("failed")).toBe(false);
+  });
+
+  it("cannot register", async () => {
+    const { phones, paired } = await setup();
+    paired.delete("dev-a");
+    await expect(phones.register("dev-a", phoneA)).rejects.toThrow();
+    expect(phones.registered()).toBe(false);
+  });
+});

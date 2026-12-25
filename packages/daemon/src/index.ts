@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 export type { LoginItemHost } from "./login-item.js";
 import { AgentToolsService } from "./agent-tools/service.js";
 import { NotificationCenter } from "./notifications/center.js";
+import { Phones } from "./notifications/phones.js";
 import { notifyUserTool } from "./notifications/tool.js";
 import { preferredChannel, type NotificationSender } from "./notifications/types.js";
 export type {
@@ -69,6 +70,9 @@ import {
   mergeSidebarStatePatch,
   normalizeRelayWebSocketBaseUrl,
   DEFAULT_RELAY_URL,
+  HOSTED_PUSH_URL,
+  PushPreferencesPatchSchema,
+  PushRegistrationSchema,
   type AccountOnboardingSession,
   type AccountStatus,
   type AccountsState,
@@ -82,6 +86,7 @@ import {
   type ImportedSessionRecord,
   type NativeSessionProvider,
   type NativeSessionsListResponse,
+  type NotificationPreferences,
   type OAuthLoginMode,
   type PairedDevice,
   type PairingOfferResponse,
@@ -220,6 +225,13 @@ export interface DaemonOptions {
   loginItem?: LoginItemHost;
   /** Shows notifications to the user. Without one, none are sent. */
   notificationSender?: NotificationSender;
+  /**
+   * Whether the user is at this computer, so that phones ring only for what is not opened here.
+   * Without it, phones are told at once.
+   */
+  userIsHere?: () => boolean;
+  /** Takes notifications for phones. Tests point this at a local server. */
+  pushUrl?: string;
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   staticDir?: string;
   allowedOrigins?: string[];
@@ -828,6 +840,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   const daemonKeyPairBundle = await loadOrCreateDaemonKeyPair(homeDir);
   let relayRouteIdentity = await loadOrCreateRelayRoute(homeDir);
   const pairingStore = await PairingStore.create(homeDir);
+  const phones = await Phones.create({
+    homeDir,
+    url: options.pushUrl ?? HOSTED_PUSH_URL,
+    isPaired: (deviceId) => pairingStore.hasDevice(deviceId),
+  });
   const daemonHostName = hostname() || "Gomsoon Mac";
   const relayUrlInUse = () => config.relayUrl ?? options.defaultRelayUrl ?? DEFAULT_RELAY_URL;
   let inviteExpiryTimer: NodeJS.Timeout | undefined;
@@ -1178,7 +1195,37 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     return null;
   };
 
+  /** A phone's own notifications. Each phone only ever reads and changes its own. */
+  const handlePhoneRpc = async (
+    deviceId: string,
+    method: string,
+    pathname: string,
+    body: unknown,
+  ): Promise<{ status: number; body: unknown }> => {
+    const invalid = { status: 400, body: { error: "bad_request", message: "Invalid request" } };
+    const answer = (preferences: NotificationPreferences) => ({
+      status: 200,
+      body: { preferences },
+    });
+    if (pathname === "/api/push/test" && method === "POST") {
+      return { status: 200, body: await phones.sendTest(deviceId) };
+    }
+    if (pathname !== "/api/push") return { status: 404, body: { error: "not_found" } };
+    if (method === "GET") return answer(phones.preferences(deviceId));
+    if (method === "DELETE") return answer(await phones.unregister(deviceId));
+    if (method === "PUT") {
+      const parsed = PushRegistrationSchema.safeParse(body);
+      return parsed.success ? answer(await phones.register(deviceId, parsed.data)) : invalid;
+    }
+    if (method === "PATCH") {
+      const parsed = PushPreferencesPatchSchema.safeParse(body);
+      return parsed.success ? answer(await phones.setPreferences(deviceId, parsed.data)) : invalid;
+    }
+    return { status: 405, body: { error: "method_not_allowed" } };
+  };
+
   const handleRemoteRpc = async (
+    deviceId: string,
     method: string,
     rawPath: string,
     body: unknown,
@@ -1205,6 +1252,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           message: "Daemon configuration, API keys, profiles, accounts, and pairing controls are restricted to the local Mac",
         },
       };
+    }
+
+    if (pathname === "/api/push" || pathname.startsWith("/api/push/")) {
+      return handlePhoneRpc(deviceId, method, pathname, body);
     }
 
     if (method === "GET" && pathname === "/healthz") {
@@ -1582,7 +1633,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
       if (frame.type === "pair_redeem" || frame.type === "device_auth") return;
       if (frame.type === "client_presence") {
-        notifications.setPresence(channel, frame.chatId);
+        notifications.setPresence(channel, frame.chatId, authenticatedDeviceId);
         return;
       }
       if (frame.type !== "rpc_request") {
@@ -1590,7 +1641,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         return;
       }
 
-      void handleRemoteRpc(frame.method, frame.path, frame.body)
+      void handleRemoteRpc(authenticatedDeviceId, frame.method, frame.path, frame.body)
         .then((res) => {
           sendFrame({
             type: "rpc_response",
@@ -1691,6 +1742,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     relayController?.reconnectNow();
   };
 
+  // Nothing is sent to a phone that is not paired, and what is left of it goes at the next start.
+  const warnPhonesNotForgotten = () =>
+    console.warn("[gomsoon] a revoked phone's notification settings could not be removed");
+
   const rotateRelayRouteNow = (): Promise<RelayStatusSnapshot> =>
     enqueueRelayMutation(async () => {
       // Stop active relay and disconnect all remote sessions FIRST so any later I/O error fails closed (no split-brain)
@@ -1709,6 +1764,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         const nextIdentity = await rotateRelayRoute(homeDir);
         relayRouteIdentity = nextIdentity;
         await pairingStore.revokeAllDevices();
+        void phones.forgetAll().catch(warnPhonesNotForgotten);
         broadcastPairedDevices(pairingStore.listDevices());
       } catch (err) {
         relayInitError = err instanceof Error ? err.message : "Failed to rotate relay route";
@@ -1766,6 +1822,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     const revoked = await pairingStore.revokeDevice(deviceId);
     closeMatchingChannels();
     if (!revoked) return false;
+    void phones.forget(deviceId).catch(warnPhonesNotForgotten);
     broadcastPairedDevices(pairingStore.listDevices());
     await syncRelayRuntime();
     return true;
@@ -1826,6 +1883,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     channels: options.notificationSender
       ? [preferredChannel(options.notificationSender, () => config.notifications)]
       : [],
+    phones,
+    userIsHere: options.userIsHere,
     // Only ever asked about a chat once the runtime below exists.
     chat: (sessionId) => chatRuntime.peekSession(sessionId),
     isRunChat: (sessionId) => schedules?.service.isRunChat(sessionId) ?? false,
@@ -3306,12 +3365,14 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         ptyManager.disposeAll();
         agentTools.beginClose();
         notifications.close();
+        const phonesClosed = phones.close();
         const schedulesClosed = schedules!.close();
         const pluginsClosed = plugins!.close();
         // Dispose chatRuntime and providerRegistry BEFORE accountManager so in-flight turns can
         // persist quota_wait_cancelled / cooldowns cleanly before AccountManager rejects writes.
         await Promise.allSettled([
           relayStop,
+          phonesClosed,
           schedulesClosed,
           pluginsClosed,
           mutationQueue,

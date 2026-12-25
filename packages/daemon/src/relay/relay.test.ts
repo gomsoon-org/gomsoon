@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createDecipheriv, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ import {
   computePublicKeyFingerprint,
   openClientSecureChannel,
   startRelay,
+  type PushMessage,
   type RunningRelay,
   type SecureChannel,
   type Transport,
@@ -738,6 +740,88 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(removed.status).toBe(200);
     await expect(stat(folder)).rejects.toThrow();
   }, 30_000);
+
+  it("tells a paired phone what happened while its app is closed, until it is revoked", async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-e2ee-push-"));
+    tempDirs.push(homeDir);
+    const pushed: PushMessage[] = [];
+    relay = await startRelay({
+      port: 0,
+      log: () => {},
+      pushSender: { send: async (push) => (pushed.push(push), "sent") },
+    });
+    daemon = await startDaemon({
+      homeDir,
+      config: { port: 0, relayUrl: `ws://${relay.host}:${relay.port}/relay` },
+      pushUrl: `http://${relay.host}:${relay.port}/push`,
+    });
+
+    const pair = async (deviceName: string) => {
+      const offerRes = daemon!.createPairingOffer();
+      await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+      const offer = parsePairingUri(offerRes.uri);
+      const client = await connectEncryptedClient(offer);
+      await client.channel.send(
+        JSON.stringify({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName }),
+      );
+      const { device } = (await client.waitForMessage((m) => m.type === "auth_ok")) as {
+        device: { id: string };
+      };
+      let calls = 0;
+      const rpc = async (method: string, path: string, body?: unknown) => {
+        const id = `${deviceName}-${(calls += 1)}`;
+        await client.channel.send(JSON.stringify({ type: "rpc_request", id, method, path, body }));
+        const res = await client.waitForMessage((m) => m.type === "rpc_response" && m.id === id);
+        return { status: res.status as number, body: res.body as Record<string, unknown> };
+      };
+      const key = randomBytes(32).toString("base64");
+      const read = (push: PushMessage) => {
+        const raw = Buffer.from(push.data, "base64");
+        const open = createDecipheriv("aes-256-gcm", Buffer.from(key, "base64"), raw.subarray(0, 12));
+        open.setAAD(Buffer.from("gomsoon-push-v1"));
+        open.setAuthTag(raw.subarray(-16));
+        const text = Buffer.concat([open.update(raw.subarray(12, -16)), open.final()]).toString();
+        return JSON.parse(text) as Record<string, unknown>;
+      };
+      return { client, deviceId: device.id, rpc, key, read };
+    };
+    const one = await pair("Phone one");
+    const two = await pair("Phone two");
+
+    expect((await one.rpc("GET", "/api/push")).body).toMatchObject({
+      preferences: { enabled: false, failed: true, finished: false },
+    });
+    expect((await one.rpc("PUT", "/api/push", { token: "x", key: one.key })).status).toBe(400);
+    expect((await one.rpc("PATCH", "/api/push", { enabled: true })).status).toBe(400);
+    expect((await one.rpc("POST", "/api/push/other")).status).toBe(404);
+    // What the Mac itself notifies about stays out of a phone's reach.
+    expect((await one.rpc("POST", "/api/notifications/test")).status).toBe(403);
+
+    const tokenOne = "token-of-phone-one:0001";
+    const on = await one.rpc("PUT", "/api/push", { token: tokenOne, key: one.key });
+    expect(on.body).toMatchObject({ preferences: { enabled: true } });
+    await two.rpc("PUT", "/api/push", { token: "token-of-phone-two:0002", key: two.key });
+    await two.rpc("PATCH", "/api/push", { failed: false });
+    expect((await one.rpc("GET", "/api/push")).body).toMatchObject({ preferences: { failed: true } });
+
+    expect((await one.rpc("POST", "/api/push/test")).body).toEqual({ sent: true });
+    expect(pushed.map((push) => push.token)).toEqual([tokenOne]);
+    expect(one.read(pushed[0]!)).toMatchObject({
+      type: "show",
+      kind: "test",
+      body: "Notifications work on this phone.",
+    });
+
+    one.client.channel.close(1000, "app closed");
+    await daemon.revokePairedDevice(one.deviceId);
+    await waitUntil(() => pushed.length === 2);
+    expect(one.read(pushed[1]!)).toEqual({ type: "unpair" });
+    expect(await readFile(join(homeDir, "push-devices.json"), "utf8")).not.toContain(tokenOne);
+
+    await daemon.rotateRelayRoute();
+    await waitUntil(() => pushed.length === 3);
+    expect(two.read(pushed[2]!)).toEqual({ type: "unpair" });
+  });
 
   it("does not restart the relay from a config write that is still queued at shutdown", async () => {
     const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-relay-close-"));

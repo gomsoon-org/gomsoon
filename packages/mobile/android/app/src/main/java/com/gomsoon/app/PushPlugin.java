@@ -1,0 +1,156 @@
+package com.gomsoon.app;
+
+import android.Manifest;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import androidx.core.app.ActivityCompat;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import com.google.android.gms.common.ConnectionResult;
+import com.google.android.gms.common.GoogleApiAvailabilityLight;
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.messaging.FirebaseMessaging;
+import java.lang.ref.WeakReference;
+
+/** Lets the page turn notifications on and off, and tells it which one was tapped. */
+@CapacitorPlugin(
+    name = "Push",
+    permissions = @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+)
+public class PushPlugin extends Plugin {
+
+    private static volatile WeakReference<PushPlugin> current = new WeakReference<>(null);
+    private static volatile String visibleChat;
+
+    static boolean isLookingAt(String chatId) {
+        return chatId.equals(visibleChat);
+    }
+
+    static void tokenChanged() {
+        PushPlugin plugin = current.get();
+        if (plugin != null) plugin.notifyListeners("tokenChanged", new JSObject());
+    }
+
+    @Override
+    public void load() {
+        current = new WeakReference<>(this);
+        open(getActivity().getIntent());
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        open(intent);
+    }
+
+    @Override
+    protected void handleOnPause() {
+        visibleChat = null;
+    }
+
+    private void open(Intent intent) {
+        String id = intent == null ? null : intent.getStringExtra(PushNotices.EXTRA_ID);
+        if (id == null) return;
+        String type = intent.getStringExtra(PushNotices.EXTRA_TYPE);
+        String target = intent.getStringExtra(PushNotices.EXTRA_TARGET);
+        if (!PushInbox.isTarget(type, target) || !new PushStore(getContext()).openOnce(id)) return;
+        // Kept until the page listens, which it does not yet do when the tap started the app.
+        notifyListeners("open", new JSObject().put("type", type).put("id", target), true);
+    }
+
+    private boolean available() {
+        return !FirebaseApp.getApps(getContext()).isEmpty()
+            && GoogleApiAvailabilityLight.getInstance().isGooglePlayServicesAvailable(getContext()) == ConnectionResult.SUCCESS;
+    }
+
+    /** `granted`; `prompt` while Android would still ask; `denied` once only its settings help. */
+    private String permission() {
+        if (new PushNotices(getContext()).allowed()) return "granted";
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return "denied";
+        if (getPermissionState("notifications") == PermissionState.GRANTED) return "denied";
+        boolean asksAgain = ActivityCompat.shouldShowRequestPermissionRationale(
+            getActivity(), Manifest.permission.POST_NOTIFICATIONS
+        );
+        return asksAgain || !new PushStore(getContext()).asked() ? "prompt" : "denied";
+    }
+
+    @PluginMethod
+    public void status(PluginCall call) {
+        call.resolve(new JSObject().put("available", available()).put("permission", permission()));
+    }
+
+    @PluginMethod
+    public void requestPermission(PluginCall call) {
+        if ("prompt".equals(permission())) {
+            requestPermissionForAlias("notifications", call, "permissionAnswered");
+        } else {
+            status(call);
+        }
+    }
+
+    @PermissionCallback
+    private void permissionAnswered(PluginCall call) {
+        new PushStore(getContext()).setAsked();
+        status(call);
+    }
+
+    /** Gives the page what the Mac needs to reach this phone. */
+    @PluginMethod
+    public void register(PluginCall call) {
+        String deviceId = call.getString("deviceId", "");
+        if (deviceId.isEmpty() || !available()) {
+            call.reject("unavailable", "unavailable");
+            return;
+        }
+        FirebaseMessaging messaging = FirebaseMessaging.getInstance();
+        messaging.setAutoInitEnabled(true);
+        messaging.getToken().addOnCompleteListener(task -> {
+            if (!task.isSuccessful()) {
+                call.reject("no-token", "no-token");
+                return;
+            }
+            String key = new PushStore(getContext()).keyFor(deviceId);
+            call.resolve(new JSObject().put("token", task.getResult()).put("key", key));
+        });
+    }
+
+    /** Stops notifications on this phone, also when the Mac cannot be told. */
+    @PluginMethod
+    public void unregister(PluginCall call) {
+        new PushStore(getContext()).forget();
+        new PushNotices(getContext()).cancelAll();
+        if (available()) {
+            FirebaseMessaging messaging = FirebaseMessaging.getInstance();
+            messaging.setAutoInitEnabled(false);
+            // The Mac hears that the address is gone the next time it uses it.
+            messaging.deleteToken();
+        }
+        call.resolve();
+    }
+
+    /** The chat in front of the user, whose notifications are no longer needed. */
+    @PluginMethod
+    public void lookAt(PluginCall call) {
+        String chatId = call.getString("chatId");
+        visibleChat = chatId;
+        if (chatId != null) new PushNotices(getContext()).cancelChat(chatId);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openSettings(PluginCall call) {
+        String app = getContext().getPackageName();
+        Intent settings = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app)
+            : new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", app, null));
+        getActivity().startActivity(settings);
+        call.resolve();
+    }
+}

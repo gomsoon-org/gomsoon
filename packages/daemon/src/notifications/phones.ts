@@ -1,0 +1,413 @@
+/**
+ * Notifications on paired phones while their app is closed. Each is encrypted with a key that only
+ * the phone and this Mac hold, and goes through the hosted relay to the push service, which keeps
+ * it while the phone is offline.
+ */
+import { createCipheriv, randomBytes, randomUUID } from "node:crypto";
+import { readFile, rename } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  NotificationPreferencesSchema,
+  PushRegistrationSchema,
+  type NotificationPreferences,
+  type PushPayload,
+  type PushPreferencesPatch,
+  type PushRegistration,
+} from "@gomsoon/protocol";
+import { isEnoentError, writePrivateJsonAtomic } from "../relay/private-files.js";
+import {
+  wantsKind,
+  type Notification,
+  type NotificationDelivery,
+  type NotificationKind,
+} from "./types.js";
+
+const FILENAME = "push-devices.json";
+/** Bound into every message, so that a phone reads nothing made for another purpose. */
+const CONTEXT = Buffer.from("gomsoon-push-v1");
+const NONCE_BYTES = 12;
+/** Messages are filled up to a multiple of this, so that their length says little about them. */
+const PADDING_BYTES = 256;
+/** What fits in the 3800 base64 characters the relay takes, in whole paddings. */
+const MAX_PAYLOAD_BYTES = 11 * PADDING_BYTES;
+const MAX_TITLE_CHARS = 200;
+const REQUEST_TIMEOUT_MS = 25_000;
+const RETRY_DELAYS_MS = [1_000, 4_000];
+/** Notifications remembered for each phone, to be taken back once the user has seen them. */
+const MAX_SHOWN = 100;
+
+interface Shown {
+  id: string;
+  chatId?: string;
+  requestId?: string;
+}
+
+interface Phone {
+  deviceId: string;
+  preferences: NotificationPreferences;
+  /** Absent once the push service no longer knows the phone. */
+  registration?: PushRegistration;
+  shown: Shown[];
+}
+
+function parsePhones(raw: unknown): Phone[] {
+  const { v, phones } = raw as { v?: unknown; phones?: unknown };
+  if (v !== 1 || !Array.isArray(phones)) throw new Error("Invalid push-devices schema");
+  return phones.map((phone: Partial<Phone>) => {
+    if (typeof phone.deviceId !== "string" || !Array.isArray(phone.shown)) {
+      throw new Error("Invalid push-devices entry");
+    }
+    return {
+      deviceId: phone.deviceId,
+      preferences: NotificationPreferencesSchema.parse(phone.preferences),
+      ...(phone.registration
+        ? { registration: PushRegistrationSchema.parse(phone.registration) }
+        : {}),
+      shown: phone.shown,
+    };
+  });
+}
+
+/** Which notifications: one, all about a chat, or the one about a permission request. */
+export type Seen = { id: string } | { chatId: string } | { requestId: string };
+
+export function isSeen(item: Shown, seen: Seen): boolean {
+  if ("id" in seen) return item.id === seen.id;
+  if ("chatId" in seen) return item.chatId === seen.chatId;
+  return item.requestId === seen.requestId;
+}
+
+/** What a notification is remembered by. */
+export function shownFrom({ id, target, requestId }: Notification): Shown {
+  return {
+    id,
+    ...(target?.type === "chat" ? { chatId: target.chatId } : {}),
+    ...(requestId ? { requestId } : {}),
+  };
+}
+
+const encode = (payload: PushPayload) => Buffer.from(JSON.stringify(payload), "utf8");
+
+/** The payload as JSON, with the end of a long text left out. */
+function fit(payload: PushPayload): Buffer {
+  let bytes = encode(payload);
+  if (payload.type !== "show") return bytes;
+  let { body } = payload;
+  const title = payload.title.slice(0, MAX_TITLE_CHARS);
+  while (bytes.byteLength > MAX_PAYLOAD_BYTES && body) {
+    // A cut must not leave half of a character behind.
+    body = body.slice(0, Math.floor(body.length * 0.9)).replace(/[\ud800-\udbff]$/, "");
+    bytes = encode({ ...payload, title, body: `${body}…` });
+  }
+  return bytes;
+}
+
+function encrypt(payload: PushPayload, key: string): string {
+  const json = fit(payload);
+  // Spaces after JSON are not part of it.
+  const padded = Buffer.alloc(Math.ceil(json.byteLength / PADDING_BYTES) * PADDING_BYTES, " ");
+  json.copy(padded);
+  const nonce = randomBytes(NONCE_BYTES);
+  const cipher = createCipheriv("aes-256-gcm", Buffer.from(key, "base64"), nonce);
+  cipher.setAAD(CONTEXT);
+  return Buffer.concat([nonce, cipher.update(padded), cipher.final(), cipher.getAuthTag()]).toString(
+    "base64",
+  );
+}
+
+export interface PhonesOptions {
+  homeDir: string;
+  /** Where the hosted relay takes notifications. */
+  url: string;
+  isPaired(deviceId: string): boolean;
+  fetch?: (url: string, init?: RequestInit) => Promise<Response>;
+  now?: () => number;
+  /** Tests shorten the waits between tries. */
+  retryDelaysMs?: number[];
+}
+
+type Outcome = "sent" | "gone" | "refused" | "unreachable" | "revoked";
+
+const REASONS: Record<Exclude<Outcome, "sent">, string> = {
+  gone: "The phone no longer has the app or a valid registration",
+  refused: "The push service refused the notification",
+  unreachable: "The push service could not be reached",
+  revoked: "The phone is no longer paired",
+};
+
+export class Phones {
+  private readonly phones = new Map<string, Phone>();
+  /** One message at a time for each phone, so that one is never taken back before it is sent. */
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private writing: Promise<void> = Promise.resolve();
+  private readonly closing = new AbortController();
+
+  private constructor(private readonly options: PhonesOptions) {}
+
+  static async create(options: PhonesOptions): Promise<Phones> {
+    const phones = new Phones(options);
+    const file = join(options.homeDir, FILENAME);
+    let text: string;
+    try {
+      text = await readFile(file, "utf8");
+    } catch (error) {
+      if (isEnoentError(error)) return phones;
+      throw error;
+    }
+    try {
+      for (const phone of parsePhones(JSON.parse(text))) {
+        if (options.isPaired(phone.deviceId)) phones.phones.set(phone.deviceId, phone);
+      }
+    } catch {
+      // Phones register again when they next connect, so this must not keep the daemon from starting.
+      console.warn("[gomsoon] the phones' notification settings could not be read and start afresh");
+      await rename(file, `${file}.damaged`);
+      return phones;
+    }
+    await phones.save();
+    return phones;
+  }
+
+  private save(): Promise<void> {
+    const write = () =>
+      writePrivateJsonAtomic(join(this.options.homeDir, FILENAME), {
+        v: 1,
+        phones: [...this.phones.values()],
+      });
+    const written = this.writing.then(write);
+    this.writing = written.catch(() => undefined);
+    return written;
+  }
+
+  /** What was shown is only remembered to be taken back, so failing to save it is no failure. */
+  private saveShown(): void {
+    void this.save().catch(() => {
+      console.warn("[gomsoon] the phones' notification settings could not be saved");
+    });
+  }
+
+  private enqueue<T>(deviceId: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.queues.get(deviceId) ?? Promise.resolve()).then(work);
+    const settled = run.catch(() => undefined);
+    this.queues.set(deviceId, settled);
+    void settled.then(() => {
+      if (this.queues.get(deviceId) === settled) this.queues.delete(deviceId);
+    });
+    return run;
+  }
+
+  private reachable(): Array<Phone & { registration: PushRegistration }> {
+    return [...this.phones.values()].filter(
+      (phone): phone is Phone & { registration: PushRegistration } =>
+        phone.preferences.enabled &&
+        phone.registration !== undefined &&
+        this.options.isPaired(phone.deviceId),
+    );
+  }
+
+  /** Whether any phone can be told anything. */
+  registered(): boolean {
+    return this.reachable().length > 0;
+  }
+
+  wants(kind: NotificationKind): boolean {
+    return this.reachable().some((phone) => wantsKind(phone.preferences, kind));
+  }
+
+  preferences(deviceId: string): NotificationPreferences {
+    return (
+      this.phones.get(deviceId)?.preferences ??
+      NotificationPreferencesSchema.parse({ enabled: false })
+    );
+  }
+
+  private async change(
+    deviceId: string,
+    update: (phone: Phone) => Phone,
+  ): Promise<NotificationPreferences> {
+    if (!this.options.isPaired(deviceId)) throw new Error("This device is not paired");
+    const phone = update(
+      this.phones.get(deviceId) ?? {
+        deviceId,
+        preferences: this.preferences(deviceId),
+        shown: [],
+      },
+    );
+    this.phones.set(deviceId, phone);
+    await this.save();
+    return phone.preferences;
+  }
+
+  /** Turns notifications on for a phone, or tells its new address. */
+  register(deviceId: string, registration: PushRegistration): Promise<NotificationPreferences> {
+    return this.change(deviceId, (phone) => {
+      // One phone has one address, so an older pairing of the same phone is replaced.
+      for (const other of this.phones.values()) {
+        if (other.registration?.token === registration.token) delete other.registration;
+      }
+      return { ...phone, registration, preferences: { ...phone.preferences, enabled: true } };
+    });
+  }
+
+  unregister(deviceId: string): Promise<NotificationPreferences> {
+    return this.change(deviceId, (phone) => ({
+      deviceId,
+      preferences: { ...phone.preferences, enabled: false },
+      shown: [],
+    }));
+  }
+
+  setPreferences(deviceId: string, patch: PushPreferencesPatch): Promise<NotificationPreferences> {
+    return this.change(deviceId, (phone) => ({
+      ...phone,
+      preferences: { ...phone.preferences, ...patch, enabled: phone.preferences.enabled },
+    }));
+  }
+
+  /** Called once a pairing is revoked. The phone removes what it shows and the key. */
+  async forget(deviceId: string): Promise<void> {
+    const phone = this.phones.get(deviceId);
+    if (!phone) return;
+    this.phones.delete(deviceId);
+    const saved = this.save();
+    const { registration } = phone;
+    if (registration) {
+      await this.enqueue(deviceId, () => this.post(registration, { type: "unpair" }, () => true));
+    }
+    await saved;
+  }
+
+  async forgetAll(): Promise<void> {
+    await Promise.all([...this.phones.keys()].map((deviceId) => this.forget(deviceId)));
+  }
+
+  /** Sends to every phone that wants it. Sent when any phone's push service took it. */
+  async send(notification: Notification): Promise<NotificationDelivery> {
+    const wanting = this.reachable().filter((phone) =>
+      wantsKind(phone.preferences, notification.kind),
+    );
+    return this.show(wanting, notification);
+  }
+
+  /** Shows a test on the phone that asked for it. */
+  sendTest(deviceId: string): Promise<NotificationDelivery> {
+    return this.show(
+      this.reachable().filter((phone) => phone.deviceId === deviceId),
+      {
+        id: randomUUID(),
+        kind: "test",
+        title: "Gomsoon",
+        body: "Notifications work on this phone.",
+      },
+    );
+  }
+
+  private async show(
+    phones: ReadonlyArray<{ deviceId: string }>,
+    notification: Notification,
+  ): Promise<NotificationDelivery> {
+    const { id, kind, title, body, target } = notification;
+    const payload: PushPayload = {
+      type: "show",
+      id,
+      kind,
+      title,
+      body,
+      at: (this.options.now ?? Date.now)(),
+      ...(target ? { target } : {}),
+    };
+    const outcomes = await Promise.all(
+      phones.map(({ deviceId }) =>
+        this.enqueue(deviceId, async () => {
+          const outcome = await this.deliver(deviceId, payload);
+          const phone = this.phones.get(deviceId);
+          // An answer that got lost may still have reached the phone.
+          if (phone && kind !== "test" && (outcome === "sent" || outcome === "unreachable")) {
+            phone.shown = [...phone.shown, shownFrom(notification)].slice(-MAX_SHOWN);
+            this.saveShown();
+          }
+          return outcome;
+        }),
+      ),
+    );
+    if (outcomes.includes("sent")) return { sent: true };
+    const failed = outcomes.find((outcome) => outcome !== "sent");
+    return {
+      sent: false,
+      reason: failed ? REASONS[failed] : "No phone is set up for notifications",
+    };
+  }
+
+  /** Takes back what the user has seen elsewhere. `seenOn` clears its own notifications itself. */
+  async settle(seen: Seen, seenOn?: string): Promise<void> {
+    await Promise.all(
+      [...this.phones.keys()].map((deviceId) =>
+        this.enqueue(deviceId, async () => {
+          const phone = this.phones.get(deviceId);
+          const ids = phone?.shown.filter((item) => isSeen(item, seen)).map((item) => item.id);
+          if (!phone || !ids?.length) return;
+          phone.shown = phone.shown.filter((item) => !isSeen(item, seen));
+          this.saveShown();
+          if (deviceId !== seenOn) await this.deliver(deviceId, { type: "dismiss", ids });
+        }),
+      ),
+    );
+  }
+
+  /** Sends to a phone for as long as it is paired and registered. */
+  private async deliver(deviceId: string, payload: PushPayload): Promise<Outcome> {
+    const current = () =>
+      this.options.isPaired(deviceId) ? this.phones.get(deviceId)?.registration : undefined;
+    const registration = current();
+    if (!registration) return "revoked";
+    const outcome = await this.post(registration, payload, () => current() !== undefined);
+    const phone = this.phones.get(deviceId);
+    if (outcome === "gone" && phone?.registration?.token === registration.token) {
+      delete phone.registration;
+      phone.shown = [];
+      this.saveShown();
+    }
+    return outcome;
+  }
+
+  private async post(
+    { token, key }: PushRegistration,
+    payload: PushPayload,
+    allowed: () => boolean,
+  ): Promise<Outcome> {
+    // Every try carries the same message, which the phone shows once.
+    const body = JSON.stringify({ token, data: encrypt(payload, key) });
+    const delays = this.options.retryDelaysMs ?? RETRY_DELAYS_MS;
+    for (let attempt = 0; ; attempt += 1) {
+      if (!allowed()) return "revoked";
+      try {
+        const res = await (this.options.fetch ?? fetch)(this.options.url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body,
+          signal: AbortSignal.any([this.closing.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+        });
+        void res.body?.cancel().catch(() => undefined);
+        if (res.ok) return "sent";
+        if (res.status === 410) return "gone";
+        if (res.status === 400 || res.status === 413) return "refused";
+      } catch {
+        // tried again below
+      }
+      const delay = delays[attempt];
+      if (delay === undefined || this.closing.signal.aborted) return "unreachable";
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delay);
+        this.closing.signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), {
+          once: true,
+        });
+      });
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closing.abort();
+    await Promise.all(this.queues.values());
+    await this.writing;
+  }
+}

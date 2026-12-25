@@ -37,7 +37,7 @@ export interface MacNotificationOptions {
 export function macNotificationSender(options: MacNotificationOptions): NotificationSender {
   const kept: ShownNotification[] = [];
   return {
-    send({ title, body, target }) {
+    send({ title, body, target }, opened) {
       if (!options.isSupported()) {
         return Promise.resolve({
           sent: false,
@@ -73,7 +73,10 @@ export function macNotificationSender(options: MacNotificationOptions): Notifica
         shown.on("failed", (_event, error) =>
           settle({ sent: false, reason: `The system refused the notification: ${String(error)}` }),
         );
-        shown.on("click", () => options.open(target));
+        shown.on("click", () => {
+          opened?.();
+          options.open(target);
+        });
         shown.show();
       });
     },

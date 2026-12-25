@@ -40,6 +40,14 @@ async function waitForHealth(seconds) {
 const body = await waitForHealth(60);
 assert.equal(body.version, process.env.GOMSOON_RELAY_VERSION);
 
+// This stack has no push credentials, and says so instead of taking a message it cannot deliver.
+assert.equal(body.push, false);
+const push = await fetch("https://localhost/push", {
+  method: "POST",
+  body: JSON.stringify({ token: "smoke-test-phone-token", data: "c21va2U=" }),
+});
+assert.equal(push.status, 503);
+
 const secret = generateRelayRouteSecret();
 const routeId = deriveRelayRouteId(secret);
 const base = `wss://localhost/relay?route=${routeId}`;

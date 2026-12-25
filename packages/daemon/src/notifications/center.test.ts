@@ -98,6 +98,7 @@ describe("chat notifications", () => {
     center.onChatEvent(finished("chat-1", "error"));
     expect(sent).toEqual([
       {
+        id: expect.any(String),
         kind: "failed",
         title: "Fix the parser",
         body: "Failed",
@@ -212,6 +213,8 @@ describe("a chat another agent started, waiting for permission", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(sent).toEqual([
       {
+        id: expect.any(String),
+        requestId: "perm-1",
         kind: "permission",
         title: "Helper",
         body: "Waiting for permission: Edit a file",
@@ -414,7 +417,7 @@ describe("a test notification", () => {
     center.setPresence({}, "chat-1");
     await expect(center.sendTest()).resolves.toEqual({ sent: true });
     expect(sent).toEqual([
-      { kind: "test", title: "Gomsoon", body: "Notifications work on this Mac." },
+      { id: expect.any(String), kind: "test", title: "Gomsoon", body: "Notifications work on this Mac." },
     ]);
   });
 });
@@ -432,6 +435,7 @@ describe("scheduled runs", () => {
     center.onRunFinished(schedule as Schedule, run({}));
     expect(sent).toEqual([
       {
+        id: expect.any(String),
         kind: "finished",
         title: "Check the build",
         body: "Scheduled run finished",
@@ -456,6 +460,7 @@ describe("scheduled runs", () => {
     );
     expect(sent).toEqual([
       {
+        id: expect.any(String),
         kind: "failed",
         title: "Nightly check",
         body: "Scheduled run failed",
@@ -480,7 +485,7 @@ describe("a message from an agent", () => {
     });
     await expect(center.notifyFromAgent("chat-1", message)).resolves.toEqual({ status: "sent" });
     expect(sent).toEqual([
-      { kind: "agent_message", ...message, target: { type: "chat", chatId: "chat-1" } },
+      { id: expect.any(String), kind: "agent_message", ...message, target: { type: "chat", chatId: "chat-1" } },
     ]);
   });
 
@@ -552,5 +557,185 @@ describe("a message from an agent", () => {
     await center.notifyFromAgent("chat-1", message);
     works = true;
     await expect(center.notifyFromAgent("chat-1", message)).resolves.toEqual({ status: "sent" });
+  });
+});
+
+describe("a paired phone", () => {
+  /** The Mac shows each notification; the test decides whether the user is at it. */
+  function withPhone(
+    options: {
+      here?: boolean;
+      mac?: "shows" | "refuses" | "none";
+      preferences?: Partial<NotificationPreferences>;
+      phoneWants?: string[];
+    } = {},
+  ) {
+    const state = { here: options.here ?? true };
+    const chats = new Map<string, Chat>([
+      ["chat-1", { title: "Fix the parser", pendingPermissions: [] }],
+      ["chat-2", { title: "Write docs", pendingPermissions: [] }],
+    ]);
+    const mac: Array<{ notification: Notification; open: () => void }> = [];
+    const phone: Notification[] = [];
+    const settled: unknown[] = [];
+    const preferences = NotificationPreferencesSchema.parse(options.preferences ?? {});
+    const wanted = options.phoneWants ?? ["failed", "permission", "agent_message"];
+    const center = new NotificationCenter({
+      channels:
+        options.mac === "none"
+          ? []
+          : [
+              preferredChannel(
+                {
+                  send: async (notification, opened) => {
+                    mac.push({ notification, open: opened! });
+                    return options.mac === "refuses"
+                      ? { sent: false, reason: "not allowed" }
+                      : { sent: true };
+                  },
+                },
+                () => preferences,
+              ),
+            ],
+      phones: {
+        registered: () => true,
+        wants: (kind) => wanted.includes(kind),
+        send: async (notification) => {
+          phone.push(notification);
+          return { sent: true };
+        },
+        settle: async (seen, on) => void settled.push(on ? [seen, on] : seen),
+      },
+      userIsHere: () => state.here,
+      chat: (id) => chats.get(id) ?? null,
+      isRunChat: () => false,
+      isAwaiting: () => false,
+    });
+    return { center, state, chats, mac, phone, settled };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    return () => vi.useRealTimers();
+  });
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  it("is told after a minute when the user is at the Mac and does not look", async () => {
+    const { center, mac, phone } = withPhone();
+    center.onChatEvent(finished("chat-1", "error"));
+    await pass(59_000);
+    expect(mac).toHaveLength(1);
+    expect(phone).toEqual([]);
+    await pass(1_000);
+    expect(phone).toEqual([mac[0]!.notification]);
+    await pass(600_000);
+    expect(phone).toHaveLength(1);
+  });
+
+  it("is told at once when the user is away from the Mac", async () => {
+    const { center, mac, phone } = withPhone({ here: false });
+    center.onChatEvent(finished("chat-1", "error"));
+    await pass(0);
+    expect(mac).toHaveLength(1);
+    expect(phone).toHaveLength(1);
+  });
+
+  it("is told at once of what the Mac did not show", async () => {
+    for (const options of [
+      { mac: "refuses" as const },
+      { mac: "none" as const },
+      { preferences: { enabled: false } },
+      { preferences: { failed: false } },
+    ]) {
+      const { center, phone } = withPhone(options);
+      center.onChatEvent(finished("chat-1", "error"));
+      await pass(0);
+      expect(phone).toHaveLength(1);
+    }
+  });
+
+  it("is not told of what the user opened on the Mac in time", async () => {
+    const clicked = withPhone();
+    clicked.center.onChatEvent(finished("chat-1", "error"));
+    await pass(30_000);
+    clicked.mac[0]!.open();
+    await pass(60_000);
+    expect(clicked.phone).toEqual([]);
+
+    const looked = withPhone();
+    looked.center.onChatEvent(finished("chat-1", "error"));
+    looked.center.onChatEvent(finished("chat-2", "error"));
+    await pass(30_000);
+    looked.center.setPresence({}, "chat-1");
+    await pass(60_000);
+    expect(looked.phone.map((n) => n.title)).toEqual(["Write docs"]);
+  });
+
+  it("is not told of a request that was answered in time", async () => {
+    const { center, chats, phone, settled } = withPhone();
+    chats.get("chat-1")!.pendingPermissions = [{ id: "perm-1" }];
+    center.onChatEvent(asked("chat-1"));
+    await pass(30_000);
+    chats.get("chat-1")!.pendingPermissions = [];
+    center.onChatEvent(resolved("chat-1", "perm-1"));
+    await pass(60_000);
+    expect(phone).toEqual([]);
+    expect(settled).toEqual([{ requestId: "perm-1" }]);
+  });
+
+  it("takes back a request that ended with its turn", async () => {
+    const { center, chats, phone, settled } = withPhone({ here: false });
+    chats.get("chat-1")!.pendingPermissions = [{ id: "perm-1" }];
+    center.onChatEvent(asked("chat-1"));
+    await pass(0);
+    expect(phone).toMatchObject([{ kind: "permission", requestId: "perm-1" }]);
+    chats.get("chat-1")!.pendingPermissions = [];
+    center.onChatEvent(finished("chat-1", "cancelled"));
+    expect(settled).toEqual([{ requestId: "perm-1" }]);
+  });
+
+  it("takes back what the user has seen since, and says on which phone", async () => {
+    const { center, mac, settled } = withPhone({ here: false });
+    center.onChatEvent(finished("chat-1", "error"));
+    await pass(0);
+    mac[0]!.open();
+    center.setPresence({}, "chat-1");
+    center.setPresence({}, "chat-2", "dev-a");
+    center.setPresence({}, null);
+    expect(settled).toEqual([
+      { id: mac[0]!.notification.id },
+      { chatId: "chat-1" },
+      [{ chatId: "chat-2" }, "dev-a"],
+    ]);
+  });
+
+  it("gets no test meant for the Mac, and no kind it does not want", async () => {
+    const { center, phone } = withPhone({ here: false, phoneWants: ["permission", "test"] });
+    await center.sendTest();
+    center.onChatEvent(finished("chat-1", "error"));
+    await pass(120_000);
+    expect(phone).toEqual([]);
+  });
+
+  it("counts when an agent asks whether its message was sent", async () => {
+    const onlyPhone = withPhone({ mac: "none" });
+    expect(await onlyPhone.center.notifyFromAgent("chat-1", message)).toEqual({ status: "sent" });
+    const nobody = withPhone({ mac: "none", phoneWants: [] });
+    expect(await nobody.center.notifyFromAgent("chat-1", message)).toEqual({
+      status: "suppressed",
+      reason: "turned_off",
+    });
+    const macOff = withPhone({ preferences: { agentMessages: false } });
+    expect(await macOff.center.notifyFromAgent("chat-1", message)).toEqual({ status: "sent" });
+    expect(macOff.phone).toHaveLength(1);
+  });
+
+  it("is not told after the daemon has closed", async () => {
+    const { center, phone } = withPhone();
+    center.onChatEvent(finished("chat-1", "error"));
+    await pass(1_000);
+    center.close();
+    await pass(120_000);
+    expect(phone).toEqual([]);
   });
 });

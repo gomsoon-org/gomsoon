@@ -4,4 +4,6 @@
     <string name="title_activity_main">Gomsoon</string>
     <string name="package_name">com.gomsoon.app</string>
     <string name="custom_url_scheme">com.gomsoon.app</string>
+    <string name="notification_channel">Agents</string>
+    <string name="notifications_missed">Many notifications came while this phone was offline. Open Gomsoon to see your chats.</string>
 </resources>
