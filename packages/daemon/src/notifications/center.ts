@@ -365,8 +365,13 @@ export class NotificationCenter {
       return onMac;
     }
     this.beforePhones.delete(id);
-    const onPhones = await phones.send(notification);
-    return onMac.sent ? onMac : this.logged(onPhones);
+    if (onMac.sent) {
+      void phones.send(notification).then((delivery) => this.logged(delivery));
+      return onMac;
+    }
+    // Only these wait for the answer.
+    const awaited = notification.kind === "agent_message" || notification.kind === "plugin_message";
+    return this.logged(await phones.send(notification, { awaited }));
   }
 
   private logged(delivery: NotificationDelivery): NotificationDelivery {

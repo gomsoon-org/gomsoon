@@ -32,8 +32,11 @@ const PADDING_BYTES = 256;
 const MAX_PAYLOAD_BYTES = 11 * PADDING_BYTES;
 const MAX_TITLE_CHARS = 200;
 const REQUEST_TIMEOUT_MS = 25_000;
-/** Two minutes in all, for a relay that restarts or a Mac that has just woken up. */
-const RETRY_DELAYS_MS = [1_000, 4_000, 10_000, 15_000, 30_000, 30_000, 30_000];
+/**
+ * Two minutes in all, for a relay that restarts or a Mac that has just woken up. Later messages for
+ * the same phone wait behind, so no single wait is long.
+ */
+const RETRY_DELAYS_MS = [1_000, 4_000, 10_000, ...Array<number>(7).fill(15_000)];
 /** Retries when an agent, a plugin or the user waits to hear whether it was sent. */
 const AWAITED_RETRIES = 2;
 /** Notifications remembered for each phone, to be taken back once the user has seen them. */
@@ -167,6 +170,10 @@ export class Phones {
   /** One message at a time for each phone, so that one is never taken back before it is sent. */
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly sending = new Set<Sending>();
+  /** Ends the wait before the next try to a phone. */
+  private readonly waits = new Map<string, () => void>();
+  /** Set once the daemon closes: every message still gets a try, but no more retries. */
+  private ending = false;
   private writing: Promise<void> = Promise.resolve();
   private readonly closing = new AbortController();
 
@@ -216,6 +223,8 @@ export class Phones {
 
   private enqueue<T>(deviceId: string, work: () => Promise<T>): Promise<T> {
     const run = (this.queues.get(deviceId) ?? Promise.resolve()).then(work);
+    // What waits to be tried again would hold this up.
+    this.waits.get(deviceId)?.();
     const settled = run.catch(() => undefined);
     this.queues.set(deviceId, settled);
     void settled.then(() => {
@@ -300,7 +309,7 @@ export class Phones {
     const saved = this.save();
     const { registration } = phone;
     if (registration) {
-      await this.enqueue(deviceId, () => this.post(registration, { type: "unpair" }));
+      await this.enqueue(deviceId, () => this.post(deviceId, registration, { type: "unpair" }));
     }
     await saved;
   }
@@ -309,12 +318,18 @@ export class Phones {
     await Promise.all([...this.phones.keys()].map((deviceId) => this.forget(deviceId)));
   }
 
-  /** Sends to every phone that wants it. Sent when any phone's push service took it. */
-  async send(notification: Notification): Promise<NotificationDelivery> {
+  /**
+   * Sends to every phone that wants it. Sent when any phone's push service took it. `awaited` gives
+   * up sooner, for a caller that waits for the answer.
+   */
+  async send(
+    notification: Notification,
+    options: { awaited?: boolean } = {},
+  ): Promise<NotificationDelivery> {
     const wanting = this.reachable().filter((phone) =>
       wantsKind(phone.preferences, notification.kind),
     );
-    return this.show(wanting, notification);
+    return this.show(wanting, notification, options.awaited ? AWAITED_RETRIES : undefined);
   }
 
   /** Shows a test on the phone that asked for it. */
@@ -327,12 +342,14 @@ export class Phones {
         title: "Gomsoon",
         body: "Notifications work on this phone.",
       },
+      AWAITED_RETRIES,
     );
   }
 
   private async show(
     phones: ReadonlyArray<{ deviceId: string }>,
     notification: Notification,
+    retries?: number,
   ): Promise<NotificationDelivery> {
     const { id, kind, title, body, target } = notification;
     const payload: PushPayload = {
@@ -350,7 +367,10 @@ export class Phones {
         this.sending.add(sending);
         return this.enqueue(deviceId, async () => {
           if (sending.seen) return "stopped";
-          const outcome = await this.deliver(deviceId, payload, () => !sending.seen);
+          const outcome = await this.deliver(deviceId, payload, {
+            wanted: () => !sending.seen,
+            retries,
+          });
           const phone = this.phones.get(deviceId);
           // An answer that got lost may still have reached the phone.
           const mayBeThere = outcome === "sent" || outcome === "unreachable" || sending.seen;
@@ -373,8 +393,12 @@ export class Phones {
   /** Takes back what the user has seen elsewhere. `seenOn` clears its own notifications itself. */
   async settle(seen: Seen, seenOn?: string): Promise<void> {
     for (const sending of this.sending) if (isSeen(sending.item, seen)) sending.seen = true;
+    const isAbout = ({ deviceId, shown }: Phone) =>
+      shown.some((item) => isSeen(item, seen)) ||
+      [...this.sending].some((sending) => sending.seen && sending.deviceId === deviceId);
+    const about = [...this.phones.values()].filter(isAbout);
     await Promise.all(
-      [...this.phones.keys()].map((deviceId) =>
+      about.map(({ deviceId }) =>
         this.enqueue(deviceId, async () => {
           const phone = this.phones.get(deviceId);
           const ids = phone?.shown.filter((item) => isSeen(item, seen)).map((item) => item.id);
@@ -395,14 +419,14 @@ export class Phones {
   private async deliver(
     deviceId: string,
     payload: PushPayload,
-    wanted: () => boolean = () => true,
+    { wanted = () => true, retries }: { wanted?: () => boolean; retries?: number } = {},
   ): Promise<Outcome> {
     const current = () =>
       this.options.isPaired(deviceId) ? this.phones.get(deviceId)?.registration : undefined;
     const registration = current();
     if (!registration) return "stopped";
     const allowed = () => current() !== undefined && wanted();
-    const outcome = await this.post(registration, payload, allowed);
+    const outcome = await this.post(deviceId, registration, payload, { allowed, retries });
     const phone = this.phones.get(deviceId);
     if (outcome === "gone" && phone?.registration?.token === registration.token) {
       delete phone.registration;
@@ -413,9 +437,10 @@ export class Phones {
   }
 
   private async post(
+    deviceId: string,
     { token, key }: PushRegistration,
     payload: PushPayload,
-    allowed: () => boolean = () => true,
+    { allowed = () => true, retries }: { allowed?: () => boolean; retries?: number } = {},
   ): Promise<Outcome> {
     // Every try carries the same message, which the phone shows once.
     const body = JSON.stringify({
@@ -423,14 +448,8 @@ export class Phones {
       data: encrypt(payload, key),
       ...(payload.type === "dismiss" ? { quiet: true } : {}),
     });
-    const awaited =
-      payload.type === "show" &&
-      ["agent_message", "plugin_message", "test"].includes(payload.kind);
-    const delays = (this.options.retryDelaysMs ?? RETRY_DELAYS_MS).slice(
-      0,
-      awaited ? AWAITED_RETRIES : undefined,
-    );
-    for (let attempt = 0; ; attempt += 1) {
+    const delays = (this.options.retryDelaysMs ?? RETRY_DELAYS_MS).slice(0, retries);
+    for (let waited = 0; ; ) {
       if (!allowed()) return "stopped";
       try {
         const res = await (this.options.fetch ?? fetch)(this.options.url, {
@@ -448,19 +467,26 @@ export class Phones {
       } catch {
         // tried again below
       }
-      const delay = delays[attempt];
-      if (delay === undefined || this.closing.signal.aborted) return "unreachable";
+      const delay = delays[waited];
+      if (delay === undefined || this.ending) return "unreachable";
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, delay);
-        this.closing.signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), {
-          once: true,
+        const timer = setTimeout(() => {
+          waited += 1;
+          resolve();
+        }, delay);
+        this.waits.set(deviceId, () => {
+          clearTimeout(timer);
+          resolve();
         });
       });
+      this.waits.delete(deviceId);
     }
   }
 
   /** Lets what is being sent go out first, unless that takes long. */
   async close(): Promise<void> {
+    this.ending = true;
+    for (const endWait of this.waits.values()) endWait();
     const sent = Promise.all(this.queues.values());
     const timer = setTimeout(() => this.closing.abort(), this.options.closeWaitMs ?? CLOSE_WAIT_MS);
     await sent;

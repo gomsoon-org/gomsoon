@@ -63,6 +63,8 @@ public class PushPlugin extends Plugin {
 
     @Override
     protected void handleOnNewIntent(Intent intent) {
+        // Android would hand the first one over again to an activity it makes anew.
+        getActivity().setIntent(intent);
         open(intent);
     }
 

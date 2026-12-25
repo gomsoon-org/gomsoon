@@ -109,6 +109,14 @@ describe("POST /push", () => {
     expect(sent).toEqual([]);
   });
 
+  it("takes nothing from a web page, which could make its visitors send", async () => {
+    const { post, sent } = await relayWith();
+    const refused = { status: 415, body: { error: "invalid_push" } };
+    expect(await post(message, { "content-type": "text/plain" })).toEqual(refused);
+    expect(sent).toEqual([]);
+    expect((await post(message, { "content-type": "application/json; charset=utf-8" })).status).toBe(200);
+  });
+
   it("accepts only POST", async () => {
     const { url } = await relayWith();
     expect((await fetch(`${url}/push`)).status).toBe(404);
@@ -144,7 +152,11 @@ describe("POST /push", () => {
     const slow = [1, 2].map((part) => {
       const req = request(`${url}/push`, {
         method: "POST",
-        headers: { "content-length": "50", "x-forwarded-for": `2001:db8:1:${part}::7` },
+        headers: {
+          "content-type": "application/json",
+          "content-length": "50",
+          "x-forwarded-for": `2001:db8:1:${part}::7`,
+        },
       });
       req.on("error", () => undefined);
       req.write("{");
@@ -171,7 +183,10 @@ describe("POST /push", () => {
     expect((await slow.post(message)).status).toBe(502);
 
     const status = await new Promise<number | string>((resolve) => {
-      const req = request(`${slow.url}/push`, { method: "POST", headers: { "content-length": "50" } });
+      const req = request(`${slow.url}/push`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "content-length": "50" },
+      });
       req.on("response", (res) => resolve(res.statusCode ?? 0));
       req.on("error", (error) => resolve((error as NodeJS.ErrnoException).code ?? "error"));
       req.write("{");

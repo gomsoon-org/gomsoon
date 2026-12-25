@@ -517,6 +517,10 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     try {
       const { pushSender } = options;
       if (!pushSender) throw new PushRequestError(503, "push_not_configured");
+      // A web page can only send this type after asking, and nothing here answers that question.
+      if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) {
+        throw new PushRequestError(415, "invalid_push");
+      }
       await push(pushSender, clientAddress(req, trustProxy), req);
     } catch (error) {
       const known = error instanceof PushRequestError;

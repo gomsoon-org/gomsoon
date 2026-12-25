@@ -578,6 +578,7 @@ describe("a paired phone", () => {
     const mac: Array<{ notification: Notification; open: () => void }> = [];
     const phone: Notification[] = [];
     const settled: unknown[] = [];
+    const awaited: boolean[] = [];
     const preferences = NotificationPreferencesSchema.parse(options.preferences ?? {});
     const wanted = options.phoneWants ?? ["failed", "permission", "agent_message"];
     const center = new NotificationCenter({
@@ -600,8 +601,9 @@ describe("a paired phone", () => {
       phones: {
         registered: () => true,
         wants: (kind) => wanted.includes(kind),
-        send: async (notification) => {
+        send: async (notification, options) => {
           phone.push(notification);
+          awaited.push(options?.awaited ?? false);
           return { sent: true };
         },
         settle: async (seen, on) => void settled.push(on ? [seen, on] : seen),
@@ -611,7 +613,7 @@ describe("a paired phone", () => {
       isRunChat: () => false,
       isAwaiting: () => false,
     });
-    return { center, state, chats, mac, phone, settled };
+    return { center, state, chats, mac, phone, settled, awaited };
   }
 
   beforeEach(() => {
@@ -720,6 +722,13 @@ describe("a paired phone", () => {
   it("counts when an agent asks whether its message was sent", async () => {
     const onlyPhone = withPhone({ mac: "none" });
     expect(await onlyPhone.center.notifyFromAgent("chat-1", message)).toEqual({ status: "sent" });
+    onlyPhone.center.onChatEvent(finished("chat-2", "error"));
+    await pass(0);
+    // Only the agent waits for the answer, and only when the Mac has not given it already.
+    expect(onlyPhone.awaited).toEqual([true, false]);
+    const locked = withPhone({ here: false });
+    expect(await locked.center.notifyFromAgent("chat-1", message)).toEqual({ status: "sent" });
+    expect(locked.awaited).toEqual([false]);
     const nobody = withPhone({ mac: "none", phoneWants: [] });
     expect(await nobody.center.notifyFromAgent("chat-1", message)).toEqual({
       status: "suppressed",

@@ -39,7 +39,7 @@ function decrypt(data: string, key: string): PushPayload {
   ) as PushPayload;
 }
 
-async function setup(options: { homeDir?: string; paired?: Set<string>; closeWaitMs?: number } = {}) {
+async function setup(options: { homeDir?: string; paired?: Set<string>; closeWaitMs?: number; delays?: number[] } = {}) {
   const homeDir = options.homeDir ?? (await mkdtemp(join(tmpdir(), "gomsoon-phones-")));
   if (!options.homeDir) roots.push(homeDir);
   const paired = options.paired ?? new Set(["dev-a", "dev-b"]);
@@ -51,7 +51,7 @@ async function setup(options: { homeDir?: string; paired?: Set<string>; closeWai
     url: "https://push.example/push",
     isPaired: (deviceId) => paired.has(deviceId),
     now: () => 1_700_000_000_000,
-    retryDelaysMs: options.closeWaitMs ? [60_000] : [1, 1, 1, 1],
+    retryDelaysMs: options.delays ?? [1, 1, 1, 1],
     closeWaitMs: options.closeWaitMs,
     fetch: async (url, init) => {
       inits.push(init!);
@@ -196,9 +196,9 @@ describe("phones that get notifications", () => {
     await quick.phones.close();
     expect(await sending).toEqual({ sent: true });
 
-    const stuck = await setup({ closeWaitMs: 20 });
+    const stuck = await setup({ closeWaitMs: 20, delays: [60_000] });
     await stuck.phones.register("dev-a", phoneA);
-    stuck.answers.push(...Array.from({ length: 1000 }, () => 503));
+    stuck.answers.push(() => new Promise((resolve) => setTimeout(() => resolve(200), 100)));
     const lost = stuck.phones.send(failed);
     await stuck.phones.close();
     expect(await lost).toMatchObject({ sent: false });
@@ -298,7 +298,7 @@ describe("a phone that cannot be reached", () => {
     expect(await phones.send(failed)).toEqual({ sent: true });
     expect(requests).toHaveLength(5);
     for (const send of [
-      () => phones.send({ ...failed, id: "n-2", kind: "agent_message" }),
+      () => phones.send({ ...failed, id: "n-2", kind: "agent_message" }, { awaited: true }),
       () => phones.sendTest("dev-a"),
     ]) {
       requests.length = 0;
@@ -306,6 +306,47 @@ describe("a phone that cannot be reached", () => {
       expect(await send()).toMatchObject({ sent: false });
       expect(requests).toHaveLength(3);
     }
+  });
+
+  it("is tried again as soon as there is something new, without using up the later tries", async () => {
+    const { phones, requests, answers } = await setup({ delays: [60_000] });
+    await phones.register("dev-a", phoneA);
+    answers.push(502, 502);
+    const sends = [phones.send(failed)];
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    // The chats the user looks at meanwhile are not about this phone.
+    await phones.settle({ chatId: "chat-9" });
+    expect(requests).toHaveLength(1);
+    sends.push(phones.send({ ...failed, id: "n-2" }));
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    sends.push(phones.send({ ...failed, id: "n-3" }));
+    expect(await Promise.all(sends)).toEqual([{ sent: true }, { sent: true }, { sent: true }]);
+  });
+
+  it("is told that it was unpaired at once, also while another message waits", async () => {
+    const { phones, paired, requests, answers } = await setup({ delays: [60_000] });
+    await phones.register("dev-a", phoneA);
+    answers.push(502);
+    const sending = phones.send(failed);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    paired.delete("dev-a");
+    await phones.forget("dev-a");
+    expect(await sending).toMatchObject({ sent: false });
+    expect(requests.map((r) => decrypt(r.data, phoneA.key).type)).toEqual(["show", "unpair"]);
+  });
+
+  it("gets one more try of everything that waits when the app quits", async () => {
+    const { phones, requests, answers } = await setup({ delays: [60_000, 60_000] });
+    await phones.register("dev-a", phoneA);
+    answers.push(502);
+    const first = phones.send(failed);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    answers.push(502, 502);
+    const second = phones.send({ ...failed, id: "n-2" });
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    await phones.close();
+    expect(await first).toMatchObject({ sent: false });
+    expect(await second).toEqual({ sent: true });
   });
 
   it("is not told any more of what the user has seen since the first try", async () => {
