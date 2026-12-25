@@ -51,10 +51,9 @@ if (args.includes("exec")) {
     if (msg.method === "turn/start") {
       log({ method: msg.method, params: msg.params });
       say({ id: msg.id, result: { turn: { id: "turn-1" } } });
-      return;
+      return done();
     }
   });
-  setTimeout(done, 100);
 }
 `;
 
