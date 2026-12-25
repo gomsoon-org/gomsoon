@@ -434,6 +434,44 @@ export const NotificationPreferencesSchema = z.object({
 });
 export type NotificationPreferences = z.infer<typeof NotificationPreferencesSchema>;
 
+/**
+ * Takes the encrypted notifications of every Mac, also of those that use a relay of their own: only
+ * the project the phone app was built with can wake the phone.
+ */
+export const HOSTED_PUSH_URL = "https://relay.gomsoon.com/push";
+
+/** Where and how a paired phone gets notifications while the app is closed. */
+export const PushRegistrationSchema = z.object({
+  /** The phone's address at the push service. */
+  token: z.string().regex(/^[A-Za-z0-9_:-]{16,1024}$/),
+  /** The AES-256 key the phone made for this Mac, in base64. */
+  key: z.string().regex(/^[A-Za-z0-9+/]{43}=$/),
+});
+export type PushRegistration = z.infer<typeof PushRegistrationSchema>;
+
+/** A phone's own choices. `enabled` turns on with a registration and off without one. */
+export const PushPreferencesPatchSchema = NotificationPreferencesSchema.omit({ enabled: true })
+  .partial()
+  .strict();
+export type PushPreferencesPatch = Partial<Omit<NotificationPreferences, "enabled">>;
+
+/** What the Mac encrypts for a phone. */
+export type PushPayload =
+  | {
+      type: "show";
+      id: string;
+      kind: string;
+      title: string;
+      body: string;
+      /** When it happened, in milliseconds since 1970. */
+      at: number;
+      target?: NotificationTarget;
+    }
+  /** The user has seen these elsewhere. */
+  | { type: "dismiss"; ids: string[] }
+  /** The Mac no longer knows this phone. */
+  | { type: "unpair" };
+
 /** What opens when the user picks a notification. */
 export type NotificationTarget =
   | { type: "chat"; chatId: string }

@@ -3,3 +3,4 @@
 **/*.test.ts
 **/.env
 .git
+**/secrets

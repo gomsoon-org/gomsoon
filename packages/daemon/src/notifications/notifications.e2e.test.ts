@@ -187,6 +187,7 @@ describe("notifications from a running daemon", () => {
       expect(result, mode).toEqual({ isError: false, text: JSON.stringify({ status: "sent" }) });
       expect(h.sent).toEqual([
         {
+          id: expect.any(String),
           kind: "agent_message",
           title: "Report ready",
           body: "Three items need a look.",
@@ -223,6 +224,7 @@ describe("notifications from a running daemon", () => {
     await h.turn(id, "hello again");
     expect(h.sent).toEqual([
       {
+        id: expect.any(String),
         kind: "finished",
         title: "Fix the parser",
         body: "Finished: claude says: hello again",
@@ -249,6 +251,8 @@ describe("notifications from a running daemon", () => {
     await h.turn(id, "NEEDS PERMISSION", "ask");
     expect(h.sent).toEqual([
       {
+        id: expect.any(String),
+        requestId: expect.any(String),
         kind: "permission",
         title: "Fix the parser",
         body: "Waiting for permission: rm build",
@@ -293,6 +297,7 @@ describe("notifications from a running daemon", () => {
     await waitFor(async () => h.sent.length > 0, "the run's notification");
     expect(h.sent).toEqual([
       {
+        id: expect.any(String),
         kind: "finished",
         title: "Nightly check",
         body: "Scheduled run finished: claude says: Report the state",

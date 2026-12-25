@@ -3,6 +3,10 @@
 The relay forwards end-to-end encrypted frames between a Gomsoon daemon and its paired devices. It
 keeps no messages and cannot read them.
 
+It also hands notifications for paired phones to Firebase Cloud Messaging, which wakes a phone while
+the app is closed. The Mac encrypts them for the phone, so neither the relay nor Google can read them.
+Google keeps the ones for a phone that is offline; the relay does not.
+
 Gomsoon uses the hosted relay at `wss://relay.gomsoon.com/relay` unless you save another address. The
 Mac connects to it only while a device is paired or a pairing QR code is open.
 
@@ -23,6 +27,22 @@ Then enter `wss://relay.example.com/relay` under **Settings → Remote access** 
 and scan a new QR code with each phone: a paired phone keeps the address it was paired with. Clear the
 field to go back to the hosted relay.
 
+Notifications always go through the hosted relay, because Google only accepts them from the project the
+Gomsoon app was built with. Your own relay needs no push credentials.
+
+## Push notifications
+
+A relay sends notifications when it has the key of a Google service account that may use Firebase Cloud
+Messaging:
+
+```bash
+GOMSOON_RELAY_FCM_CREDENTIALS=~/keys/push.json \
+  packages/relay/deploy/deploy.sh root@<server> relay.example.com
+```
+
+The key is copied to `packages/relay/deploy/secrets/fcm.json` on the server, readable only by the relay.
+Later deploys keep it. `/healthz` reports `"push":true` when it is in use.
+
 ## Limits
 
 | Limit | Default |
@@ -30,6 +50,8 @@ field to go back to the hosted relay.
 | Routes per address | 16 |
 | Connections per address, per IPv6 /48 | 64, 128 |
 | New connections per address | 60 at once, then 1 per second |
+| Notifications per address, per IPv6 /48 | 60, 120 at once, then 1, 2 per second |
+| Notifications of one /48 handled at once | 8 |
 | Routes, connections in total | 512, 512 (new Macs may take 384) |
 | Clients per route | 8 |
 | Frame size | 1 MiB |
@@ -118,5 +140,6 @@ GOMSOON_RELAY_PORT=8787 pnpm --filter @gomsoon/relay start
 | `GOMSOON_RELAY_STATE_DIR` | Directory that keeps the month's transfer count |
 | `GOMSOON_RELAY_MONTHLY_GB` | Monthly transfer limit |
 | `GOMSOON_RELAY_DAILY_GB_PER_ADDRESS` | Daily transfer limit for one address |
+| `GOMSOON_RELAY_FCM_CREDENTIALS_FILE` | Google service account key for push notifications |
 
 Daemons and clients require `wss://` for any host other than localhost.

@@ -967,6 +967,17 @@ export function sendTestNotification(): Promise<NotificationDelivery> {
   return requestJson<NotificationDelivery>("/api/notifications/test", { method: "POST" }, 15_000);
 }
 
+/** This phone's own notifications, which the paired Mac keeps. */
+export function requestPhoneNotifications(
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<unknown> {
+  const init = { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
+  // The Mac tries the push service a few times before it answers.
+  return requestJson<unknown>(path, init, 45_000);
+}
+
 export function setLoginItem(openAtLogin: boolean): Promise<LoginItemStatus> {
   const init = { method: "PUT", body: JSON.stringify({ openAtLogin }) };
   return requestJson<LoginItemStatus>("/api/login-item", init);

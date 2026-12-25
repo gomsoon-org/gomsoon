@@ -97,7 +97,20 @@ The Mac app notifies when an agent finishes, fails, or waits for permission, and
 - Notifications carry the start of the reply or the command that waits for permission, so they can show on a locked screen. macOS can hide previews there.
 - `notify_user` takes a title of up to 160 characters and a body of up to 500, needs no approval, and works once a minute for each chat. It answers `sent`, or `suppressed` with a reason. When the notification could not be delivered it returns an error, including when macOS has not allowed Gomsoon to send notifications and when the daemon runs without the Mac app.
 - Quitting the app removes its notifications from Notification Center.
-- Paired devices do not get notifications yet and cannot change these settings. While the Mac app shows another host, picking a notification only brings the app forward.
+- While the Mac app shows another host, picking a notification only brings the app forward.
+
+### On a paired Android phone
+
+- The app asks once after pairing whether to turn notifications on. Each phone has its own Notifications page with the same switches as the Mac, which change nothing on the Mac or on other phones.
+- They arrive while the app is closed and the phone is locked. Tapping one opens its chat.
+- While the user is at the Mac, the Mac shows a notification first, and the phone rings if it has not been opened there within a minute, or as soon as the user locks the Mac, lets it sleep or quits the app. When the Mac is locked, has had no input for three minutes, or did not show the notification, the phone rings at once.
+- Opening a notification or its chat on the Mac, or answering the permission request, removes it from the phone.
+- A phone that was offline gets what it missed once it is back, each once and without what has been opened since. Google keeps messages for up to four weeks and drops them all when more than 100 are waiting; the phone then says that it missed many.
+- Unpairing a phone stops its notifications and removes the ones it shows.
+- Neither the relay nor Google can read a notification. They see the phone's address at Google, when a message is sent, its rough size, and whether it shows something or takes something back.
+- When the Mac or the relay is offline, sending is tried again for about two minutes and then given up.
+- Google may give the phone a new address while the app is closed. The phone then asks the user to open the app, which tells the Mac.
+- They need Google Play services. iPhones and paired browsers get none.
 
 ## Plugins
 

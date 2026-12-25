@@ -9,6 +9,7 @@ import {
 } from "./notifications.js";
 
 const notification: Notification = {
+  id: "n-1",
   kind: "failed",
   title: "Fix the parser",
   body: "Failed",
@@ -54,9 +55,18 @@ describe("Mac notifications", () => {
 
   it("brings the app forward for a notification about nothing in particular", async () => {
     const h = setup();
-    await h.sender.send({ kind: "test", title: "Gomsoon", body: "Notifications work." });
+    await h.sender.send({ id: "n-2", kind: "test", title: "Gomsoon", body: "Notifications work." });
     h.shown[0]!.emit("click");
     expect(h.opened).toEqual([undefined]);
+  });
+
+  it("says when a notification was opened, so that phones do not ring for it", async () => {
+    const h = setup();
+    const opened = vi.fn();
+    await h.sender.send(notification, opened);
+    expect(opened).not.toHaveBeenCalled();
+    h.shown[0]!.emit("click");
+    expect(opened).toHaveBeenCalledTimes(1);
   });
 
   it("does not claim to have sent what macOS does not take", async () => {

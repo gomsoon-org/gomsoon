@@ -36,6 +36,8 @@ import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { LoginItemRow } from "./LoginItemRow";
 import { NotificationSettings } from "../notifications/NotificationSettings";
+import { PhoneNotificationSettings } from "../notifications/PhoneNotificationSettings";
+import { thisPhone } from "../notifications/this-phone";
 import { PluginsSettings } from "../plugins/PluginsSettings";
 import { ShortcutsSettings } from "../shortcuts/ShortcutsSettings";
 import { ToggleSwitch } from "./ToggleSwitch";
@@ -43,7 +45,7 @@ import { SETTINGS_SECTIONS, type SettingsSectionId } from "./catalog";
 import { ArrowLeftIcon, PlusIcon, RefreshIcon, SearchIcon, SectionIcon } from "./icons";
 import { scrollIntoViewAsync } from "./reveal";
 import { RemoteAccessSection } from "./RemoteAccessSection";
-import { searchSettings, type SettingsSearchItem } from "./search";
+import { forPhone, searchSettings, type SettingsSearchItem } from "./search";
 import {
   buildConfigDiffPatch,
   formatCommandOverride,
@@ -159,8 +161,9 @@ export function SettingsScreen({
   const [cliOpen, setCliOpen] = useState(false);
   // The accounts store only ever holds this machine's accounts, so never show it as a remote host's.
   const remoteHost = getActiveRemoteHost();
-  // What a Mac notifies about is set on that Mac, so a paired client has no such page.
-  const paired = remoteHost !== null || nativeMobile;
+  // Each device has its own notifications: a Mac's are set on that Mac, a paired phone's here.
+  const phone = remoteHost ? thisPhone : null;
+  const noNotifications = !phone && (remoteHost !== null || nativeMobile);
   const accountsUnavailableReason = remoteHost
     ? `Provider accounts for ${remoteHost.hostName} can only be managed on that Mac.`
     : nativeMobile
@@ -506,9 +509,9 @@ export function SettingsScreen({
   const searchResults = useMemo(
     () =>
       searchSettings(settingsItems, query).filter(
-        (item) => !(paired && item.section === "notifications"),
+        (item) => !(noNotifications && item.section === "notifications"),
       ),
-    [settingsItems, query, paired],
+    [settingsItems, query, noNotifications],
   );
   const hasQuery = query.trim().length > 0;
 
@@ -786,10 +789,12 @@ export function SettingsScreen({
     }
   };
 
-  const activeSectionMeta = SETTINGS_SECTIONS.find((s) => s.id === section)!;
+  const sectionMeta = SETTINGS_SECTIONS.find((s) => s.id === section)!;
+  const sectionText = { title: sectionMeta.label, description: sectionMeta.description };
+  const { title, description } = thisPhone ? forPhone(section, sectionText) : sectionText;
   const workspaceSections = SETTINGS_SECTIONS.filter((s) => s.group === "Workspace");
   const hostSections = SETTINGS_SECTIONS.filter(
-    (s) => s.group === "Host & Agents" && !(paired && s.id === "notifications"),
+    (s) => s.group === "Host & Agents" && !(noNotifications && s.id === "notifications"),
   );
 
   const rowClass = (controlId: string, opts?: { col?: boolean; stackMobile?: boolean }) =>
@@ -1270,8 +1275,8 @@ export function SettingsScreen({
         </button>
 
         <header className="gm-settings-head">
-          <h1 className="gm-settings-title">{activeSectionMeta.label}</h1>
-          <p className="gm-settings-sub">{activeSectionMeta.description}</p>
+          <h1 className="gm-settings-title">{title}</h1>
+          <p className="gm-settings-sub">{description}</p>
         </header>
 
         {loadError && (
@@ -1893,8 +1898,14 @@ export function SettingsScreen({
             )}
 
             {section === "notifications" &&
-              (paired ? (
-                <p className="gm-setting-desc">Notifications are set up on the Mac itself.</p>
+              (phone ? (
+                <PhoneNotificationSettings phone={phone} rowClass={rowClass} />
+              ) : noNotifications ? (
+                <p className="gm-setting-desc">
+                  {nativeMobile
+                    ? "Pair this phone with a Mac to get notifications here."
+                    : "Notifications are set up on the Mac itself."}
+                </p>
               ) : (
                 <NotificationSettings rowClass={rowClass} onConfigSynced={onConfigSynced} />
               ))}
