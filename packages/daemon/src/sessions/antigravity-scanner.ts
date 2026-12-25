@@ -51,10 +51,54 @@ function decodeWorkspaceUri(uri: string): string | null {
   return trimmed.startsWith("/") ? trimmed : null;
 }
 
-function stripUserRequestWrapper(raw: string): string {
+const OPEN_USER_REQUEST = "<USER_REQUEST>";
+const CLOSE_USER_REQUEST = "</USER_REQUEST>";
+const TRAILING_TAG_OPEN_RE = /^<([A-Z][A-Z0-9_]*)>/;
+
+function isTrailingMetadataBlocks(rest: string): boolean {
+  let pos = 0;
+  const len = rest.length;
+  while (pos < len) {
+    while (pos < len && /\s/.test(rest[pos]!)) pos += 1;
+    if (pos >= len) break;
+    const openMatch = TRAILING_TAG_OPEN_RE.exec(rest.slice(pos));
+    if (!openMatch) return false;
+    const tag = openMatch[1]!;
+    const openToken = `<${tag}>`;
+    const closeToken = `</${tag}>`;
+    pos += openToken.length;
+    let depth = 1;
+    while (depth > 0) {
+      const nextOpen = rest.indexOf(openToken, pos);
+      const nextClose = rest.indexOf(closeToken, pos);
+      if (nextClose === -1) return false;
+      if (nextOpen !== -1 && nextOpen < nextClose) {
+        depth += 1;
+        pos = nextOpen + openToken.length;
+      } else {
+        depth -= 1;
+        pos = nextClose + closeToken.length;
+      }
+    }
+  }
+  return true;
+}
+
+export function stripUserRequestWrapper(raw: string): string {
   const trimmed = raw.trim();
-  const match = /^<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>$/.exec(trimmed);
-  return match ? match[1]!.trim() : trimmed;
+  if (!trimmed.startsWith(OPEN_USER_REQUEST)) return trimmed;
+
+  let searchEnd = trimmed.length;
+  while (searchEnd > OPEN_USER_REQUEST.length) {
+    const closeIdx = trimmed.lastIndexOf(CLOSE_USER_REQUEST, searchEnd - 1);
+    if (closeIdx < OPEN_USER_REQUEST.length) break;
+    const rest = trimmed.slice(closeIdx + CLOSE_USER_REQUEST.length);
+    if (isTrailingMetadataBlocks(rest)) {
+      return trimmed.slice(OPEN_USER_REQUEST.length, closeIdx).trim();
+    }
+    searchEnd = closeIdx;
+  }
+  return trimmed;
 }
 
 function extractAntigravityToolName(record: Record<string, unknown>): string {

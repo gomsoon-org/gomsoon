@@ -332,4 +332,79 @@ describe("SessionImportService", () => {
     expect(result.workspacesCreated).toBe(0);
     expect(service.listWorkspaces()).toHaveLength(0);
   });
+
+  it("cleans previously stored Antigravity wrapper blocks on transcript load without mutating disk or non-Antigravity chats", async () => {
+    const env = await seedAllProviders();
+    const service = await SessionImportService.create({
+      homeDir: env.homeDir,
+      scannerRoots: {
+        claudeDir: env.claudeDir,
+        codexDir: env.codexDir,
+        geminiDir: env.geminiDir,
+      },
+    });
+    await service.importAllActiveSessions();
+
+    const agRecord = service.listImportedSessions().find((s) => s.provider === "antigravity")!;
+    const claudeRecord = service.listImportedSessions().find((s) => s.provider === "claude")!;
+    const wrappedPrompt = [
+      "<USER_REQUEST>",
+      "Reply with the single word: ok",
+      "</USER_REQUEST>",
+      "<ADDITIONAL_METADATA>",
+      "The current local time is: 2026-12-25T12:00:00+11:00.",
+      "</ADDITIONAL_METADATA>",
+      "<USER_SETTINGS_CHANGE>",
+      "Model changed.",
+      "</USER_SETTINGS_CHANGE>",
+    ].join("\n");
+    const plainWithTags = "Check <USER_REQUEST> and <ADDITIONAL_METADATA> tags";
+
+    // Simulate legacy transcripts stored before the fix
+    const agTranscriptPath = join(env.homeDir, "transcripts", `${agRecord.id}.json`);
+    const legacyAgTranscript = JSON.stringify({
+      sessionId: agRecord.id,
+      provider: "antigravity",
+      nativeId: agRecord.nativeId,
+      extractedAt: "2026-12-22T05:00:00.000Z",
+      truncated: false,
+      totalMessages: 3,
+      messages: [
+        { id: "m1", role: "user", text: wrappedPrompt, toolCalls: [] },
+        { id: "m2", role: "assistant", text: wrappedPrompt, toolCalls: [] },
+        { id: "m3", role: "user", text: plainWithTags, toolCalls: [] },
+      ],
+    });
+    await writeFile(agTranscriptPath, legacyAgTranscript, "utf8");
+
+    const claudeTranscriptPath = join(env.homeDir, "transcripts", `${claudeRecord.id}.json`);
+    await writeFile(
+      claudeTranscriptPath,
+      JSON.stringify({
+        sessionId: claudeRecord.id,
+        provider: "claude",
+        nativeId: claudeRecord.nativeId,
+        extractedAt: "2026-12-22T05:00:00.000Z",
+        truncated: false,
+        totalMessages: 1,
+        messages: [{ id: "c1", role: "user", text: wrappedPrompt, toolCalls: [] }],
+      }),
+      "utf8",
+    );
+
+    const agLoaded = await service.getTranscript(agRecord.id);
+    expect(agLoaded?.messages.map((m) => m.text)).toEqual([
+      "Reply with the single word: ok",
+      wrappedPrompt,
+      plainWithTags,
+    ]);
+
+    // Stored file on disk is left untouched
+    const { readFile } = await import("node:fs/promises");
+    expect(await readFile(agTranscriptPath, "utf8")).toBe(legacyAgTranscript);
+
+    // Non-Antigravity transcript is untouched
+    const claudeLoaded = await service.getTranscript(claudeRecord.id);
+    expect(claudeLoaded?.messages[0]?.text).toBe(wrappedPrompt);
+  });
 });

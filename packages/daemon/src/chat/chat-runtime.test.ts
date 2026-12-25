@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -896,5 +896,99 @@ rl.on("line", () => {
     expect(descPid).toBeGreaterThan(0);
     // Descendant MUST be dead after turn teardown even though leader exited first and descendant ignored SIGTERM
     expect(() => process.kill(descPid, 0)).toThrow();
+  });
+
+  it("cleans legacy Antigravity USER_REQUEST wrappers on load for persisted imported chats without touching non-imported chats", async () => {
+    const dir = await makeTempDir("gomsoon-ag-load-");
+    const homeDir = join(dir, "home");
+    const sessionsDir = join(homeDir, "chat-sessions");
+    await mkdir(sessionsDir, { recursive: true });
+
+    const wrappedPrompt = [
+      "<USER_REQUEST>",
+      "Reply with the single word: ok",
+      "</USER_REQUEST>",
+      "<ADDITIONAL_METADATA>",
+      "The current local time is: 2026-12-25T12:00:00+11:00.",
+      "</ADDITIONAL_METADATA>",
+      "<USER_SETTINGS_CHANGE>",
+      "Model changed.",
+      "</USER_SETTINGS_CHANGE>",
+    ].join("\n");
+    const plainWithTags = "Please explain <USER_REQUEST> and <ADDITIONAL_METADATA>";
+    const now = "2026-12-25T12:00:00.000Z";
+
+    // Previously imported and continued Antigravity chat
+    await writeFile(
+      join(sessionsDir, "sess-ag-imported.json"),
+      JSON.stringify({
+        sessionId: "sess-ag-imported",
+        workspaceId: "ws-1",
+        provider: "antigravity",
+        nativeId: "ag-native-1",
+        title: "Imported AG",
+        cwd: dir,
+        mode: "auto",
+        status: "idle",
+        revision: 2,
+        activeTurnId: null,
+        pendingPermissions: [],
+        importedAt: now,
+        transcriptTruncated: false,
+        error: null,
+        updatedAt: now,
+        messages: [
+          { id: "m1", role: "user", text: wrappedPrompt, timestamp: now, streaming: false, toolCalls: [] },
+          { id: "m2", role: "assistant", text: "ok", timestamp: now, streaming: false, toolCalls: [] },
+          { id: "m3", role: "user", text: plainWithTags, timestamp: now, streaming: false, toolCalls: [] },
+        ],
+      }),
+      "utf8",
+    );
+
+    // Non-imported Antigravity chat created directly in Gomsoon
+    await writeFile(
+      join(sessionsDir, "chat-ag-native.json"),
+      JSON.stringify({
+        sessionId: "chat-ag-native",
+        workspaceId: "ws-1",
+        provider: "antigravity",
+        nativeId: "ag-native-2",
+        title: "Fresh AG",
+        cwd: dir,
+        mode: "auto",
+        status: "idle",
+        revision: 1,
+        activeTurnId: null,
+        pendingPermissions: [],
+        transcriptTruncated: false,
+        error: null,
+        updatedAt: now,
+        messages: [
+          { id: "n1", role: "user", text: wrappedPrompt, timestamp: now, streaming: false, toolCalls: [] },
+        ],
+      }),
+      "utf8",
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () => DaemonConfigSchema.parse({}),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: now, updatedAt: now }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    const importedState = await runtime.getSession("sess-ag-imported");
+    expect(importedState?.messages.map((m) => m.text)).toEqual([
+      "Reply with the single word: ok",
+      "ok",
+      plainWithTags,
+    ]);
+
+    const freshState = await runtime.getSession("chat-ag-native");
+    expect(freshState?.messages[0]?.text).toBe(wrappedPrompt);
   });
 });

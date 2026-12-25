@@ -370,6 +370,101 @@ describe("native CLI session scanners", () => {
     expect(transcript.messages[1]?.toolCalls).toHaveLength(1);
   });
 
+  it("unwraps Antigravity USER_REQUEST with trailing metadata blocks while preserving unwrapped messages mentioning tags", async () => {
+    const geminiDir = await makeTempDir("gomsoon-ag-unwrap-");
+    const agDir = join(geminiDir, "antigravity-cli");
+    const cacheDir = join(agDir, "cache");
+    const brainLogs = join(agDir, "brain", "ag-meta-1", ".system_generated", "logs");
+    await mkdir(cacheDir, { recursive: true });
+    await mkdir(brainLogs, { recursive: true });
+
+    await writeFile(
+      join(cacheDir, "conversation_metadata.json"),
+      JSON.stringify({
+        conversations: {
+          "ag-meta-1": {
+            is_internal: false,
+            summary: {
+              ID: "ag-meta-1",
+              Title: "Metadata wrapper test",
+              Preview: "Reply with the single word: ok",
+              NumSteps: 6,
+              UpdatedAt: "2026-12-25T12:00:00.000Z",
+              WorkspaceURIs: ["file:///Users/dev/gomsoon"],
+              Archived: false,
+              Internal: false,
+            },
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const agLines = [
+      JSON.stringify({
+        step_index: 0,
+        type: "USER_INPUT",
+        created_at: "2026-12-25T12:00:00Z",
+        content: [
+          "<USER_REQUEST>",
+          "Reply with the single word: ok",
+          "</USER_REQUEST>",
+          "<ADDITIONAL_METADATA>",
+          "The current local time is: 2026-12-25T12:00:00+11:00.",
+          "<SKILL>Some skill note</SKILL>",
+          "</ADDITIONAL_METADATA>",
+          "<USER_SETTINGS_CHANGE>",
+          "The user changed setting Model Selection.",
+          "</USER_SETTINGS_CHANGE>",
+        ].join("\n"),
+      }),
+      JSON.stringify({
+        step_index: 1,
+        type: "USER_INPUT",
+        created_at: "2026-12-25T12:01:00Z",
+        content: [
+          "<USER_REQUEST>",
+          "Fix </USER_REQUEST> and <ADDITIONAL_METADATA> parsing",
+          "</USER_REQUEST>",
+          "<ADDITIONAL_METADATA>",
+          "The current local time is: 2026-12-25T12:01:00+11:00.",
+          "</ADDITIONAL_METADATA>",
+        ].join("\n"),
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: "USER_INPUT",
+        created_at: "2026-12-25T12:02:00Z",
+        content: "Please inspect <USER_REQUEST> and <ADDITIONAL_METADATA> in logs",
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "USER_INPUT",
+        created_at: "2026-12-25T12:03:00Z",
+        content: "<USER_REQUEST>example</USER_REQUEST> is how agy wraps prompts",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        type: "USER_INPUT",
+        created_at: "2026-12-25T12:04:00Z",
+        content: "<USER_REQUEST>foo</USER_REQUEST>\n<ADDITIONAL_METADATA>unclosed",
+      }),
+    ];
+    await writeFile(join(brainLogs, "transcript.jsonl"), `${agLines.join("\n")}\n`, "utf8");
+
+    const found = await scanAntigravitySessions({ geminiDir });
+    const transcript = await extractAntigravityTranscript(found[0]!, {
+      sessionId: "imp-ag-meta",
+    });
+    expect(transcript.messages.map((m) => m.text)).toEqual([
+      "Reply with the single word: ok",
+      "Fix </USER_REQUEST> and <ADDITIONAL_METADATA> parsing",
+      "Please inspect <USER_REQUEST> and <ADDITIONAL_METADATA> in logs",
+      "<USER_REQUEST>example</USER_REQUEST> is how agy wraps prompts",
+      "<USER_REQUEST>foo</USER_REQUEST>\n<ADDITIONAL_METADATA>unclosed",
+    ]);
+  });
+
   it("returns empty arrays for missing directories and throws on unreadable roots", async () => {
     const missing = join(tmpdir(), `gomsoon-missing-${Date.now()}`);
     await expect(scanClaudeSessions({ claudeDir: missing })).resolves.toEqual([]);
