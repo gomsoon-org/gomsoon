@@ -45,7 +45,12 @@ export async function handleScheduleApi(
     return null;
   } catch (error) {
     if (!(error instanceof ScheduleError)) throw error;
-    const code = { 400: "invalid_schedule", 404: "schedule_not_found", 409: "schedule_conflict" };
+    const code = {
+      400: "invalid_schedule",
+      404: "schedule_not_found",
+      409: "schedule_conflict",
+      503: "schedules_unreadable",
+    };
     return ok({ error: code[error.statusCode], message: error.message }, error.statusCode);
   }
 }

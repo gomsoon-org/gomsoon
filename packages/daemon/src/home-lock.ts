@@ -105,7 +105,8 @@ export async function holdHome(homeDir: string, waitMs: number): Promise<() => P
     if (Date.now() >= until) {
       throw new Error(
         `Another Gomsoon daemon is already using ${homeDir}. ` +
-          "Quit it first, or run with another GOMSOON_HOME and GOMSOON_PORT.",
+          // True for the Mac app too, which does not read GOMSOON_PORT.
+          'Quit it first, or run with another GOMSOON_HOME whose config.json has another "port".',
       );
     }
     await sleep(RETRY_MS);
