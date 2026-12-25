@@ -1,0 +1,93 @@
+---
+import NightTop from "../components/NightTop.astro";
+import { DOWNLOADS, LATEST, REPO, SPECS } from "../data/site";
+import Base from "../layouts/Base.astro";
+---
+
+<Base
+  title="Download Gomsoon for Mac and Android"
+  description={`Download Gomsoon ${LATEST.version} for free. The Mac app runs on macOS 13 or later with Apple silicon or Intel, and the Android app on Android 7 or later.`}
+>
+  <NightTop title="Download Gomsoon">
+    <p>Start with the Mac app, where the agents run. Then add your phone. This is version {LATEST.version}.</p>
+  </NightTop>
+
+  <div class="wrap page">
+    <section id="mac">
+      <h2>Mac</h2>
+      <p>For macOS 13 or later. The app is signed and notarized by Apple.</p>
+      <div class="get">
+        <a class="button dark" href={DOWNLOADS.appleSilicon}>Download for Apple silicon</a>
+        <a class="button dark" href={DOWNLOADS.intel}>Download for Intel</a>
+      </div>
+      <p class="hint">Not sure which one? Open the Apple menu and choose About This Mac. A chip called M1 or later is Apple silicon.</p>
+      <ol>
+        <li>Open the downloaded file and drag Gomsoon to Applications.</li>
+        <li>Install and sign in to the agents you want to use: Claude Code, Codex, Gemini CLI or Antigravity.</li>
+        <li>Open Gomsoon and add a workspace folder. A chat starts there.</li>
+      </ol>
+    </section>
+
+    <section id="android">
+      <h2>Android</h2>
+      <p>For Android 7 or later, with Android System WebView up to date. You need the Mac app first.</p>
+      <div class="get">
+        <a class="button dark" href={DOWNLOADS.android}>Download the APK</a>
+      </div>
+      <ol>
+        <li>Open the file on your phone. If Android asks, allow installs from the app you opened it with.</li>
+        <li>On the Mac, open Settings and then Remote access to show the QR code.</li>
+        <li>In the phone app, choose Pair with Mac, scan the code and confirm. After that the phone reconnects by itself.</li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>Before you install</h2>
+      <dl class="specs">
+        {
+          SPECS.map(([name, value]) => (
+            <Fragment>
+              <dt>{name}</dt>
+              <dd>{value}</dd>
+            </Fragment>
+          ))
+        }
+      </dl>
+      <p>
+        Checksums and release notes are on <a href={`${REPO}/releases`}>the releases page</a>. Both apps tell you when a
+        new version is out. The Mac app installs it when you restart, and the phone app opens the Android installer.
+      </p>
+    </section>
+  </div>
+</Base>
+
+<style>
+  .page {
+    display: grid;
+    gap: 5rem;
+    padding-block: 5rem 6rem;
+  }
+  section > p {
+    margin-top: 1rem;
+    max-width: 62ch;
+  }
+  .get {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    margin-top: 1.5rem;
+  }
+  ol {
+    display: grid;
+    gap: 0.6rem;
+    margin-top: 1.8rem;
+    padding-left: 1.3em;
+    max-width: 62ch;
+  }
+  li::marker {
+    font-weight: 700;
+  }
+  dl {
+    margin-top: 1.6rem;
+  }
+</style>

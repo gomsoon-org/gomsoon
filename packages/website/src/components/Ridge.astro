@@ -1,0 +1,34 @@
+---
+/** The top edge of the section below, in that section's color. Goes at the end of the section above. */
+import { RIDGES } from "../data/landscape";
+
+interface Props {
+  color: string;
+  /** Trees on the edge, or a bare hill. */
+  trees?: boolean;
+}
+
+const { color, trees = false } = Astro.props;
+---
+
+<svg
+  class:list={["ridge", { trees }]}
+  viewBox={trees ? "0 370 1600 230" : "0 255 1600 150"}
+  preserveAspectRatio="none"
+  aria-hidden="true"
+  style={`fill: ${color}`}
+>
+  <path d={RIDGES[trees ? 2 : 0]}></path>
+</svg>
+
+<style>
+  .ridge {
+    position: absolute;
+    inset: auto 0 -1px;
+    width: 100%;
+    height: clamp(2.4rem, 6vw, 6rem);
+  }
+  .trees {
+    height: clamp(6.4rem, 14vw, 12.8rem);
+  }
+</style>

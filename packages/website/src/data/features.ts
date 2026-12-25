@@ -1,0 +1,127 @@
+export interface Feature {
+  id: string;
+  title: string;
+  text: string;
+  points: string[];
+}
+
+/** Every claim here follows docs/SPEC.md. */
+export const FEATURES: Feature[] = [
+  {
+    id: "limits",
+    title: "Accounts and limits",
+    text: "Add several subscription accounts for Claude Code, Codex or Gemini CLI and put them in order. When one runs out of quota, the chat continues on the next.",
+    points: [
+      "An expired sign-in moves the chat on too.",
+      "When every account is used up, the chat waits for the first reset and then continues.",
+      "Switching and waiting can each be turned off for these three.",
+      "If the next account does not have the model you chose, the chat stops and tells you instead of switching models.",
+      "Antigravity has a single sign-in, so it does not switch. It always waits for the reset.",
+    ],
+  },
+  {
+    id: "phone",
+    title: "Your phone",
+    text: "Scan a QR code once. The Android app then shows the chats, changes and terminals of your Mac, and you can start work from it too.",
+    points: [
+      "The connection is end-to-end encrypted. The relay in between cannot read it.",
+      "Answer permission requests, read diffs and use a terminal.",
+      "Schedules, worktrees and plugins work from the phone as well.",
+      "Accounts, API keys and pairing stay on the Mac.",
+      "The phone does not get notifications yet.",
+    ],
+  },
+  {
+    id: "worktrees",
+    title: "A folder for every branch",
+    text: "A workspace can be a git worktree, so several agents work on one repository without touching each other’s files.",
+    points: [
+      "The sidebar shows each repository once, with its branches and their chats.",
+      "Ignored files you list in .worktreeinclude are copied into a new worktree.",
+      "Setup commands in gomsoon.json run after you allow them.",
+      "Before it deletes a worktree, Gomsoon lists uncommitted files and unpushed commits. Ignored files go with the folder. The branch stays.",
+    ],
+  },
+  {
+    id: "agents",
+    title: "Agents that start agents",
+    text: "Every agent gets tools to start and follow other agents, even on another provider. It hears back when one finishes, fails or needs an answer.",
+    points: [
+      "A new agent gets the same access mode as the one that started it, or a stricter one. Only Codex runs Auto mode in a sandbox, so a Codex chat in Auto can start an agent that has none.",
+      "In a chat that asks first, you approve each change these tools make.",
+      "In the same workspace, the sidebar shows the new chat under the one that started it.",
+      "You can turn the tools off.",
+    ],
+  },
+  {
+    id: "schedules",
+    title: "Schedules",
+    text: "Save a prompt with a folder, a model and a time. Each run is a new chat, and the history keeps its start, end and result.",
+    points: [
+      "Pick a common pattern or write a cron expression, in the time zone you want.",
+      "Set a limit on the number of runs, or an end date.",
+      "Run one now, without waiting for its time.",
+      "The Mac app can open at login, so schedules run without an open window.",
+    ],
+  },
+  {
+    id: "changes",
+    title: "Changes and terminal",
+    text: "See what changed in the workspace and use a terminal, in the same view as the chat.",
+    points: [
+      "Compare uncommitted changes, or the whole branch.",
+      "A terminal keeps running when you move from the Mac to the phone.",
+      "Send images and files with a message.",
+    ],
+  },
+  {
+    id: "control",
+    title: "Control for each chat",
+    text: "Choose the model and the access mode in the message box, and change them between turns. Claude Code and Codex also let you set the effort.",
+    points: [
+      "The list of models comes from each command line tool.",
+      "A chat can ask before it acts, only plan, or work on its own.",
+      "Only you can give a chat more access. A message sent to it cannot.",
+    ],
+  },
+  {
+    id: "notifications",
+    title: "Notifications on the Mac",
+    text: "The Mac tells you when an agent fails or waits for permission. Pick the notification to open its chat.",
+    points: [
+      "You can add one for finished work.",
+      "You get none for a chat that is already on your screen.",
+      "A chat you started can send you a message of its own.",
+    ],
+  },
+  {
+    id: "import",
+    title: "Your old chats",
+    text: "Import the open sessions of Claude Code, Codex and Antigravity in one step, and continue them here.",
+    points: [
+      "Each one goes under its own project folder.",
+      "Send a message, and the same session continues.",
+      "Sessions you archived are left out.",
+    ],
+  },
+  {
+    id: "find",
+    title: "Finding things",
+    text: "Press Command K to find a chat by its title, run an action or open a setting.",
+    points: [
+      "Pin the chats you use most, and put projects in your own order.",
+      "The sidebar has the same order on the Mac and the phone.",
+      "Change the keyboard shortcuts in Settings.",
+    ],
+  },
+  {
+    id: "plugins",
+    title: "Plugins",
+    text: "A plugin adds agent tools, screens, cards, commands and controls. Install one from a folder or a GitHub repository, or write your own in TypeScript.",
+    points: [
+      "Plugins are off until you install one in the app or turn them on.",
+      "A GitHub plugin stays at the commit you installed until you update it.",
+      "A plugin runs with your access and is not in a sandbox. Its setup commands run when you install it, so install only ones you trust.",
+    ],
+  },
+];

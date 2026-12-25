@@ -1,0 +1,562 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-25T05:28:03Z",
+  "title": "Design System: Gomsoon",
+  "extensions": {
+    "colorMeta": {
+      "moon": {
+        "role": "primary",
+        "displayName": "Moon Yellow",
+        "canonical": "#ffd58a",
+        "tonalRamp": [
+          "oklch(15% 0.047 81)",
+          "oklch(26% 0.073 81)",
+          "oklch(38% 0.094 81)",
+          "oklch(49% 0.104 81)",
+          "oklch(61% 0.104 81)",
+          "oklch(72% 0.094 81)",
+          "oklch(84% 0.063 81)",
+          "oklch(95% 0.026 81)"
+        ]
+      },
+      "bear": {
+        "role": "primary",
+        "displayName": "Bear Gold",
+        "canonical": "#e9b14f",
+        "tonalRamp": [
+          "oklch(15% 0.059 79)",
+          "oklch(26% 0.092 79)",
+          "oklch(38% 0.118 79)",
+          "oklch(49% 0.131 79)",
+          "oklch(61% 0.131 79)",
+          "oklch(72% 0.118 79)",
+          "oklch(84% 0.079 79)",
+          "oklch(95% 0.033 79)"
+        ]
+      },
+      "amber": {
+        "role": "secondary",
+        "displayName": "Morning Amber",
+        "canonical": "#ffc773",
+        "tonalRamp": [
+          "oklch(15% 0.054 76)",
+          "oklch(26% 0.084 76)",
+          "oklch(38% 0.108 76)",
+          "oklch(49% 0.120 76)",
+          "oklch(61% 0.120 76)",
+          "oklch(72% 0.108 76)",
+          "oklch(84% 0.072 76)",
+          "oklch(95% 0.030 76)"
+        ]
+      },
+      "plum": {
+        "role": "secondary",
+        "displayName": "Dusk Plum",
+        "canonical": "#5a2d6e",
+        "tonalRamp": [
+          "oklch(15% 0.052 314)",
+          "oklch(26% 0.081 314)",
+          "oklch(38% 0.104 314)",
+          "oklch(49% 0.115 314)",
+          "oklch(61% 0.115 314)",
+          "oklch(72% 0.104 314)",
+          "oklch(84% 0.069 314)",
+          "oklch(95% 0.029 314)"
+        ]
+      },
+      "berry": {
+        "role": "secondary",
+        "displayName": "Dusk Berry",
+        "canonical": "#8a3558",
+        "tonalRamp": [
+          "oklch(15% 0.055 357)",
+          "oklch(26% 0.085 357)",
+          "oklch(38% 0.109 357)",
+          "oklch(49% 0.122 357)",
+          "oklch(61% 0.122 357)",
+          "oklch(72% 0.109 357)",
+          "oklch(84% 0.073 357)",
+          "oklch(95% 0.030 357)"
+        ]
+      },
+      "ember": {
+        "role": "secondary",
+        "displayName": "Dusk Ember",
+        "canonical": "#9c3d2c",
+        "tonalRamp": [
+          "oklch(15% 0.059 32)",
+          "oklch(26% 0.092 32)",
+          "oklch(38% 0.118 32)",
+          "oklch(49% 0.131 32)",
+          "oklch(61% 0.131 32)",
+          "oklch(72% 0.118 32)",
+          "oklch(84% 0.078 32)",
+          "oklch(95% 0.033 32)"
+        ]
+      },
+      "night": {
+        "role": "neutral",
+        "displayName": "Deep Night",
+        "canonical": "#0a0d29",
+        "tonalRamp": [
+          "oklch(15% 0.025 274)",
+          "oklch(26% 0.040 274)",
+          "oklch(38% 0.051 274)",
+          "oklch(49% 0.057 274)",
+          "oklch(61% 0.057 274)",
+          "oklch(72% 0.051 274)",
+          "oklch(84% 0.034 274)",
+          "oklch(95% 0.014 274)"
+        ]
+      },
+      "sky": {
+        "role": "neutral",
+        "displayName": "Evening Sky",
+        "canonical": "#10163f",
+        "tonalRamp": [
+          "oklch(15% 0.035 272)",
+          "oklch(26% 0.055 272)",
+          "oklch(38% 0.070 272)",
+          "oklch(49% 0.078 272)",
+          "oklch(61% 0.078 272)",
+          "oklch(72% 0.070 272)",
+          "oklch(84% 0.047 272)",
+          "oklch(95% 0.020 272)"
+        ]
+      },
+      "indigo": {
+        "role": "neutral",
+        "displayName": "Indigo",
+        "canonical": "#1c2560",
+        "tonalRamp": [
+          "oklch(15% 0.047 272)",
+          "oklch(26% 0.073 272)",
+          "oklch(38% 0.094 272)",
+          "oklch(49% 0.105 272)",
+          "oklch(61% 0.105 272)",
+          "oklch(72% 0.094 272)",
+          "oklch(84% 0.063 272)",
+          "oklch(95% 0.026 272)"
+        ]
+      },
+      "dusk-violet": {
+        "role": "neutral",
+        "displayName": "Dusk Violet",
+        "canonical": "#4a3a86",
+        "tonalRamp": [
+          "oklch(15% 0.055 290)",
+          "oklch(26% 0.085 290)",
+          "oklch(38% 0.110 290)",
+          "oklch(49% 0.122 290)",
+          "oklch(61% 0.122 290)",
+          "oklch(72% 0.110 290)",
+          "oklch(84% 0.073 290)",
+          "oklch(95% 0.031 290)"
+        ]
+      },
+      "ridge-night-far": {
+        "role": "tertiary",
+        "displayName": "Ridge Night Far",
+        "canonical": "#39307a",
+        "tonalRamp": [
+          "oklch(15% 0.055 284)",
+          "oklch(26% 0.085 284)",
+          "oklch(38% 0.109 284)",
+          "oklch(49% 0.121 284)",
+          "oklch(61% 0.121 284)",
+          "oklch(72% 0.109 284)",
+          "oklch(84% 0.073 284)",
+          "oklch(95% 0.030 284)"
+        ]
+      },
+      "ridge-night-middle": {
+        "role": "tertiary",
+        "displayName": "Ridge Night Middle",
+        "canonical": "#262a68",
+        "tonalRamp": [
+          "oklch(15% 0.048 276)",
+          "oklch(26% 0.075 276)",
+          "oklch(38% 0.096 276)",
+          "oklch(49% 0.107 276)",
+          "oklch(61% 0.107 276)",
+          "oklch(72% 0.096 276)",
+          "oklch(84% 0.064 276)",
+          "oklch(95% 0.027 276)"
+        ]
+      },
+      "ridge-night-near": {
+        "role": "tertiary",
+        "displayName": "Ridge Night Near",
+        "canonical": "#171c4b",
+        "tonalRamp": [
+          "oklch(15% 0.039 274)",
+          "oklch(26% 0.060 274)",
+          "oklch(38% 0.078 274)",
+          "oklch(49% 0.086 274)",
+          "oklch(61% 0.086 274)",
+          "oklch(72% 0.078 274)",
+          "oklch(84% 0.052 274)",
+          "oklch(95% 0.022 274)"
+        ]
+      },
+      "ridge-dawn-far": {
+        "role": "tertiary",
+        "displayName": "Ridge Dawn Far",
+        "canonical": "#f7a05f",
+        "tonalRamp": [
+          "oklch(15% 0.059 56)",
+          "oklch(26% 0.092 56)",
+          "oklch(38% 0.118 56)",
+          "oklch(49% 0.132 56)",
+          "oklch(61% 0.132 56)",
+          "oklch(72% 0.118 56)",
+          "oklch(84% 0.079 56)",
+          "oklch(95% 0.033 56)"
+        ]
+      },
+      "ridge-dawn-middle": {
+        "role": "tertiary",
+        "displayName": "Ridge Dawn Middle",
+        "canonical": "#d9744d",
+        "tonalRamp": [
+          "oklch(15% 0.062 41)",
+          "oklch(26% 0.096 41)",
+          "oklch(38% 0.124 41)",
+          "oklch(49% 0.137 41)",
+          "oklch(61% 0.137 41)",
+          "oklch(72% 0.124 41)",
+          "oklch(84% 0.082 41)",
+          "oklch(95% 0.034 41)"
+        ]
+      },
+      "ridge-dawn-near": {
+        "role": "tertiary",
+        "displayName": "Ridge Dawn Near",
+        "canonical": "#8f4350",
+        "tonalRamp": [
+          "oklch(15% 0.047 11)",
+          "oklch(26% 0.072 11)",
+          "oklch(38% 0.093 11)",
+          "oklch(49% 0.103 11)",
+          "oklch(61% 0.103 11)",
+          "oklch(72% 0.093 11)",
+          "oklch(84% 0.062 11)",
+          "oklch(95% 0.026 11)"
+        ]
+      },
+      "forest-floor": {
+        "role": "neutral",
+        "displayName": "Forest Floor",
+        "canonical": "#3b1c45",
+        "tonalRamp": [
+          "oklch(15% 0.036 317)",
+          "oklch(26% 0.056 317)",
+          "oklch(38% 0.073 317)",
+          "oklch(49% 0.081 317)",
+          "oklch(61% 0.081 317)",
+          "oklch(72% 0.073 317)",
+          "oklch(84% 0.048 317)",
+          "oklch(95% 0.020 317)"
+        ]
+      },
+      "sand": {
+        "role": "neutral",
+        "displayName": "Warm Sand",
+        "canonical": "#fff3da",
+        "tonalRamp": [
+          "oklch(15% 0.016 85)",
+          "oklch(26% 0.025 85)",
+          "oklch(38% 0.032 85)",
+          "oklch(49% 0.035 85)",
+          "oklch(61% 0.035 85)",
+          "oklch(72% 0.032 85)",
+          "oklch(84% 0.021 85)",
+          "oklch(95% 0.009 85)"
+        ]
+      },
+      "pale": {
+        "role": "neutral",
+        "displayName": "Pale Lilac",
+        "canonical": "#f5f1ff",
+        "tonalRamp": [
+          "oklch(15% 0.009 299)",
+          "oklch(26% 0.013 299)",
+          "oklch(38% 0.017 299)",
+          "oklch(49% 0.019 299)",
+          "oklch(61% 0.019 299)",
+          "oklch(72% 0.017 299)",
+          "oklch(84% 0.011 299)",
+          "oklch(95% 0.005 299)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Night Ink",
+        "canonical": "#241236",
+        "tonalRamp": [
+          "oklch(15% 0.031 305)",
+          "oklch(26% 0.048 305)",
+          "oklch(38% 0.062 305)",
+          "oklch(49% 0.069 305)",
+          "oklch(61% 0.069 305)",
+          "oklch(72% 0.062 305)",
+          "oklch(84% 0.041 305)",
+          "oklch(95% 0.017 305)"
+        ]
+      },
+      "ink-hover": {
+        "role": "neutral",
+        "displayName": "Ink Hover",
+        "canonical": "#45285f",
+        "tonalRamp": [
+          "oklch(15% 0.044 306)",
+          "oklch(26% 0.068 306)",
+          "oklch(38% 0.087 306)",
+          "oklch(49% 0.097 306)",
+          "oklch(61% 0.097 306)",
+          "oklch(72% 0.087 306)",
+          "oklch(84% 0.058 306)",
+          "oklch(95% 0.024 306)"
+        ]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Thin Ink",
+        "canonical": "#24123640",
+        "tonalRamp": [
+          "oklch(15% 0.031 305)",
+          "oklch(26% 0.048 305)",
+          "oklch(38% 0.062 305)",
+          "oklch(49% 0.069 305)",
+          "oklch(61% 0.069 305)",
+          "oklch(72% 0.062 305)",
+          "oklch(84% 0.041 305)",
+          "oklch(95% 0.017 305)"
+        ]
+      },
+      "phone-frame": {
+        "role": "neutral",
+        "displayName": "Phone Frame",
+        "canonical": "#150a22",
+        "tonalRamp": [
+          "oklch(15% 0.022 303)",
+          "oklch(26% 0.034 303)",
+          "oklch(38% 0.044 303)",
+          "oklch(49% 0.049 303)",
+          "oklch(61% 0.049 303)",
+          "oklch(72% 0.044 303)",
+          "oklch(84% 0.030 303)",
+          "oklch(95% 0.012 303)"
+        ]
+      },
+      "white": {
+        "role": "neutral",
+        "displayName": "White",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.000 0)",
+          "oklch(26% 0.000 0)",
+          "oklch(38% 0.000 0)",
+          "oklch(49% 0.000 0)",
+          "oklch(61% 0.000 0)",
+          "oklch(72% 0.000 0)",
+          "oklch(84% 0.000 0)",
+          "oklch(95% 0.000 0)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The homepage headline only."
+      },
+      "page-title": {
+        "displayName": "Page Title",
+        "purpose": "The title in the night band of inner pages."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Full-width section headings."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Item names inside a section."
+      },
+      "lede": {
+        "displayName": "Lede",
+        "purpose": "The paragraph under a page title."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "All other text."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Header links and links that jump within a page."
+      }
+    },
+    "shadows": [
+      {
+        "name": "screen-at-night",
+        "value": "0 24px 60px -20px #0009",
+        "purpose": "App screens on dark sky."
+      },
+      {
+        "name": "screen-by-day",
+        "value": "0 24px 50px -24px #24123699",
+        "purpose": "App screens on sand, tinted with ink."
+      },
+      {
+        "name": "main-screen",
+        "value": "0 30px 80px -20px #000",
+        "purpose": "The large screen that rises from the treeline on the homepage."
+      }
+    ],
+    "motion": [
+      {
+        "name": "button-color",
+        "value": "background-color 0.2s",
+        "purpose": "Button hover."
+      },
+      {
+        "name": "ridge-drift",
+        "value": "translateY(110px / 70px / 34px / 0), linear, scroll-driven",
+        "purpose": "Ridges from far to near. Off under reduced motion."
+      },
+      {
+        "name": "moonset",
+        "value": "translateY(55vh), linear, scroll 0 to 90vh",
+        "purpose": "The homepage moon sets. Off under reduced motion."
+      },
+      {
+        "name": "sunrise",
+        "value": "from translateY(75%), linear, view entry 40% to 100%",
+        "purpose": "The homepage sun rises. Off under reduced motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "stacked",
+        "value": "820px"
+      },
+      {
+        "name": "mark-only",
+        "value": "360px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Moon Button",
+      "kind": "button",
+      "refersTo": "button-moon",
+      "description": "The main action on dark sky.",
+      "html": "<a class=\"ds-btn-moon\" href=\"#\">Download for Mac</a>",
+      "css": ".ds-btn-moon { font-family: \"Bricolage Grotesque\", ui-sans-serif, sans-serif; display: inline-block; padding: 0.9rem 1.5rem; border-radius: 99px; background: var(--moon); color: var(--ink); font-size: 1.125rem; font-weight: 700; text-decoration: none; transition: background-color 0.2s; } .ds-btn-moon:hover { background: #fff; } .ds-btn-moon:active { background: var(--bear); } .ds-btn-moon:focus-visible { outline: 3px solid var(--moon); outline-offset: 4px; }"
+    },
+    {
+      "name": "Ink Button",
+      "kind": "button",
+      "refersTo": "button-ink",
+      "description": "The main action on sand, amber and the dawn sky.",
+      "html": "<a class=\"ds-btn-ink\" href=\"#\">Download for Mac</a>",
+      "css": ".ds-btn-ink { font-family: \"Bricolage Grotesque\", ui-sans-serif, sans-serif; display: inline-block; padding: 0.9rem 1.5rem; border-radius: 99px; background: var(--ink); color: var(--moon); font-size: 1.125rem; font-weight: 700; text-decoration: none; transition: background-color 0.2s; } .ds-btn-ink:hover { background: #45285f; } .ds-btn-ink:active { background: #5b3a78; } .ds-btn-ink:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }"
+    },
+    {
+      "name": "Header Navigation",
+      "kind": "nav",
+      "description": "Lies over the night sky. The current page is underlined.",
+      "html": "<nav class=\"ds-nav\"><a class=\"ds-logo\" href=\"#\"><svg viewBox=\"100 144 800 712\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M500,190.8c0.7,0 1.3,0 2,0v0c54.4,0.4 103.1,8.4 148,24c28,-60 96,-84 154,-56c64,32 84,108 44,170c36,64 52,136 48,208c-4,76 -24,144 -54,202l-88,-36c-16,38 -36,68 -62,94c-53,37.3 -119.5,55.3 -190,56v0c-0.7,0 -1.3,0 -2,0c-0.7,0 -1.3,0 -2,0v0c-70.5,-0.7 -137,-18.7 -190,-56c-26,-26 -46,-56 -62,-94l-88,36c-30,-58 -50,-126 -54,-202c-4,-72 12,-144 48,-208c-40,-62 -20,-138 44,-170c58,-28 126,-4 154,56c44.9,-15.6 93.6,-23.6 148,-24l0,0c0.7,0 1.3,0 2,0zM228,200.8c-40,10 -56,50 -32,94c26,-38 62,-56 110,-58c-16,-26 -46,-42 -78,-36zM804,294.8c24,-44 8,-84 -32,-94c-32,-6 -62,10 -78,36c48,2 84,20 110,58zM416,468.8c-26,-42 -76,-56 -120,-42c22,38 70,54 120,42zM704,426.8c-44,-14 -94,0 -120,42c50,12 98,-4 120,-42zM452,356.8c-12,78 -28,128 -72,174c-70,70 -110,124 -118,182c38,-48 68,-64 90,-58c0,70 40,122 100,146c-15.3,-17.9 -27.2,-36.6 -35.6,-55.8c19,30.6 52.6,38.5 83.6,23.8c31,14.7 64.6,6.7 83.6,-23.8c-8.4,19.2 -20.3,37.9 -35.6,55.8c60,-24 100,-76 100,-146c22,-6 52,10 90,58c-8,-58 -48,-112 -118,-182c-44,-46 -60,-96 -72,-174c-7.9,101.2 10.5,168.7 28.4,222.2c-32.4,-17.6 -120.4,-17.6 -152.8,0c17.9,-53.5 36.3,-120.9 28.4,-222.2zM408.3,722.9c-10,-34.1 -9.5,-69.4 1.7,-104c0.8,-2.4 1.6,-4.8 2.4,-7.2c4.3,38.6 39.4,68.9 67.6,77.2v44c-25.1,11.6 -50.2,8.3 -71.7,-10zM587.6,611.6c0.8,2.4 1.6,4.8 2.4,7.2c11.2,34.6 11.7,69.9 1.7,104c-21.5,18.2 -46.6,21.6 -71.7,10v-44c28.2,-8.3 63.3,-38.6 67.6,-77.2z\"></path></svg><span>Gomsoon</span></a><a href=\"#\" aria-current=\"page\">Features</a><a href=\"#\">FAQ</a><a href=\"#\">Download</a></nav>",
+      "css": ".ds-nav { font-family: \"Bricolage Grotesque\", ui-sans-serif, sans-serif; display: flex; align-items: center; gap: 1.8rem; padding: 1.1rem 1.25rem; background: var(--sky); color: var(--pale); font-size: 1.125rem; font-weight: 600; } .ds-nav a { padding: 0.35rem 0; color: inherit; text-decoration: none; text-underline-offset: 0.22em; } .ds-nav a:hover, .ds-nav a[aria-current] { text-decoration: underline; } .ds-nav a:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; border-radius: 4px; } .ds-nav .ds-logo { display: flex; align-items: center; gap: 0.55rem; margin-right: auto; font-size: 1.35rem; font-weight: 700; } .ds-nav .ds-logo:hover { text-decoration: none; } .ds-logo svg { width: 40px; color: var(--moon); }"
+    },
+    {
+      "name": "Menu Panel",
+      "kind": "nav",
+      "refersTo": "menu-panel",
+      "description": "The links that leave the header in small windows.",
+      "html": "<div class=\"ds-menu\"><a href=\"#\">Features</a><a href=\"#\">FAQ</a><a href=\"#\">Changelog</a></div>",
+      "css": ".ds-menu { font-family: \"Bricolage Grotesque\", ui-sans-serif, sans-serif; display: grid; width: 11rem; padding: 0.6rem 1.2rem; border-radius: 14px; background: var(--pale); color: var(--ink); font-size: 1.125rem; font-weight: 600; } .ds-menu a { padding: 0.6rem 0; color: inherit; text-decoration: none; text-underline-offset: 0.22em; } .ds-menu a:hover { text-decoration: underline; } .ds-menu a:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; border-radius: 4px; }"
+    },
+    {
+      "name": "Spec List",
+      "kind": "custom",
+      "description": "Name and value rows divided by thin rules.",
+      "html": "<dl class=\"ds-specs\"><dt>Mac</dt><dd>macOS 13 or later</dd><dt>Phone</dt><dd>Android 6 or later</dd></dl>",
+      "css": ".ds-specs { font-family: \"Bricolage Grotesque\", ui-sans-serif, sans-serif; display: grid; grid-template-columns: minmax(11rem, 1fr) 3fr; margin: 0; padding: 1rem; background: var(--sand); color: var(--ink); font-size: 1.15rem; font-weight: 450; line-height: 1.55; } .ds-specs dt, .ds-specs dd { margin: 0; padding: 0.8rem 0; border-top: 1px solid var(--rule); } .ds-specs dt { font-weight: 700; } @media (max-width: 820px) { .ds-specs { grid-template-columns: 1fr; } .ds-specs dt { padding-bottom: 0; } .ds-specs dd { border: 0; padding-top: 0; } }"
+    },
+    {
+      "name": "Phone Screen Frame",
+      "kind": "custom",
+      "refersTo": "phone-screen",
+      "description": "The frame for a portrait screen of the app. The empty area stands for the screenshot.",
+      "html": "<div class=\"ds-phone\" role=\"img\" aria-label=\"Empty frame for a phone screen\"></div>",
+      "css": ".ds-phone { box-sizing: border-box; width: min(310px, 78vw); aspect-ratio: 9 / 19; border: 8px solid #150a22; border-radius: 34px; background: var(--night); box-shadow: 0 24px 60px -20px #0009; }"
+    },
+    {
+      "name": "Bear Moon",
+      "kind": "custom",
+      "description": "The brand mark as the light in the sky.",
+      "html": "<div class=\"ds-moon\"><svg viewBox=\"100 144 800 712\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M500,190.8c0.7,0 1.3,0 2,0v0c54.4,0.4 103.1,8.4 148,24c28,-60 96,-84 154,-56c64,32 84,108 44,170c36,64 52,136 48,208c-4,76 -24,144 -54,202l-88,-36c-16,38 -36,68 -62,94c-53,37.3 -119.5,55.3 -190,56v0c-0.7,0 -1.3,0 -2,0c-0.7,0 -1.3,0 -2,0v0c-70.5,-0.7 -137,-18.7 -190,-56c-26,-26 -46,-56 -62,-94l-88,36c-30,-58 -50,-126 -54,-202c-4,-72 12,-144 48,-208c-40,-62 -20,-138 44,-170c58,-28 126,-4 154,56c44.9,-15.6 93.6,-23.6 148,-24l0,0c0.7,0 1.3,0 2,0zM228,200.8c-40,10 -56,50 -32,94c26,-38 62,-56 110,-58c-16,-26 -46,-42 -78,-36zM804,294.8c24,-44 8,-84 -32,-94c-32,-6 -62,10 -78,36c48,2 84,20 110,58zM416,468.8c-26,-42 -76,-56 -120,-42c22,38 70,54 120,42zM704,426.8c-44,-14 -94,0 -120,42c50,12 98,-4 120,-42zM452,356.8c-12,78 -28,128 -72,174c-70,70 -110,124 -118,182c38,-48 68,-64 90,-58c0,70 40,122 100,146c-15.3,-17.9 -27.2,-36.6 -35.6,-55.8c19,30.6 52.6,38.5 83.6,23.8c31,14.7 64.6,6.7 83.6,-23.8c-8.4,19.2 -20.3,37.9 -35.6,55.8c60,-24 100,-76 100,-146c22,-6 52,10 90,58c-8,-58 -48,-112 -118,-182c-44,-46 -60,-96 -72,-174c-7.9,101.2 10.5,168.7 28.4,222.2c-32.4,-17.6 -120.4,-17.6 -152.8,0c17.9,-53.5 36.3,-120.9 28.4,-222.2zM408.3,722.9c-10,-34.1 -9.5,-69.4 1.7,-104c0.8,-2.4 1.6,-4.8 2.4,-7.2c4.3,38.6 39.4,68.9 67.6,77.2v44c-25.1,11.6 -50.2,8.3 -71.7,-10zM587.6,611.6c0.8,2.4 1.6,4.8 2.4,7.2c11.2,34.6 11.7,69.9 1.7,104c-21.5,18.2 -46.6,21.6 -71.7,10v-44c28.2,-8.3 63.3,-38.6 67.6,-77.2z\"></path></svg></div>",
+      "css": ".ds-moon { display: grid; place-items: center; width: 210px; aspect-ratio: 1; border-radius: 50%; background: var(--moon); color: var(--bear); } .ds-moon svg { width: 68%; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Forest Night Watch",
+    "overview": "The site is a forest made of flat cut paper. A full moon with the Gomsoon bear in it hangs behind four ridges of pine trees, and the sky moves from night toward morning. The scene carries the brand, so the interface on top of it stays plain: large type, one pill button, thin rules and real screens of the app.\n\nEvery page opens in the forest at night and lands on warm sand, where the reading happens. The homepage stretches that change across its full length, through indigo, plum, berry, ember and amber. The other pages make it in one step, with a short night band and a hill in the color of the page below.\n\nMotion belongs to the landscape. Ridges drift at different speeds and the moon and sun travel with the scroll. All of it stops when the visitor asks for reduced motion.",
+    "keyCharacteristics": [
+      "Flat ridges and trees, drawn from one shared set of shapes.",
+      "Night at the top of every page, sand under long text.",
+      "One typeface, bold and tight in headings.",
+      "Moon-yellow pills on the night, ink pills on the morning.",
+      "Real app screens as the only pictures besides the scene."
+    ],
+    "rules": [
+      {
+        "name": "The Light Follows the Ground Rule",
+        "body": "Night colors take pale text and the moon button. Sand and amber take ink text and the ink button.",
+        "section": "colors"
+      },
+      {
+        "name": "The Sky Order Rule",
+        "body": "A long sky gradient moves in one direction: night, indigo, plum, berry, ember, then amber and sand.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Voice Rule",
+        "body": "Hierarchy comes from size and weight in Bricolage Grotesque. There is no second typeface.",
+        "section": "typography"
+      },
+      {
+        "name": "The Balanced Heading Rule",
+        "body": "Headings balance their lines, and paragraphs, list items and definitions avoid short last lines.",
+        "section": "typography"
+      },
+      {
+        "name": "The Hill Between Rule",
+        "body": "Where the ground changes from sky to a flat color, or from amber to sand, a hill in the next color forms the edge. Between two sections on the same ground, use space or a thin rule.",
+        "section": "layout"
+      },
+      {
+        "name": "The Only Screens Cast Shadows Rule",
+        "body": "A soft shadow marks a real app screen. Nothing else has one.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** open every page in the forest at night, and put long text on sand.",
+      "**Do** match the button to the ground: moon yellow on night, ink on sand and amber.",
+      "**Do** reuse the shared ridges, the hill edge and the bear mark for new scenes.",
+      "**Do** make nearer ridges darker than the ones behind them.",
+      "**Do** let a new scene stand still and complete under reduced motion.",
+      "**Do** keep stars away from text, and hide them in small windows."
+    ],
+    "donts": [
+      "**Don't** add outlines, textures or shadows to the paper scene.",
+      "**Don't** put lists or features in cards. Use columns and thin rules.",
+      "**Don't** add a second typeface.",
+      "**Don't** use plum, berry or ember for buttons or text.",
+      "**Don't** move or scale buttons and app screens on hover.",
+      "**Don't** draw imitation app screens. Show the real app."
+    ]
+  }
+}

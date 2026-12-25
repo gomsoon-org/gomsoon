@@ -1,0 +1,66 @@
+---
+import NightTop from "../components/NightTop.astro";
+import { FAQ, REPO } from "../data/site";
+import Base from "../layouts/Base.astro";
+
+const page = {
+  "@type": "FAQPage",
+  "@id": "https://gomsoon.com/faq/#faq",
+  mainEntity: FAQ.map(({ q, a }) => ({
+    "@type": "Question",
+    name: q,
+    acceptedAnswer: { "@type": "Answer", text: a },
+  })),
+};
+---
+
+<Base
+  title="Gomsoon FAQ: accounts, limits, phone and privacy"
+  description="Answers about Gomsoon: what happens at an account limit, whether it works overnight, where your code goes, which devices it runs on and what it costs."
+  data={[page]}
+>
+  <NightTop title="Frequently asked questions">
+    <p>Accounts, overnight runs, phones and your code.</p>
+  </NightTop>
+  <div class="wrap">
+    {
+      FAQ.map(({ q, a }) => (
+        <section>
+          <h2>{q}</h2>
+          <p>{a}</p>
+        </section>
+      ))
+    }
+    <p class="ask">Something missing? <a href={`${REPO}/issues`}>Ask on GitHub</a>.</p>
+  </div>
+</Base>
+
+<style>
+  .wrap {
+    padding-block: 4rem 6rem;
+  }
+  section {
+    display: grid;
+    grid-template-columns: 1fr 1.6fr;
+    gap: 0.8rem 3rem;
+    padding: 1.8rem 0;
+    border-top: 1px solid var(--rule);
+  }
+  h2 {
+    font-size: 1.6rem;
+    line-height: 1.15;
+  }
+  section p {
+    max-width: 64ch;
+  }
+  .ask {
+    padding-top: 1.8rem;
+    border-top: 1px solid var(--rule);
+    font-weight: 700;
+  }
+  @media (max-width: 820px) {
+    section {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
