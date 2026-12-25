@@ -49,6 +49,7 @@ import {
   ProviderIdSchema,
   RedactedDaemonConfigSchema,
   RemoteClientFrameSchema,
+  RemoteSessionCursorSchema,
   ReorderProviderAccountsRequestSchema,
   RespondPermissionRequestSchema,
   RevealEnvRequestSchema,
@@ -84,6 +85,7 @@ import {
   type NativeSessionsListResponse,
   type OAuthLoginMode,
   type PairedDevice,
+  type RemoteSessionCursor,
   type PairingOfferResponse,
   type ProjectSummary,
   type ProviderAccount,
@@ -149,6 +151,9 @@ import {
 } from "./relay/index.js";
 import {
   REMOTE_DIFF_PATCH_BYTES,
+  changedSessions,
+  olderRemoteMessages,
+  remoteSessionPage,
   toRemoteChatEvent,
   toRemoteChatSummaries,
   toRemoteImportedSessions,
@@ -169,7 +174,11 @@ import { PtyTerminalManager } from "./terminal/pty-manager.js";
 import { handleWorktreeApi } from "./worktrees/routes.js";
 import { RemovingFolders } from "./worktrees/removing.js";
 import { WorktreeService } from "./worktrees/service.js";
-import { REMOTE_TERMINAL_WINDOW_CHARS, TerminalStreams } from "./terminal/terminal-streams.js";
+import {
+  REMOTE_SIZE_GRACE_MS,
+  REMOTE_TERMINAL_WINDOW_CHARS,
+  TerminalStreams,
+} from "./terminal/terminal-streams.js";
 
 export * from "./accounts/index.js";
 export * from "./chat/chat-runtime.js";
@@ -785,11 +794,17 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   };
 
   const daemonBootId = randomUUID();
-  const authenticatedRemoteChannels = new Map<SecureChannel, { deviceId: string }>();
-  const broadcastRemote = (message: object) => {
+  const authenticatedRemoteChannels = new Map<
+    SecureChannel,
+    { deviceId: string; pagedSessions: boolean }
+  >();
+  const broadcastRemote = (
+    message: object,
+    only: (client: { pagedSessions: boolean }) => boolean = () => true,
+  ) => {
     if (authenticatedRemoteChannels.size === 0) return;
-    for (const channel of authenticatedRemoteChannels.keys()) {
-      if (!channel.isOpen()) continue;
+    for (const [channel, client] of authenticatedRemoteChannels) {
+      if (!channel.isOpen() || !only(client)) continue;
       const payload = toRemoteText(message, (text) => channel.outboundWireByteLength(text) <= MAX_RELAY_WIRE_BYTES);
       if (payload === null) continue;
       void channel.send(payload).catch(() => {
@@ -810,6 +825,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
   // Shared with whatever could start work in a folder that is being deleted.
   const removing = new RemovingFolders();
+  /** What paired devices were last told about. */
+  let knownImportedSessions: ImportedSessionRecord[] = [];
   const sessionImportService = await SessionImportService.create({
     homeDir,
     scannerRoots: options.scannerRoots,
@@ -817,13 +834,22 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     onStateChanged: (snapshot) => {
       const message = { type: "sessions_updated", workspaces: snapshot.workspaces };
       broadcast({ ...message, importedSessions: snapshot.importedSessions });
+      const known = knownImportedSessions;
+      knownImportedSessions = snapshot.importedSessions;
       if (authenticatedRemoteChannels.size === 0) return;
-      broadcastRemote({
-        ...message,
-        importedSessions: toRemoteImportedSessions(snapshot.importedSessions),
-      });
+      const changed = changedSessions(known, snapshot.importedSessions);
+      broadcastRemote(
+        // Without a list the device reads it again, page by page.
+        { ...message, ...(changed ? { changedSessions: changed } : { sessionsChanged: true }) },
+        (client) => client.pagedSessions,
+      );
+      broadcastRemote(
+        { ...message, importedSessions: toRemoteImportedSessions(snapshot.importedSessions) },
+        (client) => !client.pagedSessions,
+      );
     },
   });
+  knownImportedSessions = sessionImportService.listImportedSessions({ includeArchived: true });
 
   const daemonKeyPairBundle = await loadOrCreateDaemonKeyPair(homeDir);
   let relayRouteIdentity = await loadOrCreateRelayRoute(homeDir);
@@ -1375,6 +1401,36 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return { status: 200, body: { session: updated } };
     }
 
+    if (method === "GET" && pathname === "/api/sessions/page") {
+      const from = RemoteSessionCursorSchema.safeParse({
+        chats: Number(url.searchParams.get("chats") ?? 0),
+        imported: Number(url.searchParams.get("imported") ?? 0),
+      });
+      if (!from.success) {
+        return { status: 400, body: { error: "bad_request", message: "Invalid list position" } };
+      }
+      return { status: 200, body: remoteSessionPageFrom(from.data) };
+    }
+
+    const olderMatch = /^\/api\/chat\/sessions\/([^/]+)\/older-messages$/.exec(pathname);
+    if (method === "GET" && olderMatch) {
+      const session = await chatRuntime.getSession(safeDecodePathParam(olderMatch[1]!));
+      const older =
+        session &&
+        olderRemoteMessages(session, {
+          id: url.searchParams.get("before") ?? "",
+          textChars: Number(url.searchParams.get("textChars")) || 0,
+          toolCalls: Number(url.searchParams.get("toolCalls")) || 0,
+        });
+      if (!older) {
+        return {
+          status: 404,
+          body: { error: "message_not_found", message: "That part of the chat is gone" },
+        };
+      }
+      return { status: 200, body: older };
+    }
+
     const agentResponse = await handleAgentApi(
       method,
       url,
@@ -1391,17 +1447,32 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     return { status: 404, body: { error: "not_found" } };
   };
 
+  const remoteSessionPageFrom = (from?: RemoteSessionCursor) =>
+    remoteSessionPage(
+      chatRuntime.listSessionSummaries(),
+      sessionImportService.listImportedSessions({ includeArchived: true }),
+      from,
+    );
+
   // Accounts and paired devices are left out on purpose; see remote-view.ts for session state.
-  const buildRemoteHelloPayload = () => {
+  const buildRemoteHelloPayload = (pagedSessions: boolean) => {
     const importedSessions = sessionImportService.listImportedSessions({ includeArchived: true });
+    const { next, ...page } = pagedSessions
+      ? remoteSessionPageFrom()
+      : {
+          next: undefined,
+          importedSessions: toRemoteImportedSessions(importedSessions),
+          chatSessions: toRemoteChatSummaries(chatRuntime.listSessionSummaries(), importedSessions),
+        };
     return {
       type: "hello" as const,
       daemonBootId,
       protocolVersion: PROTOCOL_VERSION,
       sidebarState,
       workspaces: sessionImportService.listWorkspaces(),
-      importedSessions: toRemoteImportedSessions(importedSessions),
-      chatSessions: toRemoteChatSummaries(chatRuntime.listSessionSummaries(), importedSessions),
+      ...page,
+      /** Where the rest of the list starts, for a device that reads it page by page. */
+      nextSessions: next,
       terminals: ptyManager.list(),
     };
   };
@@ -1439,14 +1510,23 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       });
     };
 
-    const terminals = new TerminalStreams(ptyManager, sendFrame, {
-      windowChars: REMOTE_TERMINAL_WINDOW_CHARS,
-    });
+    let terminals: TerminalStreams | null = null;
+
+    const acceptDevice = (deviceId: string, pagedSessions = false) => {
+      clearTimeout(authTimer);
+      authenticatedDeviceId = deviceId;
+      authenticatedRemoteChannels.set(channel, { deviceId, pagedSessions });
+      terminals = new TerminalStreams(ptyManager, sendFrame, {
+        client: `device:${deviceId}`,
+        windowChars: REMOTE_TERMINAL_WINDOW_CHARS,
+        graceMs: REMOTE_SIZE_GRACE_MS,
+      });
+    };
 
     channel.onClose(() => {
       clearTimeout(authTimer);
       notifications.removeClient(channel);
-      terminals.dispose();
+      terminals?.dispose();
       authenticatedRemoteChannels.delete(channel);
     });
 
@@ -1513,9 +1593,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
                 channel.close(1008, "device_revoked");
                 return;
               }
-              clearTimeout(authTimer);
-              authenticatedDeviceId = result.device.id;
-              authenticatedRemoteChannels.set(channel, { deviceId: result.device.id });
+              acceptDevice(result.device.id, frame.pagedSessions);
               sendFrame({
                 type: "auth_ok",
                 device: result.device,
@@ -1526,7 +1604,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
                   keyFingerprint: daemonKeyPairBundle.keyFingerprint,
                 },
               });
-              sendFrame(buildRemoteHelloPayload());
+              sendFrame(buildRemoteHelloPayload(frame.pagedSessions === true));
               broadcastPairedDevices(pairingStore.listDevices());
             })
             .catch(() => {
@@ -1554,9 +1632,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
                 channel.close(1008, "invalid_token");
                 return;
               }
-              clearTimeout(authTimer);
-              authenticatedDeviceId = device.id;
-              authenticatedRemoteChannels.set(channel, { deviceId: device.id });
+              acceptDevice(device.id, frame.pagedSessions);
               sendFrame({
                 type: "auth_ok",
                 device,
@@ -1566,7 +1642,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
                   keyFingerprint: daemonKeyPairBundle.keyFingerprint,
                 },
               });
-              sendFrame(buildRemoteHelloPayload());
+              sendFrame(buildRemoteHelloPayload(frame.pagedSessions === true));
               broadcastPairedDevices(pairingStore.listDevices());
             })
             .catch(() => {
@@ -1586,7 +1662,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         return;
       }
       if (frame.type !== "rpc_request") {
-        terminals.handle(frame);
+        terminals?.handle(frame);
         return;
       }
 
@@ -3104,7 +3180,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
   wss.on("connection", (socket) => {
     aliveSockets.set(socket, true);
-    const terminals = new TerminalStreams(ptyManager, (message) => sendWs(socket, message));
+    const terminals = new TerminalStreams(ptyManager, (message) => sendWs(socket, message), {
+      client: `local:${randomUUID()}`,
+    });
 
     socket.on("pong", () => {
       aliveSockets.set(socket, true);

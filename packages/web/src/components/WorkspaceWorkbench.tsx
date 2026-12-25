@@ -24,6 +24,7 @@ import type { AccountsStore } from "../accounts/accounts-store";
 import { retryAccount } from "../accounts/chat-account-view";
 import { BranchIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
+import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
 import { ChatTimeline } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { PtyTerminal } from "./PtyTerminal";
@@ -42,6 +43,12 @@ export interface WorkspaceWorkbenchProps {
   isImported: boolean;
   wsClient: DaemonWsClient | null;
   wsConnected: boolean;
+  /** False while the chat itself goes first on the connection to a paired Mac. */
+  connectionReady: boolean;
+  /** The paired Mac sent something for this chat that the app cannot show. */
+  unreadable: boolean;
+  onReloadChat: ReloadChat;
+  onLoadOlder: () => Promise<void>;
   terminals: TerminalSessionSummary[];
   subscribeTerminalEvents: (listener: (event: TerminalWsEvent) => void) => () => void;
   onSendTurn: (input: {
@@ -74,6 +81,10 @@ export function WorkspaceWorkbench({
   isImported,
   wsClient,
   wsConnected,
+  connectionReady,
+  unreadable,
+  onReloadChat,
+  onLoadOlder,
   terminals,
   subscribeTerminalEvents,
   onSendTurn,
@@ -148,16 +159,19 @@ export function WorkspaceWorkbench({
     }
   }, [workspace.id, diffScope]);
 
+  // Reads the diff when its workspace or scope changes, and whenever a live turn finishes.
+  const readDiffRef = useRef<typeof refreshDiff | null>(null);
+  const lastMessageId = session.messages.at(-1)?.id;
   useEffect(() => {
-    void refreshDiff();
-  }, [refreshDiff]);
-
-  // Refresh git diff automatically whenever a live turn finishes.
-  useEffect(() => {
-    if (session.status === "idle") {
+    if (!connectionReady) return;
+    if (session.status !== "idle" && readDiffRef.current === refreshDiff) return;
+    // After the request for a chat that was just opened, which is sent in this same round.
+    const timer = window.setTimeout(() => {
+      readDiffRef.current = refreshDiff;
       void refreshDiff();
-    }
-  }, [session.status, session.messages.length, refreshDiff]);
+    });
+    return () => window.clearTimeout(timer);
+  }, [connectionReady, session.status, lastMessageId, refreshDiff]);
 
   const handleSetupDecision = async (run: boolean) => {
     if (!pendingSetup) return;
@@ -232,6 +246,7 @@ export function WorkspaceWorkbench({
       !activeTerminal &&
       !termCreating &&
       wsConnected &&
+      connectionReady &&
       termAutoSpawnedWsRef.current !== workspace.id &&
       termSuppressedWsRef.current !== workspace.id
     ) {
@@ -244,6 +259,7 @@ export function WorkspaceWorkbench({
     activeTerminal,
     termCreating,
     wsConnected,
+    connectionReady,
     workspace.id,
     handleCreateTerminal,
   ]);
@@ -382,27 +398,33 @@ export function WorkspaceWorkbench({
                 onDecide={handleSetupDecision}
               />
             ) : null}
-            <ChatTimeline
-              key={session.sessionId}
-              session={session}
-              models={models}
-              draft={draft}
-              onDraftChange={onDraftChange}
-              loading={sessionLoading}
-              sendError={sendError}
-              onSendTurn={onSendTurn}
-              onChangeSettings={onChangeSettings}
-              onCancelTurn={onCancelTurn}
-              onRespondPermission={onRespondPermission}
-              onRetryAccount={(provider, id) =>
-                provider === "antigravity"
-                  ? retryQuotaWait(session.sessionId).then(
-                      () => null,
-                      (err) => (err instanceof Error ? err.message : String(err)),
-                    )
-                  : retryAccount(accountsStore, provider, id)
-              }
-            />
+            {unreadable ? (
+              <ChatError key={session.sessionId} onReload={onReloadChat} />
+            ) : (
+              <ChatErrorBoundary key={session.sessionId} onReload={onReloadChat}>
+                <ChatTimeline
+                  session={session}
+                  models={models}
+                  draft={draft}
+                  onDraftChange={onDraftChange}
+                  loading={sessionLoading}
+                  sendError={sendError}
+                  onSendTurn={onSendTurn}
+                  onChangeSettings={onChangeSettings}
+                  onCancelTurn={onCancelTurn}
+                  onRespondPermission={onRespondPermission}
+                  onRetryAccount={(provider, id) =>
+                    provider === "antigravity"
+                      ? retryQuotaWait(session.sessionId).then(
+                          () => null,
+                          (err) => (err instanceof Error ? err.message : String(err)),
+                        )
+                      : retryAccount(accountsStore, provider, id)
+                  }
+                  onLoadOlder={onLoadOlder}
+                />
+              </ChatErrorBoundary>
+            )}
           </section>
 
           {(showDiffDesktop || mobileTab === "diff") && (
@@ -429,7 +451,7 @@ export function WorkspaceWorkbench({
                 cwd={workspace.cwd}
                 terminal={activeTerminal}
                 wsClient={wsClient}
-                wsConnected={wsConnected}
+                wsConnected={wsConnected && connectionReady}
                 creating={termCreating}
                 error={termError}
                 subscribeTerminalEvents={subscribeTerminalEvents}
@@ -448,7 +470,7 @@ export function WorkspaceWorkbench({
               cwd={workspace.cwd}
               terminal={activeTerminal}
               wsClient={wsClient}
-              wsConnected={wsConnected}
+              wsConnected={wsConnected && connectionReady}
               creating={termCreating}
               error={termError}
               subscribeTerminalEvents={subscribeTerminalEvents}

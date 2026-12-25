@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ChatSessionProvider,
   ChatSessionState,
@@ -22,7 +22,10 @@ import { PluginCards, PluginControls } from "../plugins/app/surfaces";
 import { ComposerAttachments } from "./attachments/ComposerAttachments";
 import { SentAttachments } from "./attachments/SentAttachments";
 import { readyToSend } from "./attachments/summary";
+import { frontKey } from "../older-messages";
+import { draftWithPrompt, InterruptedNotice, lastPrompt } from "./InterruptedNotice";
 import { MarkdownContent } from "./MarkdownContent";
+import { OlderMessages } from "./OlderMessages";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
 
 export const AUTO_MODE_META: Record<
@@ -73,6 +76,8 @@ export interface ChatTimelineProps {
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
   onRetryAccount: RetryAccount;
+  /** Loads what a paired Mac has before the messages in the session. */
+  onLoadOlder: () => Promise<void>;
 }
 
 function PermissionCard({
@@ -161,6 +166,7 @@ export function ChatTimeline({
   onCancelTurn,
   onRespondPermission,
   onRetryAccount,
+  onLoadOlder,
 }: ChatTimelineProps) {
   // A change shows at once, and until the daemon answers it wins over the chat's saved settings.
   const [pending, setPending] = useState<UpdateChatSettingsRequest>({});
@@ -181,6 +187,29 @@ export function ChatTimeline({
   const stickToBottomRef = useRef(true);
   // Where the chat last put itself.
   const putTopRef = useRef(0);
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // What is put before the messages must not move the ones being read, so they keep their distance
+  // from the end. It is measured here, while the page still shows the chat as it was.
+  const front = frontKey(session.messages);
+  const shownFrontRef = useRef(front);
+  const fromEndRef = useRef(0);
+  if (front !== shownFrontRef.current && scrollRef.current) {
+    fromEndRef.current = scrollRef.current.scrollHeight - scrollRef.current.scrollTop;
+  }
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || front === shownFrontRef.current) return;
+    shownFrontRef.current = front;
+    if (!stickToBottomRef.current) el.scrollTop = el.scrollHeight - fromEndRef.current;
+  }, [front]);
+
+  const [loadedOlder, setLoadedOlder] = useState(false);
+  const loadOlder = async () => {
+    await onLoadOlder();
+    setLoadedOlder(true);
+  };
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = scrollRef.current;
@@ -329,6 +358,16 @@ export function ChatTimeline({
     [session.messages, session.accountSwitches],
   );
 
+  const lastIndex = session.messages.findLastIndex((m) => !m.plugin);
+  const prompt = lastPrompt(session);
+  const editLastPrompt =
+    prompt === null
+      ? null
+      : () => {
+          onDraftChange(draftWithPrompt(draft, prompt));
+          textareaRef.current?.focus();
+        };
+
   return (
     <div
       className={`ws-chat-surface${dropping ? " att-drop" : ""}`}
@@ -354,7 +393,9 @@ export function ChatTimeline({
         aria-label="Conversation timeline"
       >
         <div className="ws-timeline">
-          {(session.importedAt || session.transcriptTruncated) && (
+          {session.hasOlderMessages ? (
+            <OlderMessages front={front} paused={loading} onLoad={loadOlder} />
+          ) : session.importedAt || session.transcriptTruncated ? (
             <div className="gm-banner info" role="note">
               <span>
                 {session.importedAt
@@ -364,6 +405,8 @@ export function ChatTimeline({
                 {" "}Sending a prompt continues the full native session.
               </span>
             </div>
+          ) : (
+            loadedOlder && <div className="ws-older">Start of the chat</div>
           )}
           {loading && session.messages.length === 0 ? (
             <div className="ws-pane-empty" role="status">
@@ -378,7 +421,7 @@ export function ChatTimeline({
               </p>
             </div>
           ) : (
-            session.messages.map((msg) => {
+            session.messages.map((msg, index) => {
               // A waiting turn is not streaming, although its reply is still open.
               const isStreaming = msg.streaming && !quotaWait;
               if (msg.plugin) {
@@ -462,6 +505,9 @@ export function ChatTimeline({
                       </div>
                     )}
                   </article>
+                  {msg.interrupted && (
+                    <InterruptedNotice onEdit={index === lastIndex && !isRunning ? editLastPrompt : null} />
+                  )}
                   {switchesByMessage.get(msg.id)?.map((notice) => (
                     <AccountSwitchNotice key={notice.id} notice={notice} />
                   ))}
@@ -545,6 +591,7 @@ export function ChatTimeline({
             </div>
           )}
           <textarea
+            ref={textareaRef}
             className="ws-textarea"
             aria-label="Prompt input"
             rows={2}

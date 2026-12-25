@@ -3,6 +3,9 @@ import type {
   ChatSessionState,
   ChatToolCall,
   ImportedSessionRecord,
+  OlderChatMessages,
+  RemoteSessionCursor,
+  RemoteSessionPage,
 } from "@gomsoon/protocol";
 import type { ChatRuntimeEvent } from "../chat/chat-runtime.js";
 
@@ -19,6 +22,13 @@ export const REMOTE_DIFF_PATCH_BYTES = 192 * 1024;
 // Session lists share the hello frame with the sidebar state and terminals.
 const REMOTE_IMPORTED_SESSIONS_BYTES = 256 * 1024;
 const REMOTE_CHAT_SUMMARIES_BYTES = 96 * 1024;
+
+/**
+ * One page of the session list. Together with the rest of the hello it has to arrive over 8 KB/s
+ * before the client takes the connection for dead, which is 20 seconds without a whole message.
+ */
+const IMPORTED_PAGE_BYTES = 28 * 1024;
+const CHATS_PAGE_BYTES = 16 * 1024;
 
 function jsonLength(value: unknown): number {
   return JSON.stringify(value).length;
@@ -46,13 +56,49 @@ function takeTail<T>(items: readonly T[], budget: number): { kept: T[]; left: nu
   return { kept: items.slice(from), left };
 }
 
+/** The end of a message within `budget`, never empty, and what was left out before it. */
 function fitMessage(message: ChatMessage, budget: number): ChatMessage {
-  const { kept, left } = takeTail<ChatToolCall>(message.toolCalls, Math.floor(budget / 2));
+  const forCalls = message.text ? Math.floor(budget / 2) : budget;
+  const { kept, left } = takeTail<ChatToolCall>(message.toolCalls, forCalls);
+  const lastCall = message.toolCalls.at(-1);
+  if (!message.text && lastCall && kept.length === 0) {
+    kept.push({
+      ...lastCall,
+      summary: tailText(lastCall.summary, Math.floor(budget / 8)),
+      input: lastCall.input && tailText(lastCall.input, Math.floor(budget / 4)),
+      output: lastCall.output && tailText(lastCall.output, Math.floor(budget / 4)),
+    });
+  }
+  const text = tailText(message.text, left + budget - forCalls - 1_000);
+  const omitted = {
+    textChars: message.text.length - text.length,
+    toolCalls: message.toolCalls.length - kept.length,
+  };
   return {
     ...message,
-    text: tailText(message.text, left + Math.floor(budget / 2) - 1_000),
+    text,
     toolCalls: kept,
+    ...(omitted.textChars || omitted.toolCalls ? { omitted } : {}),
   };
+}
+
+/** The newest messages within one page. If the newest does not fit whole, the end of it. */
+function newestMessages(messages: readonly ChatMessage[]): {
+  messages: ChatMessage[];
+  hasOlderMessages: boolean;
+} {
+  let { kept } = takeTail(messages, REMOTE_TRANSCRIPT_CHARS);
+  // A plugin's notes after a message too big to send whole must not be all that is sent.
+  const last = messages.findLastIndex((m) => !m.plugin);
+  const newest = messages[last];
+  const notes = messages.slice(last + 1);
+  let from = messages.length - kept.length;
+  if (newest && kept.length <= notes.length) {
+    const after = takeTail(notes, REMOTE_TRANSCRIPT_CHARS / 2).kept;
+    kept = [fitMessage(newest, REMOTE_TRANSCRIPT_CHARS - jsonLength(after)), ...after];
+    from = last;
+  }
+  return { messages: kept, hasOlderMessages: from > 0 || kept[0]?.omitted !== undefined };
 }
 
 export function toRemoteSession(session: ChatSessionState): ChatSessionState {
@@ -60,26 +106,49 @@ export function toRemoteSession(session: ChatSessionState): ChatSessionState {
     activeAccountId: _activeAccountId,
     nativeAccountId: _nativeAccountId,
     accountSwitches: _accountSwitches,
-    quotaWait: _quotaWait,
+    quotaWait,
     errorAccountLabel: _errorAccountLabel,
     ...visible
   } = session;
-  const { kept } = takeTail(visible.messages, REMOTE_TRANSCRIPT_CHARS);
-  // A plugin's notes after a message too big to send whole must not be all that is sent.
-  const last = visible.messages.findLastIndex((m) => !m.plugin);
-  const newest = visible.messages[last];
-  const notes = visible.messages.slice(last + 1);
-  let messages = kept;
-  if (newest && kept.length <= notes.length) {
-    const after = takeTail(notes, REMOTE_TRANSCRIPT_CHARS / 2).kept;
-    messages = [fitMessage(newest, REMOTE_TRANSCRIPT_CHARS - jsonLength(after)), ...after];
-  }
-  const trimmed = messages.length < visible.messages.length || messages !== kept;
+  const { messages, hasOlderMessages } = newestMessages(visible.messages);
   return {
     ...visible,
+    ...(quotaWait
+      ? {
+          quotaWait: {
+            ...quotaWait,
+            targetAccountId: undefined,
+            // Clients from before this wait was sent put a name into their text.
+            targetAccountLabel: "An account",
+          },
+        }
+      : {}),
     messages,
-    transcriptTruncated: visible.transcriptTruncated || trimmed,
+    hasOlderMessages,
+    transcriptTruncated: visible.transcriptTruncated || hasOlderMessages,
   };
+}
+
+/**
+ * The messages right before the ones a paired device has. `before` is the first message it has,
+ * with what it lacks of that message's start. Null when the chat has no such message.
+ */
+export function olderRemoteMessages(
+  session: ChatSessionState,
+  before: { id: string; textChars?: number; toolCalls?: number },
+): OlderChatMessages | null {
+  const at = session.messages.findIndex((m) => m.id === before.id);
+  if (at === -1) return null;
+  const older = session.messages.slice(0, at);
+  if (before.textChars || before.toolCalls) {
+    const message = session.messages[at]!;
+    older.push({
+      ...message,
+      text: message.text.slice(0, Math.max(0, before.textChars ?? 0)),
+      toolCalls: message.toolCalls.slice(0, Math.max(0, before.toolCalls ?? 0)),
+    });
+  }
+  return { ...newestMessages(older), transcriptTruncated: session.transcriptTruncated };
 }
 
 function takeWithinBytes<T>(items: readonly T[], budget: number): T[] {
@@ -117,6 +186,50 @@ export function toRemoteChatSummaries(
     summaries.filter((s) => !archived.has(s.sessionId)).map(toRemoteSession),
     REMOTE_CHAT_SUMMARIES_BYTES,
   );
+}
+
+/** One page of the session list, newest first, for devices that ask for it page by page. */
+export function remoteSessionPage(
+  summaries: readonly ChatSessionState[],
+  imported: readonly ImportedSessionRecord[],
+  from: RemoteSessionCursor = { chats: 0, imported: 0 },
+): RemoteSessionPage {
+  const chats = toRemoteChatSummaries(summaries, imported).slice(from.chats);
+  const records = toRemoteImportedSessions(imported).slice(from.imported);
+  const chatSessions = takePage(chats, CHATS_PAGE_BYTES);
+  const importedSessions = takePage(records, IMPORTED_PAGE_BYTES);
+  const more = chatSessions.length < chats.length || importedSessions.length < records.length;
+  return {
+    chatSessions,
+    importedSessions,
+    next: more
+      ? {
+          chats: from.chats + chatSessions.length,
+          imported: from.imported + importedSessions.length,
+        }
+      : null,
+  };
+}
+
+/** Never empty while there are items, so that paging always ends. */
+function takePage<T>(items: readonly T[], budget: number): T[] {
+  const page = takeWithinBytes(items, budget);
+  return page.length > 0 ? page : items.slice(0, 1);
+}
+
+/**
+ * The imported sessions that are new or different, or null when they are too many for one message.
+ * Records are only ever added or changed, never removed.
+ */
+export function changedSessions(
+  before: readonly ImportedSessionRecord[],
+  after: readonly ImportedSessionRecord[],
+): ImportedSessionRecord[] | null {
+  const known = new Map(before.map((s) => [s.id, JSON.stringify(s)]));
+  const changed = toRemoteImportedSessions(
+    after.filter((s) => known.get(s.id) !== JSON.stringify(s)),
+  );
+  return Buffer.byteLength(JSON.stringify(changed)) <= IMPORTED_PAGE_BYTES ? changed : null;
 }
 
 /**

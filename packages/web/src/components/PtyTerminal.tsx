@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { TerminalSessionSummary } from "@gomsoon/protocol";
-import type { DaemonWsClient, TerminalWsEvent } from "../api";
+import type { DaemonWsClient, TerminalSizeOwner, TerminalWsEvent } from "../api";
 import { TerminalReplay } from "../lib/terminal-replay";
+import { SharedTerminalSize } from "../lib/terminal-size";
 
 export interface PtyTerminalProps {
   workspaceId: string;
@@ -33,6 +34,24 @@ const HELPER_KEYS: ReadonlyArray<{ label: string; seq: string }> = [
   { label: "Ctrl+L", seq: "\x0c" },
 ];
 
+const isWindowInUse = () => document.visibilityState === "visible" && document.hasFocus();
+
+/** Shows a screen that was drawn for another device in full, however small this pane is. */
+function shrinkToPane(pane: HTMLElement, shrink: boolean): void {
+  const element = pane.querySelector<HTMLElement>(".xterm");
+  const screen = pane.querySelector<HTMLElement>(".xterm-screen");
+  if (!element || !screen) return;
+  element.style.width = "";
+  element.style.transform = "";
+  if (!shrink) return;
+  const { paddingLeft, paddingRight, paddingTop, paddingBottom } = getComputedStyle(element);
+  const width = screen.offsetWidth + parseFloat(paddingLeft) + parseFloat(paddingRight);
+  const height = screen.offsetHeight + parseFloat(paddingTop) + parseFloat(paddingBottom);
+  const scale = Math.min(1, pane.clientWidth / width, pane.clientHeight / height);
+  element.style.width = `${width}px`;
+  if (scale > 0 && scale < 1) element.style.transform = `scale(${scale})`;
+}
+
 export function PtyTerminal({
   cwd,
   terminal,
@@ -48,7 +67,8 @@ export function PtyTerminal({
 }: PtyTerminalProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  const sizeRef = useRef<SharedTerminalSize | null>(null);
+  const [sizeOwner, setSizeOwner] = useState<TerminalSizeOwner | null>(null);
   const terminalIdRef = useRef<string | null>(terminal?.id ?? null);
   const wsClientRef = useRef<DaemonWsClient | null>(wsClient);
   const [ctrlArmed, setCtrlArmed] = useState(false);
@@ -96,30 +116,31 @@ export function PtyTerminal({
     xterm.loadAddon(fitAddon);
     xterm.open(container);
     termRef.current = xterm;
-    fitRef.current = fitAddon;
 
-    const tryFit = () => {
-      try {
-        fitAddon.fit();
-        const tid = terminalIdRef.current;
-        if (tid && xterm.cols >= 20 && xterm.rows >= 5) {
-          wsClientRef.current?.send({
-            type: "terminal_resize",
-            terminalId: tid,
-            cols: xterm.cols,
-            rows: xterm.rows,
-          });
+    const size = new SharedTerminalSize({
+      term: xterm,
+      room: () => fitAddon.proposeDimensions() ?? null,
+      send: (message) => {
+        const terminalId = terminalIdRef.current;
+        if (terminalId) {
+          wsClientRef.current?.send({ type: "terminal_resize", terminalId, ...message });
         }
-      } catch {
-        // Container might be hidden (display: none) during mobile tab switches.
-      }
-    };
+      },
+      onOwner: setSizeOwner,
+    });
+    sizeRef.current = size;
+    size.roomChanged();
 
-    tryFit();
+    // Coming back to the window makes this the device in use, as opening the terminal does below.
+    const lookedAt = () => {
+      if (isWindowInUse()) size.used();
+    };
+    window.addEventListener("focus", lookedAt);
+    document.addEventListener("visibilitychange", lookedAt);
 
     const dataDisp = xterm.onData((raw) => {
       const tid = terminalIdRef.current;
-      if (!tid || replayRef.current.active) return;
+      if (!tid || replayRef.current.active || !size.accepts(raw)) return;
       let data = raw;
       if (ctrlArmedRef.current && raw.length === 1) {
         const code = raw.toUpperCase().charCodeAt(0);
@@ -136,69 +157,92 @@ export function PtyTerminal({
     });
 
     const observer = new ResizeObserver(() => {
-      tryFit();
+      size.roomChanged();
+      shrinkToPane(container, size.owner === "other");
     });
     observer.observe(container);
+    const screen = container.querySelector(".xterm-screen");
+    if (screen) observer.observe(screen);
 
     return () => {
+      window.removeEventListener("focus", lookedAt);
+      document.removeEventListener("visibilitychange", lookedAt);
       observer.disconnect();
       dataDisp.dispose();
       xterm.dispose();
       termRef.current = null;
-      fitRef.current = null;
+      sizeRef.current = null;
     };
   }, []);
+
+  useLayoutEffect(() => {
+    if (hostRef.current) shrinkToPane(hostRef.current, sizeOwner === "other");
+  }, [sizeOwner]);
+
+  // A size belongs to one terminal. Runs before the effect below attaches the next one.
+  useEffect(() => {
+    if (isWindowInUse()) sizeRef.current?.used();
+    return () => sizeRef.current?.forget();
+  }, [terminal?.id]);
 
   // Attach/detach WebSocket PTY stream whenever terminalId or connection changes
   useEffect(() => {
     const tid = terminal?.id;
     const xterm = termRef.current;
-    if (!tid || !wsClient || !wsConnected || !xterm) return;
+    const size = sizeRef.current;
+    if (!tid || !wsClient || !wsConnected || !xterm || !size) return;
 
+    let attached = true;
+    // xterm draws what it is given a little later. A new size counts from its place in the output.
+    const inOrder = (change: () => void) => {
+      xterm.write("", () => {
+        if (attached) change();
+      });
+    };
     xterm.reset();
     const unsub = subscribeTerminalEvents((ev) => {
       if (ev.terminalId !== tid) return;
       if (ev.type === "terminal_snapshot") {
-        xterm.reset();
+        inOrder(() => {
+          xterm.reset();
+          size.snapshot(ev);
+        });
         if (ev.data) replayRef.current.write(xterm, ev.data);
         if (ev.status === "exited") {
+          inOrder(() => size.ended());
           setExitedCode(ev.exitCode ?? 0);
         }
+      } else if (ev.type === "terminal_size") {
+        inOrder(() => size.changed(ev));
       } else if (ev.type === "terminal_output") {
         if (ev.replay) replayRef.current.write(xterm, ev.data);
         else xterm.write(ev.data);
       } else if (ev.type === "terminal_exit") {
         setExitedCode(ev.exitCode ?? 0);
         xterm.write(`\r\n\x1b[90m[Process exited with code ${ev.exitCode ?? 0}]\x1b[0m\r\n`);
+        inOrder(() => size.ended());
       }
     });
 
+    size.attached();
     wsClient.send({ type: "terminal_attach", terminalId: tid });
-    try {
-      fitRef.current?.fit();
-      if (xterm.cols >= 20 && xterm.rows >= 5) {
-        wsClient.send({
-          type: "terminal_resize",
-          terminalId: tid,
-          cols: xterm.cols,
-          rows: xterm.rows,
-        });
-      }
-    } catch {
-      // Ignore fit while hidden
-    }
 
     return () => {
+      attached = false;
       unsub();
+      size.detached();
       wsClient.send({ type: "terminal_detach", terminalId: tid });
     };
   }, [terminal?.id, wsClient, wsConnected, subscribeTerminalEvents]);
 
-  const currentCols = () => Math.max(20, termRef.current?.cols ?? 80);
-  const currentRows = () => Math.max(5, termRef.current?.rows ?? 24);
+  const roomForNew = (): [number, number] => {
+    const room = sizeRef.current?.room();
+    return [room?.cols ?? 80, room?.rows ?? 24];
+  };
 
   const sendKeySequence = (seq: string) => {
     if (!terminal || !wsClient) return;
+    sizeRef.current?.used();
     wsClient.send({ type: "terminal_input", terminalId: terminal.id, data: seq });
   };
 
@@ -229,7 +273,7 @@ export function PtyTerminal({
               type="button"
               className="ws-key-btn"
               disabled={creating}
-              onClick={() => onCreateTerminal(currentCols(), currentRows())}
+              onClick={() => onCreateTerminal(...roomForNew())}
             >
               {creating ? "Starting…" : "Start shell"}
             </button>
@@ -246,7 +290,7 @@ export function PtyTerminal({
                 type="button"
                 className="ws-key-btn"
                 disabled={creating}
-                onClick={() => onRestartTerminal(currentCols(), currentRows())}
+                onClick={() => onRestartTerminal(...roomForNew())}
               >
                 Restart
               </button>
@@ -273,9 +317,32 @@ export function PtyTerminal({
         </div>
       )}
 
+      {sizeOwner === "other" && (
+        <div className="ws-term-size">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="1.5" y="3" width="9" height="7" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+            <rect x="9.5" y="6" width="5" height="8" rx="1.2" fill="#141416" stroke="currentColor" strokeWidth="1.4" />
+          </svg>
+          <span role="status">Sized for another device</span>
+          <button
+            type="button"
+            className="ws-key-btn"
+            onClick={(e) => {
+              sizeRef.current?.used();
+              // The button goes away. A tap must not open the keyboard of a phone, though.
+              if (e.detail === 0) termRef.current?.focus();
+            }}
+          >
+            Use here
+          </button>
+        </div>
+      )}
+
       <div
         className="ws-xterm-host"
         ref={hostRef}
+        onPointerDown={() => sizeRef.current?.used()}
+        onKeyDownCapture={() => sizeRef.current?.used()}
         onClick={() => termRef.current?.focus()}
         onTouchStart={(e) => {
           touchStartYRef.current = e.touches[0]?.clientY ?? null;

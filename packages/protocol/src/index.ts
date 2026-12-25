@@ -562,6 +562,15 @@ export const ChatMessageSchema = z.object({
   streaming: z.boolean().default(false),
   toolCalls: z.array(ChatToolCallSchema).default([]),
   attachments: z.array(ChatAttachmentSchema).optional(),
+  /** The daemon stopped before this reply was finished. */
+  interrupted: z.boolean().optional(),
+  /** What a paired device was not sent of the start of a long message. */
+  omitted: z
+    .object({
+      textChars: z.number().int().nonnegative(),
+      toolCalls: z.number().int().nonnegative(),
+    })
+    .optional(),
   /** Set on a `system` line that a plugin left in the chat. */
   plugin: z.object({ id: z.string(), name: z.string() }).optional(),
 });
@@ -618,7 +627,8 @@ export const ChatQuotaWaitStateSchema = z.object({
   waitToken: z.string().min(1),
   turnId: z.string().min(1),
   provider: ChatSessionProviderSchema,
-  targetAccountId: AccountIdSchema,
+  /** Left out for paired devices, along with the name of the account. */
+  targetAccountId: AccountIdSchema.optional(),
   targetAccountLabel: z.string().min(1),
   resumeAt: z.string().datetime(),
   startedAt: z.string().datetime(),
@@ -717,10 +727,24 @@ export const ChatSessionStateSchema = z.object({
   messages: z.array(ChatMessageSchema).default([]),
   importedAt: z.string().datetime().optional(),
   transcriptTruncated: z.boolean().default(false),
+  /** Set for paired devices: the daemon has more of this chat before `messages`. */
+  hasOlderMessages: z.boolean().optional(),
   error: z.string().nullable().optional(),
   updatedAt: z.string().datetime(),
 });
 export type ChatSessionState = z.infer<typeof ChatSessionStateSchema>;
+
+/**
+ * The part of a chat right before the messages a paired device has. When the device has only the
+ * end of a message, the last one here carries the same ID and what comes before that end.
+ */
+export const OlderChatMessagesSchema = z.object({
+  messages: z.array(ChatMessageSchema),
+  hasOlderMessages: z.boolean(),
+  /** Whether the daemon itself lacks the start of the chat, as for a long imported one. */
+  transcriptTruncated: z.boolean(),
+});
+export type OlderChatMessages = z.infer<typeof OlderChatMessagesSchema>;
 
 export const GitDiffScopeSchema = z.enum(["uncommitted", "branch"]);
 export type GitDiffScope = z.infer<typeof GitDiffScopeSchema>;
@@ -800,6 +824,11 @@ export const WsClientMessageSchema = z.discriminatedUnion("type", [
     terminalId: z.string().min(1),
     cols: z.number().int().min(20).max(400),
     rows: z.number().int().min(5).max(160),
+    /**
+     * A terminal has one size, that of the client in use. `true` makes this client that one;
+     * `false` only sets the size if no other client is. Left out by older clients, which take it.
+     */
+    claim: z.boolean().optional(),
   }),
   /** The chat this client has in front of the user right now, so it is not notified about. */
   z.object({
@@ -1253,10 +1282,13 @@ export const RemoteClientFrameSchema = z.discriminatedUnion("type", [
     type: z.literal("pair_redeem"),
     inviteToken: z.string().min(1).max(256),
     deviceName: z.string().trim().min(1).max(128),
+    pagedSessions: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("device_auth"),
     deviceToken: z.string().min(1).max(256),
+    /** This client asks for the rest of a long session list itself, so the first part can be short. */
+    pagedSessions: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("rpc_request"),
@@ -1274,6 +1306,20 @@ export const RemoteClientFrameSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type RemoteClientFrame = z.infer<typeof RemoteClientFrameSchema>;
+
+/** How many of the newest chats and imported sessions a paired device already has. */
+export const RemoteSessionCursorSchema = z.object({
+  chats: z.number().int().nonnegative(),
+  imported: z.number().int().nonnegative(),
+});
+export type RemoteSessionCursor = z.infer<typeof RemoteSessionCursorSchema>;
+
+export interface RemoteSessionPage {
+  chatSessions: ChatSessionState[];
+  importedSessions: ImportedSessionRecord[];
+  /** Where the next page starts, or null at the end of the list. */
+  next: RemoteSessionCursor | null;
+}
 
 export const RemoteServerFrameSchema = z.discriminatedUnion("type", [
   z.object({

@@ -8,6 +8,7 @@ import type {
   PermissionRequest,
   WorkspaceRecord,
 } from "@gomsoon/protocol";
+import { keepOlderMessages } from "./older-messages";
 
 export type ChatWsEvent =
   | { type: "chat_session_updated"; session: ChatSessionState }
@@ -84,15 +85,19 @@ export function mergeNewerSessionSnapshot(
     }
     const movedAhead = incomingRev > existingRev;
     const stale = movedAhead || Boolean(existing.messagesStale) || existing.messages.length === 0;
-    const visualMessages =
-      existing.messages.length > 0 && incoming.messages.length === 0
-        ? sanitizeMessagesForStatus(existing.messages, incoming.status)
-        : incoming.messages;
+    const keepsMessages = existing.messages.length > 0 && incoming.messages.length === 0;
+    const visual = keepsMessages
+      ? {
+          messages: sanitizeMessagesForStatus(existing.messages, incoming.status),
+          hasOlderMessages: existing.hasOlderMessages,
+          transcriptTruncated: existing.transcriptTruncated,
+        }
+      : {};
     return {
       ...prev,
       [incoming.sessionId]: {
         ...incoming,
-        messages: visualMessages,
+        ...visual,
         messagesStale: stale,
         pendingEvents: stale ? (movedAhead ? [] : existing.pendingEvents ?? []) : undefined,
       },
@@ -108,7 +113,7 @@ export function mergeNewerSessionSnapshot(
   let nextMap: Record<string, ClientChatSessionState> = {
     ...prev,
     [incoming.sessionId]: {
-      ...incoming,
+      ...keepOlderMessages(existing, incoming),
       messagesStale: false,
       pendingEvents: undefined,
     },
