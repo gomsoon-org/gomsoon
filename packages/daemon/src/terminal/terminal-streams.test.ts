@@ -1,122 +1,305 @@
-import { describe, expect, it } from "vitest";
-import type { PtyTerminalManager, TerminalSubscriber } from "./pty-manager.js";
+import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PtyTerminalManager } from "./pty-manager.js";
 import { TerminalStreams } from "./terminal-streams.js";
 
-function setup(windowChars?: number, historyChars = 20) {
-  const subscribers = new Set<TerminalSubscriber>();
-  const sent: Record<string, unknown>[] = [];
-  const redraws: string[] = [];
-  let scrollback = "";
-  const manager = {
-    getSnapshot: (id: string) => (id === "t1" ? { data: scrollback, status: "running" } : null),
-    subscribe: (_id: string, sub: TerminalSubscriber) => {
-      subscribers.add(sub);
-      return () => subscribers.delete(sub);
+/** The program in the terminal: `print` is its output, `sizes` what it was resized to. */
+const program = vi.hoisted(() => ({
+  print: (_data: string) => {},
+  exit: (_code: number) => {},
+  typed: [] as string[],
+  sizes: [] as Array<[number, number]>,
+}));
+
+vi.mock("node-pty", () => ({
+  spawn: () => {
+    program.typed = [];
+    program.sizes = [];
+    return {
+      onData: (cb: (data: string) => void) => (program.print = cb),
+      onExit: (cb: (info: { exitCode: number }) => void) =>
+        (program.exit = (exitCode) => cb({ exitCode })),
+      write: (data: string) => program.typed.push(data),
+      resize: (cols: number, rows: number) => program.sizes.push([cols, rows]),
+      kill: () => {},
+    };
+  },
+}));
+
+let manager: PtyTerminalManager;
+let id: string;
+beforeEach(() => {
+  vi.useFakeTimers();
+  manager = new PtyTerminalManager();
+  id = manager.create({ workspaceId: "w1", cwd: tmpdir(), cols: 80, rows: 24 }).id;
+});
+afterEach(() => {
+  manager.disposeAll();
+  vi.useRealTimers();
+});
+
+type Message = Record<string, unknown> & { type: string; data?: string };
+
+/** A client that shows what it was sent, and acknowledges only when told to. */
+function connect(client: string, windowChars?: number) {
+  const sent: Message[] = [];
+  let acked = 0;
+  const streams = new TerminalStreams(manager, (m) => sent.push(m as Message), {
+    client,
+    windowChars,
+    graceMs: windowChars === undefined ? 0 : 60_000,
+  });
+  const lengths = () => sent.reduce((sum, m) => sum + (m.data?.length ?? 0), 0);
+  return {
+    streams,
+    sent,
+    attach: () => streams.handle({ type: "terminal_attach", terminalId: id }),
+    detach: () => streams.handle({ type: "terminal_detach", terminalId: id }),
+    resize: (cols: number, rows: number, claim?: boolean) =>
+      streams.handle({ type: "terminal_resize", terminalId: id, cols, rows, claim }),
+    inFlight: () => lengths() - acked,
+    /** Acknowledges everything that arrives, like a client on a link that keeps up. */
+    ackAll: () => {
+      for (let chars; (chars = lengths() - acked); ) {
+        acked += chars;
+        streams.handle({ type: "terminal_ack", terminalId: id, chars });
+      }
     },
-    redrawIfCut: (id: string) => redraws.push(id),
-  } as unknown as PtyTerminalManager;
-  const streams = new TerminalStreams(manager, (m) => sent.push(m), { windowChars });
-  const output = (data: string) => {
-    scrollback = (scrollback + data).slice(-historyChars);
-    for (const sub of subscribers) sub.onData?.(data);
+    /** What the screen was drawn from: all text since the last snapshot. */
+    shown: () =>
+      sent
+        .slice(sent.findLastIndex((m) => m.type === "terminal_snapshot"))
+        .map((m) => m.data ?? "")
+        .join(""),
+    snapshots: () => sent.filter((m) => m.type === "terminal_snapshot").length,
+    size: () => sent.findLast((m) => m.type === "terminal_size" || m.type === "terminal_snapshot"),
   };
-  const exit = (exitCode: number) => {
-    for (const sub of subscribers) sub.onExit?.({ exitCode });
-  };
-  return { streams, sent, output, exit, subscribers, redraws };
 }
 
-describe("TerminalStreams", () => {
-  it("stops at the window, then resumes from a fresh snapshot once the client has caught up", () => {
-    const { streams, sent, output } = setup(10);
-    streams.handle({ type: "terminal_attach", terminalId: "t1" });
-    output("12345678");
-    output("abcdef");
-    output("z");
-    expect(sent.map((m) => m["data"])).toEqual(["", "12345678"]);
+const lines = (count: number, tag = "line") =>
+  Array.from({ length: count }, (_, i) => `${tag} ${i} ${"x".repeat(80)}\r\n`).join("");
 
-    streams.handle({ type: "terminal_ack", terminalId: "t1", chars: 4 });
-    expect(sent).toHaveLength(2);
-    streams.handle({ type: "terminal_ack", terminalId: "t1", chars: 4 });
-    expect(sent.at(-1)).toMatchObject({ type: "terminal_snapshot", data: "12345678abcdefz" });
-
-    streams.handle({ type: "terminal_ack", terminalId: "t1", chars: 15 });
-    output("ok");
-    expect(sent.at(-1)).toMatchObject({ type: "terminal_output", data: "ok" });
+describe("output to a client on a slow link", () => {
+  it("never has more than the window in flight, history included", () => {
+    program.print(lines(1_000));
+    const phone = connect("phone", 32_000);
+    phone.attach();
+    expect(phone.inFlight()).toBeLessThanOrEqual(32_000);
+    program.print("new output");
+    expect(phone.inFlight()).toBeLessThanOrEqual(32_000);
+    phone.ackAll();
+    expect(phone.shown()).toBe(`${lines(1_000)}new output`);
+    expect(phone.sent.filter((m) => !m["replay"]).map((m) => m.data).slice(1)).toEqual(["new output"]);
   });
 
-  it("sends the full history, then streams new output behind it", () => {
-    const { streams, sent, output } = setup(10);
-    output("x".repeat(50));
-    streams.handle({ type: "terminal_attach", terminalId: "t1" });
-    output("new");
-    // Acknowledging part of the history does not free room for output.
-    streams.handle({ type: "terminal_ack", terminalId: "t1", chars: 12 });
-    output("12345678");
-    expect(sent.map((m) => [m["type"], m["data"]])).toEqual([
-      ["terminal_snapshot", "x".repeat(20)],
-      ["terminal_output", "new"],
-    ]);
-  });
-
-  it("sends a paired device a long history in marked pieces and asks for a redraw", () => {
-    const { streams, sent, output, redraws } = setup(64_000, 128_000);
-    const history = "a".repeat(15_999) + "\u{1F600}" + "b".repeat(20_000);
-    output(history);
-    streams.handle({ type: "terminal_attach", terminalId: "t1" });
-    expect(sent.map((m) => [m["type"], m["replay"]])).toEqual([
-      ["terminal_snapshot", undefined],
-      ["terminal_output", true],
-      ["terminal_output", true],
-    ]);
-    expect(sent[0]!["data"]).toBe("a".repeat(15_999));
-    expect(sent.map((m) => m["data"]).join("")).toBe(history);
-    expect(redraws).toEqual(["t1"]);
-  });
-
-  it("does not ask for another redraw when the repaint itself overflows the window", () => {
-    const { streams, sent, output, redraws } = setup(10);
-    streams.handle({ type: "terminal_attach", terminalId: "t1" });
-    for (let i = 0; i < 5; i += 1) {
-      // Each redraw request makes the program print more than the window holds.
-      if (redraws.length > i) output("x".repeat(50));
-      streams.handle({ type: "terminal_ack", terminalId: "t1", chars: 1000 });
+  it("continues where it stopped instead of sending the history again", () => {
+    const phone = connect("phone", 32_000);
+    phone.attach();
+    // About twice what the window holds arrives before each acknowledgement.
+    let all = "";
+    for (let i = 0; i < 20; i += 1) {
+      const chunk = lines(600, `part ${i}`);
+      for (let at = 0; at < chunk.length; at += 1_000) program.print(chunk.slice(at, at + 1_000));
+      all += chunk;
+      phone.ackAll();
     }
-    expect(redraws).toEqual(["t1"]);
-    expect(sent.filter((m) => m["type"] === "terminal_snapshot")).toHaveLength(2);
+    expect(phone.snapshots()).toBe(1);
+    expect(phone.shown()).toBe(all);
   });
 
-  it("reports an exit once: directly, or through the snapshot when the client is behind", () => {
-    const { streams, sent, output, exit } = setup(10);
-    streams.handle({ type: "terminal_attach", terminalId: "t1" });
-    exit(0);
-    expect(sent.at(-1)).toMatchObject({ type: "terminal_exit", exitCode: 0 });
-    output("12345678");
-    output("abcdef");
-    exit(1);
-    streams.handle({ type: "terminal_ack", terminalId: "t1", chars: 8 });
-    expect(sent.filter((m) => m["type"] === "terminal_exit")).toHaveLength(1);
-    expect(sent.at(-1)).toMatchObject({ type: "terminal_snapshot" });
+  it("shows all of one repaint that is larger than the history", () => {
+    program.print(lines(2_000));
+    const phone = connect("phone", 32_000);
+    phone.attach();
+    phone.ackAll();
+    const repaint = `\x1b[Htop row${"\x1b[1mcell".repeat(25_000)}bottom`;
+    program.print(repaint);
+    phone.ackAll();
+    expect(phone.snapshots()).toBe(1);
+    expect(phone.shown().endsWith(repaint)).toBe(true);
   });
 
-  it("never holds output back without a window", () => {
-    const { streams, sent, output } = setup();
-    streams.handle({ type: "terminal_attach", terminalId: "t1" });
-    for (let i = 0; i < 50; i += 1) output("x".repeat(100_000));
-    expect(sent).toHaveLength(51);
+  it("skips to the newest output when it is far behind, and has a full-screen program repaint", () => {
+    program.print("\x1b[?1049h");
+    const phone = connect("phone", 32_000);
+    phone.attach();
+    program.print(lines(20_000));
+    phone.ackAll();
+    const again = phone.sent.findLast((m) => m.type === "terminal_snapshot")!;
+    expect(phone.snapshots()).toBe(2);
+    expect(again.data!.startsWith("\x1b[?1049h")).toBe(true);
+    expect(phone.shown().length).toBeLessThan(40_000);
+    expect(phone.shown().endsWith("\r\n")).toBe(true);
+    expect(program.sizes).toEqual([[80, 23]]);
+    vi.advanceTimersByTime(1_000);
+    expect(program.sizes).toEqual([[80, 23], [80, 24]]);
+  });
+
+  it("stops asking for a repaint that is itself too much to follow", () => {
+    const phone = connect("phone", 32_000);
+    phone.attach();
+    let asked = 0;
+    for (let i = 0; i < 6; i += 1) {
+      if (i === 0 || program.sizes.length > asked) program.print(lines(20_000));
+      asked = program.sizes.length;
+      phone.ackAll();
+      vi.advanceTimersByTime(1_000);
+      phone.ackAll();
+    }
+    expect(program.sizes).toEqual([[80, 23], [80, 24]]);
+  });
+
+  it("asks for a repaint again when the program falls behind another time later", () => {
+    const phone = connect("phone", 32_000);
+    phone.attach();
+    const burst = () => {
+      program.print(lines(20_000));
+      phone.ackAll();
+      vi.advanceTimersByTime(1_000);
+    };
+    burst();
+    burst();
+    phone.ackAll();
+    const before = program.sizes.length;
+    burst();
+    expect(program.sizes.length).toBe(before + 2);
+  });
+
+  it("reports an exit after the output before it", () => {
+    const phone = connect("phone", 10);
+    phone.attach();
+    program.print("12345678");
+    program.print("the end");
+    program.exit(3);
+    expect(phone.sent.some((m) => m.type === "terminal_exit")).toBe(false);
+    phone.ackAll();
+    expect(phone.shown()).toBe("12345678the end");
+    expect(phone.sent.at(-1)).toMatchObject({ type: "terminal_exit", exitCode: 3 });
+    expect(phone.sent.filter((m) => m.type === "terminal_exit")).toHaveLength(1);
+  });
+
+  it("holds nothing back from a client on this computer", () => {
+    const mac = connect("mac");
+    mac.attach();
+    for (let i = 0; i < 50; i += 1) program.print("x".repeat(100_000));
+    expect(mac.sent).toHaveLength(51);
   });
 
   it("keeps one subscription per terminal and drops it on detach and dispose", () => {
-    const { streams, sent, output, subscribers } = setup(100);
-    streams.handle({ type: "terminal_attach", terminalId: "missing" });
-    streams.handle({ type: "terminal_attach", terminalId: "t1" });
-    streams.handle({ type: "terminal_attach", terminalId: "t1" });
-    expect(subscribers.size).toBe(1);
-    streams.handle({ type: "terminal_detach", terminalId: "t1" });
-    output("late");
-    expect(sent.filter((m) => m["type"] === "terminal_output")).toEqual([]);
-    streams.handle({ type: "terminal_attach", terminalId: "t1" });
-    streams.dispose();
-    expect(subscribers.size).toBe(0);
+    const phone = connect("phone", 100);
+    phone.streams.handle({ type: "terminal_attach", terminalId: "missing" });
+    phone.attach();
+    phone.attach();
+    program.print("once");
+    expect(phone.sent.filter((m) => m.type === "terminal_output")).toHaveLength(1);
+    phone.detach();
+    program.print("late");
+    phone.attach();
+    phone.streams.dispose();
+    program.print("later");
+    expect(phone.sent.filter((m) => m.type === "terminal_output")).toHaveLength(1);
+  });
+});
+
+describe("one terminal on two devices", () => {
+  it("has the size of the device in use and tells the other one", () => {
+    const mac = connect("mac");
+    const phone = connect("phone", 32_000);
+    mac.attach();
+    mac.resize(120, 40, true);
+    phone.attach();
+    expect(phone.size()).toMatchObject({ cols: 120, rows: 40, size: "other" });
+    // A phone that only reconnected does not take the size.
+    phone.resize(48, 30, false);
+    expect(program.sizes).toEqual([[120, 40]]);
+
+    phone.resize(48, 30, true);
+    expect(program.sizes.at(-1)).toEqual([48, 30]);
+    expect(phone.size()).toMatchObject({ cols: 48, rows: 30, size: "mine" });
+    expect(mac.size()).toMatchObject({ cols: 48, rows: 30, size: "other" });
+    mac.resize(130, 40, false);
+    expect(program.sizes.at(-1)).toEqual([48, 30]);
+  });
+
+  it("changes the size at the same place in the output for both", () => {
+    const mac = connect("mac");
+    const phone = connect("phone", 32_000);
+    mac.attach();
+    mac.resize(120, 40, true);
+    phone.attach();
+    const before = lines(1_000, "wide");
+    program.print(before);
+    mac.resize(100, 40, true);
+    program.print("after");
+    phone.ackAll();
+    const at = phone.sent.findIndex((m) => m.type === "terminal_size" && m["cols"] === 100);
+    const text = (from: number, to?: number) =>
+      phone.sent.slice(from, to).map((m) => m.data ?? "").join("");
+    expect(text(0, at)).toBe(before);
+    expect(text(at)).toBe("after");
+  });
+
+  it("tells a slow client only the newest of the sizes that follow each other", () => {
+    const phone = connect("phone", 100);
+    phone.attach();
+    program.print("x".repeat(300));
+    const mac = connect("mac");
+    mac.attach();
+    for (let cols = 100; cols < 200; cols += 1) mac.resize(cols, 40);
+    phone.ackAll();
+    const sizes = phone.sent.filter((m) => m.type === "terminal_size");
+    expect(sizes).toEqual([expect.objectContaining({ cols: 199, rows: 40, size: "other" })]);
+  });
+
+  it("offers the size to the other device when the one in use closes the terminal", () => {
+    const mac = connect("mac");
+    const phone = connect("phone", 32_000);
+    mac.attach();
+    phone.attach();
+    phone.resize(48, 30, true);
+    phone.detach();
+    expect(mac.size()).toMatchObject({ size: "free" });
+    mac.resize(120, 40, false);
+    expect(program.sizes.at(-1)).toEqual([120, 40]);
+  });
+
+  it("keeps the size for a phone whose connection drops, for a minute", () => {
+    const mac = connect("mac");
+    mac.attach();
+    const phone = connect("phone", 32_000);
+    phone.attach();
+    phone.resize(48, 30, true);
+    phone.streams.dispose();
+    vi.advanceTimersByTime(30_000);
+    expect(mac.size()).toMatchObject({ size: "other" });
+    const again = connect("phone", 32_000);
+    again.attach();
+    expect(again.size()).toMatchObject({ size: "mine" });
+    vi.advanceTimersByTime(60_000);
+    expect(mac.size()).toMatchObject({ size: "other" });
+    again.streams.dispose();
+    vi.advanceTimersByTime(60_000);
+    expect(mac.size()).toMatchObject({ size: "free" });
+  });
+
+  it("lets a client from before sizes were shared take the size, as it always did", () => {
+    const mac = connect("mac");
+    const old = connect("old", 32_000);
+    mac.attach();
+    mac.resize(120, 40, true);
+    old.attach();
+    old.resize(48, 30);
+    expect(program.sizes.at(-1)).toEqual([48, 30]);
+    expect(mac.size()).toMatchObject({ size: "other" });
+  });
+
+  it("does not treat an ended terminal as sized for another device", () => {
+    const phone = connect("phone", 32_000);
+    const mac = connect("mac");
+    mac.attach();
+    mac.resize(120, 40, true);
+    program.exit(0);
+    phone.attach();
+    expect(phone.size()).toMatchObject({ status: "exited", size: "mine" });
   });
 });

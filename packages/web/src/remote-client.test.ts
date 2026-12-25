@@ -660,6 +660,7 @@ describe("RemoteRelayClient", () => {
     let newConnectCount = 0;
     const newPair1 = createInMemoryLinkedTransports();
     const newPair2 = createInMemoryLinkedTransports();
+    const newPair3 = createInMemoryLinkedTransports();
 
     const attachDaemon = (daemonTransport: Transport) => {
       void openDaemonSecureChannel(daemonTransport, { daemonKeyPair: newKeys }).then((ch) => {
@@ -695,6 +696,7 @@ describe("RemoteRelayClient", () => {
     };
     attachDaemon(newPair1.daemonTransport);
     attachDaemon(newPair2.daemonTransport);
+    attachDaemon(newPair3.daemonTransport);
 
     const storageMap = new Map<string, string>([
       ["gomsoon.remoteHost.v1", JSON.stringify(oldStored)],
@@ -712,9 +714,8 @@ describe("RemoteRelayClient", () => {
       createTransport: (url) => {
         if (url.includes(oldStored.routeId)) return hangingOldConnect;
         newConnectCount += 1;
-        return Promise.resolve(
-          newConnectCount === 1 ? newPair1.clientTransport : newPair2.clientTransport,
-        );
+        const pairs = [newPair1, newPair2, newPair3];
+        return Promise.resolve(pairs[newConnectCount - 1]!.clientTransport);
       },
     });
 
@@ -748,6 +749,13 @@ describe("RemoteRelayClient", () => {
     expect(await staleWrite).toMatch(/host changed/);
     expect(client.isConnected()).toBe(true);
     expect(client.getStoredHost()?.deviceId).toBe("dev_fresh");
+
+    // 6) An app that starts over needs a new hello, which only a new connection brings
+    const seen: boolean[] = [];
+    client.subscribe({ onStatusChange: (connected) => seen.push(connected) });
+    await client.reconnect();
+    expect(seen).toEqual([true, false, true]);
+    expect(newConnectCount).toBe(3);
     client.disconnectAndForget();
   });
 });

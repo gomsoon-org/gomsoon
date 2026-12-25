@@ -28,7 +28,7 @@ export function describeHeaderAccount(
   const find = (id: string | null | undefined) => accounts.find((account) => account.id === id);
 
   const wait = session.quotaWait;
-  if (wait) {
+  if (wait?.targetAccountId) {
     return {
       kind: "waiting",
       accountId: wait.targetAccountId,

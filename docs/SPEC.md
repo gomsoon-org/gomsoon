@@ -20,6 +20,14 @@
 7. macOS DMG and Android APK release builds.
 8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider. Antigravity is the exception: it uses the one sign-in of `agy`, and a turn always waits for its quota to reset.
 
+## Chats and terminals that go on elsewhere
+
+- A paired device shows the newest part of a chat first and loads earlier messages while the user scrolls up.
+- A reply that Gomsoon stopped before it was finished, such as in a crash, says so. The last one offers to put its message back in the box; nothing is sent by itself. A message that never ran because of a restart is reported as not sent, so that sending it again runs it once.
+- A reply waiting for quota shows the wait on a paired device too, with Cancel and without the account.
+- A terminal takes the size of the device in use. Another device that shows it at the same time shrinks it to fit and offers "Use here".
+- A chat that the app cannot read shows an error in its own place, and everything else keeps working. Only when the whole app cannot be drawn does it offer to disconnect.
+
 ## Chat settings
 
 The composer chooses the model, the effort, and the access mode, for a new chat and between turns. A change applies from the next turn and keeps the conversation. A turn that is running keeps the settings it started with, and its access mode cannot be changed until it ends. A reply waiting for quota takes no change until the wait ends.

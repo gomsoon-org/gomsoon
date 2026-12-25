@@ -7,6 +7,9 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   REMOTE_TRANSCRIPT_CHARS,
+  changedSessions,
+  olderRemoteMessages,
+  remoteSessionPage,
   toRemoteChatEvent,
   toRemoteChatSummaries,
   toRemoteImportedSessions,
@@ -57,6 +60,15 @@ describe("remote view of a chat", () => {
     const view = toRemoteSession(full);
     expect(JSON.stringify(view)).not.toContain("secret");
     expect(view).toMatchObject({ messages: full.messages, transcriptTruncated: false, revision: 3 });
+    expect(view.quotaWait).toEqual({
+      waitToken: "w",
+      turnId: "t",
+      provider: "claude",
+      targetAccountLabel: "An account",
+      resumeAt: NOW,
+      startedAt: NOW,
+    });
+    expect(view.hasOlderMessages).toBe(false);
     expect(
       JSON.stringify(toRemoteChatEvent({ type: "chat_session_updated", session: full })),
     ).not.toContain("secret");
@@ -164,5 +176,127 @@ describe("remote view of a chat", () => {
       });
       expect(bytes(delta)).toBeLessThan(RELAY_FRAME_BYTES);
     }
+  });
+});
+
+describe("loading older messages", () => {
+  const tool = (id: string, output: string) =>
+    ({ id, name: "Bash", status: "done", summary: "", output }) as ChatMessage["toolCalls"][number];
+
+  /** Pages back to the start the way a paired device does, joining the parts of a cut message. */
+  function readAll(full: ChatSessionState) {
+    const view = toRemoteSession(full);
+    let messages = view.messages;
+    let more = view.hasOlderMessages!;
+    let pages = 0;
+    while (more) {
+      const [first] = messages;
+      const page = olderRemoteMessages(full, { id: first!.id, ...first!.omitted })!;
+      expect(JSON.stringify(page.messages).length).toBeLessThanOrEqual(REMOTE_TRANSCRIPT_CHARS + 1_000);
+      const last = page.messages.at(-1)!;
+      messages =
+        last.id === first!.id
+          ? [
+              ...page.messages.slice(0, -1),
+              {
+                ...last,
+                text: last.text + first!.text,
+                toolCalls: [...last.toolCalls, ...first!.toolCalls],
+              },
+              ...messages.slice(1),
+            ]
+          : [...page.messages, ...messages];
+      more = page.hasOlderMessages;
+      expect((pages += 1)).toBeLessThan(200);
+    }
+    return { messages: messages.map(({ omitted: _omitted, ...m }) => m), pages };
+  }
+
+  it("gives back the whole chat, message by message", () => {
+    const full = session(
+      Array.from({ length: 100 }, (_, i) => message(`m${i}`, `${i} `.repeat(1_000))),
+    );
+    const { messages, pages } = readAll(full);
+    expect(messages).toEqual(full.messages);
+    expect(pages).toBeLessThan(10);
+  });
+
+  it("gives back messages too big for one page, with their tool calls", () => {
+    const calls = Array.from({ length: 60 }, (_, i) => tool(`t${i}`, `${i}`.repeat(3_000)));
+    const full = session([
+      message("a", "first"),
+      message("b", `start ${"\u{1F600}text ".repeat(40_000)} end`, calls),
+      message("c", "last"),
+    ]);
+    expect(readAll(full).messages).toEqual(full.messages);
+  });
+
+  it("does not get stuck on a tool call that fits no page", () => {
+    const full = session([message("a", "first"), message("b", "", [tool("t", "\x01".repeat(40_000))])]);
+    const { messages } = readAll(full);
+    expect(messages.map((m) => m.id)).toEqual(["a", "b"]);
+    expect(messages[1]!.toolCalls[0]!.output!.length).toBeGreaterThan(1_000);
+  });
+
+  it("says when the daemon does not have the start either, and when it does not know the message", () => {
+    const full = { ...session([message("a", "x"), message("b", "y")]), transcriptTruncated: true };
+    expect(olderRemoteMessages(full, { id: "b" })).toEqual({
+      messages: [full.messages[0]],
+      hasOlderMessages: false,
+      transcriptTruncated: true,
+    });
+    expect(olderRemoteMessages(full, { id: "gone" })).toBeNull();
+    // Not a part of the message counted from its end.
+    const [, b] = olderRemoteMessages(session([message("a", "x"), message("b", "text")]), { id: "b", textChars: -1 })!
+      .messages;
+    expect(b?.text ?? "").toBe("");
+  });
+});
+
+describe("the session list of a paired device", () => {
+  const record = (i: number): ImportedSessionRecord => ({
+    id: `imported-${i}`,
+    workspaceId: "w1",
+    provider: "claude",
+    nativeId: `native-${i}`,
+    cwd: "/Users/dev/projects/shop",
+    title: `Session ${i}`,
+    firstPromptPreview: "Add a test for the cart total. ".repeat(6),
+    lastPromptPreview: null,
+    updatedAt: new Date(Date.parse(NOW) - i * 1000).toISOString(),
+    importedAt: NOW,
+    archivedAt: null,
+    messageCount: 4,
+    transcriptTruncated: false,
+  });
+  const imported = Array.from({ length: 1_000 }, (_, i) => record(i));
+  const chats = Array.from({ length: 200 }, (_, i) => ({ ...session([]), sessionId: `chat-${i}` }));
+
+  it("comes in pages that are small enough for a slow link and hold everything once", () => {
+    const first = remoteSessionPage(chats, imported);
+    expect(first.chatSessions[0]!.sessionId).toBe("chat-0");
+    expect(first.importedSessions[0]!.id).toBe("imported-0");
+    const seen = [first];
+    while (seen.at(-1)!.next) seen.push(remoteSessionPage(chats, imported, seen.at(-1)!.next!));
+    for (const page of seen) expect(bytes(page)).toBeLessThan(48 * 1024);
+    const ids = seen.flatMap((p) => [
+      ...p.chatSessions.map((s) => s.sessionId),
+      ...p.importedSessions.map((s) => s.id),
+    ]);
+    const whole = [
+      ...toRemoteChatSummaries(chats, imported).map((s) => s.sessionId),
+      ...toRemoteImportedSessions(imported).map((s) => s.id),
+    ];
+    expect([...ids].sort()).toEqual([...whole].sort());
+  });
+
+  it("is updated with the sessions that changed only", () => {
+    const next = imported.with(3, { ...imported[3]!, archivedAt: NOW });
+    expect(changedSessions(imported, [record(-1), ...next])).toEqual([
+      record(-1),
+      { ...record(3), archivedAt: NOW },
+    ]);
+    // Too many to send: the device reads the list again.
+    expect(changedSessions([], imported)).toBeNull();
   });
 });

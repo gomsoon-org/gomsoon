@@ -254,6 +254,8 @@ interface PendingPermissionEntry {
 
 interface ActiveTurnRun {
   turnId: string;
+  /** Settles once the message is on disk, or was dropped because it could not be saved. */
+  saving?: Promise<void>;
   cancelled: boolean;
   cancelReason: QuotaWaitCancelReason;
   /** Stop and archive requests, counted so that a message waiting for this turn notices them. */
@@ -857,8 +859,10 @@ export class ChatRuntimeManager {
       });
     }
     for (const sess of loaded) {
+      // A turn that ended, however it ended, was saved without this flag.
       const messages = sess.messages.map((m) => ({
         ...m,
+        ...(m.streaming ? { interrupted: true } : {}),
         toolCalls: m.toolCalls.map((t) => ({ ...t })),
       }));
       finalizeUnfinishedToolCalls(messages);
@@ -1287,9 +1291,12 @@ export class ChatRuntimeManager {
     if (!state) {
       throw new ChatSessionNotFoundError(sessionId);
     }
+    // No await when there is nothing to wait for: two copies must not both pass the checks below.
+    const copySaving = () => this.savingCopy(sessionId, request.clientRequestId);
+    while (copySaving()) await copySaving();
     const alreadySent = this.findSentTurn(state, request.clientRequestId);
     if (alreadySent) return alreadySent;
-    if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
+    if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
     const folder = this.options.resolveWorkspace(state.workspaceId)?.cwd;
     if (this.options.isRemoving?.(state.cwd) || (folder && this.options.isRemoving?.(folder))) {
       throw new ChatFolderRemovingError(sessionId);
@@ -1312,6 +1319,7 @@ export class ChatRuntimeManager {
         hold = await this.attachments.reserve(sessionId, request.attachmentIds);
         files = await this.attachments.resolve(sessionId, request.attachmentIds);
         // Reading the files yields, so the same message may have gone through meanwhile.
+        while (copySaving()) await copySaving();
         const sentWhileReading = this.findSentTurn(state, request.clientRequestId);
         if (sentWhileReading) {
           hold.release();
@@ -1332,6 +1340,7 @@ export class ChatRuntimeManager {
           if (this.disposed) {
             throw new Error("Chat runtime is shutting down");
           }
+          while (copySaving()) await copySaving();
           const sentMeanwhile = this.findSentTurn(state, request.clientRequestId);
           if (sentMeanwhile) {
             hold?.release();
@@ -1400,8 +1409,15 @@ export class ChatRuntimeManager {
     const deferredRunPromise = new Promise<void>((resolve) => {
       resolveRunDeferred = resolve;
     });
+    let saved!: () => void;
     const run: ActiveTurnRun = {
       turnId,
+      saving: new Promise<void>((resolve) => {
+        saved = () => {
+          run.saving = undefined;
+          resolve();
+        };
+      }),
       cancelled: false,
       cancelReason: "user_cancel",
       waitingForQuota: false,
@@ -1413,26 +1429,37 @@ export class ChatRuntimeManager {
     };
     this.activeTurns.set(sessionId, run);
 
-    try {
-      await this.persistSession(state);
-    } catch (err) {
+    // The turn never ran. Drops its messages, so that a retry with the same ID starts it.
+    const dropTurn = (status: "idle" | "error"): void => {
       if (this.activeTurns.get(sessionId) === run) {
         this.activeTurns.delete(sessionId);
       }
-      state.status = "error";
+      state.status = status;
       state.activeTurnId = null;
       state.quotaWait = null;
-      // The turn never ran. Drop its messages so a retry with the same ID starts it.
       state.messages = state.messages.filter((m) => m !== userMessage && m !== assistantMessage);
       this.bumpRevision(state);
       hold?.release();
+    };
+    try {
+      await this.persistSession(state);
+      // The saved message lists the files now. If marking fails they stay held, so nothing removes them.
+      if (!this.disposed) await hold?.commit().catch(() => undefined);
+      if (this.disposed) {
+        dropTurn("idle");
+        // If this fails, the message is on disk as an interrupted turn.
+        await this.persistSession(state).catch(() => undefined);
+        throw new Error("Chat runtime is shutting down");
+      }
+    } catch (err) {
+      if (this.activeTurns.get(sessionId) === run) dropTurn("error");
+      saved();
       resolveRunDeferred();
       throw err;
     }
-    // The saved message lists the files now. If marking fails they stay held, so nothing removes them.
-    await hold?.commit().catch(() => undefined);
+    saved();
 
-    if (this.disposed || run.cancelled) {
+    if (run.cancelled) {
       state.status = "idle";
       state.activeTurnId = null;
       state.quotaWait = null;
@@ -1467,6 +1494,7 @@ export class ChatRuntimeManager {
       this.clearSessionPendingPermissions(sessionId, state!);
       state!.quotaWait = null;
       finalizeUnfinishedToolCalls([assistantMessage]);
+      if (run.cancelled && run.cancelReason === "daemon_restart") assistantMessage.interrupted = true;
       state!.activeTurnId = null;
       state!.updatedAt = new Date().toISOString();
       this.bumpRevision(state!);
@@ -1483,6 +1511,15 @@ export class ChatRuntimeManager {
     });
 
     return { session: cloneState(state), turnId };
+  }
+
+  /**
+   * The save of the same message, sent before, while it is under way. A copy that could not be
+   * saved never ran, so a retry has to know how the save ended.
+   */
+  private savingCopy(sessionId: string, clientRequestId: string | undefined): Promise<void> | undefined {
+    const run = this.activeTurns.get(sessionId);
+    return clientRequestId && run?.turnId === `turn-${clientRequestId}` ? run.saving : undefined;
   }
 
   private findSentTurn(
@@ -1535,7 +1572,6 @@ export class ChatRuntimeManager {
         decision,
         revision: rev,
       });
-      this.emit({ type: "chat_session_updated", session: cloneState(state) });
     }
 
     entry.resolve(decision);
@@ -1669,8 +1705,8 @@ export class ChatRuntimeManager {
     state.status = "waiting_permission";
     state.pendingPermissions.push(req);
     const rev = this.bumpRevision(state);
+    // The permission events say all that changed. The whole chat would take a phone seconds.
     this.emit({ type: "chat_permission_requested", permission: { ...req }, revision: rev });
-    this.emit({ type: "chat_session_updated", session: cloneState(state) });
 
     return new Promise<PermissionDecision>((resolve) => {
       this.pendingPermissions.set(req.id, { request: req, scopeKey, resolve });

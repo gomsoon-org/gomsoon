@@ -4,9 +4,13 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import * as pty from "node-pty";
 import type { TerminalSessionSummary } from "@gomsoon/protocol";
+import { TerminalOutput } from "./terminal-output.js";
 
 const require = createRequire(import.meta.url);
-const MAX_SCROLLBACK_CHARS = 128_000;
+/** The history a client gets when it opens a terminal. */
+export const SCROLLBACK_CHARS = 128_000;
+/** Kept beyond that, so that a client on a slow link can catch up without a gap. */
+const KEPT_CHARS = 512_000;
 /** How long the changed height stays, so that programs such as top notice it. */
 const REDRAW_MS = 200;
 const MIN_COLS = 20;
@@ -30,16 +34,31 @@ export interface CreateTerminalOptions {
 export interface TerminalSubscriber {
   onData?: (chunk: string) => void;
   onExit?: (info: { exitCode: number | null; signal?: number }) => void;
+  /** The size, or the client that sets it, changed. */
+  onSize?: () => void;
+}
+
+/** What a client needs to draw a terminal: where to read from, and the size the text was made for. */
+export interface TerminalView {
+  start: number;
+  end: number;
+  prefix: string;
+  status: "running" | "exited";
+  exitCode?: number | null;
+  cols: number;
+  rows: number;
+  sizeOwner: string | null;
 }
 
 interface ActiveTerminal {
   summary: TerminalSessionSummary;
   proc: pty.IPty;
-  scrollback: string;
-  /** Older output was dropped, so the scrollback alone may not rebuild a full-screen program. */
-  scrollbackCut: boolean;
+  output: TerminalOutput;
   redrawTimer?: ReturnType<typeof setTimeout>;
   subscribers: Set<TerminalSubscriber>;
+  /** The client whose window the size fits. Other clients show the terminal scaled. */
+  sizeOwner: string | null;
+  viewers: Map<string, number>;
 }
 
 export function clampTerminalSize(
@@ -132,13 +151,27 @@ export class PtyTerminalManager {
   getSnapshot(
     terminalId: string,
   ): { data: string; status: "running" | "exited"; exitCode?: number | null } | null {
+    const view = this.view(terminalId);
+    if (!view) return null;
+    const { status, exitCode } = view;
+    return { data: view.prefix + this.read(terminalId, view.start, Infinity)!, status, exitCode };
+  }
+
+  view(terminalId: string, chars = SCROLLBACK_CHARS): TerminalView | null {
     const entry = this.terminals.get(terminalId);
     if (!entry) return null;
-    return {
-      data: entry.scrollback,
-      status: entry.summary.status,
-      exitCode: entry.summary.exitCode,
-    };
+    const { status, exitCode, cols, rows } = entry.summary;
+    const { output, sizeOwner } = entry;
+    return { ...output.tail(chars), end: output.end, status, exitCode, cols, rows, sizeOwner };
+  }
+
+  endOf(terminalId: string): number {
+    return this.terminals.get(terminalId)?.output.end ?? 0;
+  }
+
+  /** Output from a position, or null when the terminal or that part of it is gone. */
+  read(terminalId: string, from: number, max: number): string | null {
+    return this.terminals.get(terminalId)?.output.read(from, max) ?? null;
   }
 
   create(options: CreateTerminalOptions): TerminalSessionSummary {
@@ -196,18 +229,14 @@ export class PtyTerminalManager {
     const active: ActiveTerminal = {
       summary,
       proc,
-      scrollback: "",
-      scrollbackCut: false,
+      output: new TerminalOutput(KEPT_CHARS),
       subscribers: new Set(),
+      sizeOwner: null,
+      viewers: new Map(),
     };
 
     proc.onData((chunk: string) => {
-      const next = active.scrollback + chunk;
-      active.scrollbackCut ||= next.length > MAX_SCROLLBACK_CHARS;
-      active.scrollback =
-        next.length > MAX_SCROLLBACK_CHARS
-          ? next.slice(next.length - MAX_SCROLLBACK_CHARS)
-          : next;
+      active.output.append(chunk);
       for (const sub of active.subscribers) {
         sub.onData?.(chunk);
       }
@@ -251,14 +280,27 @@ export class PtyTerminalManager {
     }
   }
 
-  resize(terminalId: string, cols: number, rows: number): TerminalSessionSummary | null {
+  /**
+   * Fits the terminal to a client's window. With `take` false it does so only when no other client
+   * sets the size, which is how a client that merely reconnected leaves the one in use alone.
+   */
+  resize(
+    terminalId: string,
+    cols: number,
+    rows: number,
+    by: { client: string; take: boolean } | null = null,
+  ): TerminalSessionSummary | null {
     const entry = this.terminals.get(terminalId);
     if (!entry || entry.summary.status !== "running") {
       return null;
     }
+    if (by && !by.take && entry.sizeOwner !== null && entry.sizeOwner !== by.client) return null;
     const clamped = clampTerminalSize(cols, rows);
+    const owner = by ? by.client : entry.sizeOwner;
+    const sameSize = clamped.cols === entry.summary.cols && clamped.rows === entry.summary.rows;
+    if (sameSize && owner === entry.sizeOwner) return { ...entry.summary };
     // During a redraw the timer applies the new size.
-    if (!entry.redrawTimer) {
+    if (!sameSize && !entry.redrawTimer) {
       try {
         entry.proc.resize(clamped.cols, clamped.rows);
       } catch {
@@ -267,13 +309,40 @@ export class PtyTerminalManager {
     }
     entry.summary.cols = clamped.cols;
     entry.summary.rows = clamped.rows;
+    entry.sizeOwner = owner;
+    for (const sub of entry.subscribers) sub.onSize?.();
     return { ...entry.summary };
   }
 
-  /** Makes the running program repaint when the scrollback no longer holds its whole screen. */
+  /** Counts the connections through which a client shows the terminal; `leave` ends one. */
+  enter(terminalId: string, client: string): void {
+    const viewers = this.terminals.get(terminalId)?.viewers;
+    viewers?.set(client, (viewers.get(client) ?? 0) + 1);
+  }
+
+  /**
+   * Once the client no longer shows the terminal, another one may set the size. A lost connection
+   * gets `graceMs` to come back first, so that a phone in use keeps the size.
+   */
+  leave(terminalId: string, client: string, graceMs = 0): void {
+    const entry = this.terminals.get(terminalId);
+    const count = entry?.viewers.get(client);
+    if (!entry || !count) return;
+    if (count > 1) entry.viewers.set(client, count - 1);
+    else entry.viewers.delete(client);
+    const release = () => {
+      if (entry.sizeOwner !== client || entry.viewers.has(client)) return;
+      entry.sizeOwner = null;
+      for (const sub of entry.subscribers) sub.onSize?.();
+    };
+    if (graceMs > 0) setTimeout(release, graceMs).unref();
+    else release();
+  }
+
+  /** Makes the running program repaint when the history no longer holds its whole screen. */
   redrawIfCut(terminalId: string): void {
     const entry = this.terminals.get(terminalId);
-    if (!entry?.scrollbackCut || entry.redrawTimer || entry.summary.status !== "running") return;
+    if (!entry || entry.output.end <= SCROLLBACK_CHARS || entry.redrawTimer || entry.summary.status !== "running") return;
     const applySize = (rows: number) => {
       try {
         entry.proc.resize(entry.summary.cols, rows);

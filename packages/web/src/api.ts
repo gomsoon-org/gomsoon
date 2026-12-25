@@ -27,8 +27,11 @@ import type {
   ProviderAccount,
   ProviderCatalogSnapshot,
   ProviderId,
+  OlderChatMessages,
   RedactedDaemonConfig,
   RelayStatusSnapshot,
+  RemoteSessionCursor,
+  RemoteSessionPage,
   RemoveProviderAccountResponse,
   Schedule,
   ScheduleSummary,
@@ -47,6 +50,9 @@ import type {
   WsClientMessage,
   AttachmentStatus,
 } from "@gomsoon/protocol";
+import { OlderChatMessagesSchema } from "@gomsoon/protocol";
+import { olderMessagesPath } from "./older-messages";
+import { checkRemoteMessage, readChat, readSessionPage } from "./remote-messages";
 import {
   isLocalOnlyDaemonPath,
   sharedRemoteClient,
@@ -92,6 +98,10 @@ export function disconnectRemoteHost(): void {
   sharedRemoteClient.disconnectAndForget();
 }
 
+export function reconnectRemoteHost(): void {
+  void sharedRemoteClient.reconnect();
+}
+
 export function subscribeRemoteHost(listener: (host: StoredRemoteHost | null) => void): () => void {
   return sharedRemoteClient.subscribe({ onHostChange: listener });
 }
@@ -113,6 +123,12 @@ async function requestJson<T>(path: string, init?: RequestInit, timeoutMs?: numb
     throw new Error("The connected host changed during the request");
   }
   return result;
+}
+
+/** A chat from this Mac's own daemon is taken as it is; one from a paired Mac is checked first. */
+async function requestChat(path: string, init?: RequestInit): Promise<ChatSessionState> {
+  const { session } = await requestJson<{ session: ChatSessionState }>(path, init);
+  return sharedRemoteClient.isRemoteMode() ? readChat(session) : session;
 }
 
 async function sendRequest<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
@@ -292,18 +308,24 @@ export async function createChatSession(input: {
   reasoningEffort?: string;
   mode?: PermissionMode;
 }): Promise<ChatSessionState> {
-  const res = await requestJson<{ session: ChatSessionState }>("/api/chat/sessions", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-  return res.session;
+  return requestChat("/api/chat/sessions", { method: "POST", body: JSON.stringify(input) });
 }
 
 export async function fetchChatSession(sessionId: string): Promise<ChatSessionState> {
-  const res = await requestJson<{ session: ChatSessionState }>(
-    `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
-  );
-  return res.session;
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+/** What comes before the messages this device has of a paired Mac's chat. */
+export async function fetchOlderMessages(session: ChatSessionState): Promise<OlderChatMessages> {
+  const parsed = OlderChatMessagesSchema.safeParse(await requestJson(olderMessagesPath(session)));
+  if (!parsed.success) throw new Error("The app could not read the earlier messages");
+  return parsed.data;
+}
+
+/** The next part of a paired Mac's session list. */
+export async function fetchSessionPage(from: RemoteSessionCursor): Promise<RemoteSessionPage> {
+  const path = `/api/sessions/page?chats=${from.chats}&imported=${from.imported}`;
+  return readSessionPage(await requestJson<Record<string, unknown>>(path));
 }
 
 /** Saves the model, effort or access mode a chat's next turn runs with. */
@@ -311,11 +333,10 @@ export async function updateChatSettings(
   sessionId: string,
   change: UpdateChatSettingsRequest,
 ): Promise<ChatSessionState> {
-  const res = await requestJson<{ session: ChatSessionState }>(
-    `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
-    { method: "PATCH", body: JSON.stringify(change) },
-  );
-  return res.session;
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(change),
+  });
 }
 
 /** A chunk is about 128 KB on the wire, which a slow phone connection needs a while to send. */
@@ -362,14 +383,11 @@ export async function sendChatTurn(
     clientRequestId?: string;
     attachmentIds?: string[];
   },
-): Promise<{ session: ChatSessionState; turnId: string }> {
-  return requestJson<{ session: ChatSessionState; turnId: string }>(
-    `/api/chat/sessions/${encodeURIComponent(sessionId)}/turns`,
-    {
-      method: "POST",
-      body: JSON.stringify(input),
-    },
-  );
+): Promise<ChatSessionState> {
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(sessionId)}/turns`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 export async function cancelChatTurn(
@@ -432,6 +450,12 @@ export async function deleteTerminal(terminalId: string): Promise<boolean> {
   return res.deleted;
 }
 
+/**
+ * A terminal has one size, that of the client in use. Whether that is this client, another one, or
+ * none. An older daemon says nothing: there the last client to resize sets the size.
+ */
+export type TerminalSizeOwner = "mine" | "other" | "free";
+
 export type TerminalWsEvent =
   | {
       type: "terminal_snapshot";
@@ -439,7 +463,11 @@ export type TerminalWsEvent =
       data: string;
       status: "running" | "exited";
       exitCode?: number | null;
+      cols?: number;
+      rows?: number;
+      size?: TerminalSizeOwner;
     }
+  | { type: "terminal_size"; terminalId: string; cols: number; rows: number; size: TerminalSizeOwner }
   /** `replay` marks the rest of a snapshot that was sent in pieces. */
   | { type: "terminal_output"; terminalId: string; data: string; replay?: boolean }
   | { type: "terminal_exit"; terminalId: string; exitCode: number | null; signal?: number };
@@ -651,11 +679,18 @@ export interface DaemonWsCallbacks {
     daemonBootId?: string;
     isHello?: boolean;
     workspaces: WorkspaceRecord[];
-    importedSessions: ImportedSessionRecord[];
+    /** The whole list, or its first part when `nextSessions` is set. */
+    importedSessions?: ImportedSessionRecord[];
+    nextSessions?: RemoteSessionCursor | null;
+    /** Instead of the list: what changed in it, or that it has to be read again. */
+    changedSessions?: ImportedSessionRecord[];
+    sessionsChanged?: boolean;
     chatSessions?: ChatSessionState[];
     terminals?: TerminalSessionSummary[];
   }) => void;
   onChatEvent?: (event: ChatWsEvent) => void;
+  /** A paired Mac sent something about these chats that the app cannot show. */
+  onUnreadableChats?: (sessionIds: string[]) => void;
   onTerminalsUpdated?: (terminals: TerminalSessionSummary[]) => void;
   onTerminalEvent?: (event: TerminalWsEvent) => void;
   onSidebarState?: (sidebarState: SidebarState) => void;
@@ -756,14 +791,19 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
     if (
       (type === "hello" || type === "sessions_updated") &&
       Array.isArray(msg["workspaces"]) &&
-      Array.isArray(msg["importedSessions"])
+      (Array.isArray(msg["importedSessions"]) ||
+        Array.isArray(msg["changedSessions"]) ||
+        msg["sessionsChanged"] === true)
     ) {
       callbacks.onSessionsSnapshot({
         daemonBootId:
           typeof msg["daemonBootId"] === "string" ? msg["daemonBootId"] : undefined,
         isHello: type === "hello",
         workspaces: msg["workspaces"] as WorkspaceRecord[],
-        importedSessions: msg["importedSessions"] as ImportedSessionRecord[],
+        importedSessions: msg["importedSessions"] as ImportedSessionRecord[] | undefined,
+        nextSessions: msg["nextSessions"] as RemoteSessionCursor | null | undefined,
+        changedSessions: msg["changedSessions"] as ImportedSessionRecord[] | undefined,
+        sessionsChanged: msg["sessionsChanged"] === true,
         chatSessions: Array.isArray(msg["chatSessions"])
           ? (msg["chatSessions"] as ChatSessionState[])
           : undefined,
@@ -780,6 +820,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
     if (
       type === "terminal_snapshot" ||
       type === "terminal_output" ||
+      type === "terminal_size" ||
       type === "terminal_exit"
     ) {
       callbacks.onTerminalEvent?.(msg as unknown as TerminalWsEvent);
@@ -846,7 +887,10 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
       }
     },
     onDaemonMessage: (message) => {
-      if (sharedRemoteClient.isRemoteMode()) dispatch(message);
+      if (!sharedRemoteClient.isRemoteMode()) return;
+      const checked = checkRemoteMessage(message);
+      if (checked.message) dispatch(checked.message);
+      if (checked.unreadable.length > 0) callbacks.onUnreadableChats?.(checked.unreadable);
     },
     onHostChange: (host) => {
       if (closed) return;
@@ -879,7 +923,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
 /** A chat that was archived, such as a finished schedule run, takes turns again. */
 export async function restoreChatSession(sessionId: string): Promise<ChatSessionState> {
   const path = `/api/chat/sessions/${encodeURIComponent(sessionId)}/unarchive`;
-  return (await requestJson<{ session: ChatSessionState }>(path, { method: "POST" })).session;
+  return requestChat(path, { method: "POST" });
 }
 
 const schedulePath = (id: string) => `/api/schedules/${encodeURIComponent(id)}`;

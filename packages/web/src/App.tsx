@@ -33,7 +33,9 @@ import {
   fetchChatSessions,
   fetchImportedSessions,
   fetchNativeSessions,
+  fetchOlderMessages,
   fetchProviderCatalogs,
+  fetchSessionPage,
   fetchTerminals,
   fetchWorkspaces,
   getActiveRemoteHost,
@@ -81,6 +83,10 @@ import {
   replaceSessionsForBootChange,
 } from "./workspace-state";
 import { FailedSends, withoutSentDraft } from "./failed-sends";
+import { ChatError } from "./components/ChatError";
+import { fitsBefore, prependOlderMessages } from "./older-messages";
+import { UnreadableChatError } from "./remote-messages";
+import { mergeRecords, SessionListLoader } from "./session-list";
 import { SchedulesScreen } from "./schedules/SchedulesScreen";
 import { pluginRuntime, switchPluginHost, syncPlugins } from "./plugins/app/instance";
 import { APP_SHORTCUTS, offered, pluginCommands, runCommand, shortcuts, type PluginCommand } from "./shortcuts/app";
@@ -224,6 +230,41 @@ export function App() {
   const hostGenerationRef = useRef(0);
   const selectedSessionIdRef = useRef<string | null>(null);
   const [syncGeneration, setSyncGeneration] = useState(0);
+  // On a slow link everything waits in one line. After a paired Mac's hello the open chat goes
+  // first; the generation whose chat has arrived, or that has none, lets the rest follow.
+  const [settledGeneration, setSettledGeneration] = useState<number | null>(null);
+  const helloSeenRef = useRef(false);
+  const connectionSettled = activeRemoteHost === null || settledGeneration === syncGeneration;
+  /** A paired Mac's session list is still arriving, so a chat may be missing from it. */
+  const [listPartial, setListPartial] = useState(false);
+  const [unreadableChats, setUnreadableChats] = useState<ReadonlySet<string>>(() => new Set());
+  const setUnreadable = useCallback((sessionIds: string[], unreadable: boolean) => {
+    setUnreadableChats((prev) => {
+      const next = new Set(prev);
+      for (const id of sessionIds) {
+        if (unreadable) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }, []);
+  const [sessionList] = useState(
+    () =>
+      new SessionListLoader(fetchSessionPage, (page, list) => {
+        setImportedSessions((prev) => list ?? mergeRecords(prev, page.importedSessions));
+        setChatSessionsMap((prev) => {
+          let next = prev;
+          for (const s of page.chatSessions) {
+            // The open chat was loaded before this page and is kept up to date by its own events.
+            const isOpen = s.sessionId === selectedSessionIdRef.current;
+            if (isOpen && prev[s.sessionId]?.messages.length) continue;
+            next = mergeNewerSessionSnapshot(next, s, { isSummary: true });
+          }
+          return next;
+        });
+        if (list) setListPartial(false);
+      }),
+  );
   const termListenersRef = useRef(new Set<(event: TerminalWsEvent) => void>());
   const addWsDialogRef = useRef<HTMLDialogElement>(null);
 
@@ -358,6 +399,8 @@ export function App() {
   );
 
   const loadStateFromHttp = useCallback(async () => {
+    // A paired Mac's hello brings all of this, and its changes are sent as they happen.
+    if (getActiveRemoteHost()) return;
     const hostGeneration = hostGenerationRef.current;
     try {
       const [wsList, sessionList, chatList, termList] = await Promise.all([
@@ -404,6 +447,11 @@ export function App() {
       setImportedSessions([]);
       setChatSessionsMap({});
       setTerminals([]);
+      sessionList.start([], null);
+      setListPartial(false);
+      helloSeenRef.current = false;
+      setSettledGeneration(null);
+      setUnreadableChats(new Set());
       setLastArchived(null);
       setOpenScheduleId(null);
       setOpenedRunChatId(null);
@@ -413,23 +461,57 @@ export function App() {
       setNativeListing(null);
       setDialogOpen(false);
       void loadStateFromHttp();
-      void fetchProviderCatalogs()
-        .then(setProviderCatalogs)
-        .catch(() => undefined);
     });
-  }, [loadStateFromHttp]);
+  }, [loadStateFromHttp, sessionList]);
+
+  const hostKey = activeRemoteHost?.deviceId ?? null;
+  const hasCatalogs = providerCatalogs.length > 0;
+  useEffect(() => {
+    if (!connectionSettled || hasCatalogs) return;
+    let current = true;
+    fetchProviderCatalogs().then(
+      (catalogs) => {
+        if (current) setProviderCatalogs(catalogs);
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [hostKey, connectionSettled, hasCatalogs]);
+
+  const syncedPluginsRef = useRef(0);
+  useEffect(() => {
+    if (!connectionSettled || syncedPluginsRef.current === pluginsRevision) return;
+    syncedPluginsRef.current = pluginsRevision;
+    void syncPlugins();
+  }, [connectionSettled, pluginsRevision]);
 
   useEffect(() => {
     void loadStateFromHttp();
-    void fetchProviderCatalogs()
-      .then(setProviderCatalogs)
-      .catch(() => undefined);
 
     const client = connectDaemonWs({
-      onStatusChange: setWsConnected,
+      onStatusChange: (connected) => {
+        setWsConnected(connected);
+        helloSeenRef.current = false;
+        setSettledGeneration(null);
+      },
       onSessionsSnapshot: (snapshot) => {
         setWorkspaces(snapshot.workspaces);
-        setImportedSessions(snapshot.importedSessions);
+        const { importedSessions: list, nextSessions, changedSessions: changed } = snapshot;
+        if (list && nextSessions) {
+          setListPartial(true);
+          setImportedSessions((prev) => mergeRecords(prev, list));
+        } else if (list) {
+          setListPartial(false);
+          setImportedSessions(list);
+        }
+        if (list) sessionList.start(list, nextSessions ?? null);
+        if (changed) {
+          sessionList.changed(changed);
+          setImportedSessions((prev) => mergeRecords(prev, changed));
+        }
+        if (snapshot.sessionsChanged) sessionList.restart();
         const bootChanged =
           Boolean(snapshot.daemonBootId) &&
           daemonBootIdRef.current !== null &&
@@ -457,6 +539,7 @@ export function App() {
           }
         }
         if (snapshot.isHello) {
+          helloSeenRef.current = true;
           // Always re-hydrate the active session after any WS hello (both same-boot reconnects
           // and post-restart reconnects) so missed streaming deltas are never left stale.
           setSyncGeneration((g) => g + 1);
@@ -465,7 +548,10 @@ export function App() {
           setTerminals(snapshot.terminals);
         }
       },
+      onUnreadableChats: (sessionIds) => setUnreadable(sessionIds, true),
       onChatEvent: (event) => {
+        // The whole chat, so whatever could not be read before is replaced.
+        if (event.type === "chat_session_updated") setUnreadable([event.session.sessionId], false);
         setChatSessionsMap((prev) => applyChatWsEvent(prev, event));
       },
       onTerminalsUpdated: (nextTerminals) => {
@@ -478,10 +564,7 @@ export function App() {
       },
       onSidebarState: sidebarController.applyExternalSidebarState,
       onSchedulesUpdated: () => setSchedulesRevision((n) => n + 1),
-      onPluginsUpdated: () => {
-        setPluginsRevision((n) => n + 1);
-        void syncPlugins();
-      },
+      onPluginsUpdated: () => setPluginsRevision((n) => n + 1),
       onPluginEvent: (pluginId, name, payload) => pluginRuntime.publish(pluginId, name, payload),
       onConfigUpdated: setLiveConfig,
       onRelayStatusUpdated: setLiveRelayStatus,
@@ -514,7 +597,13 @@ export function App() {
       client.close();
       wsClientRef.current = null;
     };
-  }, [accountsStore, loadStateFromHttp, sidebarController.applyExternalSidebarState]);
+  }, [
+    accountsStore,
+    loadStateFromHttp,
+    sessionList,
+    setUnreadable,
+    sidebarController.applyExternalSidebarState,
+  ]);
 
   // Handle incoming QR deep links with explicit user confirmation (never auto-pair or overwrite active modal)
   const offerPairing = useCallback((offerUri: string) => {
@@ -670,32 +759,69 @@ export function App() {
   }, [addWsOpen]);
 
   const hydratableSessionId =
-    selectedUnified?.id ?? selectedImportedRecord?.id ?? unlistedChatId;
+    selectedUnified?.id ??
+    selectedImportedRecord?.id ??
+    unlistedChatId ??
+    (listPartial ? selectedSessionId : null);
 
   // Hydrate selected session (including imported sessions with saved transcript) via daemon chat API
   useEffect(() => {
-    if (activeView !== "workspace" || !hydratableSessionId) return;
+    if (activeView !== "workspace" || !hydratableSessionId) {
+      setSessionLoading(false);
+      if (helloSeenRef.current) setSettledGeneration(syncGeneration);
+      return;
+    }
     let cancelled = false;
     setSessionLoading(true);
     setSendError(null);
     fetchChatSession(hydratableSessionId)
       .then((hydrated) => {
-        if (!cancelled) {
-          setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, hydrated));
-        }
+        if (cancelled) return;
+        setUnreadable([hydratableSessionId], false);
+        setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, hydrated));
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setSendError(err instanceof Error ? err.message : String(err));
-        }
+        if (cancelled) return;
+        if (err instanceof UnreadableChatError) setUnreadable([hydratableSessionId], true);
+        else setSendError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (!cancelled) setSessionLoading(false);
+        if (cancelled) return;
+        setSessionLoading(false);
+        if (helloSeenRef.current) setSettledGeneration(syncGeneration);
       });
     return () => {
       cancelled = true;
     };
-  }, [activeView, hydratableSessionId, syncGeneration]);
+  }, [activeView, hydratableSessionId, setUnreadable, syncGeneration]);
+
+  useEffect(() => {
+    sessionList.allow(connectionSettled && wsConnected && !sessionLoading);
+    return () => sessionList.allow(false);
+  }, [connectionSettled, sessionList, sessionLoading, wsConnected]);
+
+  const handleReloadChat = useCallback(async (): Promise<string | null> => {
+    if (!selectedSessionId) return null;
+    try {
+      const chat = await fetchChatSession(selectedSessionId);
+      setUnreadable([selectedSessionId], false);
+      // Nothing of the chat that could not be shown is kept.
+      setChatSessionsMap(({ [selectedSessionId]: _shown, ...others }) =>
+        mergeNewerSessionSnapshot(others, chat),
+      );
+      return null;
+    } catch (err) {
+      if (err instanceof UnreadableChatError) return "It still cannot be read.";
+      return `Could not load it: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }, [selectedSessionId, setUnreadable]);
+
+  const handleLoadOlder = useCallback(async () => {
+    if (!selectedLiveSession) return;
+    const page = await fetchOlderMessages(selectedLiveSession);
+    if (!fitsBefore(selectedLiveSession, page)) throw new Error("The answer does not fit this chat");
+    setChatSessionsMap((prev) => prependOlderMessages(prev, selectedLiveSession, page));
+  }, [selectedLiveSession]);
 
   const scanNative = useCallback(async (providers?: NativeSessionProvider[]) => {
     const seq = ++scanSeqRef.current;
@@ -821,10 +947,11 @@ export function App() {
         rememberChoice(selectedProvider, change);
         setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
       } catch (err) {
-        setSendError(err instanceof Error ? err.message : String(err));
+        if (err instanceof UnreadableChatError) setUnreadable([targetId], true);
+        else setSendError(err instanceof Error ? err.message : String(err));
       }
     },
-    [hydratableSessionId, selectedProvider],
+    [hydratableSessionId, selectedProvider, setUnreadable],
   );
 
   const handleSendTurn = useCallback(
@@ -842,17 +969,22 @@ export function App() {
       try {
         // A setting picked just before Send has to arrive first.
         await settingsRequests.current.get(targetId)?.catch(() => undefined);
-        const { session } = await sendChatTurn(targetId, { ...input, clientRequestId });
+        const session = await sendChatTurn(targetId, { ...input, clientRequestId }).catch((err) => {
+          // It was sent; only the answer that shows it cannot be read.
+          if (!(err instanceof UnreadableChatError)) throw err;
+          setUnreadable([targetId], true);
+          return null;
+        });
         failedSends.succeeded(targetId);
         setDraftsBySession((prev) => withoutSentDraft(prev, targetId, input.prompt));
-        setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
+        if (session) setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
       } catch (err) {
         failedSends.failed(targetId, input, clientRequestId);
         setSendError(err instanceof Error ? err.message : String(err));
         throw err;
       }
     },
-    [failedSends, hydratableSessionId],
+    [failedSends, hydratableSessionId, setUnreadable],
   );
 
   // The failed send did reach the daemon: drop its error and the draft left for a retry.
@@ -1293,6 +1425,10 @@ export function App() {
                 isImported={Boolean(selectedUnified?.isImported || selectedImportedRecord)}
                 wsClient={wsClientRef.current}
                 wsConnected={wsConnected}
+                connectionReady={connectionSettled}
+                unreadable={unreadableChats.has(selectedLiveSession.sessionId)}
+                onReloadChat={handleReloadChat}
+                onLoadOlder={handleLoadOlder}
                 terminals={terminals}
                 subscribeTerminalEvents={subscribeTerminalEvents}
                 onSendTurn={handleSendTurn}
@@ -1306,6 +1442,8 @@ export function App() {
                 sidebarCollapsed={desktopSidebarCollapsed}
                 onToggleSidebar={() => setDesktopSidebarCollapsed((v) => !v)}
               />
+            ) : selectedSessionId && unreadableChats.has(selectedSessionId) ? (
+              <ChatError key={selectedSessionId} onReload={handleReloadChat} />
             ) : nativeMobile && !activeRemoteHost ? (
               <section className="gm-empty-stage">
                 <h1>Pair with your Mac</h1>

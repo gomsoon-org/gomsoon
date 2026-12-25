@@ -694,6 +694,65 @@ dialog.gm-dialog[open] {
   margin-inline: auto;
 }
 
+/* As tall in all its states, so that the chat does not move when it starts to load. */
+.ws-older {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 12.5px;
+  color: var(--gm-muted);
+}
+
+.ws-older .ws-btn {
+  min-height: 44px;
+}
+
+.ws-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--gm-border-strong);
+  border-top-color: var(--gm-accent);
+  border-radius: 50%;
+  animation: ws-spin 0.8s linear infinite;
+}
+
+@keyframes ws-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ws-interrupted {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--gm-ink-soft);
+}
+
+.ws-interrupted p {
+  flex: 1 1 220px;
+  margin: 0;
+}
+
+.ws-interrupted strong {
+  color: #fde68a;
+}
+
+.ws-interrupted-mark {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--gm-amber);
+}
+
+.ws-interrupted .ws-btn {
+  min-height: 44px;
+}
+
 .ws-msg {
   display: flex;
   flex-direction: column;
@@ -1617,6 +1676,93 @@ dialog.gm-dialog[open] {
 
 .ws-xterm-host .xterm {
   padding: 6px 8px;
+  transform-origin: top left;
+}
+
+.ws-term-size {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--gm-border);
+  background: #141416;
+  font-size: 12.5px;
+  color: var(--gm-ink-soft);
+}
+
+.ws-term-size svg {
+  flex: none;
+  color: var(--gm-amber);
+}
+
+.ws-term-size button {
+  margin-left: auto;
+}
+
+/* What has to be shown in the place of a chat that cannot be. */
+.ws-chat-error {
+  margin: auto;
+  padding: 24px;
+  max-width: 340px;
+  text-align: center;
+}
+
+.ws-chat-error h2 {
+  margin: 0 0 6px;
+  font-size: 17px;
+}
+
+.ws-chat-error p {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--gm-ink-soft);
+}
+
+.ws-chat-error .ws-btn {
+  min-height: 44px;
+}
+
+.gm-crash {
+  max-width: 420px;
+  margin: 20vh auto 0;
+  padding: 24px;
+}
+
+.gm-crash h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+
+.gm-crash p {
+  margin: 0 0 18px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--gm-ink-soft);
+}
+
+.gm-crash-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.gm-crash-actions .ws-btn {
+  min-height: 44px;
+}
+
+.gm-crash details {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--gm-muted);
+}
+
+.gm-crash summary {
+  padding: 14px 0;
+}
+
+.gm-crash pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .ws-key-btn.active {
@@ -1894,6 +2040,7 @@ dialog.gm-dialog[open] {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }

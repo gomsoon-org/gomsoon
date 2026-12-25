@@ -2,8 +2,9 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, Notification, powerMonitor, shell } from "electron";
-import { startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
+import { resolveGomsoonHome, startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
 import { openOutside } from "./external-links.js";
+import { logToFile } from "./log-file.js";
 import { loginItemFor, startedAtLogin } from "./login-item.js";
 import { systemPermission } from "./notification-permission.js";
 import { macNotificationSender, targetFragment } from "./notifications.js";
@@ -115,6 +116,8 @@ app.on("open-url", (event, url) => {
     }
   }
 });
+
+logToFile(join(resolveGomsoonHome(), "logs"));
 
 app.whenReady().then(async () => {
   hydrateGuiProcessPath();
