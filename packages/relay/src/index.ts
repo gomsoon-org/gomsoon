@@ -452,6 +452,38 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     }
   };
 
+  const removeClient = (bucket: RouteBucket, entry: MultiplexedClient): void => {
+    const removed = bucket.multiplexedClients.delete(entry.connectionId);
+    if (entry.daemonDataWs && entry.daemonDataWs.readyState === WebSocket.OPEN) {
+      closeWithGraceTerminate(entry.daemonDataWs, 1001, "client_disconnected");
+    }
+    if (removed) {
+      sendJsonSafe(bucket.controlDaemon, { type: "disconnected", connectionId: entry.connectionId });
+    }
+  };
+
+  /**
+   * When a route is full, closes the client with the most unanswered pings (at least one, oldest
+   * on a tie, excluding paused sockets that cannot read their pong yet) and notifies the daemon so
+   * a reconnecting phone does not wait for the fourth heartbeat. Returns true if a slot was freed.
+   */
+  const evictStaleClient = (bucket: RouteBucket): boolean => {
+    let victim: MultiplexedClient | undefined;
+    let maxUnanswered = 0;
+    for (const candidate of bucket.multiplexedClients.values()) {
+      if (candidate.clientWs.isPaused) continue;
+      const unanswered = unansweredPings.get(candidate.clientWs) ?? 0;
+      if (unanswered > maxUnanswered) {
+        maxUnanswered = unanswered;
+        victim = candidate;
+      }
+    }
+    if (!victim) return false;
+    removeClient(bucket, victim);
+    closeWithGraceTerminate(victim.clientWs, 1001, "stale_client_evicted");
+    return true;
+  };
+
   const forwardWithBackpressure = (
     targetWs: WebSocket | undefined,
     sourceWs: WebSocket,
@@ -813,15 +845,15 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
       reject(ws, 1001, "daemon_offline");
       return;
     }
-    if (bucket.multiplexedClients.size >= maxClientsPerRoute) {
-      reject(ws, 1013, "route_client_limit_reached");
-      return;
-    }
     // The Mac's address is checked too, since its data socket would be refused.
     const spent =
       spentLimit(address) ?? (bucket.controlAddress ? spentLimit(bucket.controlAddress) : null);
     if (spent) {
       reject(ws, 1013, spent);
+      return;
+    }
+    if (bucket.multiplexedClients.size >= maxClientsPerRoute && !evictStaleClient(bucket)) {
+      reject(ws, 1013, "route_client_limit_reached");
       return;
     }
 
@@ -839,13 +871,7 @@ export async function startRelay(options: RelayOptions = {}): Promise<RunningRel
     });
 
     ws.on("close", () => {
-      const removed = bucket.multiplexedClients.delete(connectionId);
-      if (entry.daemonDataWs && entry.daemonDataWs.readyState === WebSocket.OPEN) {
-        closeWithGraceTerminate(entry.daemonDataWs, 1001, "client_disconnected");
-      }
-      if (removed) {
-        sendJsonSafe(bucket.controlDaemon, { type: "disconnected", connectionId });
-      }
+      removeClient(bucket, entry);
       cleanupRoute(routeId);
     });
   });
