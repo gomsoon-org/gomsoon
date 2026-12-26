@@ -26,6 +26,7 @@ export type {
 import { homedir, hostname } from "node:os";
 import { extname, join, resolve } from "node:path";
 import {
+  type Actor,
   ACCOUNT_ID_PATTERN,
   AgentProfileSchema,
   CancelTurnRequestSchema,
@@ -180,7 +181,10 @@ import {
 import { PtyTerminalManager } from "./terminal/pty-manager.js";
 import { handleWorktreeApi } from "./worktrees/routes.js";
 import { RemovingFolders } from "./worktrees/removing.js";
+import { serveMember, serveOwner } from "./team/channel.js";
+import { forgetTeamRequests, ownerDesk, type OwnerDesk } from "./team/commands.js";
 import { createSharing, type SharePreview } from "./team/share.js";
+import type { Frames } from "./team/wire.js";
 import { WorktreeService } from "./worktrees/service.js";
 import {
   REMOTE_SIZE_GRACE_MS,
@@ -363,6 +367,18 @@ export interface RunningDaemon {
    * there is no HTTP or phone route to it.
    */
   startShare(project: string, consentRevision: string): Promise<string>;
+  /**
+   * Shared projects over team connections. None of it is on the HTTP API or the
+   * phone relay, so personal pairing never reaches a shared project's commands.
+   */
+  team: {
+    /** Serves a connection for the member it was authenticated as, until the returned `close`. */
+    serve(actor: Actor, channel: Frames): () => void;
+    /** For the host's own window alone: sharing, approvals, removal and what is left after the end. */
+    owner: OwnerDesk;
+    /** The same window as the owner who chats: events, typing, sign-in and files. */
+    connectOwner: typeof serveOwner;
+  };
   close(): Promise<void>;
 }
 
@@ -3586,6 +3602,14 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     listTerminals: (workspaceId) => ptyManager.list(workspaceId),
     previewShare: (project) => sharing.preview(project),
     startShare: (project, consentRevision) => sharing.startShare(project, consentRevision),
+    team: {
+      serve: serveMember,
+      connectOwner: serveOwner,
+      owner: ownerDesk({
+        preview: (project) => sharing.preview(project),
+        startShare: (project, revision) => sharing.startShare(project, revision),
+      }),
+    },
     close() {
       if (closePromise) return closePromise;
       closing = true;
@@ -3638,7 +3662,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         ]);
         await Promise.allSettled([accountManager.dispose(), agentTools.settle()]);
         // After the turns: nothing reads or asks about shared work any more.
-        await sharing.close().catch((err) => {
+        await sharing.close().finally(forgetTeamRequests).catch((err) => {
           console.error("[gomsoon] the shared project records could not be saved:", err);
         });
         server.closeAllConnections?.();

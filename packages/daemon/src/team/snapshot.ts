@@ -324,6 +324,17 @@ export function snapshotChanges(
   return reviewChanges(actor, taken, result, links).then(({ files, held }) => ({ files, held }));
 }
 
+/**
+ * Everything a result changed against its snapshot, by name, without asking the
+ * project what is shared now. Only for the host's own owner, whose files these are.
+ */
+export function changedFiles(taken: Snapshot, result: string, links: ResultLink[]): Promise<FileChange[]> {
+  return guarded(async () => {
+    const { record } = await readSnapshot(taken);
+    return (await differences(record, (await produced(result, links)).found)).files;
+  });
+}
+
 /** The record of a snapshot, from the host's own folder for it. */
 export function readSnapshot(taken: Snapshot): Promise<{ home: string; record: SnapshotRecord }> {
   return guarded(async () => {

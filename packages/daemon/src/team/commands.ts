@@ -1,0 +1,346 @@
+/**
+ * What a team request does, for a member's connection and for the host's own
+ * window alike. Who is asking comes from the connection, never from the message,
+ * and each command is checked against that again here. A request that changes
+ * something is carried out once, however often it is sent.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import {
+  TeamRequestSchema, type Actor, type ChatSessionProvider, type TeamEvent, type TeamRequest, type TeamResponse,
+} from "@gomsoon/protocol";
+import { endedChanges, discardEnded, heldChange, type HeldChange } from "./conflicts.js";
+import { openAttachment, openDownload, type Download } from "./download.js";
+import { allowDestination } from "./egress.js";
+import { approveInvite, cancelInvite, claimant, createInvite, rejectInvite } from "./enrollment.js";
+import { grantFile } from "./files.js";
+import { allHistory, chatPage, recordHistory, refreshHistory } from "./history.js";
+import { listAllowed } from "./ignore.js";
+import { committed, openShares, TeamError } from "./journal.js";
+import { revokeLogin } from "./login.js";
+import { actorFor, authorized, endShare, leave, removeMember } from "./roster.js";
+import type { SharePreview } from "./share.js";
+import { replay } from "./timeline.js";
+import { createTree } from "./trees.js";
+import { accept, archive, restore } from "./turns.js";
+
+/** The version of the text about trusting the host that a member has to have agreed to before signing in. */
+export const HOST_TRUST_NOTICE = 1;
+/** The device under which the host's owner is a member of every share it makes. */
+export const HOST_DEVICE = "host";
+const PAGE_CHARS = 1_000_000;
+const FILE_PAGE = 1_000;
+const HELD_FILES = 2_000;
+const REMEMBERED = 1_000;
+
+const ownerOnly = new Set<TeamRequest["action"]>(["invite", "approve", "revoke", "end", "grantFile", "grantOrigin"]);
+
+/** Only a live connection can type, sign in or be sent a file's bytes. */
+export interface Live {
+  typing(tree: string, chat: string, active: boolean): void;
+  signIn(provider: ChatSessionProvider, request: string): void;
+  transfer(id: string, request: string, file: Download): void;
+}
+
+/** Where the answers to one request go: events that everyone has, and what is for this device alone. */
+export interface Sink {
+  event(event: TeamEvent): unknown;
+  answer(response: TeamResponse): unknown;
+  live?: Live;
+}
+
+type Body<Type extends TeamResponse["type"]> = Extract<TeamResponse, { type: Type }>["body"];
+
+export const response = <Type extends TeamResponse["type"]>(
+  to: { share: string; request: string }, type: Type, body: Body<Type>,
+) => ({ version: 1, share: to.share, request: to.request, type, body }) as unknown as TeamResponse;
+
+export const codeOf = (error: unknown) => {
+  if (error instanceof TeamError) return error.code;
+  console.error("A team request failed:", error);
+  return "failed" as const;
+};
+
+/** The request, when it is one that this actor's connection may make at all. */
+export function teamRequest(actor: Actor, message: unknown): TeamRequest {
+  const parsed = TeamRequestSchema.safeParse(message);
+  if (!parsed.success) throw new TeamError("invalid");
+  const request = parsed.data;
+  // Sharing a project is the host's own path, and claiming is the connection's handshake.
+  if (request.share !== actor.share || !authorized(actor) || request.action === "share" ||
+      request.action === "claim" || (ownerOnly.has(request.action) && actor.role !== "owner")) {
+    throw new TeamError("not_allowed");
+  }
+  return request;
+}
+
+/** What has been carried out, by who asked and under which ID, for as long as this daemon runs. */
+const carried = new Map<string, { asked: string; result: Promise<TeamResponse> }>();
+
+function once(who: unknown[], request: TeamRequest, work: () => Promise<TeamResponse>): Promise<TeamResponse> {
+  const key = JSON.stringify([...who, request.request]);
+  const asked = createHash("sha256").update(JSON.stringify([request.action, request.body])).digest("hex");
+  const prior = carried.get(key);
+  if (prior) {
+    if (prior.asked !== asked) return Promise.reject(new TeamError("invalid"));
+    return prior.result;
+  }
+  const result = work();
+  carried.set(key, { asked, result });
+  if (carried.size > REMEMBERED) carried.delete(carried.keys().next().value!);
+  // What did not happen can be asked for again.
+  result.catch(() => carried.delete(key));
+  return result;
+}
+
+/** Which members have read that the host can reach their sign-in, and said to go on. */
+const trusted = new Set<string>();
+const trustKey = (actor: Actor, provider: ChatSessionProvider) =>
+  JSON.stringify([actor.share, actor.member, actor.epoch, provider]);
+
+/**
+ * For a daemon that is stopping. Sign-ins end with it, so what was agreed to for
+ * them and what was answered from memory go too.
+ */
+export function forgetTeamRequests(): void {
+  trusted.clear();
+  carried.clear();
+}
+
+const lastSeq = async (actor: Actor) => (await allHistory(actor)).at(-1)?.seq ?? 0;
+
+/** Ends every invite, membership, connection, run and sign-in of a share. Members' own copies stay theirs. */
+export function closeShare(owner: Actor): Promise<void> {
+  return endShare(owner);
+}
+
+/** Runs a change of membership and then tells of it, also when clearing up after it failed. */
+async function membership(share: string, change: () => Promise<unknown>): Promise<void> {
+  try {
+    await change();
+  } finally {
+    await refreshHistory(share).catch(() => {});
+  }
+}
+
+export async function perform(actor: Actor, request: TeamRequest, sink: Sink): Promise<void> {
+  const reply = <Type extends TeamResponse["type"]>(type: Type, body: Body<Type>) =>
+    sink.answer(response(request, type, body));
+  const accepted = async (run: string | null = null) =>
+    response(request, "accepted", { seq: await lastSeq(actor), run });
+  const single = async (work: () => Promise<TeamResponse>) =>
+    void await sink.answer(await once([actor.share, actor.member, actor.epoch], request, work));
+  const live = () => {
+    if (!sink.live) throw new TeamError("unsupported");
+    return sink.live;
+  };
+  /** What a change of who has access answers with: its maker may read nothing afterwards. */
+  const unordered = () => response(request, "accepted", { seq: 0, run: null });
+
+  switch (request.action) {
+    case "history": {
+      const { body } = request;
+      if (body.of === "chat") {
+        return void await reply("history",
+          await chatPage(actor, body.tree, body.chat, body.cursor, body.limit, PAGE_CHARS));
+      }
+      const events = (await replay(actor, body.after)).slice(0, body.limit);
+      for (const event of events) await sink.event(event);
+      return void await reply("accepted", { seq: events.at(-1)?.seq ?? body.after, run: null });
+    }
+    case "send":
+    case "retry":
+    case "cancel":
+    case "resolve":
+      return void await sink.answer(await accepted(await accept(actor, request)));
+    case "consent": {
+      const { body } = request;
+      if (body.to === "permission") return void await sink.answer(await accepted(await accept(actor, request)));
+      if (body.notice !== HOST_TRUST_NOTICE) throw new TeamError("stale");
+      return single(() => {
+        trusted.add(trustKey(actor, body.provider));
+        return accepted();
+      });
+    }
+    case "login": {
+      const { provider } = request.body;
+      if (!trusted.has(trustKey(actor, provider))) {
+        return void await reply("login", { state: "consent_required", provider, notice: HOST_TRUST_NOTICE });
+      }
+      return live().signIn(provider, request.request);
+    }
+    case "logout": {
+      const { provider } = request.body;
+      return single(async () => {
+        await revokeLogin({ share: actor.share, member: actor.member, provider }).catch(() => {
+          throw new TeamError("unavailable");
+        });
+        return response(request, "login", { state: "signed_out", provider });
+      });
+    }
+    case "archive": {
+      const answered = await archive(actor, request);
+      if (!("confirmation" in answered)) return void await sink.answer(await accepted());
+      const { tree, chat } = request.body;
+      return void await reply("archive", { tree, chat, ...answered });
+    }
+    case "restore":
+      await restore(actor, request);
+      return void await sink.answer(await accepted());
+    case "createTree": {
+      const tree = await createTree(actor, request.body.from, request);
+      await refreshHistory(actor.share);
+      return void await reply("tree", { tree });
+    }
+    case "files": {
+      const { tree, cursor } = request.body;
+      const rest = (await listAllowed(actor, tree)).filter((path) => cursor === null || path > cursor);
+      const files = rest.slice(0, FILE_PAGE);
+      return void await reply("files", { tree, files, next: rest.length > files.length ? files.at(-1)! : null });
+    }
+    case "held": {
+      const found = await heldChange(actor, request.body.change);
+      if (found.tree !== request.body.tree) throw new TeamError("not_found");
+      return void await reply("held", { ...found, files: found.files.slice(0, HELD_FILES) });
+    }
+    case "typing": {
+      const { tree, chat, active } = request.body;
+      return live().typing(tree, chat, active);
+    }
+    case "download": {
+      const connection = live();
+      const { tree, path } = request.body;
+      const file = await openDownload(actor, tree, path);
+      const transfer = randomUUID();
+      await reply("download", { transfer, tree, path, size: file.size, revision: file.revision });
+      return connection.transfer(transfer, request.request, file);
+    }
+    case "attachment": {
+      const connection = live();
+      const { tree, chat, attachment } = request.body;
+      const file = await openAttachment(actor, tree, chat, attachment);
+      const transfer = randomUUID();
+      await reply("attachment", { transfer, tree, chat, attachment, size: file.size });
+      return connection.transfer(transfer, request.request, file);
+    }
+    case "invite": {
+      const { body } = request;
+      return single(async () => {
+        if (body.op === "create") return response(request, "invite", await createInvite(actor));
+        await cancelInvite(actor, body.invite);
+        return accepted();
+      });
+    }
+    case "approve": {
+      const { op, invite, device } = request.body;
+      return single(async () => {
+        await membership(actor.share, () =>
+          op === "approve" ? approveInvite(actor, invite, device) : rejectInvite(actor, invite, device));
+        return accepted();
+      });
+    }
+    case "revoke":
+      return single(async () => {
+        await membership(actor.share, () => removeMember(actor, request.body.member));
+        return accepted();
+      });
+    case "leave":
+      return single(async () => {
+        await membership(actor.share, () => leave(actor));
+        return unordered();
+      });
+    case "end":
+      return single(async () => {
+        await closeShare(actor);
+        return unordered();
+      });
+    case "grantFile": {
+      const { op, tree, path } = request.body;
+      return single(async () => {
+        await grantFile(actor, request.body);
+        await recordHistory(actor.share, request.request,
+          [{ type: "file", body: { of: "access", tree, path, shared: op === "grant" } }]);
+        return accepted();
+      });
+    }
+    case "grantOrigin": {
+      const { op, origin, policy } = request.body;
+      return single(async () => {
+        if ((committed(actor.share)?.fileGrants?.policy ?? 0) !== policy) throw new TeamError("stale");
+        // Nothing is awaited from the owner check to the approval.
+        if (!authorized(actor)) throw new TeamError("not_allowed");
+        allowDestination(actor.share, origin, op === "grant");
+        return accepted();
+      });
+    }
+    case "share":
+    case "claim":
+      throw new TeamError("not_allowed");
+  }
+}
+
+export interface OwnerHost {
+  preview(project: string): Promise<SharePreview>;
+  startShare(project: string, revision: string): Promise<string>;
+}
+
+/**
+ * The host's own window. It is the only way to share a project, to approve or
+ * remove anyone, and to look at what is left after sharing ended. Nothing that a
+ * member or a paired phone says reaches it.
+ */
+export function ownerDesk(host: OwnerHost) {
+  const ownerOf = async (share: string) => {
+    const actor = await actorFor(share, HOST_DEVICE);
+    if (!actor) throw new TeamError("not_allowed");
+    return actor;
+  };
+  return {
+    /** One team request of the owner's own. Answers in order; a failure is an `error` answer. */
+    async request(message: unknown): Promise<(TeamEvent | TeamResponse)[]> {
+      const parsed = TeamRequestSchema.safeParse(message);
+      if (!parsed.success) throw new TeamError("invalid");
+      const request = parsed.data;
+      const out: (TeamEvent | TeamResponse)[] = [];
+      try {
+        if (request.action !== "share") {
+          const actor = await ownerOf(request.share);
+          await perform(actor, teamRequest(actor, request), {
+            event: (event) => out.push(event), answer: (answer) => out.push(answer),
+          });
+        } else if (request.body.op === "preview") {
+          out.push(response(request, "preview", await host.preview(request.body.project)));
+        } else {
+          const { project, preview } = request.body;
+          out.push(await once([HOST_DEVICE], request, async () => {
+            const share = await host.startShare(project, preview);
+            const actor = await ownerOf(share);
+            return response({ share, request: request.request }, "accepted", { seq: await lastSeq(actor), run: null });
+          }));
+        }
+      } catch (error) {
+        out.push(response(request, "error", { code: codeOf(error) }));
+      }
+      return out;
+    },
+
+    /** Every share this host has a record of. `policy` is what a grant has to name. */
+    shares: () => openShares().map(({ share, project, ended, fileGrants }) =>
+      ({ share, project, ended, policy: fileGrants?.policy ?? 0 })),
+
+    /** Who is waiting to be let in, with the number to compare. */
+    async claims(share: string) {
+      const actor = await ownerOf(share);
+      const pending = committed(share)?.invites.filter((invite) => invite.state === "pending") ?? [];
+      const found = await Promise.all(pending.map((invite) => claimant(actor, invite.id).catch(() => undefined)));
+      return found.flatMap((body) =>
+        body ? [response({ share, request: "claims" }, "claimant", body) as Extract<TeamResponse, { type: "claimant" }>] : []);
+    },
+
+    /** Results neither applied nor thrown away when sharing ended. */
+    held: (share: string): Promise<HeldChange[]> => endedChanges(share),
+    discard: (share: string, change: string, revision: number): Promise<void> =>
+      discardEnded(share, change, revision),
+  };
+}
+
+export type OwnerDesk = ReturnType<typeof ownerDesk>;

@@ -209,6 +209,8 @@ export interface HistorySource {
   read(share: string): Promise<TeamEvent[]>;
   /** Where the host keeps the file a chat's reference stands for, if it can vouch for it. */
   file(chat: string, attachment: string): Promise<{ path: string; size: number } | undefined>;
+  /** Adds what a request caused after the last event. */
+  append?(share: string, request: string, entries: Entry[]): Promise<void>;
 }
 
 let source: HistorySource | undefined;
@@ -216,6 +218,21 @@ let source: HistorySource | undefined;
 /** Installed by the daemon that holds the team folder. */
 export function configureTeamHistory(history: HistorySource | undefined): void {
   source = history;
+}
+
+/**
+ * Brings a share's history up to date with what has happened on the host, such as
+ * who joined or left, and tells those watching. It hands nothing back.
+ */
+export async function refreshHistory(share: string): Promise<void> {
+  if (!source) throw new TeamError("unavailable");
+  await source.read(share);
+}
+
+/** Keeps what a command did where the daemon has no run or change to say it with. */
+export async function recordHistory(share: string, request: string, entries: Entry[]): Promise<void> {
+  if (!source?.append) throw new TeamError("unavailable");
+  await source.append(share, request, entries);
 }
 
 /** All of a share's events, for an actor who may still read them when they are handed over. */

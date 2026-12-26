@@ -14,7 +14,7 @@ import {
 } from "./journal.js";
 import { planPublication, resultLinks, type ReadyPlan } from "./merge.js";
 import { authorized, lapsed, permits } from "./roster.js";
-import { releaseSnapshot, reviewChanges, type FileChange, type Snapshot } from "./snapshot.js";
+import { changedFiles, releaseSnapshot, reviewChanges, type FileChange, type Snapshot } from "./snapshot.js";
 
 export type HeldChange = Extract<TeamResponse, { type: "held" }>["body"];
 
@@ -195,6 +195,49 @@ export async function heldChange(actor: Actor, runId: string): Promise<HeldChang
   }
   if (!authorized(actor)) throw new TeamError("not_allowed");
   return { tree, change: runId, revision: found.revision, reason: found.reason, files: files.slice(0, shownLimit) };
+}
+
+/** Results that were neither applied nor thrown away when sharing ended. */
+function orphaned(state: Readonly<TeamState>): TeamRun[] {
+  if (!state.ended) throw new TeamError("not_allowed");
+  const ids = new Set([...heldRuns(state), ...publicationQueue(state)]);
+  return state.runs?.filter((run) => ids.has(run.id)) ?? [];
+}
+
+/**
+ * For the host's own owner once sharing has ended, when nobody is a member any
+ * more: what is left to look at. It takes no Actor and must reach no connection.
+ */
+export async function endedChanges(share: string): Promise<HeldChange[]> {
+  const runs = await transact(share, (state) => structuredClone(orphaned(state).map((run) => ({
+    run, revision: published(state, run.id)?.revision ?? 0,
+  }))));
+  return Promise.all(runs.map(async ({ run, revision }) => {
+    const { snapshot } = run;
+    const files = !run.collected || !snapshot ? [] : await resultLinks(snapshot)
+      .then((links) => changedFiles(snapshot, resultOf(snapshot).root, links))
+      .catch(() => []);
+    return {
+      tree: run.tree, change: run.id, revision, reason: run.held ?? "requester_removed",
+      files: files.filter((file) => TeamPathSchema.safeParse(file.path).success).slice(0, shownLimit),
+    };
+  }));
+}
+
+/** The owner throws one of those away. Nothing of it is ever applied afterwards. */
+export async function discardEnded(share: string, id: string, revision: number): Promise<void> {
+  await transact(share, (state) => {
+    const run = orphaned(state).find((found) => found.id === id);
+    // A repeat of a discard that was already made.
+    if (!run && published(state, id)?.state === "discarded") return;
+    if (!run) throw new TeamError("not_found");
+    if ((published(state, id)?.revision ?? 0) !== revision) throw new TeamError("stale");
+    // One that is being written has to come to rest first.
+    if (state.applications?.some((found) => found.run === id)) throw new TeamError("unavailable");
+    run.held ??= "requester_removed";
+    decide(state, id, "discarded");
+  });
+  await releaseDiscarded(share);
 }
 
 /**

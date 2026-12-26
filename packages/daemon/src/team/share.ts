@@ -267,7 +267,7 @@ export function createSharing(host: SharingHost) {
     teamOpen = true;
     // Only the daemon that holds the team folder answers for what is in it.
     configureTeamFiles({ treeRoot, storage: copies });
-    configureTeamHistory({ read: readInTurn, file: referredFile });
+    configureTeamHistory({ read: readInTurn, file: referredFile, append });
     turns = createTurns({
       read: readInTurn,
       append,
@@ -331,11 +331,20 @@ export function createSharing(host: SharingHost) {
     // What changed on the host since: folders that are gone and chats put away or brought back.
     const trees = new Map<string, Extract<TeamEvent, { type: "state" }>["body"] & { of: "tree" }>();
     const chats = new Map<string, Extract<TeamEvent, { type: "chat" }>["body"] & { of: "chat" }>();
+    const members = new Map<string, string>();
     for (const event of saved) {
+      if (event.type === "state" && event.body.of === "member") members.set(event.body.member, event.body.state);
       if (event.type === "state" && event.body.of === "tree") trees.set(event.body.tree, event.body);
       if (event.type === "chat" && event.body.of === "chat") chats.set(event.body.chat, event.body);
     }
     const changes: Parameters<typeof follow>[2] = [];
+    // Who joined, left or was removed: the record says it, and members are told once.
+    for (const { id, name, role, state } of committed(share)?.members ?? []) {
+      const now = state === "active" ? "joined" : state;
+      if (members.get(id) !== now) {
+        changes.push({ type: "state", body: { of: "member", member: id, name, role, state: now } });
+      }
+    }
     // Worktrees made since sharing are told of once their workspace is listed.
     for (const made of scope.trees) {
       if (trees.has(made.tree)) continue;
