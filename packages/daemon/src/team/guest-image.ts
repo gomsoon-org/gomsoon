@@ -33,9 +33,18 @@ export async function verifyHelper(runtime: GuestRuntime, helper: string): Promi
   return true;
 }
 
-async function verifiedFile(path: string, digest: string): Promise<Buffer> {
+/** One entry of the "newc" archive the kernel unpacks over the initial RAM disk. */
+function archiveEntry(name: string, body: Buffer, mode: number) {
+  const filename = Buffer.from(name + "\0");
+  const fields = [1, mode, 0, 0, 1, 0, body.length, 0, 0, 0, 0, filename.length, 0];
+  const header = Buffer.from("070701" + fields.map((value) => value.toString(16).padStart(8, "0")).join(""));
+  const padding = (size: number) => Buffer.alloc((4 - size % 4) % 4);
+  return Buffer.concat([header, filename, padding(header.length + filename.length), body, padding(body.length)]);
+}
+
+async function verifiedFile(path: string, digest: string, limit = 64 * 1024 * 1024): Promise<Buffer> {
   const info = await lstat(path);
-  if (!info.isFile() || info.size > 64 * 1024 * 1024) throw new Error("Guest image integrity failure");
+  if (!info.isFile() || info.size > limit) throw new Error("Guest image integrity failure");
   const bytes = await readFile(path);
   if (createHash("sha256").update(bytes).digest("hex") !== digest) throw new Error("Guest image integrity failure");
   return bytes;
@@ -66,16 +75,20 @@ export async function prepareImage(runtime: GuestRuntime, arch: "arm64" | "x64")
   const image = manifest[arch];
   if (!/^[a-f0-9]{64}$/.test(image?.sha256)) throw new Error("Invalid guest image manifest");
   await mkdir(runtime.cache, { recursive: true, mode: 0o700 });
-  const directory = join(runtime.cache, arch + "-" + image.sha256);
+  // Node, npm and the C++ runtime, from a publisher's content-addressed layer.
+  const toolchain = image.toolchain;
+  if (toolchain && !/^[a-f0-9]{64}$/.test(toolchain.sha256)) throw new Error("Invalid guest image manifest");
+  const directory = join(runtime.cache, arch + "-" + image.sha256 + (toolchain ? "-" + toolchain.sha256.slice(0, 16) : ""));
   const download = downloads.get(directory) ?? ensureImage(runtime, arch, directory)
     .finally(() => downloads.delete(directory));
   downloads.set(directory, download);
   await download;
   // Use exactly the bytes checked here, even if the cache changes before boot.
-  const [kernel, ramdisk, init] = await Promise.all([
+  const [kernel, ramdisk, init, tools] = await Promise.all([
     verifiedFile(join(directory, "kernel"), image.kernel),
     verifiedFile(join(directory, "initramfs"), image.initramfs),
     readFile(join(runtime.resources, "boot.cpio")),
+    toolchain && verifiedFile(join(directory, "toolchain"), toolchain.sha256, 128 * 1024 * 1024),
   ]);
   const boot = await mkdtemp(join(runtime.cache, ".boot-"));
   const cleanup = () => rm(boot, { recursive: true, force: true });
@@ -83,7 +96,13 @@ export async function prepareImage(runtime: GuestRuntime, arch: "arm64" | "x64")
     const options = { flag: "wx", mode: 0o400 };
     await writeFile(join(boot, "kernel"), kernel, options);
     const padding = Buffer.alloc((4 - ramdisk.length % 4) % 4);
-    await writeFile(join(boot, "initramfs"), Buffer.concat([ramdisk, padding, init]), options);
+    // The guest unpacks the layer itself, so the host never extracts its files.
+    const archive = tools ? [
+      archiveEntry("toolchain", Buffer.alloc(0), 0o040755),
+      archiveEntry("toolchain/node.tar.gz", tools, 0o100400),
+      archiveEntry("TRAILER!!!", Buffer.alloc(0), 0),
+    ] : [];
+    await writeFile(join(boot, "initramfs"), Buffer.concat([ramdisk, padding, ...archive, init]), options);
     return { boot, cleanup };
   } catch (error) {
     await cleanup();

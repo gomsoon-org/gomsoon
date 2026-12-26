@@ -1,12 +1,33 @@
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
+import type { ChatSessionProvider } from "@gomsoon/protocol";
+import { Egress, type Grant, type StreamMessage } from "./egress.js";
+import { resultWriter, sourceFrames, type FileFrame } from "./guest-files.js";
 import { guestEnv, prepareImage, verifyHelper, type GuestRuntime } from "./guest-image.js";
+import { providerOrigins } from "./network.js";
 
 export interface Guest {
-  exec(argv: string[]): Promise<number>;
+  /** Runs a task command, or a provider's own CLI with only that provider's hosts. */
+  exec(argv: string[], options?: { provider: ChatSessionProvider }): Promise<number>;
+  /** Installs the locked dependencies; their scripts run without registry access. */
+  install(): Promise<number>;
+  /** Copies a prefiltered private tree into the empty work folder. */
+  stage(root: string): Promise<void>;
+  /** Writes the work folder, without dependencies, into an empty private folder. */
+  collect(root: string): Promise<void>;
   close(): Promise<void>;
+}
+
+const gateways = new WeakMap<Guest, Egress>();
+
+export function guestEgress(guest: Guest): Egress {
+  const egress = gateways.get(guest);
+  if (!egress) throw new Error("Unknown or closed guest");
+  return egress;
 }
 
 let runtime: GuestRuntime | undefined;
@@ -20,7 +41,7 @@ export function guestAction(supported: boolean, signed: boolean, ready: boolean)
   return supported && signed && ready ? "start" : "blocked";
 }
 
-function commandFrame(argv: string[]) {
+function checkCommand(argv: string[]) {
   if (!Array.isArray(argv) || !argv[0] || argv.length > 1024 ||
       argv.some((arg) => typeof arg !== "string" || arg.includes("\0"))) {
     throw new Error("Invalid guest command");
@@ -28,10 +49,13 @@ function commandFrame(argv: string[]) {
   if (["xcodebuild", "xcrun"].includes(basename(argv[0]).toLowerCase())) {
     throw new Error("Shared tasks cannot run macOS tools");
   }
-  const bytes = Buffer.from(argv.join("\0") + "\0");
-  if (bytes.length > 65536) throw new Error("Guest command too large");
-  return bytes.toString("base64") + "\n";
+  if (Buffer.byteLength(argv.join("\0")) >= 65536) throw new Error("Guest command too large");
 }
+
+// Comfortably above one frame: 64 KiB of arguments or of relayed bytes.
+const maxLine = 1024 * 1024;
+type Message = { t: string; [key: string]: unknown };
+type Reply<T> = { done: T } | undefined;
 
 async function start(helper: string, boot: string): Promise<Guest> {
   const child = spawn(helper, [join(boot, "kernel"), join(boot, "initramfs")], {
@@ -43,8 +67,18 @@ async function start(helper: string, boot: string): Promise<Guest> {
   const output = child.stdout!;
   const lifetime = child.stdio[3]!;
   let closed = false;
+  let ready = false;
+  let busy = false;
+  let paused = false;
   let buffer = "";
-  let pending: { resolve: (line: string) => void; reject: (error: Error) => void } | undefined;
+  let source: string | undefined;
+  let pending: { receive(message: Message | "READY"): Promise<void> | void; reject(error: Error): void } | undefined;
+
+  const send = (message: StreamMessage | FileFrame | Message) => new Promise<void>((resolve, reject) => {
+    if (closed) return reject(new Error("Guest is closed"));
+    input.write(JSON.stringify(message) + "\n", (error) => (error ? reject(error) : resolve()));
+  });
+  const egress = new Egress(send);
 
   let finish!: (exited: boolean) => void;
   const stopped = new Promise<boolean>((resolve) => { finish = resolve; });
@@ -53,6 +87,7 @@ async function start(helper: string, boot: string): Promise<Guest> {
   function stop(error: Error) {
     if (closed) return;
     closed = true;
+    egress.close();
     // The helper watches FD 3 off the VM queue and has its own shorter deadline.
     deadline = setTimeout(() => {
       child.unref();
@@ -62,9 +97,11 @@ async function start(helper: string, boot: string): Promise<Guest> {
     deadline.unref();
     lifetime.destroy();
     input.destroy();
+    output.resume();
     pending?.reject(error);
     pending = undefined;
   }
+  const invalid = () => stop(new Error("Invalid guest response"));
 
   child.once("close", () => {
     stop(new Error("Linux guest stopped"));
@@ -72,49 +109,191 @@ async function start(helper: string, boot: string): Promise<Guest> {
     finish(true);
   });
   for (const stream of [child, input, output, lifetime]) stream.on("error", stop);
+
+  /** Handles one line from the guest; a returned promise holds back the next. */
+  function accept(line: string): Promise<void> | void {
+    if (!ready) {
+      if (line !== "READY" || !pending) return invalid();
+      ready = true;
+      return pending.receive("READY");
+    }
+    try {
+      const message = JSON.parse(line) as Message;
+      if (["open", "data", "eof", "close"].includes(message.t)) return egress.receive(message as unknown as StreamMessage);
+      if (!pending) return invalid();
+      return pending.receive(message);
+    } catch {
+      invalid();
+    }
+  }
+
+  function drain() {
+    let end: number;
+    while (!closed && !paused && (end = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, end);
+      buffer = buffer.slice(end + 1);
+      const wait = accept(line);
+      if (!wait) continue;
+      paused = true;
+      output.pause();
+      void wait.then(() => {
+        paused = false;
+        output.resume();
+        drain();
+      });
+    }
+    if (!paused && buffer.length > maxLine) invalid();
+  }
   output.setEncoding("utf8").on("data", (chunk) => {
+    if (closed) return;
     buffer += chunk;
-    if (!pending || buffer.length > 32) return stop(new Error("Invalid guest response"));
-    if (!buffer.endsWith("\n")) return;
-    const waiter = pending;
-    pending = undefined;
-    waiter.resolve(buffer.slice(0, -1));
-    buffer = "";
+    drain();
   });
 
-  async function exchange(frame?: string) {
+  /** One request at a time, answered by the messages that onMessage accepts. */
+  async function ask<T>(
+    timeout: number,
+    onMessage: (message: Message | "READY") => Reply<T> | Promise<Reply<T>>,
+    begin?: () => Promise<void>,
+  ): Promise<T> {
     if (closed) throw new Error("Guest is closed");
-    if (pending) throw new Error("Guest is busy");
-    const timer = setTimeout(() => stop(new Error("Guest timed out")), frame ? 30 * 60_000 : 30_000);
+    const timer = setTimeout(() => stop(new Error("Guest timed out")), timeout);
     try {
-      const response = await new Promise<string>((resolve, reject) => {
-        pending = { resolve, reject };
-        if (frame) input.write(frame);
+      return await new Promise<T>((resolve, reject) => {
+        const settle = (reply: Reply<T>) => {
+          if (!reply) return;
+          pending = undefined;
+          resolve(reply.done);
+        };
+        const fail = (error: Error) => {
+          pending = undefined;
+          reject(error);
+        };
+        pending = {
+          reject: fail,
+          receive(message) {
+            try {
+              const reply = onMessage(message);
+              if (reply instanceof Promise) return reply.then(settle, fail);
+              settle(reply);
+            } catch (error) {
+              fail(error as Error);
+            }
+          },
+        };
+        begin?.().catch(stop);
       });
-      if (!frame && response === "READY") return 0;
-      const status = frame && /^EXIT ([0-9]{1,3})$/.exec(response);
-      if (status && Number(status[1]) <= 255) return Number(status[1]);
-      const error = new Error("Invalid guest response");
-      stop(error);
-      throw error;
     } finally {
       clearTimeout(timer);
     }
   }
 
+  /** A guest answering out of turn is no longer trusted and is stopped. */
+  function unexpected(): never {
+    const error = new Error("Invalid guest response");
+    stop(error);
+    throw error;
+  }
+  const refused = (message: Message) => new Error("Guest refused: " + String(message.message).slice(0, 300));
+
+  async function exclusive<T>(work: () => Promise<T>): Promise<T> {
+    if (closed) throw new Error("Guest is closed");
+    if (busy) throw new Error("Guest is busy");
+    busy = true;
+    try {
+      return await work();
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function run(argv: string[], grant: Grant): Promise<number> {
+    checkCommand(argv);
+    const token = egress.grant(grant);
+    try {
+      return await ask<number>(30 * 60_000, (message) => {
+        if (message === "READY" || message.t !== "exit") return unexpected();
+        const code = message.code as number;
+        return Number.isInteger(code) && code >= 0 && code <= 255 ? { done: code } : unexpected();
+      }, () => send({ t: "exec", argv, token }));
+    } finally {
+      // Whatever this step still had open ends with it.
+      egress.revoke(token);
+    }
+  }
+
   try {
-    await exchange();
+    // The first boot unpacks the toolchain, which takes a few seconds.
+    await ask<true>(60_000, () => ({ done: true }));
   } catch (error) {
     await stopped;
     throw error;
   }
-  return {
-    async exec(argv) { return exchange(commandFrame(argv)); },
+
+  const guest: Guest = {
+    exec: (argv, options) => exclusive(async () => {
+      if (options && !Object.hasOwn(providerOrigins, options.provider)) throw new Error("Unknown provider");
+      return run(argv, options ? { kind: "provider", provider: options.provider } : { kind: "command" });
+    }),
+    install: () => exclusive(async () => {
+      const npm = [
+        "npm", "ci", "--no-audit", "--no-fund", "--registry=http://registry.npmjs.org/",
+        "--replace-registry-host=npmjs", "--cache=/tmp/npm-" + randomUUID(), "--git=/bin/false",
+      ];
+      // First fetch with every script off, then install again offline as an
+      // ordinary command, which is when the scripts run.
+      const fetched = await run([...npm, "--ignore-scripts"], { kind: "install" });
+      return fetched || run([...npm, "--offline"], { kind: "command" });
+    }),
+    stage: (root) => exclusive(async () => {
+      const frames = await sourceFrames(root);
+      // Remembered before anything is sent: results must never land on it.
+      source ??= await realpath(root);
+      await ask<true>(10 * 60_000, (message) => {
+        if (message !== "READY" && message.t === "staged") return { done: true };
+        if (message !== "READY" && message.t === "error") throw refused(message);
+        return unexpected();
+      }, async () => {
+        await send({ t: "stage-start" });
+        for await (const frame of frames) await send(frame);
+        await send({ t: "stage-end" });
+      });
+    }),
+    collect: (root) => exclusive(async () => {
+      const writer = await resultWriter(root, source);
+      let failure: Error | undefined;
+      let written = Promise.resolve();
+      try {
+        await ask<true>(10 * 60_000, (message) => {
+          if (message === "READY") return unexpected();
+          if (message.t === "error") throw failure ?? refused(message);
+          if (message.t === "collected") {
+            if (failure) throw failure;
+            return { done: true };
+          }
+          if (!["dir", "file", "chunk"].includes(message.t)) return unexpected();
+          // After a refused entry the rest is read and dropped, so that the
+          // guest and the host stay in step.
+          written = written.then(async () => {
+            if (!failure) await writer.add(message as unknown as FileFrame);
+          }).catch((error: Error) => { failure = error; });
+          return written.then(() => undefined);
+        }, () => send({ t: "collect" }));
+        await writer.finish();
+      } catch (error) {
+        await written;
+        await writer.abort();
+        throw error;
+      }
+    }),
     async close() {
       stop(new Error("Guest is closed"));
+      gateways.delete(guest);
       if (!(await stopped)) throw new Error("Guest shutdown timed out");
     },
   };
+  gateways.set(guest, egress);
+  return guest;
 }
 
 /** The only selectable image is a host-owned, pinned profile. */

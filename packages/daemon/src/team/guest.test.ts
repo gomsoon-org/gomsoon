@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { appendFile, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  appendFile, chmod, copyFile, link, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resultWriter, sourceFrames, type FileFrame } from "./guest-files.js";
 import { prepareImage, verifyHelper } from "./guest-image.js";
 import { configureGuestRuntime, guestAction, openGuest } from "./guest.js";
 
@@ -79,6 +82,28 @@ it("prepares one verified download for concurrent runs and keeps their boot file
   expect(await readFile(join(resources, "downloads"), "utf8")).toBe("x");
 });
 
+it.runIf(process.platform === "darwin")("adds the pinned toolchain archive to the boot files and refuses a changed one", async () => {
+  const host = await imageFixture();
+  const manifestPath = join(host.resources, "image-manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  manifest.arm64.toolchain = { sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" };
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  await appendFile(join(host.resources, "build-image.sh"), '\nprintf hello > "$2/toolchain"\n');
+  const prepared = await prepareImage(host, "arm64");
+  const ramdisk = await readFile(join(prepared.boot, "initramfs"));
+  await prepared.cleanup();
+  // Read it back the way the kernel would: the upstream bytes, then an archive.
+  const archive = join(await folder(), "toolchain.cpio");
+  await writeFile(archive, ramdisk.subarray("hello\0\0\0".length, -"init".length));
+  const listed = execFileSync("/usr/bin/env", ["cpio", "-it"], { input: await readFile(archive), encoding: "utf8" });
+  expect(listed.trim().split("\n")).toEqual(["toolchain", "toolchain/node.tar.gz"]);
+  expect(ramdisk.subarray(0, 8).toString()).toBe("hello\0\0\0");
+  expect(ramdisk.subarray(-4).toString()).toBe("init");
+  const [cached] = await readdir(host.cache);
+  await writeFile(join(host.cache, cached, "toolchain"), "changed");
+  await expect(prepareImage(host, "arm64")).rejects.toThrow(/integrity/i);
+});
+
 const macTest = it.runIf(process.platform === "darwin");
 
 function signFixture(path: string) {
@@ -129,6 +154,45 @@ macTest("cleans private boot files if the helper disappears after preflight", as
   expect(await readdir(cache)).toEqual(["arm64-" + "a".repeat(64)]);
 }, 20_000);
 
+// A guest that answers a request with whatever it likes.
+async function replyingHelper(reply: string) {
+  const host = await imageFixture();
+  const helper = join(host.resources, "TeamGuest");
+  execFileSync("/usr/bin/cc", ["-x", "c", "-", "-o", helper], {
+    input: [
+      "#include <stdio.h>",
+      "#include <unistd.h>",
+      "static char line[131072];",
+      "int main(int count, char **args) {",
+      '  if (count == 2) { puts("arm64"); return 0; }',
+      '  puts("READY"); fflush(stdout);',
+      "  if (fgets(line, sizeof line, stdin)) puts(" + JSON.stringify(reply) + ");",
+      "  fflush(stdout); sleep(2); return 0;",
+      "}",
+    ].join("\n"),
+  });
+  signFixture(helper);
+  configureGuestRuntime(host);
+}
+
+macTest.each([
+  '{"t":"exit","code":999}',
+  '{"t":"exit","code":"0"}',
+  '{"t":"staged"}',
+  '{"t":"open","id":"1"}',
+  "EXIT 0",
+  "null",
+])("stops a guest that answers a command with %s", async (reply) => {
+  await replyingHelper(reply);
+  const guest = await openGuest("run", "default");
+  try {
+    await expect(guest.exec(["true"])).rejects.toThrow(/invalid guest response/i);
+    await expect(guest.exec(["true"])).rejects.toThrow(/closed/i);
+  } finally {
+    await guest.close();
+  }
+}, 20_000);
+
 macTest("reports a shutdown deadline when the helper does not respond to EOF", async () => {
   await helperFixture();
   const guest = await openGuest("run", "default");
@@ -141,6 +205,109 @@ macTest("reports a shutdown deadline when the helper does not respond to EOF", a
     vi.useRealTimers();
   }
 }, 20_000);
+
+async function sourceTree() {
+  const root = await folder();
+  await mkdir(join(root, "bin"), { mode: 0o755 });
+  await mkdir(join(root, "empty"), { mode: 0o700 });
+  await writeFile(join(root, "bin/run.sh"), "#!/bin/sh\n");
+  await chmod(join(root, "bin/run.sh"), 0o755);
+  await writeFile(join(root, "data.bin"), Buffer.alloc(200_000, 7), { mode: 0o640 });
+  await chmod(join(root, "data.bin"), 0o640);
+  return root;
+}
+
+async function transfer(source: string, result: string) {
+  const writer = await resultWriter(result, source);
+  for await (const frame of await sourceFrames(source)) await writer.add(frame);
+  await writer.finish();
+}
+
+it("carries files, folders and modes through a transfer", async () => {
+  const source = await sourceTree();
+  const result = await folder();
+  await transfer(source, result);
+  expect((await readdir(result, { recursive: true })).sort()).toEqual(["bin", "bin/run.sh", "data.bin", "empty"]);
+  expect((await lstat(join(result, "bin/run.sh"))).mode & 0o7777).toBe(0o755);
+  expect((await lstat(join(result, "data.bin"))).mode & 0o7777).toBe(0o640);
+  expect((await lstat(join(result, "empty"))).mode & 0o7777).toBe(0o700);
+  expect(await readFile(join(result, "data.bin"))).toEqual(Buffer.alloc(200_000, 7));
+});
+
+describe.skipIf(process.platform === "win32")("unsupported input", () => {
+  it.each([
+    ["symbolic link", (root: string) => symlink("/etc/hosts", join(root, "bin/link"))],
+    ["hard link", (root: string) => link(join(root, "data.bin"), join(root, "bin/again"))],
+    ["FIFO", async (root: string) => void execFileSync("mkfifo", [join(root, "bin/pipe")])],
+    ["special mode", (root: string) => chmod(join(root, "bin/run.sh"), 0o4755)],
+    ["node_modules", (root: string) => mkdir(join(root, "bin/node_modules"))],
+  ])("rejects a %s before anything is staged", async (_name, add) => {
+    const root = await sourceTree();
+    await add(root);
+    await expect(sourceFrames(root)).rejects.toThrow(/unsupported/i);
+  });
+
+  it("rejects a linked root", async () => {
+    const root = await sourceTree();
+    const alias = join(await folder(), "alias");
+    await symlink(root, alias);
+    await expect(sourceFrames(alias)).rejects.toThrow(/unsupported/i);
+  });
+});
+
+it("collects only into an empty private directory apart from the source", async () => {
+  const source = await sourceTree();
+  const used = await folder();
+  await writeFile(join(used, "keep"), "mine");
+  await expect(resultWriter(used, source)).rejects.toThrow(/empty private/i);
+  const shared = await folder();
+  await chmod(shared, 0o755);
+  await expect(resultWriter(shared, source)).rejects.toThrow(/empty private/i);
+  const alias = join(await folder(), "alias");
+  await symlink(await folder(), alias);
+  await expect(resultWriter(alias, source)).rejects.toThrow(/empty private/i);
+  await expect(resultWriter(source, source)).rejects.toThrow(/empty private|source/i);
+  await expect(resultWriter(join(source, "empty"), source)).rejects.toThrow(/source/i);
+  expect(await readFile(join(used, "keep"), "utf8")).toBe("mine");
+});
+
+const dir = (path: string, mode = 0o755): FileFrame => ({ t: "dir", path, mode });
+const file = (path: string, mode = 0o644): FileFrame => ({ t: "file", path, mode });
+
+it.each<[string, unknown[]]>([
+  ["a parent path", [file("../outside")]],
+  ["a nested parent path", [dir("a"), file("a/../../outside")]],
+  ["an absolute path", [file("/Users/dev/outside")]],
+  ["an empty segment", [dir("a"), file("a//b")]],
+  ["a NUL", [file("a\0b")]],
+  ["a folder that was never sent", [file("missing/file")]],
+  ["the same name twice", [file("a"), file("a")]],
+  ["a special mode", [file("a", 0o4755)]],
+  ["a link", [{ t: "link", path: "a", target: "/Users/dev" }]],
+  ["content without a file", [dir("other"), { t: "chunk", data: "eA==" }]],
+])("rejects %s from the guest and leaves the result empty", async (_name, frames) => {
+  const parent = await folder();
+  const result = join(parent, "result");
+  await mkdir(result, { mode: 0o700 });
+  const writer = await resultWriter(result);
+  await writer.add(dir("kept", 0o500));
+  await writer.add(file("kept/file", 0o400));
+  await expect((async () => {
+    for (const frame of frames) await writer.add(frame as FileFrame);
+  })()).rejects.toThrow(/unsupported|invalid/i);
+  await writer.abort();
+  expect(await readdir(result)).toEqual([]);
+  expect(await readdir(parent)).toEqual(["result"]);
+});
+
+macTest("rejects names that would merge on a case-insensitive Mac volume", async () => {
+  const result = await folder();
+  const writer = await resultWriter(result);
+  await writer.add(file("Readme"));
+  await expect(writer.add(file("README"))).rejects.toThrow(/unsupported/i);
+  await writer.abort();
+  expect(await readdir(result)).toEqual([]);
+});
 
 const resources = process.env.GOMSOON_TEST_GUEST_RESOURCES ??
   fileURLToPath(new URL("../../../desktop/dist/native/team/", import.meta.url));

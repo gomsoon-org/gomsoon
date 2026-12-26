@@ -7,16 +7,33 @@
     "terms": "https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html",
     "distribution": "Download directly from Alpine on first use. Do not bundle the ISO, kernel or initramfs. Linux and BusyBox are GPL-2.0-only. Other components retain their individual licenses."
   },
+  "toolchain": {
+    "version": "Node.js 24, the node layer of the official node:24-alpine3.25 image",
+    "licenses": {
+      "node": "https://github.com/nodejs/node/blob/v24.x/LICENSE",
+      "npm": "https://github.com/npm/cli/blob/latest/LICENSE",
+      "libstdc++": "https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html",
+      "distribution": "Download directly from the publisher on first use. Do not bundle or redistribute the layer."
+    }
+  },
   "arm64": {
     "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-virt-3.25.1-aarch64.iso",
     "sha256": "cf1d3e11b10a910f56c09f5c72209f895ad568cc1bf05518958c3d1675bd4ebd",
     "kernel": "9704c5270982d8e4fabf85a9aa3a0457c130c582be47ec1b8396e784486a779a",
-    "initramfs": "ffaef9a2cdd0bb32a5605a79e7fdf4135f5b86c298eb0fd85ceb72498620e7c5"
+    "initramfs": "ffaef9a2cdd0bb32a5605a79e7fdf4135f5b86c298eb0fd85ceb72498620e7c5",
+    "toolchain": {
+      "url": "https://registry-1.docker.io/v2/library/node/blobs/sha256:3bc3d7e8dc92b92019dc6230ff0e19de1b54e003541ad290cb5f89e00372a10a",
+      "sha256": "3bc3d7e8dc92b92019dc6230ff0e19de1b54e003541ad290cb5f89e00372a10a"
+    }
   },
   "x64": {
     "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-virt-3.25.1-x86_64.iso",
     "sha256": "898a1dbca84095f8d154feb34c190d2e7d0c158057bf4013b41b666212d57352",
     "kernel": "e0d2b6564c86a6979191387635e362b980ae948046dc0e4c85112064245adea2",
-    "initramfs": "718afe2799cb5f6470abe4a60fb7820233e5ccddd8fbeafa26627a8e4a139a88"
+    "initramfs": "718afe2799cb5f6470abe4a60fb7820233e5ccddd8fbeafa26627a8e4a139a88",
+    "toolchain": {
+      "url": "https://registry-1.docker.io/v2/library/node/blobs/sha256:bb13f0333d2bfd72be96f30fd646a54050c49a5dd5dfbf7bc34c1dd99df56b64",
+      "sha256": "bb13f0333d2bfd72be96f30fd646a54050c49a5dd5dfbf7bc34c1dd99df56b64"
+    }
   }
 }

@@ -30,9 +30,20 @@ else
   mv "$work/kernel" kernel
 fi
 
+# Docker Hub serves a layer by its digest. The token is anonymous and only for
+# pulling this public repository.
+curl -q --proto '=https' --fail --silent --show-error --max-time 60 --max-filesize 65536 \
+  --output "$work/token.json" \
+  'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/node:pull'
+printf 'Authorization: Bearer %s\n' "$(plutil -extract token raw "$work/token.json")" > "$work/authorization"
+curl -q --location --proto '=https' --proto-redir '=https' --fail --silent --show-error --max-time 600 \
+  --max-filesize 134217728 --header "@$work/authorization" --output toolchain "$(value toolchain.url)"
+test "$(digest toolchain)" = "$(value toolchain.sha256)"
+
 for file in kernel initramfs; do
   hash=$(digest "$file")
   test "$hash" = "$(value "$file")"
   printf '%s  %s\n' "$hash" "$file"
 done > SHA256SUMS
-chmod 400 kernel initramfs SHA256SUMS
+printf '%s  toolchain\n' "$(digest toolchain)" >> SHA256SUMS
+chmod 400 kernel initramfs toolchain SHA256SUMS

@@ -22,6 +22,8 @@ function entry(name, body, mode) {
 
 writeFileSync(join(output, "boot.cpio"), Buffer.concat([
   entry("team-init", readFileSync(join(source, "init.sh")), 0o100755),
+  entry("guest-init.sh", readFileSync(join(source, "guest-init.sh")), 0o100644),
+  entry("guest-agent.cjs", readFileSync(join(source, "guest-agent.cjs")), 0o100644),
   entry("TRAILER!!!", Buffer.alloc(0), 0),
 ]));
 for (const file of ["image-manifest.json", "build-image.sh"]) {
