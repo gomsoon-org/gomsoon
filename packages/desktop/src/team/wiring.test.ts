@@ -1,0 +1,260 @@
+/**
+ * The operations the app's page may ask for, on a host's computer and on a
+ * member's: the real daemon, team journal, peer handshake and setup server.
+ * WebRTC is the in-memory page and the key store a stand-in; no VM, account or
+ * provider is used, and nothing is started or signalled.
+ */
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startDaemon, type RunningDaemon } from "@gomsoon/daemon";
+import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Network, page } from "./fake-page.test.support.js";
+import type { Vault } from "./invite.js";
+import { startShared, type Shared, type SharedOptions, type SharedUpdate } from "./wiring.js";
+
+const refused = vi.hoisted(() => [] as string[]);
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  const refuse = (command: string) => {
+    refused.push(command);
+    throw Object.assign(new Error("Nothing is started here"), { code: "ENOENT" });
+  };
+  return {
+    ...real, spawn: refuse, fork: refuse, exec: refuse,
+    execFile: (command: string, ...rest: unknown[]) =>
+      command === "git" ? (real.execFile as (...args: unknown[]) => unknown)(command, ...rest) : refuse(command),
+  };
+});
+
+const vault: Vault = {
+  isEncryptionAvailable: () => true,
+  encryptString: (text) => Buffer.from(Buffer.from(text).map((byte) => byte ^ 0x5a)),
+  decryptString: (bytes) => Buffer.from(bytes.map((byte) => byte ^ 0x5a)).toString(),
+};
+
+type Json = Record<string, any>;
+
+let dir = "";
+let project = "";
+let daemon: RunningDaemon;
+let server: Signaling;
+let net: Network;
+let tree = "";
+const sides: Shared[] = [];
+
+const until = <T>(probe: () => T | Promise<T>) => vi.waitFor(async () => {
+  const value = await probe();
+  if (!value) throw new Error("Not yet");
+  return value as NonNullable<T>;
+}, { timeout: 5_000, interval: 10 });
+
+beforeEach(async () => {
+  dir = await realpath(await mkdtemp(join(tmpdir(), "gomsoon-wiring-")));
+  project = join(dir, "project");
+  await mkdir(project);
+  await writeFile(join(project, "app.ts"), "export const a = 1;\n");
+  daemon = await startDaemon({
+    homeDir: join(dir, "home"),
+    autoDiscoverDefaultAccounts: false,
+    notificationSender: { send: async () => ({ sent: true }) },
+    accountRoots: { homeDir: join(dir, "userhome") },
+    scannerRoots: { claudeDir: join(dir, "c"), codexDir: join(dir, "x"), geminiDir: join(dir, "g") },
+    config: { host: "127.0.0.1", port: 0 },
+  });
+  const added = await fetch(`http://127.0.0.1:${daemon.port}/api/workspaces`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cwd: project }),
+  });
+  tree = ((await added.json()) as Json).workspace.id;
+  net = new Network();
+  server = await startSignaling(0, { connections: 50, perMinute: 500 });
+});
+
+afterEach(async () => {
+  for (const side of sides.splice(0)) side.close();
+  await server.close();
+  await daemon.close();
+  await rm(dir, { recursive: true, force: true });
+  expect(refused).toEqual([]);
+});
+
+/** A member's computer has a daemon of its own that nobody connects to. */
+const otherDaemon = {
+  serve: () => expect.unreachable(),
+  connectOwner: () => expect.unreachable(),
+  owner: { shares: () => [] },
+} as unknown as RunningDaemon["team"];
+
+function computer(name: string, own: RunningDaemon["team"], env?: Record<string, string>) {
+  const updates: SharedUpdate[] = [];
+  const notified: string[] = [];
+  let destination: string | undefined;
+  const suggested: string[] = [];
+  const through = page(net);
+  const options: SharedOptions = {
+    env: env ?? { GOMSOON_TEAM_SIGNALING_URL: `ws://127.0.0.1:${server.port}/signal` },
+    folder: join(dir, name, "team-keys"),
+    vault,
+    engine: async () => through.engine,
+    daemon: own,
+    tell: (update) => void updates.push(update),
+    notify: (title, body) => void notified.push(`${title}: ${body}`),
+    chooseSave: async (file) => (suggested.push(file), destination),
+    retryMs: 20,
+  };
+  const make = () => {
+    const side = startShared(options);
+    sides.push(side);
+    return side;
+  };
+  return { make, updates, notified, suggested, saveTo: (path: string | undefined) => { destination = path; } };
+}
+
+let asked = 0;
+const call = async (side: Shared, message: Json) => (await side.handle(message)) as Json;
+/** The value of a call that has to succeed. */
+async function value(side: Shared, message: Json): Promise<any> {
+  const reply = await call(side, message);
+  expect(reply).toMatchObject({ ok: true });
+  return reply.value;
+}
+const teamRequest = (share: string, action: string, body: Json) =>
+  ({ version: 1, share, request: `wiring-${++asked}`, action, body });
+async function owner(side: Shared, share: string, action: string, body: Json): Promise<Json> {
+  const [answer] = await value(side, { op: "owner.request", message: teamRequest(share, action, body) });
+  expect(answer).not.toMatchObject({ type: "error" });
+  return answer as Json;
+}
+
+async function shareProject(host: Shared): Promise<string> {
+  const preview = await owner(host, "unshared", "share", { op: "preview", project: tree });
+  return (await owner(host, "unshared", "share", { op: "start", project: tree, preview: preview.body.preview }) as any).share;
+}
+
+/** Opens an invite of the host's on the member's computer, joins by name and has the owner approve. */
+async function join_(
+  host: ReturnType<typeof computer>, hostSide: Shared, member: ReturnType<typeof computer>, memberSide: Shared,
+  share: string, name: string,
+) {
+  const invite = await owner(hostSide, share, "invite", { op: "create" });
+  expect(invite.body).not.toHaveProperty("secret");
+  memberSide.openLink(invite.body.link);
+  const link = (await value(memberSide, { op: "status" })).invitation as string;
+  expect(member.updates).toContainEqual({ type: "invitation", link });
+  // Another link's name joins nothing: the user has agreed to one invitation.
+  expect(await call(memberSide, { op: "join", link: "another", name })).toEqual({ ok: false, code: "replaced" });
+  let joined!: Promise<Json>;
+  await until(async () => {
+    joined = call(memberSide, { op: "join", link, name });
+    // A host that the setup server does not have waiting yet answers at once.
+    const early = await Promise.race([joined, new Promise<undefined>((done) => setTimeout(done, 150))]);
+    return !early || early.ok;
+  });
+  const claim = await until(async () => (await value(hostSide, { op: "owner.claims", share }) as Json[])
+    .find((found) => found.body.invite === invite.body.invite));
+  expect(claim.body.name).toBe(name);
+  await until(() => host.notified.find((text) => text.includes(name)));
+  expect(host.notified.join()).not.toContain(claim.body.code);
+  expect(host.updates).toContainEqual({ type: "claims", share, claims: [claim] });
+  await owner(hostSide, share, "approve", { op: "approve", invite: invite.body.invite, device: claim.body.device });
+  expect(await joined).toEqual({ ok: true, value: { share } });
+  return invite.body.link as string;
+}
+
+describe("shared projects in the app", () => {
+  it("shares, invites, joins, works and comes back using only the app's own operations", async () => {
+    const host = computer("host", daemon.team);
+    const sam = computer("sam", otherDaemon);
+    const hostSide = host.make();
+    let samSide = sam.make();
+    const share = await shareProject(hostSide);
+    const invited = await join_(host, hostSide, sam, samSide, share, "Sam");
+
+    expect(await value(samSide, { op: "status" })).toEqual({
+      configured: true, invitation: null, shares: [{ share, connected: true }], owned: [],
+    });
+    expect((await value(hostSide, { op: "status" })).owned).toEqual([{ share, project: tree, ended: false, policy: 0 }]);
+    expect(await value(samSide, { op: "request", share, action: "files", body: { tree, cursor: null } }))
+      .toMatchObject({ type: "files", body: { files: ["app.ts"] } });
+
+    // A file's bytes and leaving have calls of their own, which see to the rest.
+    for (const [action, body] of [["download", { tree, path: "app.ts" }], ["attachment", {}], ["leave", {}]] as const) {
+      expect(await call(samSide, { op: "request", share, action, body })).toEqual({ ok: false, code: "unsupported" });
+    }
+
+    // The page never names where a file goes: the user does, in the system's own dialog.
+    const file = { op: "save", share, kind: "download", body: { tree, path: "app.ts" } };
+    expect(await value(samSide, file)).toEqual({ saved: false });
+    await mkdir(join(dir, "out"));
+    sam.saveTo(join(dir, "out", "copy.ts"));
+    expect(await value(samSide, { ...file, destination: join(dir, "elsewhere.ts") })).toEqual({ saved: true });
+    expect(await readFile(join(dir, "out", "copy.ts"), "utf8")).toBe("export const a = 1;\n");
+    expect(await readdir(dir)).not.toContain("elsewhere.ts");
+    expect(sam.suggested).toEqual(["app.ts", "app.ts"]);
+    expect(await call(samSide, { ...file, body: { tree, path: "gone.ts" } })).toEqual({ ok: false, code: "not_found" });
+
+    // The owner's own window, over no network.
+    await value(hostSide, { op: "owner.open", share });
+    const heard = () => host.updates.flatMap((u) => u.type === "owner" && u.share === share ? [u.message as Json] : []);
+    const history = teamRequest(share, "history", { of: "events", after: 0, limit: 500 });
+    await value(hostSide, { op: "owner.send", share, message: history });
+    await until(() => heard().find((m) => m.request === history.request && m.type === "accepted"));
+    expect(heard().some((m) => m.body.of === "member" && m.body.name === "Sam")).toBe(true);
+    // What only its own call may carry: a secret, and a file's bytes.
+    for (const [action, body] of [["invite", { op: "create" }], ["download", { tree, path: "app.ts" }]] as const) {
+      expect(await call(hostSide, { op: "owner.send", share, message: teamRequest(share, action, body) }))
+        .toEqual({ ok: false, code: "unsupported" });
+    }
+    expect(await call(hostSide, { op: "owner.send", share, message: { share, request: "half" } }))
+      .toEqual({ ok: false, code: "invalid" });
+    await value(hostSide, { op: "owner.close", share });
+    expect(await call(hostSide, { op: "owner.send", share, message: history })).toEqual({ ok: false, code: "not_found" });
+
+    // The app starts again with what it saved.
+    samSide.close();
+    samSide = sam.make();
+    await until(async () => (await value(samSide, { op: "status" })).shares[0]?.connected);
+    samSide.wake();
+    await value(samSide, { op: "disconnect", share });
+    expect((await value(samSide, { op: "status" })).shares).toEqual([{ share, connected: false }]);
+    await value(samSide, { op: "connect", share });
+    await value(samSide, { op: "replay", share });
+    await value(samSide, { op: "leave", share });
+    expect((await value(samSide, { op: "status" })).shares).toEqual([]);
+
+    // Neither a return link nor an invite's secret reaches the page or a notification.
+    const secret = new URLSearchParams(invited.split("#")[1]).get("secret")!;
+    const told = JSON.stringify([sam.updates, host.updates, host.notified]);
+    for (const held of ["label=", secret, dir]) expect(told).not.toContain(held);
+  }, 30_000);
+
+  it("answers with a code alone for what it does not understand or cannot do", async () => {
+    const host = computer("host", daemon.team);
+    const side = host.make();
+    for (const message of [undefined, "status", {}, { op: "nonsense" }, { op: "connect" }, { op: "join", link: 1 }]) {
+      expect(await side.handle(message)).toEqual({ ok: false, code: "invalid" });
+    }
+    expect(await call(side, { op: "connect", share: "unknown" })).toEqual({ ok: false, code: "not_found" });
+    expect(await call(side, { op: "request", share: "unknown", action: "files", body: { tree, cursor: null } }))
+      .toEqual({ ok: false, code: "unavailable" });
+    // The journal's own answer for a share it has no record of.
+    expect(await call(side, { op: "owner.open", share: "unknown" })).toEqual({ ok: false, code: "unavailable" });
+  });
+
+  it("is off without a setup server, but still lets the owner clear what is left", async () => {
+    const host = computer("host", daemon.team, {});
+    const side = host.make();
+    side.openLink("gomsoon://team#cut-short");
+    side.wake();
+    expect(host.updates).toEqual([]);
+    for (const message of [
+      { op: "status" }, { op: "join", link: "x", name: "Sam" }, { op: "owner.open", share: "x" },
+      { op: "owner.request", message: teamRequest("unshared", "share", { op: "preview", project: tree }) },
+    ]) {
+      expect(await side.handle(message)).toEqual({ ok: false, code: "unsupported" });
+    }
+    expect(await value(side, { op: "owner.shares" })).toEqual([]);
+    expect(await call(side, { op: "owner.held", share: "unknown" })).toMatchObject({ ok: false });
+  });
+});

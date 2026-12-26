@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, Notification, powerMonitor, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, shell } from "electron";
 import { resolveGomsoonHome, startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
 import { configureGuestRuntime } from "@gomsoon/daemon/dist/team/guest.js";
 import { openOutside } from "./external-links.js";
@@ -13,7 +13,7 @@ import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
 import { linkKind } from "./team/invite.js";
 import { peerWindow } from "./team/peer-window.js";
-import { startTeam, type TeamApp } from "./team/peer.js";
+import { startShared, type Shared, type SharedUpdate } from "./team/wiring.js";
 import { startMacUpdates } from "./update-wiring.js";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -26,7 +26,7 @@ let pendingDeepLinkUrl: string | undefined;
 let pendingTargetFragment: string | undefined;
 /** A team link holds an invite secret: it goes to the team side only, never into the app's page. */
 let pendingTeamLink: string | undefined;
-let team: TeamApp | undefined;
+let shared: Shared | undefined;
 let quitting = false;
 let cleanupDone = false;
 
@@ -116,7 +116,7 @@ async function createMainWindow(daemonPort: number): Promise<void> {
 app.on("open-url", (event, url) => {
   event.preventDefault();
   if (linkKind(url) === "team") {
-    if (team) team.openLink(url);
+    if (shared) shared.openLink(url);
     else pendingTeamLink = url;
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
     else if (runningDaemon) void createMainWindow(runningDaemon.port);
@@ -164,9 +164,9 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
-  startTeamSide();
+  startTeamSide(runningDaemon);
   detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon, {
-    onWake: () => team?.reconnectNow(),
+    onWake: () => shared?.wake(),
   });
   powerMonitor.on("lock-screen", () => runningDaemon?.userLeftMac());
   powerMonitor.on("suspend", () => runningDaemon?.userLeftMac());
@@ -194,30 +194,54 @@ app.on("window-all-closed", () => {
   }
 });
 
+/** Only the app's own page is told: not another window, and nothing it was led to. */
+function tellPage(appOrigin: string, update: SharedUpdate): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const page = mainWindow.webContents;
+  if (page.getURL().startsWith(`${appOrigin}/`)) page.send("gomsoon:team-update", update);
+}
+
+function notifyTeam(title: string, body: string): void {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({ title, body });
+  notification.on("click", () => openTarget(undefined));
+  notification.show();
+}
+
+async function chooseSave(name: string): Promise<string | undefined> {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, { defaultPath: name });
+  return canceled ? undefined : filePath || undefined;
+}
+
 /** Off unless a setup server is configured. Whatever fails here leaves the rest of the app as it was. */
-function startTeamSide(): void {
-  const failed = () => console.warn("Team connections are unavailable");
+function startTeamSide(daemon: RunningDaemon): void {
   try {
-    team = startTeam({
+    const appOrigin = new URL(process.env["GOMSOON_WEB_DEV_URL"] || `http://127.0.0.1:${daemon.port}`).origin;
+    shared = startShared({
       env: process.env,
       folder: join(app.getPath("userData"), "team-keys"),
       vault: safeStorage,
       engine: peerWindow(),
-      // Nothing serves team requests yet.
-      onMember: () => {},
+      daemon: daemon.team,
+      tell: (update) => tellPage(appOrigin, update),
+      notify: notifyTeam,
+      chooseSave,
     });
-    team?.hosting.catch(failed);
-    if (pendingTeamLink) team?.openLink(pendingTeamLink);
+    // Over this window alone: neither the daemon's HTTP API nor a paired phone reaches it.
+    ipcMain.handle("gomsoon:team", (event, message: unknown) =>
+      event.senderFrame?.url.startsWith(`${appOrigin}/`) === true ? shared?.handle(message) : undefined);
+    if (pendingTeamLink) shared.openLink(pendingTeamLink);
   } catch {
-    failed();
+    console.warn("Team connections are unavailable");
   }
 }
 
 async function shutDownDaemon(): Promise<void> {
   detachPowerMonitor?.();
   detachPowerMonitor = undefined;
-  team?.close();
-  team = undefined;
+  shared?.close();
+  shared = undefined;
   const daemon = runningDaemon;
   if (daemon) {
     await Promise.race([

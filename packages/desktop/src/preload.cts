@@ -10,8 +10,17 @@ if (process.argv.includes("--gomsoon-team-peer")) {
   });
 } else {
   // The page can only ask for the update state and for the install. What gets downloaded, and from
-  // where, is decided in the main process.
+  // where, is decided in the main process. Shared projects are the same: the main process decides
+  // what each call may do, and where a file is written.
   contextBridge.exposeInMainWorld("gomsoonDesktop", {
+    team: {
+      call: (message: unknown): Promise<unknown> => ipcRenderer.invoke("gomsoon:team", message),
+      onUpdate: (listener: (update: unknown) => void): (() => void) => {
+        const forward = (_event: IpcRendererEvent, update: unknown) => listener(update);
+        ipcRenderer.on("gomsoon:team-update", forward);
+        return () => ipcRenderer.removeListener("gomsoon:team-update", forward);
+      },
+    },
     update: {
       getState: (): Promise<unknown> => ipcRenderer.invoke("gomsoon:update-state"),
       install: (): Promise<void> => ipcRenderer.invoke("gomsoon:update-install"),

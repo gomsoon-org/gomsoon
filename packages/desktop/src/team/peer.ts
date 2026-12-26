@@ -77,6 +77,8 @@ export interface HostOptions {
   routeSecret: string;
   /** `closed` fires when the connection ends, whatever ended it. */
   onMember(actor: Actor, channel: TeamChannel, closed: AbortSignal): void;
+  /** A guest has claimed an invite of `share` and waits for the owner. */
+  onClaim?(share: string): void;
 }
 
 export interface TeamHost {
@@ -525,6 +527,8 @@ function serve(
     if (status?.state === "approved") return admit(status.member);
     const code = await enroll(share, invite, device, name, secret);
     claim = { invite, secret, device };
+    // The owner is to hear that someone waits.
+    options.onClaim?.(share);
     patience();
     connection.send(write({ t: "pending", code }));
   };
@@ -715,6 +719,8 @@ export interface TeamApp {
    * another has replaced it since, the user has to be asked again.
    */
   join(link: string, signal: AbortSignal, events: JoinEvents): Promise<TeamChannel>;
+  /** Comes back with a link that `onJoined` gave. An invite link is not one. */
+  resume(link: string, signal: AbortSignal, events: JoinEvents): Promise<TeamChannel>;
   reconnectNow(): void;
   close(): void;
 }
@@ -725,12 +731,13 @@ export interface TeamAppOptions {
   vault: Vault;
   engine(): Promise<PeerEngine>;
   onMember: HostOptions["onMember"];
+  onClaim?: HostOptions["onClaim"];
 }
 /** The team side of the app. Nothing of it starts without a configured setup server. */
 export function startTeam(options: TeamAppOptions): TeamApp | undefined {
   const config = readTeamConfig(options.env);
   if (!config) return;
-  const { folder, vault, engine, onMember } = options;
+  const { folder, vault, engine, onMember, onClaim } = options;
   let loaded: Promise<DeviceIdentity> | undefined;
   const identity = () => (loaded ??= loadIdentity(join(folder, "device.key"), vault));
   const peer = teamPeer({ ...config, identity, engine });
@@ -739,7 +746,7 @@ export function startTeam(options: TeamAppOptions): TeamApp | undefined {
   let held: { id: string; url: string } | undefined;
   let closed = false;
   const hosting = sealed(join(folder, "route.key"), vault, generateRelayRouteSecret).then((routeSecret) => {
-    if (!closed) host = peer.host({ routeSecret, onMember });
+    if (!closed) host = peer.host({ routeSecret, onMember, onClaim });
   });
   return {
     hosting,
@@ -758,6 +765,10 @@ export function startTeam(options: TeamAppOptions): TeamApp | undefined {
     join: (link, signal, events) => {
       if (held && held.id !== link) return Promise.reject(new TeamConnectError("replaced"));
       return peer.connect(held?.url ?? "", signal, events);
+    },
+    resume: (link, signal, events) => {
+      const read = parseTeamLink(link);
+      return read && "label" in read ? peer.connect(link, signal, events) : Promise.reject(new TeamConnectError("invalid"));
     },
     reconnectNow: () => host?.reconnectNow(),
     close: () => {

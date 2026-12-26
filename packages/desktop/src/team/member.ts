@@ -1,0 +1,514 @@
+/**
+ * A member's computer's side of the shares it has joined. It keeps each one's
+ * return link, sealed, connects and reconnects, hands on history in the host's
+ * order without gaps or repeats, and writes downloads where the user chose.
+ * Nothing of a share is kept here but that link and those downloads.
+ */
+import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rename, rm, type FileHandle } from "node:fs/promises";
+import { dirname } from "node:path";
+import { TeamError } from "@gomsoon/daemon/dist/team/journal.js";
+import { teamPipe, type TeamPipe } from "@gomsoon/daemon/dist/team/wire.js";
+import {
+  TeamEventSchema, TeamRequestSchema, TeamResponseSchema, TeamTypingSchema, type TeamEvent, type TeamResponse,
+  type TeamTyping,
+} from "@gomsoon/protocol";
+import { parseTeamLink, type Vault } from "./invite.js";
+import type { JoinEvents } from "./peer.js";
+import type { TeamChannel } from "./transport.js";
+
+const EVENT_PAGE = 500;
+/** Events that came ahead of their turn. Any beyond this are asked for again. */
+const MAX_AHEAD = 5_000;
+const RETRY_MS = 2_000;
+const MAX_RETRY_MS = 5 * 60_000;
+
+export type MemberState =
+  "connecting" | "waiting" | "connected" | "disconnected" | "stopped" | "left" | "refused";
+
+export type MemberUpdate =
+  /** `share` is null while joining, before the host has said which it is. `code` is what the owner compares. */
+  | { type: "status"; share: string | null; state: MemberState; code?: string; reason?: string }
+  /** An event of the shared history, who is typing, or an answer for this computer alone. */
+  | { type: "message"; share: string; message: TeamEvent | TeamTyping | TeamResponse };
+
+export interface MemberOptions {
+  /** Where the return links are kept, sealed by `vault`. */
+  file: string;
+  vault: Vault;
+  /** Joins by the invitation the app holds under this name. */
+  join(invitation: string, signal: AbortSignal, events: JoinEvents): Promise<TeamChannel>;
+  /** Comes back with a saved return link. */
+  resume(link: string, signal: AbortSignal, events: JoinEvents): Promise<TeamChannel>;
+  tell(update: MemberUpdate): void;
+  retryMs?: number;
+}
+
+interface Asked {
+  /** The app asked this for itself; the page is not told the answer. */
+  quiet: boolean;
+  /** Takes one answer. True when no more are expected. */
+  answer(response: TeamResponse): boolean;
+  fail(error: Error): void;
+}
+
+interface Incoming {
+  handle: FileHandle;
+  size: number;
+  got: number;
+  broken: boolean;
+}
+
+interface Joined {
+  share: string;
+  link: string;
+  wanted: boolean;
+  pipe?: TeamPipe;
+  /** Which connection attempt is the current one; what an earlier one says no longer counts. */
+  attempt?: object;
+  opening?: AbortController;
+  timer?: ReturnType<typeof setTimeout>;
+  delay: number;
+  /** The last event handed on. */
+  seq: number;
+  ahead: Map<number, TeamEvent>;
+  /** The catch-up under way, if one is. */
+  catching?: Promise<void>;
+  asked: Map<string, Asked>;
+  incoming: Map<string, Incoming>;
+}
+
+interface Saved {
+  share: string;
+  link: string;
+}
+
+const unavailable = () => new TeamError("unavailable");
+const reasonOf = (error: unknown) => (error as { reason?: string }).reason ?? "failed";
+
+export function teamMember(options: MemberOptions) {
+  const { file, vault, tell } = options;
+  const firstDelay = options.retryMs ?? RETRY_MS;
+  const shares = new Map<string, Joined>();
+  /** Joins and last words under way, to give up on when the app closes. */
+  const passing = new Set<AbortController>();
+  let writing = Promise.resolve();
+  let closed = false;
+
+  const status = (share: string | null, state: MemberState, more: { code?: string; reason?: string } = {}) =>
+    tell({ type: "status", share, state, ...more });
+
+  async function saved(): Promise<Saved[]> {
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw unavailable();
+    }
+    // One that cannot be read is an error, so that it is never written over.
+    if (!vault.isEncryptionAvailable()) throw unavailable();
+    const list = JSON.parse(vault.decryptString(bytes)) as Saved[];
+    return list.filter(({ share, link }) => {
+      const read = parseTeamLink(link);
+      return read && "label" in read && read.share === share;
+    });
+  }
+
+  function keep(change: (list: Saved[]) => Saved[]): Promise<void> {
+    const next = writing.catch(() => {}).then(async () => {
+      const list = change(await saved());
+      if (!vault.isEncryptionAvailable()) throw unavailable();
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+      const temporary = `${file}.${randomUUID()}`;
+      const handle = await open(temporary, "wx", 0o600);
+      try {
+        await handle.writeFile(vault.encryptString(JSON.stringify(list)));
+        await handle.sync();
+        await handle.close();
+        await rename(temporary, file);
+      } catch (error) {
+        await handle.close().catch(() => {});
+        await rm(temporary, { force: true });
+        throw error;
+      }
+    });
+    writing = next;
+    return next;
+  }
+
+  const unsave = (share: string) => keep((list) => list.filter((entry) => entry.share !== share));
+
+  const joined = (share: string, link: string): Joined => ({
+    share, link, wanted: true, delay: firstDelay, seq: 0, ahead: new Map(), asked: new Map(),
+    incoming: new Map(),
+  });
+
+  /** Drops the current connection; whatever waited on it fails. */
+  function detach(at: Joined) {
+    at.attempt = undefined;
+    const { pipe } = at;
+    at.pipe = undefined;
+    pipe?.close();
+    for (const asked of at.asked.values()) asked.fail(unavailable());
+    at.asked.clear();
+    at.incoming.clear();
+  }
+
+  function later(at: Joined) {
+    clearTimeout(at.timer);
+    if (closed || !at.wanted) return;
+    at.timer = setTimeout(() => void reach(at), at.delay);
+    at.delay = Math.min(at.delay * 2, MAX_RETRY_MS);
+  }
+
+  function lost(at: Joined) {
+    detach(at);
+    status(at.share, "disconnected");
+    later(at);
+  }
+
+  function stop(at: Joined) {
+    at.wanted = false;
+    clearTimeout(at.timer);
+    at.opening?.abort();
+    at.opening = undefined;
+    detach(at);
+  }
+
+  function handOn(at: Joined, event: TeamEvent) {
+    if (event.seq <= at.seq) return;
+    if (at.ahead.size < MAX_AHEAD) at.ahead.set(event.seq, event);
+    for (let next; (next = at.ahead.get(at.seq + 1));) {
+      at.ahead.delete(++at.seq);
+      tell({ type: "message", share: at.share, message: next });
+    }
+    if (at.ahead.size && !at.catching) void catchUp(at);
+  }
+
+  function hear(at: Joined, value: unknown) {
+    const message = value as { share?: unknown; type?: unknown; seq?: unknown };
+    if (message.share !== at.share) return;
+    if (message.seq !== undefined) {
+      const event = TeamEventSchema.safeParse(value);
+      if (event.success) handOn(at, event.data);
+      return;
+    }
+    const typing = TeamTypingSchema.safeParse(value);
+    if (typing.success) return tell({ type: "message", share: at.share, message: typing.data });
+    const answer = TeamResponseSchema.safeParse(value);
+    if (!answer.success) return;
+    const asked = at.asked.get(answer.data.request);
+    if (asked?.answer(answer.data)) at.asked.delete(answer.data.request);
+    if (!asked?.quiet) tell({ type: "message", share: at.share, message: answer.data });
+  }
+
+  async function take(at: Joined, transfer: string, bytes: Uint8Array) {
+    const file = at.incoming.get(transfer);
+    if (!file || file.broken) return;
+    if (file.got + bytes.byteLength > file.size) return void (file.broken = true);
+    try {
+      for (let done = 0; done < bytes.byteLength;) {
+        done += (await file.handle.write(bytes, done, bytes.byteLength - done, file.got + done)).bytesWritten;
+      }
+      file.got += bytes.byteLength;
+    } catch {
+      file.broken = true;
+    }
+  }
+
+  function attach(at: Joined, channel: TeamChannel) {
+    at.delay = firstDelay;
+    at.ahead.clear();
+    at.catching = undefined;
+    at.pipe = teamPipe(channel, {
+      message: (value) => hear(at, value),
+      // Acknowledged once written, so the host sends no faster than the disk takes it.
+      chunk: (transfer, bytes) => take(at, transfer, bytes),
+    });
+    status(at.share, "connected");
+    void catchUp(at);
+  }
+
+  async function reach(at: Joined): Promise<void> {
+    if (closed || at.pipe || at.opening) return;
+    clearTimeout(at.timer);
+    const opening = (at.opening = new AbortController());
+    const attempt = (at.attempt = {});
+    let gone = false;
+    status(at.share, "connecting");
+    try {
+      const channel = await options.resume(at.link, opening.signal, {
+        onClose: () => {
+          gone = true;
+          if (at.attempt === attempt && at.pipe) lost(at);
+        },
+      });
+      if (at.attempt !== attempt || !at.wanted) return channel.close();
+      if (gone) return lost(at);
+      attach(at, channel);
+    } catch (error) {
+      if (at.attempt !== attempt) return;
+      const reason = reasonOf(error);
+      status(at.share, reason === "refused" ? "refused" : "disconnected", { reason });
+      // The host answers, and says this membership is over: the link is of no more use.
+      if (reason === "refused") {
+        at.wanted = false;
+        await unsave(at.share).catch(() => {});
+      } else later(at);
+    } finally {
+      if (at.opening === opening) at.opening = undefined;
+    }
+  }
+
+  function message(at: Joined, request: string, action: string, body: object) {
+    const parsed = TeamRequestSchema.safeParse({ version: 1, share: at.share, request, action, body });
+    if (!parsed.success || at.asked.has(request)) throw new TeamError("invalid");
+    return parsed.data;
+  }
+
+  /** One request and its first answer. Typing has none. */
+  function ask(
+    at: Joined | undefined, action: string, body: object, request: string = randomUUID(), quiet = false,
+  ): Promise<TeamResponse | undefined> {
+    return new Promise((resolve, reject) => {
+      if (!at?.pipe) return reject(unavailable());
+      const sent = message(at, request, action, body);
+      const expectsNone = sent.action === "typing";
+      if (!expectsNone) {
+        at.asked.set(request, {
+          quiet,
+          fail: reject,
+          answer: (answer) => {
+            if (answer.type === "error") reject(new TeamError(answer.body.code));
+            else resolve(answer);
+            return true;
+          },
+        });
+      }
+      at.pipe.send(sent).then(() => expectsNone && resolve(undefined), () => reject(unavailable()));
+    });
+  }
+
+  /** Asks for what was missed, a page at a time. */
+  async function pages(at: Joined) {
+    try {
+      let before: number;
+      do {
+        before = at.seq;
+        await ask(at, "history", { of: "events", after: at.seq, limit: EVENT_PAGE }, randomUUID(), true);
+      } while (at.seq > before && (at.seq - before >= EVENT_PAGE || at.ahead.size));
+    } catch {
+      // The connection went; the next one catches up.
+    }
+  }
+
+  /** One catch-up at a time: whoever asks during one waits for that one. */
+  function catchUp(at: Joined): Promise<void> {
+    if (at.catching) return at.catching;
+    const run: Promise<void> = pages(at).finally(() => {
+      if (at.catching === run) at.catching = undefined;
+    });
+    return (at.catching = run);
+  }
+
+  async function find(share: string): Promise<Joined> {
+    const known = shares.get(share);
+    if (known) return known;
+    const entry = (await saved()).find((found) => found.share === share);
+    if (!entry) throw new TeamError("not_found");
+    const at = shares.get(share) ?? joined(share, entry.link);
+    shares.set(share, at);
+    return at;
+  }
+
+  async function connect(share: string): Promise<void> {
+    const at = await find(share);
+    at.wanted = true;
+    at.delay = firstDelay;
+    await reach(at);
+  }
+
+  async function forget(share: string): Promise<void> {
+    const at = shares.get(share);
+    if (at) stop(at);
+    shares.delete(share);
+    await unsave(share);
+  }
+
+  /** In case the host never got the request to leave: comes back once, and if let in, says it again. */
+  async function lastWord(share: string, link: string) {
+    const giving = new AbortController();
+    passing.add(giving);
+    try {
+      const channel = await options.resume(link, giving.signal, {});
+      const pipe = teamPipe(channel, { message: () => {} });
+      await pipe.send({ version: 1, share, request: randomUUID(), action: "leave", body: {} });
+    } catch {
+      // Not let in: there is nothing left to leave.
+    } finally {
+      passing.delete(giving);
+    }
+  }
+
+  return {
+    async join(invitation: string, name: string): Promise<string> {
+      if (closed) throw unavailable();
+      const opening = new AbortController();
+      passing.add(opening);
+      const attempt = {};
+      let link = "";
+      let at: Joined | undefined;
+      let gone = false;
+      status(null, "connecting");
+      try {
+        const channel = await options.join(invitation, opening.signal, {
+          name,
+          onCode: (code) => status(null, "waiting", { code }),
+          onJoined: (returning) => { link = returning; },
+          onClose: () => {
+            gone = true;
+            if (at?.attempt === attempt && at.pipe) lost(at);
+          },
+        });
+        const share = parseTeamLink(link)?.share;
+        if (!share || closed) {
+          channel.close();
+          throw unavailable();
+        }
+        const earlier = shares.get(share);
+        if (earlier) stop(earlier);
+        at = joined(share, link);
+        at.attempt = attempt;
+        shares.set(share, at);
+        // Joined either way; without a key store it lasts only as long as the app.
+        await keep((list) => [...list.filter((entry) => entry.share !== share), { share, link }])
+          .catch(() => status(share, "connecting", { reason: "unsaved" }));
+        if (gone) lost(at);
+        else attach(at, channel);
+        return share;
+      } catch (error) {
+        if (!at) status(null, "refused", { reason: reasonOf(error) });
+        throw error;
+      } finally {
+        passing.delete(opening);
+      }
+    },
+
+    connect,
+
+    /** Connects every saved share, as when the app starts. */
+    async resumeAll(): Promise<void> {
+      await Promise.allSettled((await saved()).map(({ share }) => connect(share)));
+    },
+
+    /** Stops reaching for a share until asked again. Its return link is kept. */
+    disconnect(share: string): void {
+      const at = shares.get(share);
+      if (!at) return;
+      stop(at);
+      status(share, "stopped");
+    },
+
+    async shares(): Promise<{ share: string; connected: boolean }[]> {
+      return (await saved()).map(({ share }) => ({ share, connected: !!shares.get(share)?.pipe }));
+    },
+
+    /** A repeat of a request under the same `request` ID is carried out once. */
+    request: (share: string, action: string, body: object, request?: string) =>
+      ask(shares.get(share), action, body, request),
+
+    /** Asks for a file of a tree or of a message and puts it at `destination`, whole or not at all. */
+    async save(share: string, action: "download" | "attachment", body: object, destination: string): Promise<void> {
+      const at = shares.get(share);
+      if (!at?.pipe) throw unavailable();
+      const request = randomUUID();
+      const sent = message(at, request, action, body);
+      const temporary = `${destination}.${request}.part`;
+      const handle = await open(temporary, "wx");
+      let transfer: string | undefined;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          if (!at.pipe) return reject(unavailable());
+          at.asked.set(request, {
+            quiet: true,
+            fail: reject,
+            answer: (answer) => {
+              if ((answer.type === "download" || answer.type === "attachment") && !transfer) {
+                transfer = answer.body.transfer;
+                at.incoming.set(transfer, { handle, size: answer.body.size, got: 0, broken: false });
+                return false;
+              }
+              const file = transfer ? at.incoming.get(transfer) : undefined;
+              if (answer.type === "error") reject(new TeamError(answer.body.code));
+              else if (answer.type !== "transfer") reject(new TeamError("failed"));
+              else if (answer.body.state === "failed") reject(new TeamError(answer.body.code));
+              else if (file && !file.broken && file.got === file.size) resolve();
+              else reject(new TeamError("failed"));
+              return true;
+            },
+          });
+          at.pipe.send(sent).catch(() => reject(unavailable()));
+        });
+        await handle.sync();
+        await handle.close();
+        await rename(temporary, destination);
+      } catch (error) {
+        await handle.close().catch(() => {});
+        await rm(temporary, { force: true });
+        throw error;
+      } finally {
+        if (transfer) at.incoming.delete(transfer);
+      }
+    },
+
+    /** Gives up the membership. The host has to be reachable; `forget` only drops the link here. */
+    async leave(share: string): Promise<void> {
+      const at = shares.get(share);
+      if (!at?.pipe) throw unavailable();
+      at.wanted = false;
+      try {
+        await ask(at, "leave", {});
+      } catch (error) {
+        // The host ends the connection as it takes the membership away: that is the answer.
+        if (at.pipe) {
+          at.wanted = true;
+          throw error;
+        }
+      }
+      await forget(share);
+      status(share, "left");
+      void lastWord(share, at.link);
+    },
+
+    forget,
+
+    /** Hands the whole history on again, for a page that has just been loaded. */
+    async replay(share: string): Promise<void> {
+      const at = shares.get(share);
+      if (!at?.pipe) throw unavailable();
+      // One under way asked for what came after an earlier point, so it cannot serve.
+      while (at.catching) await at.catching;
+      at.seq = 0;
+      at.ahead.clear();
+      await catchUp(at);
+    },
+
+    /** After sleep: what is waiting to reconnect tries now. */
+    wake(): void {
+      for (const at of shares.values()) {
+        if (!at.wanted || at.pipe || at.opening) continue;
+        at.delay = firstDelay;
+        void reach(at);
+      }
+    },
+
+    close(): void {
+      closed = true;
+      for (const at of shares.values()) stop(at);
+      for (const giving of passing) giving.abort();
+    },
+  };
+}
+
+export type TeamMember = ReturnType<typeof teamMember>;
