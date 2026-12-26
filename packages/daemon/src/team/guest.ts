@@ -69,7 +69,7 @@ async function start(helper: string, boot: string): Promise<Guest> {
   let busy = false;
   let paused = false;
   let buffer = "";
-  let source: string | undefined;
+  const sources = new Set<string>();
   let pending: { receive(message: Message | "READY"): Promise<void> | void; reject(error: Error): void } | undefined;
 
   const send = (message: StreamMessage | FileFrame | Message) => new Promise<void>((resolve, reject) => {
@@ -250,8 +250,8 @@ async function start(helper: string, boot: string): Promise<Guest> {
     }),
     stage: (root) => exclusive(async () => {
       const frames = await sourceFrames(root);
-      // Remembered before anything is sent: results must never land on it.
-      source ??= await realpath(root);
+      // Remembered before anything is sent: results must never land on any of them.
+      sources.add(await realpath(root));
       await ask<true>(10 * 60_000, (message) => {
         if (message !== "READY" && message.t === "staged") return { done: true };
         if (message !== "READY" && message.t === "error") throw refused(message);
@@ -263,7 +263,7 @@ async function start(helper: string, boot: string): Promise<Guest> {
       });
     }),
     collect: (root) => exclusive(async () => {
-      const writer = await resultWriter(root, source);
+      const writer = await resultWriter(root, ...sources);
       let failure: Error | undefined;
       let written = Promise.resolve();
       try {

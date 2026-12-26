@@ -325,7 +325,8 @@ export class Egress {
     // Package downloads never get a tunnel: the host reads the registry for them.
     const allowed = url && this.grantOf(request).grant?.kind !== "install" &&
       await this.authorize(request, url.origin);
-    if (!allowed || socket.destroyed) {
+    // A revocation can land after the approval and before this point.
+    if (!allowed || allowed.link.dead || socket.destroyed) {
       if (allowed) this.cut(allowed.link);
       socket.resume();
       socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -363,6 +364,7 @@ export class Egress {
     const allowed = await this.authorize(request, registryOrigin);
     if (!allowed) return refuse();
     const { link, address, host } = allowed;
+    if (link.dead) return refuse();
     if (response.destroyed) return this.cut(link);
     const headers = Object.fromEntries(["accept", "accept-encoding"].flatMap((name) =>
       request.headers[name] ? [[name, request.headers[name]]] : []));

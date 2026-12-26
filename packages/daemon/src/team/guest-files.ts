@@ -65,12 +65,12 @@ export async function sourceFrames(root: string): Promise<AsyncIterable<FileFram
 
 const within = (parent: string, child: string) => child === parent || child.startsWith(parent + sep);
 
-export async function resultWriter(root: string, source?: string) {
+export async function resultWriter(root: string, ...sources: string[]) {
   const info = await lstat(root);
   if (!info.isDirectory() || info.mode & 0o077 || info.uid !== process.getuid?.() || (await readdir(root)).length) {
     throw new Error("Results need an empty private directory");
   }
-  if (source) {
+  for (const source of sources) {
     const [a, b] = await Promise.all([realpath(root), realpath(source)]);
     if (within(a, b) || within(b, a)) throw new Error("Results must not overlap the source");
   }

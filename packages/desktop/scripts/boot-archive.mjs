@@ -2,28 +2,19 @@
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+// From the sources, so that no earlier daemon build is needed or trusted.
+import { newcArchive } from "../../daemon/src/team/newc.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const source = join(root, "native", "team");
 
-// A deterministic newc archive can be appended to either upstream initramfs.
-// Use root ownership and fixed metadata, independent of the build machine.
-function entry(name, body, mode) {
-  const filename = Buffer.from(name + "\0");
-  const fields = [1, mode, 0, 0, 1, 0, body.length, 0, 0, 0, 0, filename.length, 0];
-  const header = Buffer.from("070701" + fields.map((value) => value.toString(16).padStart(8, "0")).join(""));
-  const padding = (size) => Buffer.alloc((4 - size % 4) % 4);
-  return Buffer.concat([header, filename, padding(header.length + filename.length), body, padding(body.length)]);
-}
-
 export function bootArchive() {
-  const file = (name, as, mode) => entry(as, readFileSync(join(source, name)), mode);
-  return Buffer.concat([
+  const file = (name, as, mode) => [as, readFileSync(join(source, name)), mode];
+  return newcArchive([
     file("init.sh", "team-init", 0o100755),
     file("guest-init.sh", "guest-init.sh", 0o100644),
     file("guest-agent.cjs", "guest-agent.cjs", 0o100644),
     file("guest-step.cjs", "guest-step.cjs", 0o100644),
-    entry("TRAILER!!!", Buffer.alloc(0), 0),
   ]);
 }
 

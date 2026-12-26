@@ -266,6 +266,65 @@ describe("egress gateway", () => {
     void pending;
   });
 
+  type Gateway = Awaited<ReturnType<typeof gateway>>;
+
+  /** Runs `revoke` after the gateway has approved a connection and before it goes on to make it. */
+  function revokeAfterApproval(net: Gateway, revoke: () => unknown) {
+    const approval = { revoked: false };
+    net.lookup.mockImplementationOnce(async () => {
+      const addresses = ["93.184.216.34"];
+      // The gateway's last look at the answer is followed, with nothing
+      // asynchronous between, by its last permission check. A microtask queued
+      // here therefore runs right after the approval and before its caller.
+      addresses.some = (...args) => {
+        queueMicrotask(() => {
+          revoke();
+          approval.revoked = true;
+        });
+        return Array.prototype.some.apply(addresses, args);
+      };
+      return addresses;
+    });
+    return approval;
+  }
+
+  const url = "https://api.example.com";
+  // `answered` is false where revoking also tears the guest's own stream down.
+  it.each<[string, boolean, (net: Gateway, share: string, token: string) => unknown]>([
+    ["the owner withdraws the destination", true, (_net, share) => allowDestination(share, url, false)],
+    ["the step ends", true, (net, _share, token) => net.egress.revoke(token)],
+    ["the share ends", false, (_net, share) => dropShare(share)],
+    ["the guest is closed", false, (net) => net.egress.close()],
+  ])("opens no tunnel when %s just after approving it", async (_name, answered, revoke) => {
+    const share = newShare();
+    const net = await gateway({ share });
+    await allowDestination(share, url, true);
+    const token = net.egress.grant(command);
+    const approval = revokeAfterApproval(net, () => revoke(net, share, token));
+    let status: number | undefined;
+    void net.tunnel(token, "api.example.com:443").then((tunnel) => { status = tunnel.status; }, () => {});
+    await vi.waitFor(() => expect(approval.revoked).toBe(true));
+    expect(net.connect).not.toHaveBeenCalled();
+    if (answered) await vi.waitFor(() => expect(status).toBe(403));
+  });
+
+  it.each<[string, boolean, (net: Gateway, share: string, token: string) => unknown]>([
+    ["the step ends", true, (net, _share, token) => net.egress.revoke(token)],
+    ["the share ends", false, (_net, share) => dropShare(share)],
+    ["the guest is closed", false, (net) => net.egress.close()],
+  ])("starts no package download when %s just after approving it", async (_name, answered, revoke) => {
+    const share = newShare();
+    const net = await gateway({ share });
+    const token = net.egress.grant({ kind: "install" });
+    const approval = revokeAfterApproval(net, () => revoke(net, share, token));
+    let status: number | undefined;
+    void net.request(token, "GET", "http://registry.npmjs.org/marked")
+      .then((response) => { status = response.status; }, () => {});
+    await vi.waitFor(() => expect(approval.revoked).toBe(true));
+    expect(net.secure).not.toHaveBeenCalled();
+    if (answered) await vi.waitFor(() => expect(status).toBe(403));
+  });
+
   it("forwards nothing when the TLS name differs from the approved destination", async () => {
     const share = newShare();
     const net = await gateway({ share });

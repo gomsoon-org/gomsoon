@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resultWriter, sourceFrames, type FileFrame } from "./guest-files.js";
 import { prepareImage, verifyHelper } from "./guest-image.js";
 import { configureGuest, configureProviderGuest } from "./guest-policy.js";
-import { configureGuestRuntime, guestAction, openGuest } from "./guest.js";
+import { configureGuestRuntime, guestAction, openGuest, type Guest } from "./guest.js";
+import { newcArchive } from "./newc.js";
 
 const roots: string[] = [];
 async function folder() {
@@ -21,6 +22,7 @@ async function folder() {
 afterEach(async () => {
   while (roots.length) await rm(roots.pop()!, { recursive: true, force: true });
 });
+const macTest = it.runIf(process.platform === "darwin");
 
 it("blocks missing entitlement", () => {
   expect(guestAction(true, false, true)).toBe("blocked");
@@ -67,6 +69,21 @@ async function imageFixture() {
   return host;
 }
 
+macTest("writes an archive the system cpio reads back with its modes", async () => {
+  const out = await folder();
+  execFileSync("/usr/bin/env", ["cpio", "-idm"], {
+    cwd: out,
+    stdio: ["pipe", "pipe", "pipe"],
+    input: newcArchive([
+      ["tools", Buffer.alloc(0), 0o040755],
+      ["tools/run", Buffer.from("hello"), 0o100755],
+    ]),
+  });
+  expect(await readdir(out, { recursive: true })).toEqual(["tools", "tools/run"]);
+  expect(await readFile(join(out, "tools/run"), "utf8")).toBe("hello");
+  expect((await lstat(join(out, "tools/run"))).mode & 0o777).toBe(0o755);
+});
+
 it("prepares one verified download for concurrent runs and keeps their boot files private", async () => {
   const host = await imageFixture();
   const { resources, cache } = host;
@@ -104,8 +121,6 @@ it.runIf(process.platform === "darwin")("adds the pinned toolchain archive to th
   await writeFile(join(host.cache, cached, "toolchain"), "changed");
   await expect(prepareImage(host, "arm64")).rejects.toThrow(/integrity/i);
 });
-
-const macTest = it.runIf(process.platform === "darwin");
 
 function signFixture(path: string) {
   const plist = fileURLToPath(new URL("../../../desktop/build/entitlements.team.plist", import.meta.url));
@@ -262,6 +277,57 @@ macTest("reports a shutdown deadline when the helper does not respond to EOF", a
   }
 }, 20_000);
 
+// Accepts every stage, and answers a collection with one file.
+async function transferringHelper() {
+  const host = await imageFixture();
+  const helper = join(host.resources, "TeamGuest");
+  const reply = (...lines: object[]) => JSON.stringify(lines.map((line) => JSON.stringify(line)).join("\n"));
+  execFileSync("/usr/bin/cc", ["-x", "c", "-", "-o", helper], {
+    input: [
+      "#include <stdio.h>",
+      "#include <string.h>",
+      "static char line[131072];",
+      "int main(int count, char **args) {",
+      '  if (count == 2) { puts("arm64"); return 0; }',
+      '  puts("READY"); fflush(stdout);',
+      "  while (fgets(line, sizeof line, stdin)) {",
+      '    if (strstr(line, "stage-end")) puts(' + reply({ t: "staged" }) + ");",
+      '    if (strstr(line, "collect")) puts(' + reply({ t: "file", path: "written", mode: 0o644 }, { t: "collected" }) + ");",
+      "    fflush(stdout);",
+      "  }",
+      "  return 0;",
+      "}",
+    ].join("\n"),
+  });
+  signFixture(helper);
+  configureGuestRuntime(host);
+}
+
+/** An empty folder is staged first, so the guest still accepts a second one. */
+async function keepsResultsOutOfEverySource(guest: Guest) {
+  const first = await folder();
+  const second = await sourceTree();
+  await guest.stage(first);
+  await guest.stage(second);
+  await expect(guest.collect(join(second, "empty"))).rejects.toThrow(/source/i);
+  await expect(guest.collect(first)).rejects.toThrow(/source/i);
+  expect(await readdir(join(second, "empty"))).toEqual([]);
+  expect(await readdir(first)).toEqual([]);
+}
+
+macTest("keeps results out of every folder it was given, not only the first", async () => {
+  await transferringHelper();
+  const guest = await openGuest("run", "default");
+  try {
+    await keepsResultsOutOfEverySource(guest);
+    const result = await folder();
+    await guest.collect(result);
+    expect(await readdir(result)).toEqual(["written"]);
+  } finally {
+    await guest.close();
+  }
+}, 20_000);
+
 async function sourceTree() {
   const root = await folder();
   await mkdir(join(root, "bin"), { mode: 0o755 });
@@ -388,6 +454,19 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real Linux guest", () =>
     await expect(openGuest("run", "default")).rejects.toThrow(/signature|entitlement/i);
     expect(existsSync(join(root, "cache"))).toBe(false);
   });
+
+  it("keeps results out of every folder a real guest accepted", async () => {
+    configureGuestRuntime({ resources: await testResources(), cache: await folder(), packaged: false });
+    const guest = await openGuest("run", "default");
+    try {
+      await keepsResultsOutOfEverySource(guest);
+      const result = await folder();
+      await guest.collect(result);
+      expect(await readFile(join(result, "bin/run.sh"), "utf8")).toBe("#!/bin/sh\n");
+    } finally {
+      await guest.close();
+    }
+  }, 120_000);
 
   it("boots a clean VM twice and keeps Linux commands off the host", async () => {
     const resources = await testResources();
