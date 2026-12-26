@@ -212,7 +212,19 @@ function stage(message) {
   }
 }
 
-/** Sends every file but dependencies, or nothing usable if one is unsupported. */
+/** The host's own rule: any `..` comes first, and no more of them than the link is deep. */
+function staysInside(path, to) {
+  const parts = to.split("/");
+  let up = 0;
+  while (parts[up] === "..") up++;
+  return to.length <= 1024 && up < path.split("/").length &&
+    parts.slice(up).every((part) => part && part !== "." && part !== "..");
+}
+
+/**
+ * Sends every file but dependencies. A link that does not stay inside is only
+ * named; anything else unsupported leaves nothing usable.
+ */
 async function collect() {
   const refuse = (path) => new Error("Unsupported file system entry: " + JSON.stringify(path.slice(0, 200)));
   async function walk(parent) {
@@ -227,9 +239,14 @@ async function collect() {
       const info = fs.lstatSync(target(path));
       if (info.isDirectory() && name === "node_modules") continue;
       if (info.isSymbolicLink()) {
-        // Sent as it is written: the host decides which targets it accepts.
-        const to = utf8.decode(fs.readlinkSync(target(path), { encoding: "buffer" }));
-        await send({ t: "link", path, target: to });
+        let to;
+        try {
+          to = utf8.decode(fs.readlinkSync(target(path), { encoding: "buffer" }));
+        } catch {
+          to = "";
+        }
+        // Where it leads is not sent. The host checks what is sent again.
+        await send(staysInside(path, to) ? { t: "link", path, target: to } : { t: "unsupported", path });
         continue;
       }
       const folder = info.isDirectory();

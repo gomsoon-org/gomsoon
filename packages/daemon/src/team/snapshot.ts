@@ -4,7 +4,7 @@
  * compared with the baseline and checked against what is shared now.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, open, readdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { TeamPathSchema, type Actor } from "@gomsoon/protocol";
 import {
@@ -75,17 +75,28 @@ async function copy(view: TreeView, entry: SharedEntry & { type: "file" }, into:
   }
 }
 
-/** Refuses copies taken while the tree changed, which would be no one version of it. */
-async function unchanged(view: TreeView, entries: SharedEntry[]) {
-  const root = await lstat(view.root, { bigint: true });
-  if (String(root.dev) !== view.dev || String(root.ino) !== view.ino) throw new TeamError("stale");
-  for (const entry of entries) {
-    if (entry.type === "dir") continue;
-    const path = join(view.root, entry.path);
-    const same = entry.type === "file"
-      ? sameStamp(await lstat(path, { bigint: true }), entry.stamp)
-      : (await readlink(path)) === entry.original;
-    if (!same) throw new TeamError("stale");
+/** Whether two looks at a tree found the same things to share, under the same rules files. */
+function sameInventory(first: Survey, second: Survey) {
+  const rules = ({ rules }: Survey) => JSON.stringify([...rules].sort());
+  if (first.entries.length !== second.entries.length || rules(first) !== rules(second)) return false;
+  const later = new Map(second.entries.map((entry) => [entry.path, entry]));
+  return first.entries.every((entry) => {
+    const now = later.get(entry.path);
+    if (entry.type === "dir") return now?.type === "dir" && now.mode === entry.mode;
+    if (entry.type === "file") return now?.type === "file" && sameStamp(entry.stamp, now.stamp);
+    return now?.type === "link" && now.target === entry.target && now.original === entry.original;
+  });
+}
+
+/**
+ * Looks again, from the host's record of the tree on, so that copies are only
+ * handed out if nothing that decided them changed while they were made.
+ */
+async function recheck(actor: Actor, view: TreeView, found: Survey) {
+  const now = await treeView(actor, view.tree);
+  if (now.root !== view.root || now.dev !== view.dev || now.ino !== view.ino ||
+      !sameInventory(found, await survey(now))) {
+    throw new TeamError("stale");
   }
 }
 
@@ -95,7 +106,8 @@ export function snapshot(actor: Actor, tree: string): Promise<Snapshot> {
 
 async function take(actor: Actor, tree: string): Promise<Snapshot> {
   const view = await treeView(actor, tree);
-  const { entries } = await survey(view);
+  const found = await survey(view);
+  const { entries } = found;
   const size = entries.reduce((sum, entry) => sum + (entry.type === "file" ? Number(entry.stamp.size) : 0), 0);
   // What a guest takes.
   if (size > maxBytes || entries.length > maxEntries) throw new TeamError("unsupported");
@@ -129,13 +141,13 @@ async function take(actor: Actor, tree: string): Promise<Snapshot> {
         kept.push({ path: entry.path, type: "link", target: entry.target, original: entry.original });
       }
     }
-    await unchanged(view, entries);
     // Folder modes come last, so a read-only folder can still be filled.
     for (const set of modes.reverse()) await set();
     const record: SnapshotRecord = {
       share: actor.share, project: view.project, tree, dev: view.dev, ino: view.ino, entries: kept,
     };
     await writeFile(join(home, "manifest.json"), JSON.stringify(record), { mode: 0o600, flag: "wx" });
+    await recheck(actor, view, found);
     stillCurrent(actor, view);
   } catch (error) {
     // Never staged, so no guest holds it.
@@ -159,7 +171,7 @@ export function releaseSnapshot(taken: Snapshot): Promise<void> {
   return guarded(async () => rm(await homeOf(taken), { recursive: true, force: true }));
 }
 
-type Produced = { type: "file"; full: string; mode: number } | { type: "link"; target: string };
+type Produced = { type: "file"; full: string; mode: number } | { type: "link"; target: string } | { type: "refused" };
 
 async function digest(path: string) {
   const hash = createHash("sha256");
@@ -187,9 +199,12 @@ async function produced(result: string, links: ResultLink[]) {
     }
   }
   await walk("");
-  for (const { path, target } of links) {
-    if (!safeLinkTarget(path, target) || found.has(path)) unsupported = true;
-    else found.set(path, { type: "link", target });
+  for (const link of links) {
+    if (found.has(link.path)) unsupported = true;
+    // Something is there, so it is not a deletion, but nothing of it can be applied.
+    else if ("target" in link && safeLinkTarget(link.path, link.target)) {
+      found.set(link.path, { type: "link", target: link.target });
+    } else found.set(link.path, { type: "refused" });
   }
   return { found, unsupported };
 }
@@ -197,8 +212,11 @@ async function produced(result: string, links: ResultLink[]) {
 async function differences(record: SnapshotRecord, found: Map<string, Produced>) {
   const before = new Map(record.entries.map((entry) => [entry.path, entry]));
   const files: FileChange[] = [];
-  /** Paths where a link appears or differs: nothing on the host is ever made a link. */
-  const linked = new Set<string>();
+  /**
+   * Paths where a link appears or differs, or the guest reported something it
+   * will not be taken as: nothing on the host is ever made from those.
+   */
+  const unmakeable = new Set<string>();
   for (const [path, item] of found) {
     const was = before.get(path);
     const same = was?.type === "link"
@@ -207,10 +225,10 @@ async function differences(record: SnapshotRecord, found: Map<string, Produced>)
         was.sha256 === (await digest(item.full));
     if (same) continue;
     files.push({ path, change: was ? "modified" : "added" });
-    if (item.type === "link" || was?.type === "link") linked.add(path);
+    if (item.type !== "file" || was?.type === "link") unmakeable.add(path);
   }
   for (const path of before.keys()) if (!found.has(path)) files.push({ path, change: "deleted" });
-  return { files: files.sort((a, b) => (a.path < b.path ? -1 : 1)), linked };
+  return { files: files.sort((a, b) => (a.path < b.path ? -1 : 1)), unmakeable };
 }
 
 // On a Mac volume these are one name.
@@ -259,7 +277,8 @@ async function inProject(view: TreeView, found: Survey, path: string) {
 /**
  * What a run changed, and whether it may be applied as a whole. `result` is the
  * folder its work was collected into, and `links` what that collection returned.
- * Anything not shared now holds all of it; so does a link the run made or moved.
+ * Anything not shared now holds all of it; so does a link the run made or moved,
+ * and any entry the guest reported that the host will not take.
  * Whether the owner changed the same files meanwhile is not looked at here.
  */
 export function snapshotChanges(
@@ -280,7 +299,7 @@ async function judge(actor: Actor, taken: Snapshot, result: string, links: Resul
   if (view.dev !== record.dev || view.ino !== record.ino) throw new TeamError("stale");
 
   const { found: made, unsupported: strange } = await produced(result, links);
-  const { files, linked } = await differences(record, made);
+  const { files, unmakeable } = await differences(record, made);
   const current = await survey(view);
   const excluded = new Set([...current.excluded.keys()].map(folded));
   const shared = new Map(current.entries.map((entry) => [entry.path, entry.type]));
@@ -292,8 +311,11 @@ async function judge(actor: Actor, taken: Snapshot, result: string, links: Resul
   const unseen: string[] = [];
   for (const file of files) {
     const { path, change } = file;
-    // Build output that the project never had stays behind.
-    if (change === "added" && isBuildOutput(path) && !(await inProject(view, current, path))) continue;
+    // Build output that the project never had stays behind. A refused entry never does.
+    if (change === "added" && made.get(path)!.type !== "refused" && isBuildOutput(path) &&
+        !(await inProject(view, current, path))) {
+      continue;
+    }
     kept.push(file);
     if (!TeamPathSchema.safeParse(path).success) unsupported = true;
     else if (rulesFile.test(path) || parents(path).some((at) => excluded.has(folded(at)))) held = true;
@@ -303,7 +325,7 @@ async function judge(actor: Actor, taken: Snapshot, result: string, links: Resul
       else if (isProtected(path)) held = true;
       else unseen.push(path);
     }
-    if (linked.has(path)) unsupported = true;
+    if (unmakeable.has(path)) unsupported = true;
   }
   const taking = await ruledOut(view.storage, current.rules, unseen.flatMap((path) =>
     parents(path).map((at) => ({ path: at, folder: at !== path }))));

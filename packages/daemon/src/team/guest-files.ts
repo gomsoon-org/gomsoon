@@ -3,6 +3,7 @@
  * prefiltered private copy. The guest's answer is untrusted: it may only create
  * new files and folders inside an empty result directory, never links. A link it
  * reports is handed on as words, and only one that cannot lead out of the tree.
+ * Of an entry the guest will not send, only its name is noted.
  */
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, readlink, realpath, rm, type FileHandle } from "node:fs/promises";
@@ -11,9 +12,12 @@ import { join, sep } from "node:path";
 export type FileFrame =
   | { t: "dir" | "file"; path: string; mode: number }
   | { t: "link"; path: string; target: string }
+  /** Something the guest found and will not send, such as a link out of the tree. */
+  | { t: "unsupported"; path: string }
   | { t: "chunk"; data: string };
 
-export type ResultLink = { path: string; target: string };
+/** A link the guest reported, or only the name of an entry that cannot be taken. */
+export type ResultLink = { path: string; target: string } | { path: string; unsupported: true };
 
 // The guest's work volume is 512 MiB, part of which builds need for themselves.
 export const maxBytes = 384 * 1024 * 1024;
@@ -100,8 +104,9 @@ export async function resultWriter(root: string, ...sources: string[]) {
   const folders = new Map<string, number>();
   const files = new Set<string>();
   const links: ResultLink[] = [];
-  // Links are not made, so their names are kept apart here, as a Mac volume would.
-  const linkNames = new Set<string>();
+  // Links and refused entries are not made, so their names are kept apart here,
+  // as a Mac volume would.
+  const notedNames = new Set<string>();
   const top = new Set<string>();
   let current: { handle: FileHandle; mode: number } | undefined;
   let total = 0;
@@ -130,8 +135,8 @@ export async function resultWriter(root: string, ...sources: string[]) {
       }
       await closeFile();
       const { t, path } = frame;
-      const mode = frame.t === "link" ? 0 : frame.mode;
-      if ((t !== "dir" && t !== "file" && t !== "link") || typeof path !== "string" || !Number.isInteger(mode) ||
+      const mode = frame.t === "dir" || frame.t === "file" ? frame.mode : 0;
+      if (!["dir", "file", "link", "unsupported"].includes(t) || typeof path !== "string" || !Number.isInteger(mode) ||
           mode < 0 || mode > 0o777) {
         throw new Error("Unsupported entry from the guest");
       }
@@ -142,12 +147,13 @@ export async function resultWriter(root: string, ...sources: string[]) {
       }
       if (folders.size + files.size + links.length >= maxEntries) throw new Error("Unsupported work size");
       const name = path.toLowerCase();
-      if (linkNames.has(name)) throw unsupported(path);
-      if (frame.t === "link") {
+      if (notedNames.has(name)) throw unsupported(path);
+      if (frame.t === "link" || frame.t === "unsupported") {
         const used = [...folders.keys(), ...files].some((other) => other.toLowerCase() === name);
-        if (used || !safeLinkTarget(path, frame.target)) throw unsupported(path);
-        linkNames.add(name);
-        links.push({ path, target: frame.target });
+        if (used || (frame.t === "link" && !safeLinkTarget(path, frame.target))) throw unsupported(path);
+        notedNames.add(name);
+        // Built here, so that nothing else the guest sent along is kept.
+        links.push(frame.t === "link" ? { path, target: frame.target } : { path, unsupported: true });
         return;
       }
       const target = join(root, ...parts);

@@ -418,6 +418,10 @@ it.each<[string, unknown[]]>([
   ["a link in a folder that was never sent", [{ t: "link", path: "missing/a", target: "b" }]],
   ["a file over a link", [{ t: "link", path: "a", target: "b" }, file("a")]],
   ["a link over a file", [file("a"), { t: "link", path: "A", target: "b" }]],
+  ["an unsupported entry with a parent path", [{ t: "unsupported", path: "../a" }]],
+  ["an unsupported entry in a folder that was never sent", [{ t: "unsupported", path: "missing/a" }]],
+  ["a file over an unsupported entry", [{ t: "unsupported", path: "a" }, file("a")]],
+  ["an unsupported entry over a file", [file("a"), { t: "unsupported", path: "a" }]],
   ["content without a file", [dir("other"), { t: "chunk", data: "eA==" }]],
 ])("rejects %s from the guest and leaves the result empty", async (_name, frames) => {
   const parent = await folder();
@@ -432,6 +436,17 @@ it.each<[string, unknown[]]>([
   await writer.abort();
   expect(await readdir(result)).toEqual([]);
   expect(await readdir(parent)).toEqual(["result"]);
+});
+
+it("notes an entry the host will not take by name alone, and makes nothing for it", async () => {
+  const result = await folder();
+  const writer = await resultWriter(result);
+  await writer.add(file("kept"));
+  // Whatever else comes with it is not kept.
+  await writer.add({ t: "unsupported", path: "odd", target: "/Users/dev/private" } as unknown as FileFrame);
+  await writer.finish();
+  expect(writer.links).toEqual([{ path: "odd", unsupported: true }]);
+  expect(await readdir(result)).toEqual(["kept"]);
 });
 
 macTest("rejects names that would merge on a case-insensitive Mac volume", async () => {

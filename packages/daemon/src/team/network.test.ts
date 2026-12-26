@@ -680,8 +680,10 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real guest network", () 
         .toBe(0);
       expect(await guest.exec(["rm", "ticks"])).toBe(0);
       expect(await guest.exec(["sh", "-c", "test -x tool.sh && ln -s /etc/passwd stolen"])).toBe(0);
-      await expect(guest.collect(result)).rejects.toThrow(/unsupported/i);
-      expect(await readdir(result)).toEqual([]);
+      // Named and nothing more: the other files still come back, and no link is made.
+      const without = await folder({});
+      expect(await guest.collect(without)).toEqual([{ path: "stolen", unsupported: true }]);
+      expect((await readdir(without)).sort()).toEqual(["data.bin", "tool.sh"]);
       expect(await guest.exec(["rm", "stolen"])).toBe(0);
       expect(await guest.exec(["mkfifo", "pipe"])).toBe(0);
       await expect(guest.collect(result)).rejects.toThrow(/unsupported/i);

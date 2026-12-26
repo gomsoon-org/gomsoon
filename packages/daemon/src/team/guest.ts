@@ -36,7 +36,8 @@ export interface Guest {
   stage(root: string): Promise<void>;
   /**
    * Writes the work folder, without dependencies, into an empty private folder.
-   * Links are not written; they are returned.
+   * Links are not written; they are returned, and one that leaves the folder
+   * by name alone.
    */
   collect(root: string): Promise<ResultLink[]>;
   close(): Promise<void>;
@@ -356,7 +357,7 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
             if (failure) throw failure;
             return { done: true };
           }
-          if (!["dir", "file", "link", "chunk"].includes(message.t)) return unexpected();
+          if (!["dir", "file", "link", "unsupported", "chunk"].includes(message.t)) return unexpected();
           // After a refused entry the rest is read and dropped, so that the
           // guest and the host stay in step.
           written = written.then(async () => {

@@ -537,6 +537,56 @@ describe("a snapshot", () => {
   });
 });
 
+describe("a snapshot of a tree whose sharing changes while it is copied", () => {
+  /** Makes one change just as the first shared file is opened for copying. */
+  async function during(change: (root: string) => unknown) {
+    const root = await repository(
+      {
+        ".gitignore": "*.db\nbuild/\n", "a.txt": "a", "z.txt": "z", "sub/c.txt": "c",
+        "seed.db": "tracked", "local.db": "mine",
+      },
+      ["seed.db"],
+    );
+    await grant("local.db");
+    let done = false;
+    hooks.open = async (path) => {
+      if (done || path !== join(root, ".gitignore")) return;
+      done = true;
+      await change(root);
+    };
+    return { root, taken: snapshot(owner, "main"), happened: () => done };
+  }
+
+  it.each<[string, (root: string) => unknown]>([
+    ["a new rules file takes a copied file", (root) => writeFile(join(root, ".gomsoonignore"), "z.txt\n")],
+    ["a new rules file takes nothing yet", async (root) => {
+      await write(root, { ".git/info/exclude": "sub/.gomsoonignore\n" });
+      await write(root, { "sub/.gomsoonignore": "*.tmp\n" });
+    }],
+    ["a new ignore file takes a copied file", (root) => write(root, { "sub/.gitignore": "c.txt\n" })],
+    ["git's own exclude list changes", (root) => write(root, { ".git/info/exclude": "z.txt\n" })],
+    ["git stops tracking a copied file", (root) => git(root, "rm", "-q", "--cached", "seed.db")],
+    ["a shared file appears", (root) => writeFile(join(root, "new.txt"), "n")],
+    ["a grant is withdrawn", () => grant("local.db", "withdraw")],
+    ["the host knows the tree under another folder", async () => {
+      const moved = await folder("moved");
+      await write(moved, { "a.txt": "other" });
+      trees.set("main", moved);
+    }],
+  ])("is abandoned, and nothing of it kept, when %s", async (_label, change) => {
+    const { taken, happened } = await during(change);
+    await expect(taken).rejects.toMatchObject({ code: "stale" });
+    expect(happened()).toBe(true);
+    expect(await readdir(storage)).toEqual([]);
+  });
+
+  it("goes ahead when only something that is not shared appears", async () => {
+    const { taken, happened } = await during((root) => write(root, { "build/log": "x", "other.db": "x", ".env": "s" }));
+    await releaseSnapshot(await taken);
+    expect(happened()).toBe(true);
+  });
+});
+
 /** What a run would send back: the work copy through the real transfer code. */
 async function returned(taken: Snapshot, edit?: (work: string) => Promise<unknown>) {
   await edit?.(taken.root);
@@ -641,6 +691,26 @@ describe("what a run sends back", () => {
     expect((await run(edit)).held).toBe("unsupported");
   });
 
+  it("is held for entries it will not take, and never counts them as deleted", async () => {
+    await repository({ "a.txt": "a", "b.txt": "b" }, ["a.txt", "b.txt"]);
+    const taken = await snapshot(member, "main");
+    const { result, links } = await returned(taken, async (work) => {
+      await writeFile(join(work, "a.txt"), "A");
+      await unlink(join(work, "b.txt"));
+    });
+    const refused = (path: string) => ({ path, unsupported: true as const });
+    expect(await snapshotChanges(member, taken, result, [...links, refused("b.txt"), refused("odd")])).toEqual({
+      files: [
+        { path: "a.txt", change: "modified" }, { path: "b.txt", change: "modified" }, { path: "odd", change: "added" },
+      ],
+      held: "unsupported",
+    });
+    // Held even where build output would be left behind, under the protected name's reason.
+    const below = await snapshotChanges(member, taken, result, [...links, refused("dist/tool")]);
+    expect(below.files).toContainEqual({ path: "dist/tool", change: "added" });
+    expect(below.held).toBe("excluded");
+  });
+
   it("can delete a link without touching its target", async () => {
     expect(await run((work) => unlink(join(work, "alias"))))
       .toEqual({ files: [{ path: "alias", change: "deleted" }], held: null });
@@ -694,10 +764,38 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("a snapshot in a real Lin
         files: [{ path: "docs/run", change: "modified" }, { path: "src/run.sh", change: "modified" }],
         held: "unsupported",
       });
-      expect(await guest.exec(["ln", "-sfn", "/etc/passwd", "docs/run"])).toBe(0);
-      const refused = await folder("result");
-      await expect(guest.collect(refused)).rejects.toThrow(/unsupported/i);
-      expect(await readdir(refused)).toEqual([]);
+      // Links the host will not take do not cost the run the rest of its work.
+      expect(await guest.exec(["sh", "-c", [
+        "echo made > notes.txt",
+        "ln -sfn /etc/passwd docs/run",
+        "ln -sfn /etc/hostname src/run.sh",
+        "ln -s ../../../etc/hosts climbing",
+        "mkdir -p venv/bin && ln -s /usr/bin/env venv/bin/python",
+      ].join(" && ")])).toBe(0);
+      const rest = await folder("result");
+      const links = await guest.collect(rest);
+      expect([...links].sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+        { path: "climbing", unsupported: true },
+        { path: "code", target: "src" },
+        { path: "docs/run", unsupported: true },
+        { path: "src/run.sh", unsupported: true },
+        { path: "venv/bin/python", unsupported: true },
+      ]);
+      expect(JSON.stringify(links)).not.toMatch(/etc|passwd|usr/);
+      // Plain files and folders only: none of the links was made on the host.
+      expect(await contents(rest)).toEqual([".gitignore", "notes.txt"]);
+      expect(await readFile(join(rest, "notes.txt"), "utf8")).toBe("made\n");
+      expect(await snapshotChanges(member, taken, rest, links)).toEqual({
+        files: [
+          { path: "climbing", change: "added" }, { path: "docs/run", change: "modified" },
+          { path: "notes.txt", change: "added" }, { path: "src/run.sh", change: "modified" },
+          { path: "venv/bin/python", change: "added" },
+        ],
+        held: "unsupported",
+      });
+      expect(await readFile(join(root, "src/run.sh"), "utf8")).toBe("#!/bin/sh\necho ran\n");
+      expect(await readlink(join(root, "docs/run"))).toBe(join(root, "src/run.sh"));
+      expect(await contents(root)).not.toContain("notes.txt");
     } finally {
       await guest.close();
     }
