@@ -5,11 +5,13 @@
  * done before it is on disk.
  *
  * A write first puts a pending record beside the old one: the old state without
- * whatever is being taken away. While it is there, a restart comes back to it.
- * Removing it, after the new record is synced, is what makes the write count.
+ * whatever is being taken away. While it is there unmarked, a restart comes back
+ * to it. A write counts once the new record is synced and then a mark, appended
+ * to the pending record, is synced too. That record's name is on disk by then,
+ * so no later step matters and removing it is only tidying.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename, rm, stat, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, stat, unlink, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { TeamIdSchema, type Actor, type Invite, type TeamResponse } from "@gomsoon/protocol";
@@ -28,8 +30,18 @@ export class TeamError extends Error {
  * while this daemon runs, and the save is retried.
  */
 export class TeamSaveError extends TeamError {
-  /** Whether a restart now is sure to keep out everyone who is kept out now. */
-  constructor(readonly survivesRestart: boolean, options?: ErrorOptions) {
+  /**
+   * @param outcome "failed": a restart will find nothing this change granted.
+   *   "indeterminate": the disk would not say whether the write counts, and a
+   *   restart may find the whole change.
+   * @param survivesRestart Whether a restart now is sure to keep out everyone
+   *   who is kept out now.
+   */
+  constructor(
+    readonly outcome: "failed" | "indeterminate",
+    readonly survivesRestart: boolean,
+    options?: ErrorOptions,
+  ) {
     super("failed", options);
   }
 }
@@ -79,6 +91,8 @@ interface Entry {
   unsaved: boolean;
   /** A restart could give back access that `state` no longer has. */
   exposed: boolean;
+  /** A restart could find a grant that was not reported as saved. */
+  doubt: boolean;
 }
 
 interface Journal {
@@ -93,8 +107,8 @@ let journal: Journal | undefined;
 /** Set while the last one finishes its writes. */
 let closing: Promise<void> | undefined;
 /**
- * Records that a close could not save, by file. Reopening still refuses what
- * they took away. They only ever take access away from what is on disk.
+ * Records that a close could not save, by file. Reopening starts from them, less
+ * whatever the disk has taken away since, so no grant of the disk's comes back.
  */
 const unwritten = new Map<string, TeamState>();
 
@@ -127,12 +141,17 @@ export function closeJournal(): Promise<void> {
       if (!entry.unsaved) continue;
       const file = recordOf(open, share);
       const text = JSON.stringify(entry.state);
-      await commit(file, text, text).then(() => unwritten.delete(file), () => {
+      const replaced = () => { entry.doubt = false; };
+      await commit(file, text, text, replaced).then(() => unwritten.delete(file), () => {
         unwritten.set(file, entry.state);
         failed.push(entry);
       });
     }
-    if (failed.length) throw new TeamSaveError(!failed.some((entry) => entry.exposed));
+    if (failed.length) {
+      const doubt = failed.some((entry) => entry.doubt);
+      const exposed = failed.some((entry) => entry.exposed);
+      throw new TeamSaveError(doubt ? "indeterminate" : "failed", !doubt && !exposed);
+    }
   })().finally(() => { closing = undefined; });
   return closing;
 }
@@ -154,7 +173,8 @@ export async function recordedShares(): Promise<string[]> {
     if (error.code === "ENOENT") return [];
     throw new TeamError("failed", { cause: error });
   });
-  return names.flatMap((name) => /^([^.]+)\.json$/.exec(name)?.[1] ?? []);
+  // A commit taken back can leave a share with its pending record alone.
+  return [...new Set(names.flatMap((name) => /^([^.]+)\.(?:json|pending)$/.exec(name)?.[1] ?? []))];
 }
 
 const recordOf = (open: Journal, share: string) => join(open.folder, share + ".json");
@@ -219,30 +239,62 @@ function withRevocations(state: TeamState, next: TeamState): TeamState {
   return result;
 }
 
+/** Ends a pending record whose write counts. The record itself is one line. */
+const commitMark = "\ncommitted\n";
+
+/** The mark may be on disk although writing it failed. */
+class Uncertain extends Error {}
+
 /**
- * Makes `next` the record. `safe` is `next` without anything it grants. Every
- * sync that success depends on is made before the pending record goes, so no
- * failure, and no failure to undo it, can leave a grant that was reported as
- * failed. `pending` is called once `safe` is sure to be on disk.
+ * Makes `next` the record. `safe` is `next` without anything it grants. Returns
+ * only after the sync that a restart needs in order to find `next`. `pending` is
+ * called once `safe` is sure to be on disk.
  */
 async function commit(file: string, safe: string, next: string, pending?: () => void) {
   await save(pendingOf(file), safe);
   pending?.();
   await save(file, next);
-  await unlink(pendingOf(file));
-  // Keeps a power cut from bringing the pending record back. That would only
-  // take access away again, so success does not depend on it.
-  await syncFolder(dirname(file)).catch(() => {});
+  await markCommitted(file);
+  // A marked record that stays, or that a power cut brings back, says the same.
+  await unlink(pendingOf(file)).catch(() => {});
 }
 
-/** A record on disk, or nothing when there is no such file. */
-async function read(path: string): Promise<TeamState | undefined> {
+async function markCommitted(file: string) {
+  const handle = await open(pendingOf(file), "r+");
   try {
-    const state = JSON.parse(await readFile(path, "utf8")) as TeamState;
+    const { size } = await handle.stat();
+    try {
+      const { bytesWritten } = await handle.write(commitMark, size);
+      if (bytesWritten !== commitMark.length) throw new Error("Short write");
+      await handle.sync();
+    } catch (error) {
+      if (await takeBack(handle, size, file)) throw error;
+      throw new Uncertain("The commit mark may have been saved", { cause: error });
+    }
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+/** Two ways to undo a mark that was not synced. True once one is on disk. */
+async function takeBack(handle: FileHandle, size: number, file: string) {
+  const cut = await handle.truncate(size).then(() => handle.sync()).then(() => true, () => false);
+  if (cut) return true;
+  // Without the new record, the pending one is all a restart has, marked or not.
+  return unlink(file).then(() => syncFolder(dirname(file))).then(() => true, () => false);
+}
+
+/** A record on disk and whether it is marked, or nothing when there is no file. */
+async function read(path: string): Promise<{ state: TeamState; marked: boolean } | undefined> {
+  try {
+    const text = await readFile(path, "utf8");
+    // A torn mark can also read as zeros, which the record never holds.
+    const line = text.search(/[\n\0]/);
+    const state = JSON.parse(line < 0 ? text : text.slice(0, line)) as TeamState;
     if (state.version !== 1 || !Array.isArray(state.members) || !Array.isArray(state.invites)) {
       throw new Error("Unknown record");
     }
-    return state;
+    return { state, marked: line >= 0 && text.slice(line) === commitMark };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw new TeamError("failed");
@@ -254,11 +306,13 @@ async function load(current: Journal, share: string, file: string): Promise<Entr
   const held = current.entries.get(share);
   if (held) return held;
   const pending = await read(pendingOf(file));
-  let state = pending ?? await read(file);
+  const record = pending && !pending.marked ? undefined : await read(file);
+  const found = record ?? pending;
   // Or another spelling of this file's name.
-  if (!state || state.share !== share) throw new TeamError("not_found");
+  if (!found || found.state.share !== share) throw new TeamError("not_found");
+  let { state } = found;
   const lost = unwritten.get(file);
-  if (lost) state = withRevocations(state, lost);
+  if (lost) state = withRevocations(lost, state);
   if (pending || lost) {
     const text = JSON.stringify(state);
     await commit(file, text, text).catch((error) => {
@@ -266,7 +320,7 @@ async function load(current: Journal, share: string, file: string): Promise<Entr
     });
     unwritten.delete(file);
   }
-  const entry = { state, unsaved: false, exposed: false };
+  const entry = { state, unsaved: false, exposed: false, doubt: false };
   current.entries.set(share, entry);
   return entry;
 }
@@ -297,15 +351,22 @@ export function createState(state: TeamState): Promise<void> {
         if (taken) throw new TeamError("not_allowed");
       }
       const text = JSON.stringify(state);
+      let begun = false;
       try {
         // A restart in the middle finds a share that nobody can use.
-        await commit(file, JSON.stringify({ ...state, ended: true }), text);
+        await commit(file, JSON.stringify({ ...state, ended: true }), text, () => { begun = true; });
       } catch (error) {
-        // The record goes first: while the pending one stays, it wins.
-        await rm(file, { force: true }).then(() => rm(pendingOf(file), { force: true })).catch(() => {});
-        throw error;
+        // The record goes first: while the unmarked pending one stays, it wins.
+        const removed = await rm(file, { force: true })
+          .then(() => rm(pendingOf(file), { force: true }))
+          .then(() => syncFolder(current.folder))
+          .then(() => true, () => false);
+        const outcome = begun && !removed ? "indeterminate" : "failed";
+        throw new TeamSaveError(outcome, outcome === "failed", { cause: error });
       }
-      current.entries.set(state.share, { state: JSON.parse(text) as TeamState, unsaved: false, exposed: false });
+      current.entries.set(state.share, {
+        state: JSON.parse(text) as TeamState, unsaved: false, exposed: false, doubt: false,
+      });
     } catch (error) {
       throw error instanceof TeamError ? error : new TeamError("failed", { cause: error });
     }
@@ -330,18 +391,24 @@ export function transact<T>(share: string, update: (state: TeamState) => T): Pro
     entry.state = withRevocations(entry.state, next);
     const safe = JSON.stringify(entry.state);
     let covered = false;
-    const pending = () => { covered = true; };
+    // Any mark an earlier write left in doubt is replaced along with its record.
+    const pending = () => { covered = true; entry.doubt = false; };
     try {
       await commit(file, safe, after, pending);
     } catch (error) {
+      const uncertain = error instanceof Uncertain;
+      entry.doubt ||= uncertain && after !== safe;
       // Try to leave the disk at what was confirmed, without the access taken away.
-      entry.unsaved = await commit(file, safe, safe, pending).then(() => false, () => true);
+      let replaced = false;
+      const settling = () => { pending(); replaced = true; };
+      entry.unsaved = await commit(file, safe, safe, settling).then(() => false, () => true);
       entry.exposed = !covered && (entry.exposed || safe !== before);
       if (entry.unsaved) retry(current, share);
-      throw new TeamSaveError(!entry.exposed, { cause: error });
+      const outcome = uncertain && !replaced ? "indeterminate" : "failed";
+      throw new TeamSaveError(outcome, !entry.exposed && !entry.doubt, { cause: error });
     }
     entry.state = JSON.parse(after) as TeamState;
-    entry.unsaved = entry.exposed = false;
+    entry.unsaved = entry.exposed = entry.doubt = false;
     return result;
   });
 }

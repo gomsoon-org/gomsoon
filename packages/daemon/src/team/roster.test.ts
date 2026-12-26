@@ -3,6 +3,7 @@
  * real VM gateway. Only the VM and the provider CLI inside it are stand-ins.
  */
 import { cp, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TeamResponseSchema, type Actor } from "@gomsoon/protocol";
@@ -10,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Egress } from "./egress.js";
 import type { CliEvents, Guest } from "./guest.js";
 import type { Identity } from "./identity.js";
-import { openTeam, transact, type TeamState } from "./journal.js";
+import { openTeam, recordedShares, transact, type TeamState } from "./journal.js";
 import { login, providerSession, revokeLogin } from "./login.js";
 import {
   actorFor, allowed, authorized, bindGuest, closeTeam, createShare, endShare, finishCleanup, leave, memberLogin, permits,
@@ -22,12 +23,12 @@ import {
 
 const host = vi.hoisted(() => ({
   openGuest: undefined as unknown as () => Promise<unknown>,
-  /** Fails the removal of a file when set: the step that commits a write. */
-  unlink: undefined as undefined | (() => Promise<void>),
+  /** Sees each removal of a file; a promise it returns replaces the removal. */
+  unlink: undefined as undefined | ((path: string) => Promise<void> | undefined),
 }));
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
-  return { ...real, unlink: (path: string) => host.unlink?.() ?? real.unlink(path) };
+  return { ...real, unlink: (path: string) => host.unlink?.(path) ?? real.unlink(path) };
 });
 vi.mock("./guest.js", () => ({
   openGuest: () => host.openGuest(),
@@ -83,6 +84,15 @@ const jams = async () => {
   if (jammed) throw new Error("still running");
 };
 
+let gates: (() => void)[] = [];
+/** Something to hold a save or a cancel on until the test, or its end, opens it. */
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  gates.push(open);
+  return { opened, open };
+}
+
 let home = "";
 let homes: string[] = [];
 const signIns: Identity[] = [];
@@ -97,6 +107,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   host.unlink = undefined;
+  for (const open of gates.splice(0)) open();
   jammed = false;
   for (const vm of vms) vm.stuck = false;
   while (signIns.length) await revokeLogin(signIns.pop()!).catch(() => {});
@@ -196,12 +207,20 @@ async function syncFails(nth: number, onward: boolean) {
   return () => spy.mockRestore();
 }
 
+async function truncateFails() {
+  const probe = await open(join(home, "probe"), "w");
+  const prototype = Object.getPrototypeOf(probe) as FileHandle;
+  await probe.close();
+  return vi.spyOn(prototype, "truncate").mockImplementation(fail);
+}
+
 /** The syncs a write needs before it counts, in order. */
 const syncs = [
   [1, "the restrictive copy's contents"],
   [2, "the restrictive copy's name"],
   [3, "the record's contents"],
   [4, "the record's name"],
+  [5, "the commit mark"],
 ] as const;
 
 const day = 24 * 60 * 60 * 1000;
@@ -565,20 +584,18 @@ describe("removal", () => {
   it("refuses the member while the removal is still being saved", async () => {
     const owner = await shared();
     const member = await joined(owner);
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    let reached!: () => void;
-    const saving = new Promise<void>((resolve) => { reached = resolve; });
+    const held = gate();
+    const saving = gate();
     await onSync("file", async (real) => {
-      reached();
-      await held;
+      saving.open();
+      await held.opened;
       await real();
     });
     const removal = removeMember(owner, member.member);
-    await saving;
+    await saving.opened;
     expect(authorized(member)).toBe(false);
     expect(() => track(member, () => {})).toThrow();
-    release();
+    held.open();
     await removal;
   });
 
@@ -774,7 +791,10 @@ describe("a write that fails part way", () => {
       const owner = await shared();
       const { invite, secret, code } = await invited(owner);
       const mend = await syncFails(nth, onward);
-      await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({ code: "failed" });
+      // Only a mark that was written, and could not be taken back for sure, leaves a doubt.
+      await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({
+        code: "failed", outcome: nth === 5 && onward ? "indeterminate" : "failed",
+      });
       await crash();
       mend();
       expect(await actorFor(owner.share, "device-a")).toBeUndefined();
@@ -782,24 +802,125 @@ describe("a write that fails part way", () => {
     });
   });
 
-  it("admits nobody when the commit step and every retry of it fail", async () => {
+  it("ends a write with the sync of its commit mark, and syncs nothing after it", async () => {
     const owner = await shared();
     const { invite } = await invited(owner);
-    host.unlink = fail;
-    await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({ code: "failed" });
+    const probe = await open(join(home, "probe"), "w");
+    const prototype = Object.getPrototypeOf(probe) as FileHandle;
+    await probe.close();
+    const sync = prototype.sync;
+    const synced: string[] = [];
+    vi.spyOn(prototype, "sync").mockImplementation(async function (this: FileHandle) {
+      synced.push((await this.stat()).isDirectory() ? "folder" : "file");
+      await sync.call(this);
+    });
+    await approveInvite(owner, invite, "device-a");
+    expect(synced).toEqual(["file", "folder", "file", "folder", "file"]);
+  });
+
+  const pendingStays = (path: string) => (path.endsWith(".pending") ? fail() : undefined);
+
+  it("keeps what it acknowledged when the pending record cannot be removed", async () => {
+    const owner = await shared();
+    const { invite } = await invited(owner);
+    host.unlink = pendingStays;
+    await approveInvite(owner, invite, "device-a");
+    expect(await readdir(join(home, "team"))).toContain(owner.share + ".pending");
     await crash();
-    host.unlink = undefined;
+    expect(await actorFor(owner.share, "device-a")).toBeDefined();
+    await expect(shared(owner.share)).rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it("keeps what it acknowledged when a power cut brings the pending record back", async () => {
+    const owner = await shared();
+    let removed = "";
+    host.unlink = (path) => {
+      if (path.endsWith(".pending")) removed = readFileSync(path, "utf8");
+      return undefined;
+    };
+    const bringBack = () => writeFile(join(home, "team", owner.share + ".pending"), removed);
+
+    const member = await joined(owner);
+    await bringBack();
+    await crash();
+    expect(await actorFor(owner.share, "device-a")).toEqual(member);
+
+    await removeMember(owner, member.member);
+    await bringBack();
+    await crash();
     expect(await actorFor(owner.share, "device-a")).toBeUndefined();
   });
 
-  it("keeps an approval when only a sync after the commit step fails", async () => {
+  it.each([["cut short", "\ncomm"], ["left as zeros", "\0".repeat(11)]])(
+    "reads a pending record whose commit mark was %s as not committed",
+    async (_, torn) => {
+      const owner = await shared();
+      const { invite } = await invited(owner);
+      let marked = "";
+      host.unlink = (path) => {
+        if (path.endsWith(".pending")) marked = readFileSync(path, "utf8");
+        return undefined;
+      };
+      await approveInvite(owner, invite, "device-a");
+      // What a power cut during the mark's sync can leave: the mark never counted.
+      await writeFile(join(home, "team", owner.share + ".pending"), marked.split("\n")[0] + torn);
+      await crash();
+      expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    },
+  );
+
+  it.each([["failed", false], ["indeterminate", true]] as const)(
+    "takes a commit back without its new record when the mark cannot be cut: %s",
+    async (outcome, onward) => {
+      const owner = await shared();
+      const { invite, secret, code } = await invited(owner);
+      const cut = await truncateFails();
+      const mend = await syncFails(5, onward);
+      await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({ outcome });
+      await crash();
+      cut.mockRestore();
+      mend();
+      // Cleanup after a restart finds shares this way.
+      expect(await recordedShares()).toEqual([owner.share]);
+      expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+      expect(await claimStatus(owner.share, invite, "device-a", secret)).toEqual({ state: "pending", code });
+    },
+  );
+
+  /** The commit mark is written, not synced, and cannot be taken back in any way. */
+  async function uncertainApproval() {
     const owner = await shared();
     const { invite } = await invited(owner);
-    const mend = await syncFails(5, true);
-    await approveInvite(owner, invite, "device-a");
-    await crash();
+    const cut = await truncateFails();
+    host.unlink = fail;
+    const unsync = await syncFails(5, true);
+    await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({
+      code: "failed", outcome: "indeterminate", survivesRestart: false,
+    });
+    const mend = () => {
+      cut.mockRestore();
+      unsync();
+      host.unlink = undefined;
+    };
+    return { owner, mend };
+  }
+
+  it("withdraws an indeterminate approval for good once the disk works again", async () => {
+    const { owner, mend } = await uncertainApproval();
     mend();
-    expect(await actorFor(owner.share, "device-a")).toBeDefined();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    await crash();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+  });
+
+  it("keeps an indeterminate approval out through a close and reopen", async () => {
+    const { owner, mend } = await uncertainApproval();
+    await expect(closeTeam()).rejects.toMatchObject({ outcome: "indeterminate", survivesRestart: false });
+    mend();
+    openTeam(home);
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    await crash();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
   });
 
   it("leaves a share nobody can use when the daemon dies while creating it", async () => {
@@ -833,7 +954,9 @@ describe("a write that fails part way", () => {
       const member = await joined(owner);
       const mend = await syncFails(nth, true);
       // Only once the restrictive copy is wholly on disk is a restart sure to honour the loss.
-      await expect(lose(owner, member)).rejects.toMatchObject({ code: "failed", survivesRestart: nth > 2 });
+      await expect(lose(owner, member)).rejects.toMatchObject({
+        code: "failed", outcome: nth === 5 ? "indeterminate" : "failed", survivesRestart: nth > 2,
+      });
       expect(authorized(member)).toBe(false);
       await crash();
       mend();
@@ -864,7 +987,7 @@ describe("a write that fails part way", () => {
     const member = await joined(owner);
     const mend = await syncFails(1, true);
     await expect(removeMember(owner, member.member)).rejects.toThrow();
-    await expect(closeTeam()).rejects.toMatchObject({ code: "failed", survivesRestart: false });
+    await expect(closeTeam()).rejects.toMatchObject({ code: "failed", outcome: "failed", survivesRestart: false });
     mend();
     openTeam(home);
     expect(await actorFor(owner.share, "device-a")).toBeUndefined();
@@ -946,14 +1069,13 @@ describe("cleanup", () => {
   it("runs one cancel for removals that overlap", async () => {
     const owner = await shared();
     const member = await joined(owner);
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    const cancel = vi.fn(() => held);
+    const held = gate();
+    const cancel = vi.fn(() => held.opened);
     track(member, cancel);
     const both = Promise.all([removeMember(owner, member.member), removeMember(owner, member.member)]);
     await vi.waitFor(() => expect(cancel).toHaveBeenCalled());
     await stored(owner.share);
-    release();
+    held.open();
     await both;
     expect(cancel).toHaveBeenCalledTimes(1);
   });
@@ -968,21 +1090,19 @@ describe("cleanup", () => {
     const kept = vm();
     await bindGuest(member, gone as unknown as Guest);
     await bindGuest(other, kept as unknown as Guest);
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    let reached!: () => void;
-    const saving = new Promise<void>((resolve) => { reached = resolve; });
+    const held = gate();
+    const saving = gate();
     await onSync("file", async (real) => {
-      reached();
-      await held;
+      saving.open();
+      await held.opened;
       await real();
     });
 
     const removal = removeMember(owner, member.member);
-    await saving;
+    await saving.opened;
     expect(gone.egress.projectShare()).toBeUndefined();
     expect(kept.egress.projectShare()).toBe(owner.share);
-    release();
+    held.open();
     await removal;
     // Its files are for the run's own cancellation to collect.
     expect(gone.close).not.toHaveBeenCalled();
@@ -1101,6 +1221,17 @@ describe("journal", () => {
     expect(await actorFor("new", "owner-device")).toBeUndefined();
     await expect(shared("new")).resolves.toBeDefined();
   });
+
+  it.each([["failed", false], ["indeterminate", true]] as const)(
+    "creates nothing when a new share's commit mark cannot be synced: %s",
+    async (outcome, onward) => {
+      // The home folder is synced first, so the mark is the sixth sync.
+      const mend = await syncFails(6, onward);
+      await expect(shared("new")).rejects.toMatchObject({ code: "failed", outcome });
+      mend();
+      expect(await readdir(join(home, "team"))).toEqual([]);
+    },
+  );
 
   it("changes nothing when an update throws", async () => {
     const owner = await shared();
