@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.6",
+    date: "2026-12-26",
+    summary: "Start a chat without a project and organize it later.",
+    changes: [
+      "Choose New chat and find the conversation in Recents below Projects.",
+      "Drag a chat to a new or existing project or back to Recents. In manual order, drag past the top or bottom of the list to move it.",
+      "Moving keeps the conversation and leaves files in place. Future messages use the project folder, even after you return to Recents.",
+    ],
+  },
+  {
     version: "0.1.5",
     date: "2026-12-26",
     summary: "Switch between personal Google accounts in Antigravity.",
