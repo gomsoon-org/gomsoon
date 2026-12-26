@@ -522,6 +522,82 @@ describe("worktree workspaces", () => {
     expect(await removal(made.id)).toMatchObject({ removesFolder: true, needsConfirmation: false });
   });
 
+  it("lets agents skip invalid cleanup config but never treats it as approved", async () => {
+    commit(sandbox.repo, "gomsoon.json", JSON.stringify({ worktree: { teardown: 42 } }));
+    git(sandbox.repo, "push", "-q", "origin", "main");
+    const { id } = await newWorktree("invalid");
+    const shown = await removal(id);
+    expect(shown.teardown.error).toContain("Cannot read cleanup commands");
+    expect((await archive(id, { confirm: shown.confirmation, teardown: "run" })).status).toBe(409);
+    const answer = await callTool(await chatIn(shop), "archive_workspace", { workspaceId: id });
+    expect(answer.data).toMatchObject({ archived: true, removedFolder: true });
+  });
+
+  it("asks before cleanup, remembers only that list and lets agents skip unknown commands", async () => {
+    const command = 'echo "$GOMSOON_BRANCH_NAME" >> "$GOMSOON_SOURCE_CHECKOUT_PATH/log"';
+    const config = (teardown: string) => JSON.stringify({ worktree: { teardown } });
+    const log = join(sandbox.repo, "log");
+    commit(sandbox.repo, "gomsoon.json", config(command));
+    git(sandbox.repo, "push", "-q", "origin", "main");
+    const caller = await chatIn(shop);
+    const byAgent = (workspaceId: string) => callTool(caller, "archive_workspace", { workspaceId });
+    const unknown = await newWorktree("unknown");
+    expect((await byAgent(unknown.id)).data.removedFolder).toBe(true);
+    expect(existsSync(log)).toBe(false);
+
+    const first = await newWorktree("first");
+    const shown = await removal(first.id);
+    expect(shown).toMatchObject({ needsConfirmation: true, teardown: { commands: [command] } });
+    const allow = { confirm: shown.confirmation, teardown: "run" };
+    expect((await archive(first.id, { confirm: shown.confirmation })).status).toBe(409);
+    write(first.cwd, "gomsoon.json", config(command + " # changed"));
+    expect((await archive(first.id, allow)).status).toBe(409);
+    expect(existsSync(log)).toBe(false);
+    write(first.cwd, "gomsoon.json", config(command));
+    expect((await archive(first.id, allow)).body.removedFolder).toBe(true);
+    const second = await newWorktree("second");
+    expect((await byAgent(second.id)).data.removedFolder).toBe(true);
+    expect(readFileSync(log, "utf8")).toBe("first\nsecond\n");
+  }, 30_000);
+
+  it("keeps the folder after a failed command until a fresh explicit skip", async () => {
+    const commands = ["exit 7", 'touch "$GOMSOON_SOURCE_CHECKOUT_PATH/late"'];
+    commit(sandbox.repo, "gomsoon.json", JSON.stringify({ worktree: { teardown: commands } }));
+    git(sandbox.repo, "push", "-q", "origin", "main");
+    const { id, cwd } = await newWorktree("failure");
+    const confirm = (await removal(id)).confirmation;
+    const failed = await archive(id, { confirm, teardown: "run" });
+    expect(failed.body.message).toContain("exit 7");
+    expect(existsSync(join(sandbox.repo, "late"))).toBe(false);
+    expect((await archive(id, { confirm, teardown: "skip" })).status).toBe(409);
+    const caller = await chatIn(shop);
+    const forced = await callTool(caller, "archive_workspace", { workspaceId: id, force: true });
+    expect(forced.isError).toBe(true);
+    expect(existsSync(cwd)).toBe(true);
+    await daemon.close();
+    daemon = await boot();
+    const next = await removal(id);
+    expect(next.teardown.commands).toEqual(commands);
+    expect(next.teardown.error).toContain("exit 7");
+    expect((await archive(id, { confirm: next.confirmation, teardown: "skip" })).body.removedFolder).toBe(true);
+    expect(existsSync(cwd)).toBe(false);
+  }, 30_000);
+
+  it("does not replay successful cleanup if it leaves new work to confirm", async () => {
+    const commands = ['echo once >> new-work'];
+    commit(sandbox.repo, "gomsoon.json", JSON.stringify({ worktree: { teardown: commands } }));
+    git(sandbox.repo, "push", "-q", "origin", "main");
+    const { id, cwd } = await newWorktree("new-work");
+    const confirm = (await removal(id)).confirmation;
+    const decision = { confirm, teardown: "run" };
+    expect((await archive(id, decision)).status).toBe(409);
+    expect((await archive(id, decision)).status).toBe(409);
+    expect(readFileSync(join(cwd, "new-work"), "utf8")).toBe("once\n");
+    const next = await removal(id);
+    expect(next.untracked).toContain("new-work");
+    expect((await archive(id, { confirm: next.confirmation, teardown: "skip" })).status).toBe(200);
+  });
+
   it("asks before running a repository's setup commands, once per list", async () => {
     commit(sandbox.repo, "gomsoon.json", JSON.stringify({ worktree: { setup: ["touch $GOMSOON_WORKTREE_PATH/ready"] } }));
     write(sandbox.repo, ".worktreeinclude", ".env\n");

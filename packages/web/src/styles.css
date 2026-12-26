@@ -2141,6 +2141,35 @@ dialog.gm-dialog[open] {
   color: var(--gm-muted);
 }
 
+.gm-cleanup {
+  background: var(--gm-bg);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 13px;
+}
+
+.gm-cleanup-options {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  font-size: 13px;
+}
+
+.gm-cleanup-options legend {
+  margin-bottom: 6px;
+  color: var(--gm-muted);
+}
+
+.gm-cleanup-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-height: 28px;
+}
+
 .gm-worktree-risk {
   flex: none;
   border-left: 3px solid #d97757;
@@ -2192,6 +2221,7 @@ dialog.gm-dialog[open] {
  * Long commands wrap, so nothing sits out of sight to the side, and characters show
  * in the order they run, whatever their writing direction.
  */
+.gm-cleanup pre,
 .gm-setup-card pre {
   direction: ltr;
   unicode-bidi: bidi-override;
@@ -2207,6 +2237,10 @@ dialog.gm-dialog[open] {
   background: rgba(0, 0, 0, 0.35);
   border: 1px solid var(--gm-border);
   border-radius: 8px;
+}
+
+.gm-cleanup pre {
+  margin-block: 8px;
 }
 
 .gm-setup-card p {

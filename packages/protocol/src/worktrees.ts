@@ -7,6 +7,12 @@ export const WorkspaceWorktreeSchema = z.object({
   /** What a new branch started from; null for an existing one. */
   base: z.string().nullable(),
   baseCommit: z.string().nullable(),
+  /** A cleanup attempt requires a fresh decision if deletion did not finish. */
+  teardownAttempt: z.object({
+    id: z.string().min(1),
+    hash: z.string().min(1),
+    message: z.string().min(1),
+  }).optional(),
   /** The repository's setup commands, waiting for the user to allow them. */
   pendingSetup: z.object({ hash: z.string().min(1), commands: z.array(z.string()) }).optional(),
 });
@@ -60,6 +66,10 @@ export const WorkspaceRemovalSchema = z.object({
   removesFolder: z.boolean(),
   /** Why a folder Gomsoon made is staying. */
   keptReason: z.string().optional(),
+  teardown: z.object({
+    commands: z.array(z.string()),
+    error: z.string().optional(),
+  }).optional(),
   needsConfirmation: z.boolean(),
   /** Sent back to confirm exactly what was shown. */
   confirmation: z.string(),
@@ -78,7 +88,11 @@ export const WorkspaceRemovalSchema = z.object({
 });
 export type WorkspaceRemoval = z.infer<typeof WorkspaceRemovalSchema>;
 
+const TeardownDecisionSchema = z.enum(["run", "skip"]);
+export type TeardownDecision = z.infer<typeof TeardownDecisionSchema>;
+
 export const ArchiveWorkspaceRequestSchema = z.object({
+  teardown: TeardownDecisionSchema.optional(),
   confirm: z.string().min(1).optional(),
 });
 export type ArchiveWorkspaceRequest = z.infer<typeof ArchiveWorkspaceRequestSchema>;
@@ -96,12 +110,14 @@ export const WorktreeSetupSchema = z.discriminatedUnion("status", [
 ]);
 export type WorktreeSetup = z.infer<typeof WorktreeSetupSchema>;
 
-const SetupCommandSchema = z.string().trim().min(1).max(4_000);
+const command = z.string().trim().min(1).max(4_000);
+const commands = z.union([command, z.array(command).max(20)]);
 /** `gomsoon.json` at the top of a repository. */
 export const RepositoryConfigSchema = z.object({
   worktree: z
     .object({
-      setup: z.union([SetupCommandSchema, z.array(SetupCommandSchema).max(20)]).optional(),
+      setup: commands.optional(),
+      teardown: commands.optional(),
     })
     .optional(),
 });

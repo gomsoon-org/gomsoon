@@ -10,7 +10,7 @@ const UNSEEN =
 /** A run of blanks long enough to push what follows it out of sight. */
 const BLANK_RUN = /[ \t]{8,}/g;
 
-function readable(command: string): string {
+export function readable(command: string): string {
   return command
     .replace(UNSEEN, (character) => {
       const code = character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");

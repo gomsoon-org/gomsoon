@@ -43,6 +43,7 @@ import type {
   CreateWorktreeRequest,
   WorkspaceDiffResponse,
   WorkspaceRecord,
+  TeardownDecision,
   WorkspaceRemoval,
   WorkspaceSetupDecision,
   WorktreeOptions,
@@ -239,12 +240,16 @@ export function fetchWorkspaceRemoval(workspaceId: string): Promise<WorkspaceRem
 }
 
 /** `confirm` is the `confirmation` of the removal that was shown. */
-export async function archiveWorkspace(workspaceId: string, confirm?: string): Promise<void> {
+export async function archiveWorkspace(
+  workspaceId: string,
+  confirm?: string,
+  teardown?: TeardownDecision,
+): Promise<void> {
   await requestJson(
     `${workspacePath(workspaceId)}/archive`,
-    { method: "POST", body: JSON.stringify({ confirm }) },
+    { method: "POST", body: JSON.stringify({ confirm, teardown }) },
     // Longer than the daemon gives git to delete a large folder.
-    660_000,
+    720_000,
   );
 }
 
