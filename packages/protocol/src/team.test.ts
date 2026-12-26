@@ -138,6 +138,9 @@ const requests: [action: string, body: Json][] = [
   ["grantOrigin", { op: "grant", origin: "https://api.example.com", purpose: "Test data", policy: 2 }],
   ["grantOrigin", { op: "withdraw", origin: "https://api.example.com:8443", policy: 2 }],
   ["retry", { run: "run-1" }],
+  ["files", { tree: "tree-1", cursor: null }],
+  ["files", { tree: "tree-1", cursor: "src/app.ts" }],
+  ["held", { tree: "tree-1", change: "change-1" }],
 ];
 
 const message = { message: "message-1", member: "member-1", run: null, role: "user", text: "Hi", createdAt: at };
@@ -197,6 +200,11 @@ const responses: [type: string, body: Json][] = [
   ["download", { transfer: "transfer-1", tree: "tree-1", path: "src/app.ts", size: 12, revision: 4 }],
   ["attachment", { transfer: "transfer-1", ...place, attachment: "a-1", size: 12 }],
   ["archive", { ...place, confirmation: "confirmation-1", runs: [{ run: "run-1", member: "member-1" }] }],
+  ["files", { tree: "tree-1", files: ["src/app.ts"], next: "src/app.ts" }],
+  ["files", { tree: "tree-1", files: [], next: null }],
+  ["tree", { tree: "tree-2" }],
+  ["transfer", { transfer: "transfer-1", state: "done" }],
+  ["transfer", { transfer: "transfer-1", state: "failed", code: "stale" }],
 ];
 
 const families = [
@@ -269,7 +277,7 @@ describe("team messages", () => {
     const actions = [
       "share", "invite", "claim", "approve", "revoke", "leave", "end", "login", "logout", "history", "send",
       "typing", "cancel", "consent", "archive", "restore", "download", "attachment", "createTree", "resolve", "grantFile",
-      "grantOrigin", "retry",
+      "grantOrigin", "retry", "files", "held",
     ];
     expect(new Set(requests.map(([action]) => action))).toEqual(new Set(actions));
     expect(TeamRequestSchema.options.map((option) => option.shape.action.value).sort()).toEqual(actions.sort());
@@ -318,6 +326,15 @@ describe("team messages", () => {
       expect(request("download", { tree: "tree-1", path })).toBe(false);
       expect(event("file", { of: "access", tree: "tree-1", path, shared: true })).toBe(false);
     }
+  });
+
+  it("lists and asks only about paths and IDs inside the share", () => {
+    expect(request("files", { tree: "tree-1", cursor: "../a" })).toBe(false);
+    expect(request("held", { tree: "tree-1", change: "a/b" })).toBe(false);
+    expect(response("files", { tree: "tree-1", files: ["/Users/dev/a"], next: null })).toBe(false);
+    expect(response("files", { tree: "tree-1", files: Array.from({ length: 1001 }, () => "a"), next: null })).toBe(false);
+    expect(response("transfer", { transfer: "t-1", state: "done", code: "failed" })).toBe(false);
+    expect(response("transfer", { transfer: "t-1", state: "failed" })).toBe(false);
   });
 
   it("carries only exact https origins", () => {

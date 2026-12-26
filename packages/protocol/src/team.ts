@@ -275,6 +275,10 @@ export const TeamRequestSchema = z.discriminatedUnion("action", [
     ]),
   ),
   request("retry", z.object({ run: TeamIdSchema }).strict()),
+  /** The shared files of a tree, one page at a time: those after `cursor` in the list's order. */
+  request("files", z.object({ tree: TeamIdSchema, cursor: TeamPathSchema.nullable() }).strict()),
+  /** What a held change is, for its requester or the owner. */
+  request("held", z.object({ tree: TeamIdSchema, change: TeamIdSchema }).strict()),
 ]);
 export type TeamRequest = z.infer<typeof TeamRequestSchema>;
 
@@ -655,6 +659,23 @@ export const TeamResponseSchema = z.discriminatedUnion("type", [
         runs: z.array(z.object({ run: TeamIdSchema, member: TeamIdSchema }).strict()).max(1_000),
       })
       .strict(),
+  ),
+  /** One page of a tree's shared files. A null `next` is the last page. */
+  response(
+    "files",
+    z
+      .object({ tree: TeamIdSchema, files: z.array(TeamPathSchema).max(1_000), next: TeamPathSchema.nullable() })
+      .strict(),
+  ),
+  /** The tree that a `createTree` made. */
+  response("tree", z.object({ tree: TeamIdSchema }).strict()),
+  /** How a download or attachment ended. Nothing of it follows. */
+  response(
+    "transfer",
+    z.discriminatedUnion("state", [
+      z.object({ transfer: TeamIdSchema, state: z.literal("done") }).strict(),
+      z.object({ transfer: TeamIdSchema, state: z.literal("failed"), code: TeamErrorCodeSchema }).strict(),
+    ]),
   ),
 ]);
 export type TeamResponse = z.infer<typeof TeamResponseSchema>;
