@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DeleteChatRequestSchema,
   ApplyPluginUpdateRequestSchema,
   accessModesFor,
   AccountAuthUpdatedWsEventSchema,
@@ -1053,4 +1054,12 @@ describe("applying a plugin update", () => {
     const parsed = ApplyPluginUpdateRequestSchema.safeParse({ commit: "abc1234" });
     expect(parsed.error?.issues[0]?.message).toBe("Give the whole commit id that the update check showed");
   });
+});
+
+it("allows only an explicit boolean to opt into Trash", () => {
+  expect(DeleteChatRequestSchema.parse({})).toEqual({ trash: false });
+  expect(DeleteChatRequestSchema.parse({ trash: true })).toEqual({ trash: true });
+  for (const value of [{ trash: "true" }, { trash: 1 }, { path: "/project" }]) {
+    expect(DeleteChatRequestSchema.safeParse(value).success).toBe(false);
+  }
 });

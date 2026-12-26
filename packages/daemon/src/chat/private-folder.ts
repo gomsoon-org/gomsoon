@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { OriginalChatFolderSchema, PRIVATE_WORKSPACE_PREFIX, type ChatSessionState } from "@gomsoon/protocol";
 
 export function isPrivateWorkspace(state: ChatSessionState) {
@@ -14,6 +14,11 @@ export function ownsPrivateWorkspace(state: ChatSessionState, id: unknown = stat
 
 type Original = NonNullable<ChatSessionState["originalFolder"]>;
 
+function allocatedPath(path: string, documents: string): boolean {
+  const day = dirname(path);
+  return dirname(day) === join(documents, "Gomsoon") && /^\d{4}-\d{2}-\d{2}$/.test(basename(day));
+}
+
 function checkIdentity(original: Original, ownerId: string, cwd: string) {
   if (original.sessionId !== ownerId || original.path !== cwd) throw new Error("Wrong chat directory");
   const current = identity(cwd);
@@ -24,9 +29,9 @@ function checkIdentity(original: Original, ownerId: string, cwd: string) {
   }
 }
 
-export function verifyPrivateFolder(state: ChatSessionState, sessions: ReadonlyMap<string, ChatSessionState>) {
+export function verifyPrivateFolder(state: ChatSessionState, sessions: ReadonlyMap<string, ChatSessionState>, retained: ReadonlyMap<string, Original>) {
   const ownerId = state.workspaceId.slice(PRIVATE_WORKSPACE_PREFIX.length);
-  const original = sessions.get(ownerId)?.originalFolder;
+  const original = sessions.get(ownerId)?.originalFolder ?? retained.get(ownerId);
   if (!original) throw new Error("Missing original chat directory");
   checkIdentity(original, ownerId, state.cwd);
 }
@@ -95,12 +100,10 @@ export function allocatePrivateFolder(
     const pending = OriginalChatFolderSchema.pick({ sessionId: true, path: true }).strict().safeParse(record);
     if (pending.success) {
       const { sessionId, path } = pending.data;
-      const day = dirname(path);
-      if (sessionId !== state.sessionId || dirname(day) !== join(documents, "Gomsoon") ||
-          !/^\d{4}-\d{2}-\d{2}$/.test(basename(day)) || removing?.(path)) {
+      if (sessionId !== state.sessionId || !allocatedPath(path, documents) || removing?.(path)) {
         throw new Error("Invalid chat reservation");
       }
-      identity(day);
+      identity(dirname(path));
       // Exclusive mkdir retries a pre-creation interruption but refuses to
       // adopt anything already there without a saved identity.
       mkdirSync(path, { mode: 0o700 });
@@ -139,4 +142,37 @@ export function allocatePrivateFolder(
     return;
   }
   throw new Error("Chat directory already exists");
+}
+
+/** Compare both directions, including aliases of existing project roots. */
+export function overlapsFolder(path: string, other: string): boolean {
+  if (!other) return false;
+  const overlaps = (candidate: string) => {
+    const a = path.normalize().toLowerCase();
+    const b = resolve(candidate).normalize().toLowerCase();
+    return a === b || a.startsWith(b + "/") || b.startsWith(a + "/") || b === "/";
+  };
+  if (overlaps(other)) return true;
+  try {
+    return overlaps(realpathSync(other));
+  } catch {
+    return false;
+  }
+}
+
+export function verifiedOriginal(state: ChatSessionState, documents = join(homedir(), "Documents")) {
+  const original = state.originalFolder;
+  if (!original || state.importedAt) return null;
+  if (!allocatedPath(original.path, documents)) return null;
+  try {
+    checkIdentity(original, state.sessionId, original.path);
+    // A repository can be created around an existing chat after allocation.
+    for (let folder = original.path; ; folder = dirname(folder)) {
+      if (lstatSync(join(folder, ".git"), { throwIfNoEntry: false })) return null;
+      if (dirname(folder) === folder) break;
+    }
+    return original.path;
+  } catch {
+    return null;
+  }
 }

@@ -39,6 +39,14 @@ describe("connectDaemonWs", () => {
     vi.unstubAllGlobals();
   });
 
+  it("forgets deleted chats on other devices", async () => {
+    const { connectDaemonWs } = await import("./api");
+    const onChatDeleted = vi.fn();
+    client = connectDaemonWs({ onStatusChange() {}, onSessionsSnapshot() {}, onChatDeleted });
+    FakeWebSocket.instances[0]!.receive({ type: "chat_session_deleted", sessionId: "chat-x" });
+    expect(onChatDeleted).toHaveBeenCalledWith("chat-x");
+  });
+
   it("delivers paired devices and the session snapshot from the same hello frame", async () => {
     const { connectDaemonWs } = await import("./api");
     const devices = [{ id: "d1", name: "Phone" }];

@@ -2378,3 +2378,67 @@ dialog.gm-dialog[open] {
 .gm-offer .gm-primary-btn {
   margin-top: 10px;
 }
+
+.gm-delete-folder {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+}
+
+.gm-delete-folder legend {
+  color: var(--gm-ink-soft);
+  font-size: 13px;
+  padding: 0;
+}
+
+.gm-delete-folder .gm-mono {
+  font-size: 13px;
+  margin: 6px 0 14px;
+  overflow-wrap: anywhere;
+}
+
+.gm-delete-folder label {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 9px;
+  cursor: pointer;
+}
+
+.gm-delete-folder input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--gm-accent);
+}
+
+.gm-delete-warning {
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.gm-delete-summary {
+  color: var(--gm-accent-ink);
+  font-size: 14px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--gm-elevated);
+}
+
+.gm-delete-summary.trash {
+  color: #ffbc94;
+}
+
+.gm-ghost-btn.gm-delete-submit {
+  min-height: 42px;
+  border: 0;
+  background: #b62832;
+  color: white;
+  font-weight: 600;
+}
+
+.gm-ghost-btn.gm-delete-submit:hover:not(:disabled) {
+  background: #c12f38;
+}

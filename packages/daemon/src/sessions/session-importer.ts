@@ -155,6 +155,8 @@ export class SessionImportService {
 
   private workspaces: WorkspaceRecord[];
   private importedSessions: ImportedSessionRecord[];
+  private readonly hidden = new Set<string>();
+  private changing = 0;
   private mutationQueue: Promise<void> = Promise.resolve();
 
   private constructor(
@@ -193,7 +195,8 @@ export class SessionImportService {
   }
 
   private enqueueMutation<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.mutationQueue.then(work, work);
+    this.changing++;
+    const next = this.mutationQueue.then(work, work).finally(() => { this.changing--; });
     this.mutationQueue = next.then(
       () => undefined,
       () => undefined,
@@ -334,11 +337,23 @@ export class SessionImportService {
     );
   }
 
+  /** Also covers archived projects and registrations not yet published. */
+  protectsFolder(matches: (path: string) => boolean): boolean {
+    return this.changing > 0 || this.workspaces.some(w => matches(w.cwd)) ||
+      this.importedSessions.some(s => matches(s.cwd));
+  }
+
+  // Keep the native key in the import index so automatic discovery still skips it.
+  hideImport(id: string): void {
+    this.hidden.add(id);
+  }
+
   listImportedSessions(options: { includeArchived?: boolean } = {}): ImportedSessionRecord[] {
     const filtered = options.includeArchived
       ? this.importedSessions
       : this.importedSessions.filter((s) => s.archivedAt === null);
     return filtered
+      .filter(s => !this.hidden.has(s.id))
       .map((s) => ({ ...s }))
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   }
@@ -475,7 +490,7 @@ export class SessionImportService {
 
   async getTranscript(sessionId: string): Promise<SessionTranscript | null> {
     const exists = this.importedSessions.some((s) => s.id === sessionId);
-    if (!exists) return null;
+    if (!exists || this.hidden.has(sessionId)) return null;
     const targetPath = this.transcriptFilePath(sessionId);
     if (!targetPath) return null;
     if (!(await isRealPathInsideDir(this.transcriptsDir, targetPath))) {
@@ -688,7 +703,7 @@ export class SessionImportService {
       const existing = this.importedSessions.find(
         (s) => s.provider === request.provider && s.nativeId === request.nativeId,
       );
-      if (existing && existing.archivedAt === null) {
+      if (existing && (existing.archivedAt === null || this.hidden.has(existing.id))) {
         throw new SessionAlreadyImportedError(request.provider, request.nativeId);
       }
 
@@ -760,7 +775,7 @@ export class SessionImportService {
   async archiveSession(sessionId: string): Promise<ImportedSessionRecord | null> {
     return this.enqueueMutation(async () => {
       const idx = this.importedSessions.findIndex((s) => s.id === sessionId);
-      if (idx === -1) return null;
+      if (idx === -1 || this.hidden.has(sessionId)) return null;
       const nowIso = new Date().toISOString();
       const nextImported = this.importedSessions.map((s, i) =>
         i === idx ? { ...s, archivedAt: nowIso } : { ...s },
@@ -775,7 +790,7 @@ export class SessionImportService {
   async unarchiveSession(sessionId: string): Promise<ImportedSessionRecord | null> {
     return this.enqueueMutation(async () => {
       const idx = this.importedSessions.findIndex((s) => s.id === sessionId);
-      if (idx === -1) return null;
+      if (idx === -1 || this.hidden.has(sessionId)) return null;
       const nextImported = this.importedSessions.map((s, i) =>
         i === idx ? { ...s, archivedAt: null } : { ...s },
       );

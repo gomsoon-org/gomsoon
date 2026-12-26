@@ -141,6 +141,12 @@ export class AgentToolsService {
     void this.flush();
   }
 
+  async chatDeleted(sessionId: string): Promise<void> {
+    this.revoke(sessionId);
+    await this.notifications?.archived(sessionId);
+    void this.flush();
+  }
+
   private revoke(sessionId: string): void {
     for (const [token, context] of this.tokens) {
       if (context.callerSessionId === sessionId) this.tokens.delete(token);

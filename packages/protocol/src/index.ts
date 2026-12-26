@@ -544,6 +544,12 @@ export const CreateChatSessionRequestSchema = z.object({
 });
 export type CreateChatSessionRequest = z.infer<typeof CreateChatSessionRequestSchema>;
 
+export const DeleteChatRequestSchema = z.strictObject({ trash: z.boolean().default(false) });
+export const DeleteChatResultSchema = z.object({
+  outcome: z.enum(["kept", "protected", "trashed", "unavailable"]),
+});
+export type DeleteChatResult = z.infer<typeof DeleteChatResultSchema>;
+
 /** Pass the destination workspace ID, or null to unassign and keep the last execution workspace. */
 export const MoveChatSessionRequestSchema = z.strictObject({
   projectId: z.string().trim().min(1).nullable(),
