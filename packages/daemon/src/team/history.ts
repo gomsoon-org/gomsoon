@@ -254,27 +254,71 @@ export async function history(actor: Actor, after: number): Promise<TeamEvent[]>
   return events.filter((event) => event.seq > after).slice(0, EVENT_LIMIT);
 }
 
+/** The field of an item that alone can be longer than a page. */
+const longField = (body: ChatItem) => body.of === "tool" ? "detail" : "text" in body ? "text" : undefined;
+const longText = (body: ChatItem): string => (body as unknown as Record<string, string>)[longField(body) ?? ""] ?? "";
+const withText = (body: ChatItem, text: string): ChatItem =>
+  longField(body) ? ({ ...body, [longField(body)!]: text } as ChatItem) : body;
+
+/** As much of an item's end as `room` takes, and where in its long text that part starts. */
+function endOf(body: ChatItem, room: number): { part: ChatItem; start: number } {
+  const text = longText(body);
+  if (!text) return { part: body, start: 0 };
+  let low = 0;
+  let high = text.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (JSON.stringify(withText(body, text.slice(middle))).length > room) low = middle + 1;
+    else high = middle;
+  }
+  // Not between the two halves of one character, and always at least a whole one.
+  if (/[\uDC00-\uDFFF]/.test(text.charAt(low))) low += low + 1 < text.length ? 1 : -1;
+  return { part: withText(body, text.slice(low)), start: low };
+}
+
 /**
- * One chat, newest page first. `next` asks for the page before and is null at
- * the start of what the host has.
+ * One chat, newest page first. `next` asks for what is before it and is null at
+ * the start of what the host has. A page takes at most `most` characters as
+ * JSON; an item too long for that comes in parts, its end first.
  */
 export async function chatPage(
-  actor: Actor, tree: string, chat: string, cursor: string | null, limit: number,
+  actor: Actor, tree: string, chat: string, cursor: string | null, limit: number, most = Infinity,
 ): Promise<{ tree: string; chat: string; items: ChatItem[]; next: string | null }> {
   if (!Number.isInteger(limit) || limit < 1 || limit > EVENT_LIMIT) throw new TeamError("invalid");
-  const before = cursor === null ? Infinity : Number(/^s(\d{1,15})$/.exec(cursor)?.[1] ?? NaN);
-  if (Number.isNaN(before)) throw new TeamError("invalid");
+  const asked = cursor === null ? undefined : /^s(\d{1,15})(?:_(\d{1,9}))?$/.exec(cursor);
+  if (asked === null) throw new TeamError("invalid");
+  const before = asked ? Number(asked[1]) : Infinity;
+  /** How much of the item at `before` has not been read yet. */
+  const rest = asked?.[2] === undefined ? undefined : Number(asked[2]);
   const events = await allHistory(actor);
   const found = events.filter(
     (event): event is EventOf<"chat"> => event.type === "chat" && event.body.tree === tree && event.body.chat === chat,
   );
   if (!found.length) throw new TeamError("not_found");
-  const earlier = found.filter((event) => event.seq < before);
-  const page = earlier.slice(-limit);
+  const earlier = found
+    .filter((event) => event.seq < before || (rest !== undefined && event.seq === before))
+    .map(({ seq, body }) =>
+      ({ seq, body: seq === before && rest !== undefined ? withText(body, longText(body).slice(0, rest)) : body }));
+
+  // Room for the answer around the items, with the longest cursor there can be.
+  let size = JSON.stringify({ tree, chat, items: [], next: `s${"9".repeat(15)}_${"9".repeat(9)}` }).length;
+  let from = earlier.length;
+  while (from > 0 && earlier.length - from < limit) {
+    const more = JSON.stringify(earlier[from - 1]!.body).length + 1;
+    if (size + more > most) break;
+    size += more;
+    from--;
+  }
+  const newest = earlier.at(-1);
+  if (from === earlier.length && newest) {
+    const { part, start } = endOf(newest.body, most - size);
+    const next = start ? `s${newest.seq}_${start}` : earlier.length > 1 ? `s${newest.seq}` : null;
+    return { tree, chat, items: [part], next };
+  }
   return {
     tree,
     chat,
-    items: page.map((event) => event.body),
-    next: earlier.length > page.length ? `s${page[0]!.seq}` : null,
+    items: earlier.slice(from).map(({ body }) => body),
+    next: from > 0 ? `s${earlier[from]!.seq}` : null,
   };
 }

@@ -19,6 +19,7 @@ import {
   TeamIdSchema, type Actor, type ChatSessionProvider, type Invite, type PermissionMode, type TeamEvent,
   type TeamResponse,
 } from "@gomsoon/protocol";
+import type { Entry as HistoryEntry } from "./history.js";
 
 export type TeamErrorCode = Extract<TeamResponse, { type: "error" }>["body"]["code"];
 
@@ -115,6 +116,15 @@ export interface TeamRun {
   reported?: boolean;
 }
 
+/** What the history still has to be told of a decision that is already saved. */
+export interface Untold {
+  request: string;
+  /** The last event the history held before the decision: a later copy of it means it was told. */
+  after: number;
+  /** Written together or not at all. */
+  entries: HistoryEntry[];
+}
+
 export interface TeamState {
   version: 1;
   share: string;
@@ -125,6 +135,7 @@ export interface TeamState {
   /** What the host already answered, so that a repeated request is not run twice. */
   requests: { member: string; request: string; result: unknown }[];
   runs?: TeamRun[];
+  untold?: Untold[];
   /** Runs in the order they finished. */
   completed: string[];
   /** What was decided about each finished run's changes. */

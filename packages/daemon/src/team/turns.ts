@@ -103,19 +103,19 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 const note = (what: string) => (error: unknown) => console.error(what, error);
 
 /** What this member was already answered under this request ID, if anything. */
-function answered(state: Readonly<TeamState>, actor: Actor, request: TeamRequest): string | undefined {
+function answered<T = string>(state: Readonly<TeamState>, actor: Actor, request: TeamRequest): T | undefined {
   const found = state.requests.find((r) => r.member === actor.member && r.request === request.request);
   if (!found) return undefined;
-  const result = found.result as { run: string; digest: string };
+  const result = found.result as { answer: T; digest: string };
   // A repeat asks the same thing; anything else under the ID is a mistake.
   if (result.digest !== hash([request.action, request.body])) throw new TeamError("invalid");
-  return result.run;
+  return result.answer;
 }
 
-const answer = (state: TeamState, actor: Actor, request: TeamRequest, run: string) =>
+const answer = (state: TeamState, actor: Actor, request: TeamRequest, given: string | true | ArchiveAnswer) =>
   void state.requests.push({
     member: actor.member, request: request.request,
-    result: { run, digest: hash([request.action, request.body]) },
+    result: { answer: given, digest: hash([request.action, request.body]) },
   });
 
 function permitted(state: Readonly<TeamState>, actor: Actor) {
@@ -132,6 +132,12 @@ const update = <T>(share: string, id: string, change: (run: TeamRun, state: Team
   transact(share, (state) => change(found(state, id), state));
 
 const unfinished = (run: TeamRun) => run.state === "queued" || run.state === "running";
+
+/** Whether the access a run was asked with has been taken away since. */
+function gone(state: Readonly<TeamState>, run: TeamRun): boolean {
+  const role = state.members.find((m) => m.id === run.member)?.role;
+  return !role || !permits(state, { share: state.share, member: run.member, role, epoch: run.epoch });
+}
 
 /** Asks a run to stop. One that only waits for a limit ends here. */
 function halt(run: TeamRun, why: "cancel" | "archive"): "stopping" | "ended" | "over" {
@@ -158,6 +164,17 @@ const limit = (run: TeamRun, state: "waiting" | "cleared"): Entry =>
 
 const permissionState = (run: string, permission: string, state: "waiting" | "resolved"): Entry =>
   ({ type: "permission", body: { run, permission, state } });
+
+/** What the history is told when a run no longer waits for a limit and will not run. */
+const givenUp = (run: TeamRun): Entry[] => [limit(run, "cleared"), runState(run, "cancelled")];
+
+/** Saved with the decision itself, so that no failed write of the history loses it. */
+const owe = (state: TeamState, request: string, after: number, entries: Entry[]) =>
+  void (state.untold ??= []).push({ request, after, entries });
+
+/** The same event however its fields are ordered. */
+const spelled = (value: unknown) => JSON.stringify(value, (_key, held: unknown) =>
+  held && typeof held === "object" && !Array.isArray(held) ? Object.fromEntries(Object.entries(held).sort()) : held);
 
 /** What the history is told when a request is accepted. */
 function opening(run: TeamRun, files: Attached[]): Entry[] {
@@ -329,8 +346,7 @@ async function gather(guest: Guest, taken: Snapshot): Promise<Links | undefined>
 
 /** Fixes how a run ended, in one step with the check of its author's access. */
 function conclude(record: TeamRun, state: TeamState, end: End) {
-  const role = state.members.find((m) => m.id === record.member)?.role;
-  const removed = !role || !permits(state, { share: state.share, member: record.member, role, epoch: record.epoch });
+  const removed = gone(state, record);
   const outcome: RunState = removed || record.stop ? "cancelled"
     : end.failure === "usage_limit" ? "limited"
     : end.failure === "interrupted" ? "interrupted"
@@ -479,6 +495,11 @@ export function createTurns(host: TurnsHost) {
   const publications = new Set<Promise<void>>();
   /** Runs that are over and whose end is not yet saved and told. */
   const unsaved = new Map<string, { share: string; end: End }>();
+  /** Shares whose history could not be told of a saved decision. */
+  const behind = new Set<string>();
+  const telling = new Map<string, Promise<unknown>>();
+  /** How to forget what watches for the removal of those who wait for a limit. */
+  const watches = new Map<string, () => void>();
   let retrying: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
@@ -499,22 +520,85 @@ export function createTurns(host: TurnsHost) {
     return answered(state, actor, request);
   });
 
+  /** The last event the history holds, or none when it cannot be read. */
+  const seen = (share: string) => host.read(share).then((events) => events.at(-1)?.seq ?? 0, () => 0);
+
+  /** Writes what saved decisions still have to tell, in the order they were made. */
+  function tell(share: string): Promise<void> {
+    const next = (telling.get(share) ?? Promise.resolve()).then(async () => {
+      for (;;) {
+        const first = await transact(share, (state) => structuredClone(state.untold?.[0]));
+        if (!first) break;
+        const entry = first.entries[0]!;
+        const written = (await host.read(share)).some((event) => event.seq > first.after &&
+          event.request === first.request && event.type === entry.type && spelled(event.body) === spelled(entry.body));
+        if (!written) await host.append(share, first.request, first.entries);
+        await transact(share, (state) => void state.untold!.shift());
+      }
+      behind.delete(share);
+    });
+    telling.set(share, next.catch(() => {}));
+    return next;
+  }
+
+  /** The same for a decision that already holds: what cannot be written now is tried again. */
+  const catchUp = (share: string) => tell(share).catch((error: unknown) => {
+    console.error("A shared project's history is behind:", error);
+    behind.add(share);
+    retryLater();
+  });
+
+  /** Gives up the waits for a limit that their authors can no longer come back to. */
+  async function lapse(share: string) {
+    const lost = (run: TeamRun, state: Readonly<TeamState>) => run.state === "limited" && gone(state, run);
+    if (await transact(share, (state) => !!state.runs?.some((run) => lost(run, state)))) {
+      const after = await seen(share);
+      await transact(share, (state) => {
+        for (const run of state.runs!.filter((run) => lost(run, state))) {
+          run.state = "cancelled";
+          // An end that is not told yet is told as it now stands.
+          if (run.reported) owe(state, run.request, after, givenUp(run));
+        }
+      });
+    }
+    await catchUp(share);
+  }
+
+  /** Keeps a wait for a limit within reach of its author's removal. */
+  async function watchWait(actor: Actor) {
+    const key = [actor.share, actor.member, actor.epoch].join(" ");
+    if (watches.has(key)) return;
+    try {
+      // A daemon that is stopping leaves this to the next one.
+      watches.set(key, track(actor, () => closed ? undefined : lapse(actor.share)));
+    } catch {
+      // The access went while the wait was being recorded.
+      await lapse(actor.share).catch(note("A wait nobody can come back to is still recorded:"));
+    }
+  }
+
   /** Tells the history how a run ended, hands a clean one on, and records both as done. */
   async function report(share: string, run: TeamRun) {
+    const events = await host.read(share);
+    const after = events.at(-1)?.seq ?? 0;
+    const waited = events.some((event) => event.type === "limit" && event.body.run === run.id);
     // A try that failed after writing the history does not write it twice.
-    const told = (await host.read(share)).some((event) => run.state === "limited"
-      ? event.type === "limit" && event.body.run === run.id
-      : event.type === "state" && event.body.of === "run" && event.body.run === run.id && event.body.state === run.state);
-    if (!told) await host.append(share, run.request, closing(run));
+    const told = run.state === "limited" ? waited : events.some((event) =>
+      event.type === "state" && event.body.of === "run" && event.body.run === run.id && event.body.state === run.state);
+    // A wait that was told and then given up before that was recorded is cleared with its end.
+    if (!told) await host.append(share, run.request, [...(waited ? [limit(run, "cleared")] : []), ...closing(run)]);
     if (run.state === "completed" && !run.held && host.publish) {
       const published = host.publish(share, run.id).catch(note("A shared result could not be handed on:"));
       publications.add(published);
       void published.then(() => publications.delete(published));
     }
-    await update(share, run.id, (record) => {
+    await update(share, run.id, (record, state) => {
       record.reported = true;
       delete record.permission;
+      // Given up while its wait was being told: the history hears of that next.
+      if (run.state === "limited" && record.state === "cancelled") owe(state, run.request, after, givenUp(run));
     });
+    await catchUp(share);
   }
 
   /** Saves and tells how a run ended. Saving it again changes nothing. */
@@ -527,19 +611,21 @@ export function createTurns(host: TurnsHost) {
     unsaved.delete(id);
   }
 
-  /** Tries the ends that are not saved yet. Nothing is asked of a provider for any of them. */
+  /** Tries what is not saved or told yet. Nothing is asked of a provider for any of it. */
   async function settle(share: string) {
     for (const [id, left] of unsaved) {
       if (left.share === share) await finish(share, id, left.end).catch(note("How a shared run ended is not saved yet:"));
     }
+    await lapse(share).catch(note("A shared project could not be brought up to date:"));
   }
 
+  const waiting = () => new Set([...[...unsaved.values()].map(({ share }) => share), ...behind]);
+
   function retryLater(delay = 1_000) {
-    if (closed || retrying || !unsaved.size) return;
+    if (closed || retrying || !waiting().size) return;
     retrying = setTimeout(async () => {
-      // Taking a turn at each share's gate is what tries its ends again.
-      await Promise.all([...new Set([...unsaved.values()].map(({ share }) => share))]
-        .map((share) => gated(share, async () => {}).catch(() => {})));
+      // Taking a turn at each share's gate is what tries it again.
+      await Promise.all([...waiting()].map((share) => gated(share, async () => {}).catch(() => {})));
       retrying = undefined;
       retryLater(Math.min(delay * 2, 60_000));
     }, delay);
@@ -584,9 +670,11 @@ export function createTurns(host: TurnsHost) {
 
     try {
       // Losing access stops the run, and is answered only once its work is safe.
-      untrack = track(actor, () => {
+      untrack = track(actor, async () => {
         live.abort.abort();
-        return live.done;
+        await live.done;
+        // It may have ended waiting for a limit.
+        if (!closed) await lapse(actor.share);
       });
       if (!stopped()) guest = await runtime.openGuest(run.id, "default");
       if (guest && !stopped()) {
@@ -639,7 +727,6 @@ export function createTurns(host: TurnsHost) {
       await guest.close().catch(note("A shared run's VM could not be closed:"));
       for (const forget of bound) forget();
     }
-    untrack();
 
     let changes: SnapshotChanges | undefined;
     if (links) {
@@ -664,6 +751,9 @@ export function createTurns(host: TurnsHost) {
       unsaved.set(run.id, { share: actor.share, end });
       retryLater();
     });
+    // Watched before the run lets go, so that no removal falls between the two.
+    if (failure === "usage_limit") await watchWait(actor);
+    untrack();
   }
 
   function launch(actor: Actor, run: TeamRun, prompt: string) {
@@ -735,6 +825,7 @@ export function createTurns(host: TurnsHost) {
     if (provider !== "codex" || model !== undefined || reasoningEffort !== undefined) {
       throw new TeamError("unsupported");
     }
+    await tell(actor.share);
     const events = await allHistory(actor);
     requireTree(events, tree);
     if (named) openChat(events, tree, named);
@@ -759,6 +850,7 @@ export function createTurns(host: TurnsHost) {
     if (old.retriedAs || unfinished(old) || old.state === "completed") throw new TeamError("stale");
     // What it says about ending comes before what is said about asking again.
     await running.get(old.id)?.done;
+    await tell(actor.share);
     const events = await allHistory(actor);
     openChat(events, old.tree, old.chat);
     const files = await attached(old.chat, old.attachments ?? []);
@@ -771,6 +863,7 @@ export function createTurns(host: TurnsHost) {
   }
 
   async function cancel(actor: Actor, request: Request<"cancel">): Promise<string> {
+    const after = await seen(actor.share);
     const { run, left } = await transact(actor.share, (state) => {
       permitted(state, actor);
       const prior = answered(state, actor, request);
@@ -779,13 +872,14 @@ export function createTurns(host: TurnsHost) {
       if (!canStop(actor, target.member)) throw new TeamError("not_allowed");
       answer(state, actor, request, target.id);
       const left = halt(target, "cancel");
+      if (left === "ended" && target.reported) owe(state, target.request, after, givenUp(target));
       return { run: structuredClone(target), left };
     });
     const live = running.get(run.id);
     if (left === "stopping") live?.abort.abort();
     if (left === "ended") {
       await live?.done;
-      await host.append(actor.share, run.request, [limit(run, "cleared"), runState(run, "cancelled")]);
+      await catchUp(actor.share);
     }
     return run.id;
   }
@@ -798,7 +892,8 @@ export function createTurns(host: TurnsHost) {
     // Trusting the host is agreed to when signing in, not for a run.
     if (body.to !== "permission") throw new TeamError("unsupported");
     const { run: id, permission, decision } = body;
-    const run = await transact(actor.share, (state) => {
+    const after = await seen(actor.share);
+    await transact(actor.share, (state) => {
       permitted(state, actor);
       const target = found(state, id);
       if (!canStop(actor, target.member)) throw new TeamError("not_allowed");
@@ -808,18 +903,16 @@ export function createTurns(host: TurnsHost) {
       }
       delete target.permission;
       answer(state, actor, request, id);
-      return structuredClone(target);
+      owe(state, target.request, after, [permissionState(id, permission, "resolved")]);
     });
     // The run may have ended meanwhile; the question is answered in the history all the same.
     const live = running.get(id);
     const waiting = live?.waiting?.permission === permission ? live.waiting : undefined;
     if (waiting) live!.waiting = undefined;
     waiting?.withdraw();
-    try {
-      await host.append(actor.share, run.request, [permissionState(id, permission, "resolved")]);
-    } finally {
-      waiting?.answer(decision === "allow_once");
-    }
+    // The decision is saved, so it holds whether or not the history can be told now.
+    await catchUp(actor.share);
+    waiting?.answer(decision === "allow_once");
     return id;
   }
 
@@ -848,6 +941,13 @@ export function createTurns(host: TurnsHost) {
       const { share, body: { tree, chat, confirmation } } = parsed.data;
       if (share !== actor.share) return Promise.reject(new TeamError("not_allowed"));
       return gated(actor.share, async () => {
+        // A repeat is told what it was told before, whatever has been decided since.
+        const prior = await transact(share, (state) => {
+          permitted(state, actor);
+          return answered<ArchiveAnswer>(state, actor, parsed.data);
+        });
+        if (prior) return prior;
+        await tell(share);
         const current = latestChat(await allHistory(actor), tree, chat);
         // Putting a host chat away stops the owner's own turn too, so that turn is listed with the runs.
         const turn = host.knows(chat) ? host.turn(chat) : undefined;
@@ -864,9 +964,10 @@ export function createTurns(host: TurnsHost) {
           permitted(state, actor);
           const runs = pending(state);
           if (!confirmation) {
-            return runs.length
-              ? { confirmation: nameOf(runs), runs: runs.map(({ id, member }) => ({ run: id, member })) }
-              : undefined;
+            if (!runs.length) return undefined;
+            const list = { confirmation: nameOf(runs), runs: runs.map(({ id, member }) => ({ run: id, member })) };
+            answer(state, actor, parsed.data, list);
+            return list;
           }
           // Good for exactly what was listed.
           if (runs.length && confirmation !== nameOf(runs)) throw new TeamError("stale");
@@ -880,22 +981,29 @@ export function createTurns(host: TurnsHost) {
         if (!current.archived && host.knows(chat) && !await host.setArchived(chat, true, turn)) {
           throw new TeamError("stale");
         }
+        const after = await seen(share);
+        const done = { archived: true as const };
         const stops = await transact(share, (state) => {
           permitted(state, actor);
           // The owner's own turn is stopped by putting the chat away, not here.
-          return pending(state).flatMap((run) =>
-            "state" in run ? [{ left: halt(run, "archive"), run: structuredClone(run) }] : []);
+          const stopped = pending(state).flatMap((run) => {
+            if (!("state" in run)) return [];
+            const left = halt(run, "archive");
+            if (left === "ended" && run.reported) owe(state, run.request, after, givenUp(run));
+            return [{ left, run: structuredClone(run) }];
+          });
+          if (!current.archived) {
+            owe(state, parsed.data.request, after, [{ type: "chat", body: { ...current, archived: true } }]);
+          }
+          answer(state, actor, parsed.data, done);
+          return stopped;
         });
         for (const { run, left } of stops) {
           if (left === "stopping") running.get(run.id)?.abort.abort();
-          if (left !== "ended") continue;
-          await running.get(run.id)?.done;
-          await host.append(share, run.request, [limit(run, "cleared"), runState(run, "cancelled")]);
+          if (left === "ended") await running.get(run.id)?.done;
         }
-        if (!current.archived) {
-          await host.append(share, parsed.data.request, [{ type: "chat", body: { ...current, archived: true } }]);
-        }
-        return { archived: true };
+        await catchUp(share);
+        return done;
       });
     },
 
@@ -905,10 +1013,23 @@ export function createTurns(host: TurnsHost) {
       const { share, body: { tree, chat } } = parsed.data;
       if (share !== actor.share) return Promise.reject(new TeamError("not_allowed"));
       return gated(actor.share, async () => {
+        const prior = await transact(share, (state) => {
+          permitted(state, actor);
+          return answered<true>(state, actor, parsed.data);
+        });
+        if (prior) return;
+        await tell(share);
         const current = latestChat(await allHistory(actor), tree, chat);
-        if (!current.archived) return;
-        if (host.knows(chat)) await host.setArchived(chat, false);
-        await host.append(share, parsed.data.request, [{ type: "chat", body: { ...current, archived: false } }]);
+        if (current.archived && host.knows(chat)) await host.setArchived(chat, false);
+        const after = await seen(share);
+        await transact(share, (state) => {
+          permitted(state, actor);
+          if (current.archived) {
+            owe(state, parsed.data.request, after, [{ type: "chat", body: { ...current, archived: false } }]);
+          }
+          answer(state, actor, parsed.data, true);
+        });
+        await catchUp(share);
       });
     },
 
@@ -949,6 +1070,11 @@ export function createTurns(host: TurnsHost) {
           if (!told) await host.append(share, run.request, opening(run, []));
           await report(share, run);
         }
+        const limits = await transact(share, (state) => (state.runs ?? []).flatMap((run) => {
+          const role = state.members.find((m) => m.id === run.member)?.role;
+          return run.state === "limited" && role ? [{ share, member: run.member, role, epoch: run.epoch }] : [];
+        }));
+        for (const actor of limits) await watchWait(actor);
       });
     },
 
@@ -956,13 +1082,15 @@ export function createTurns(host: TurnsHost) {
     async close(): Promise<void> {
       closed = true;
       await Promise.all(gates.values());
+      for (const forget of watches.values()) forget();
+      watches.clear();
       const lives = [...running.values()];
       for (const live of lives) live.abort.abort();
       await Promise.all(lives.map((live) => live.done));
       clearTimeout(retrying);
       // A retry that had already fired is waited for, then each end gets a last try.
       await Promise.all(gates.values());
-      for (const share of new Set([...unsaved.values()].map((left) => left.share))) await settle(share);
+      for (const share of waiting()) await settle(share);
       await Promise.all(publications);
       for (const [id, { share, guest, snapshot: taken }] of stranded) {
         stranded.delete(id);

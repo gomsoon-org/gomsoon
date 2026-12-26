@@ -8,6 +8,8 @@ import { TeamError } from "./journal.js";
 import { authorized } from "./roster.js";
 
 const TOOLS = ["list_chats", "read_chat"] as const;
+/** As much as one answer to a run takes. */
+const PAGE = 256 * 1024;
 
 export function teamTools(actor: Actor): readonly string[] {
   return authorized(actor) ? TOOLS : [];
@@ -32,5 +34,5 @@ export async function callTeamTool(actor: Actor, name: string, args: Record<stri
   if (!chat) throw new TeamError("not_found");
   const cursor = typeof args["cursor"] === "string" ? args["cursor"] : null;
   const limit = typeof args["limit"] === "number" ? args["limit"] : 100;
-  return chatPage(actor, chat.tree, chat.chat, cursor, limit);
+  return chatPage(actor, chat.tree, chat.chat, cursor, limit, PAGE);
 }

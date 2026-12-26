@@ -41,7 +41,8 @@ const chatTools = [
   tool("list_chats", "Lists the chats of this shared project.", {}),
   {
     type: "function", name: "read_chat",
-    description: "Reads a page of one chat of this shared project, newest first; `cursor` asks for older ones.",
+    description: "Reads a page of one chat of this shared project, newest first; pass `next` as `cursor` for what " +
+      "is before it. An entry too long for one page comes in parts, its end first.",
     inputSchema: {
       type: "object", properties: { chat: text, cursor: text }, required: ["chat"], additionalProperties: false,
     },
@@ -133,13 +134,10 @@ async function useTool(guest: Guest, name: unknown, args: any, cancel: Promise<v
 
 async function readChats(shared: RunSharing, name: string, args: unknown) {
   try {
-    const found = await shared.read!(name, (args ?? {}) as Record<string, unknown>) as { next?: unknown };
-    const answer = JSON.stringify(found);
+    const answer = JSON.stringify(await shared.read!(name, (args ?? {}) as Record<string, unknown>));
     const most = 4 * maxOutput;
-    // The newest entries come last, and the cursor for older ones has to survive a cut.
-    return reply(true, answer.length > most
-      ? JSON.stringify({ next: found.next }) + "\n[earlier part left out]\n" + answer.slice(-most)
-      : answer);
+    // A page of a chat is made to fit where its cursor is made; only the list of chats can be longer.
+    return reply(true, answer.length > most ? "[earlier part left out]\n" + answer.slice(-most) : answer);
   } catch {
     return reply(false, "That chat could not be read");
   }

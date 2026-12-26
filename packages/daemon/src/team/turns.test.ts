@@ -18,12 +18,12 @@ import { Egress } from "./egress.js";
 import { approveInvite, createInvite, enroll } from "./enrollment.js";
 import { resultWriter, sourceFrames } from "./guest-files.js";
 import type { CliEvents, CommandIo } from "./guest.js";
-import { attachmentRef, history } from "./history.js";
-import { closeTeam, actorFor, memberLogin, removeMember } from "./roster.js";
+import { attachmentRef, follow, history } from "./history.js";
+import { closeTeam, actorFor, leave, memberLogin, removeMember } from "./roster.js";
 import { openTeam, transact } from "./journal.js";
 import { createSharing, type Sharing, type SharingHost } from "./share.js";
 import { replay, watch } from "./timeline.js";
-import { accept, archive, canStop, collected, createTurns, restore } from "./turns.js";
+import { accept, archive, canStop, collected, createTurns, restore, type TurnsHost } from "./turns.js";
 
 const host = vi.hoisted(() => ({
   openGuest: undefined as unknown as (run: string, image: string) => Promise<unknown>,
@@ -1181,5 +1181,259 @@ describe("the host stopping", () => {
     await settle();
     expect(turns).toHaveLength(1);
     expect(vms).toHaveLength(vmsBefore);
+  });
+});
+
+describe("an archive or restore that is sent again", () => {
+  it("does not undo what was decided since, however late it arrives", async () => {
+    const h = await shared({ "chat-old": {} });
+    const away = archiving(h.member, "chat-old");
+    const back = restoring(h.member, "chat-old");
+    expect(await archive(h.member, away)).toEqual({ archived: true });
+    await restore(h.member, back);
+    // The answer to the first was lost, so it is sent again, also after a restart.
+    expect(await archive(h.member, away)).toEqual({ archived: true });
+    await sharing!.close();
+    sharing = createSharing(h.host);
+    await sharing.open();
+    const member = (await actorFor(h.share, "device-b"))!;
+    expect(await archive(member, away)).toEqual({ archived: true });
+    expect([...h.archived]).toEqual([]);
+
+    await archive(member, archiving(member, "chat-old"));
+    await restore(member, back);
+    expect([...h.archived]).toEqual(["chat-old"]);
+    expect(eventTypes(await history(member, 0), "chat").flatMap((event) => {
+      const body = event.body as { of: string; archived?: boolean };
+      return body.of === "chat" ? [body.archived] : [];
+    }).filter((archived, at, all) => archived !== all[at - 1])).toEqual([false, true, false, true]);
+  });
+
+  it("is given the list it was given before, and nothing under another meaning", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Job"));
+    await turn(0);
+    const chat = await chatOf(h.member, run);
+    const asking = archiving(h.member, chat);
+    const first = await archive(h.member, asking) as { confirmation: string };
+    const later = await accept(h.member, send(h.member, "More", { chat }));
+    await turn(1);
+
+    expect(await archive(h.member, asking)).toEqual(first);
+    await expect(archive(h.member, { ...asking, body: { ...asking.body, confirmation: first.confirmation } }))
+      .rejects.toMatchObject({ code: "invalid" });
+    await expect(restore(h.member, { ...restoring(h.member, chat), request: asking.request }))
+      .rejects.toMatchObject({ code: "invalid" });
+    for (const id of [run, later]) expect((await runOf(h.share, id)).state).toBe("running");
+
+    const again = await archive(h.member, archiving(h.member, chat)) as { confirmation: string };
+    const confirmed = archiving(h.member, chat, again.confirmation);
+    expect(await archive(h.member, confirmed)).toEqual({ archived: true });
+    await restore(h.member, restoring(h.member, chat));
+    const fresh = await accept(h.member, send(h.member, "Back", { chat }));
+    await turn(2);
+    // The same confirmation again stops nothing that was started since.
+    expect(await archive(h.member, confirmed)).toEqual({ archived: true });
+    expect((await runOf(h.share, fresh)).state).toBe("running");
+  });
+});
+
+/** A run whose author has used up their limit, as far as the history says so. */
+async function limited(h: Awaited<ReturnType<typeof shared>>, at = 0) {
+  const run = await accept(h.member, send(h.member, "Costly job"));
+  (await turn(at)).finish("failed", "usageLimitExceeded");
+  await until(async () => eventTypes(await history(h.owner, 0), "limit")
+    .some((event) => (event.body as { run: string }).run === run));
+  return run;
+}
+
+/** What became of a limited run, from the record and from what members read. */
+async function lapsed(share: string, run: string) {
+  const owner = (await actorFor(share, "host"))!;
+  const events = await history(owner, 0);
+  return {
+    state: (await runOf(share, run)).state,
+    limit: eventTypes(events, "limit").map((event) => (event.body as { state: string }).state),
+    states: statesOf(events, run),
+  };
+}
+const givenUp = {
+  state: "cancelled", limit: ["waiting", "cleared"], states: ["queued", "running", "queued", "cancelled"],
+};
+
+describe("a run waiting for the limit of a member who is gone", () => {
+  it("is given up with the removal, even one made as the wait is recorded", async () => {
+    const h = await shared();
+    const run = await limited(h);
+    const chat = await chatOf(h.member, run);
+    await removeMember(h.owner, h.member.member);
+    expect(await lapsed(h.share, run)).toEqual(givenUp);
+    // Nobody is left to wait for, so nobody has to confirm anything.
+    expect(await archive(h.owner, archiving(h.owner, chat))).toEqual({ archived: true });
+
+    await sharing!.close();
+    sharing = createSharing(h.host);
+    await sharing.open();
+    expect(await lapsed(h.share, run)).toEqual(givenUp);
+  });
+
+  it("is given up when its author leaves after a restart", async () => {
+    const h = await shared();
+    const run = await limited(h);
+    await sharing!.close();
+    sharing = createSharing(h.host);
+    await sharing.open();
+    expect((await runOf(h.share, run)).state).toBe("limited");
+    await leave((await actorFor(h.share, "device-b"))!);
+    expect(await lapsed(h.share, run)).toEqual(givenUp);
+  });
+
+  it("is given up at the next start when the daemon died before doing it", async () => {
+    const h = await shared();
+    const run = await limited(h);
+    await sharing!.close();
+    openTeam(h.home);
+    await transact(h.share, (state) => {
+      const member = state.members.find((m) => m.id === h.member.member)!;
+      Object.assign(member, { state: "removed", epoch: member.epoch + 1, cleanup: true });
+    });
+    await closeTeam();
+    sharing = createSharing(h.host);
+    await sharing.open();
+    expect(await lapsed(h.share, run)).toEqual(givenUp);
+  });
+});
+
+/** A coordinator of its own over the same share, whose history writes can be refused. */
+function refusing(h: Awaited<ReturnType<typeof shared>>) {
+  const log = {
+    events: [] as TeamEvent[],
+    asked: [] as TeamResponse[],
+    /** "lost": refused. "unheard": written, and then said to have failed. */
+    fault: (_entry: { type: string; body: unknown }): "lost" | "unheard" | undefined => undefined,
+  };
+  const host: TurnsHost = {
+    read: async () => log.events,
+    append: async (share, request, entries, allow) => {
+      const fault = entries.map((entry) => log.fault(entry)).find(Boolean);
+      if (fault === "lost") throw new Error("No room");
+      if (allow && !allow()) return;
+      log.events = follow(share, log.events, entries, request);
+      if (fault) throw new Error("The write was not confirmed");
+    },
+    upload: async () => undefined,
+    hold: async () => { throw new Error("no files here"); },
+    knows: () => false,
+    turn: () => undefined,
+    setArchived: async () => true,
+    ask: (_share, _member, response) => (log.asked.push(response), () => {}),
+  };
+  return { log, host, own: createTurns(host) };
+}
+/** Refuses the first write of an entry that `matches`. */
+const once = (how: "lost" | "unheard", matches: (type: string, body: any) => boolean) => {
+  let done = false;
+  return (entry: { type: string; body: unknown }) => {
+    if (done || !matches(entry.type, entry.body)) return undefined;
+    done = true;
+    return how;
+  };
+};
+const count = (events: TeamEvent[], type: string, state: string) =>
+  events.filter((event) => event.type === type && (event.body as { state?: string }).state === state).length;
+
+describe("a decision the history could not be told at once", () => {
+  for (const how of ["lost", "unheard"] as const) {
+    it(`runs what was approved and tells it once, when the write was ${how}`, async () => {
+      const h = await shared();
+      const { log, own } = refusing(h);
+      const run = await own.accept(h.member, send(h.member, "Change it", { mode: "ask" }));
+      const only = await turn(0);
+      const written = only.tool("write_file", { path: "src/app.ts", content: "two\n" });
+      const question = await until(() => questions(log.asked)[0]);
+      const { permission } = question.body as { permission: string };
+      log.fault = once(how, (type, body) => type === "permission" && body.state === "resolved");
+      const approval = consent(h.member, run, permission, "allow_once");
+
+      expect(await own.accept(h.member, approval)).toBe(run);
+      await written;
+      expect(await own.accept(h.member, approval)).toBe(run);
+      await until(() => count(log.events, "permission", "resolved"));
+      only.finish();
+      await ended(h.share, run);
+      await own.close();
+      expect(count(log.events, "permission", "resolved")).toBe(1);
+      expect(await readFile(join((await collected(h.share, run))!.result, "src/app.ts"), "utf8")).toBe("two\n");
+    });
+
+    it(`tells the end of a given-up wait once, also after a restart, when the write was ${how}`, async () => {
+      const h = await shared();
+      const { log, host, own } = refusing(h);
+      const run = await own.accept(h.member, send(h.member, "Costly job"));
+      (await turn(0)).finish("failed", "usageLimitExceeded");
+      await ended(h.share, run);
+      const refused = once(how, (type, body) => type === "limit" && body.state === "cleared");
+      let broken = true;
+      // A lost write stays lost until the next daemon; an unheard one is there already.
+      log.fault = (entry) => how === "unheard" ? refused(entry)
+        : broken && entry.type === "limit" ? "lost" : undefined;
+      const giving = cancel(h.member, run);
+      expect(await own.accept(h.member, giving)).toBe(run);
+      await own.close();
+      broken = false;
+
+      const next = createTurns(host);
+      await next.recover(h.share);
+      expect(await next.accept(h.member, giving)).toBe(run);
+      await next.close();
+      expect(count(log.events, "limit", "cleared")).toBe(1);
+      expect(statesOf(log.events, run)).toEqual(["queued", "running", "queued", "cancelled"]);
+    });
+  }
+
+  it("tries the history again by itself", async () => {
+    const h = await shared();
+    const { log, own } = refusing(h);
+    const run = await own.accept(h.member, send(h.member, "Costly job"));
+    (await turn(0)).finish("failed", "usageLimitExceeded");
+    await ended(h.share, run);
+    log.fault = once("lost", (type) => type === "limit");
+    await own.accept(h.member, cancel(h.member, run));
+    expect(count(log.events, "limit", "cleared")).toBe(0);
+    await until(() => count(log.events, "limit", "cleared"));
+    await own.close();
+  });
+});
+
+describe("reading a long chat from a run", () => {
+  it("can be read whole, page by page, also through one entry longer than a page", async () => {
+    const h = await shared();
+    const long = Array.from({ length: 60_000 }, (_, at) => `${at}"\n`).join("") + "\u{1F600}".repeat(1_000);
+    const first = await accept(h.member, send(h.member, "Say a lot"));
+    const teller = await turn(0);
+    teller.say(long);
+    teller.finish();
+    await ended(h.share, first);
+    const chat = await chatOf(h.member, first);
+    const second = await accept(h.owner, send(h.owner, "Read it", { chat }));
+    const reader = await turn(1);
+
+    const items: { of: string; role?: string; run?: string; text?: string }[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const reply = await reader.tool("read_chat", { chat, ...(cursor ? { cursor } : {}) });
+      const answer: string = reply.contentItems[0].text;
+      expect(answer.length).toBeLessThanOrEqual(256 * 1024);
+      const found = JSON.parse(answer) as { items: typeof items; next: string | null };
+      items.unshift(...found.items);
+      if (!found.next) break;
+      cursor = found.next;
+    }
+    const told = items.filter((item) => item.run === first && (item.of === "delta" || item.role === "assistant"));
+    expect(told.map((item) => item.text).join("") === long).toBe(true);
+    expect(told.every((item) => !/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(item.text!))).toBe(true);
+    expect(items.filter((item) => item.role === "user" && item.run === first)).toHaveLength(1);
+    reader.finish();
+    await ended(h.share, second);
   });
 });
