@@ -92,7 +92,7 @@ function codexServer(connection: AgentToolsConnection): Record<string, string | 
     url: connection.url,
     bearer_token_env_var: TOKEN_ENV,
     default_tools_approval_mode: "approve",
-    // A call may wait for the user's answer in ask mode.
+    // A call may wait for the user's answer in ask or auto mode.
     tool_timeout_sec: 3_600,
   };
 }

@@ -10,7 +10,7 @@ import { PluginManager, type PluginManagerOptions } from "./manager.js";
 import { PluginProcess } from "./process.js";
 
 const AGENT = { id: "chat-1", workspaceId: "w1", directory: "/tmp", provider: "claude", title: "T" };
-const CONTEXT = { callerSessionId: "chat-1", mode: "auto" as const };
+const CONTEXT = { callerSessionId: "chat-1", provider: "claude", mode: "auto" } as const;
 let root: string;
 let managers: PluginManager[];
 

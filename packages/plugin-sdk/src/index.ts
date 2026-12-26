@@ -79,8 +79,8 @@ export interface PluginTool<Input extends z.ZodType> {
   /** A `z.object` describing the arguments. */
   input: Input;
   /**
-   * `read` tools only report. `write` tools change something: an agent in ask mode asks the user
-   * first, and an agent in plan mode cannot call them. Defaults to `write`.
+   * `read` tools only report. `write` tools need approval in ask mode and in Codex auto mode.
+   * Agents in plan mode cannot call `write` tools. Defaults to `write`.
    */
   access?: "read" | "write";
   /** Returns text, or a value that is sent to the agent as JSON. A thrown error reaches it too. */

@@ -3,6 +3,8 @@ import { AgentToolError } from "../agent-tools/registry.js";
 import { ScheduleError } from "./service.js";
 import { scheduleTools, type ScheduleToolDeps } from "./tools.js";
 
+const caller = { callerSessionId: "chat-1", provider: "codex" } as const;
+
 it("tells an agent that asks for the list why there is none", () => {
   const list = () => {
     throw new ScheduleError("The schedules folder could not be read", 503);
@@ -10,7 +12,7 @@ it("tells an agent that asks for the list why there is none", () => {
   const tool = scheduleTools({ service: { list } } as unknown as ScheduleToolDeps).find(
     (item) => item.name === "list_schedules",
   )!;
-  expect(() => tool.handler({}, { callerSessionId: "chat-1", mode: "ask" })).toThrow(AgentToolError);
+  expect(() => tool.handler({}, { ...caller, mode: "ask" })).toThrow(AgentToolError);
 });
 
 describe("what a permission card shows", () => {
@@ -21,7 +23,7 @@ describe("what a permission card shows", () => {
       chat: {},
       workspaces: { getWorkspace: () => ({ cwd: "/new" }) },
     } as unknown as ScheduleToolDeps).find((tool) => tool.name === "update_schedule")!;
-    const context = { callerSessionId: "chat-1", mode: "ask" as const };
+    const context = { ...caller, mode: "ask" as const };
     expect(update.preview!({ scheduleId: "sch-1", workspaceId: "w" }, context)).toMatchObject({
       cwd: "/new",
     });
@@ -41,7 +43,7 @@ describe("full access", () => {
     } as unknown as ScheduleToolDeps);
   const tool = (name: string, created?: unknown[]) => tools(created).find((t) => t.name === name)!;
   const args = { prompt: "x", cron: "0 9 * * *" };
-  const from = (mode: "full" | "auto") => ({ callerSessionId: "chat-1", mode });
+  const from = (mode: "full" | "auto") => ({ ...caller, mode });
 
   it("passes from a full access chat to the schedule it makes", async () => {
     const created: unknown[] = [];

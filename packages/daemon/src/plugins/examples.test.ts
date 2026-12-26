@@ -9,7 +9,7 @@ import { PluginManager } from "./manager.js";
 
 const EXAMPLES = fileURLToPath(new URL("../../../plugin-sdk/examples/", import.meta.url));
 const AGENT = { id: "chat-1", workspaceId: "w1", directory: "/tmp", provider: "claude" as const, title: "T" };
-const CONTEXT = { callerSessionId: "chat-1", mode: "auto" as const };
+const CONTEXT = { callerSessionId: "chat-1", provider: "claude", mode: "auto" } as const;
 
 let root: string;
 let plugins: PluginManager;

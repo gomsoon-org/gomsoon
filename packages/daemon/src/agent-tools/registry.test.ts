@@ -27,7 +27,7 @@ function tool(overrides: Partial<AgentToolDefinition> = {}): AgentToolDefinition
   };
 }
 
-const context = (mode: PermissionMode) => ({ callerSessionId: "chat-caller", mode });
+const context = (mode: PermissionMode) => ({ callerSessionId: "chat-caller", provider: "claude" as const, mode });
 
 describe("AgentToolRegistry", () => {
   it("lists registered tools and removes one through the returned function", () => {
@@ -44,7 +44,7 @@ describe("AgentToolRegistry", () => {
     expect(() => registry.register(tool())).toThrow(/already registered/);
   });
 
-  it("runs a tool without asking in auto mode", async () => {
+  it("runs a tool without asking in Claude auto mode", async () => {
     const { registry, asked } = makeRegistry();
     registry.register(tool());
     await expect(registry.call("echo", { text: "hi" }, context("auto"))).resolves.toEqual({

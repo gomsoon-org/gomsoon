@@ -1,4 +1,4 @@
-import { ACCESS_RANK, type PermissionMode } from "@gomsoon/protocol";
+import { ACCESS_RANK, type ChatSessionProvider, type PermissionMode } from "@gomsoon/protocol";
 
 /** The subset of JSON Schema that tool inputs use. MCP clients receive it unchanged. */
 export interface JsonSchema {
@@ -14,11 +14,15 @@ export interface JsonSchema {
 /** `read` tools only report. `write` tools change something and follow the caller's access mode. */
 export type ToolAccess = "read" | "write";
 
-export interface ToolContext {
+export interface ToolCaller {
   /** The chat whose agent is calling. */
   callerSessionId: string;
+  provider: ChatSessionProvider;
   /** Access mode of the turn that is calling. */
   mode: PermissionMode;
+}
+
+export interface ToolContext extends ToolCaller {
   /** The `seen` of the card the user allowed, for a tool to hold the call to. */
   seen?: string;
 }
@@ -52,7 +56,7 @@ export interface AgentToolDefinition {
 }
 
 export interface AgentToolRegistryOptions {
-  /** Asks the user. Used for `write` tools called from a chat in ask mode. */
+  /** Asks the user before a change in ask mode or Codex auto mode. */
   approve: (
     context: ToolContext,
     tool: AgentToolDefinition,
@@ -165,7 +169,9 @@ export class AgentToolRegistry {
       throw new AgentToolError(`${name} changes things, which plan mode does not allow`);
     }
     tool.check?.(record, context);
-    if (changes && context.mode === "ask") {
+    const needsApproval =
+      changes && (context.mode === "ask" || (context.mode === "auto" && context.provider === "codex"));
+    if (needsApproval) {
       const preview = (await tool.preview?.(record, context)) ?? {};
       if (!(await this.options.approve(context, tool, record, preview))) {
         throw new AgentToolError(`The user denied ${name}`);

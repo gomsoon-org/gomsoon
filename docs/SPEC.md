@@ -36,7 +36,8 @@ The composer chooses the model, the effort, and the access mode, for a new chat 
 - Each device remembers the last choice for each provider and applies it to new chats, including full access.
 - A message never gives a chat more access than it has. Only a change to the setting does, so a device with an old view cannot bring back full access.
 - A chat with no model or effort picked runs the CLI's default and says so. Codex keeps that model for the conversation, so Gomsoon records and shows it once the conversation starts.
-- Codex has a full access mode: no sandbox and no permission prompts, so it uses the network and changes any file. In auto mode Codex has no network and writes outside the workspace only to the temporary folders, even when the Codex config file allows more. Ask and plan mode go further only when the user approves. Live web search is for full access too: the other modes search cached results, unless the Codex config turns search off. Command rules in the Codex folder that let a command run outside the sandbox still apply, and so do MCP servers that the Codex config lets run without approval. The agent tools below also reach outside it.
+- Codex has a full access mode: no sandbox and no permission prompts, so it uses the network and changes any file. In auto mode Codex has no network and writes outside the workspace only to the temporary folders, even when the Codex config file allows more. Ask and plan mode go further only when the user approves. Live web search is for full access too: the other modes search cached results, unless the Codex config turns search off. Command rules in the Codex folder that let a command run outside the sandbox still apply, and so do MCP servers that the Codex config lets run without approval.
+- If a custom `codex exec` command includes `--sandbox` or `-s` as a separate argument, its sandbox and approval flags take precedence over the chat mode. Outside full access, Gomsoon still appends settings that disable network access and extra writable roots for the workspace sandbox and limit web search to cached results or none.
 - When an account switch leads to an account that does not have the chosen model, the turn stops and names the model and the account. No other model answers in its place.
 - A wide screen shows the three settings side by side. A phone shows one button that opens them.
 
@@ -44,14 +45,14 @@ The composer chooses the model, the effort, and the access mode, for a new chat 
 
 Every agent that Gomsoon starts gets an MCP server with tools for agents, workspaces, providers, permission requests, and terminals. It is added next to the MCP servers the user has configured. An agent can start an agent on another provider, and gets a message in its own chat when that agent finishes, fails, or needs input.
 
-- A new agent runs in its caller's access mode or a stricter one, and full access is the least strict. From a chat in ask mode, the user approves each change the tools make; from a chat in plan mode, the tools only read.
+- A new agent runs in its caller's access mode or a stricter one, and full access is the least strict. In plan mode the tools can only read.
 - An agent answers permission requests of every agent below it, whoever started the turn, but not its own and not those of other agents.
 - An agent may archive any chat.
 - There is no limit on the number of turns agents start on each other. A message from Gomsoon never creates a new wait, so reports alone cannot go back and forth: a new exchange needs an agent to send a message. A failure in a turn that such a message started is not reported again while the task stays open.
-- A Codex chat in auto mode runs these tools without asking, so through them it can act outside the Codex sandbox.
+- Agent tools run in the daemon, outside the Codex sandbox. Gomsoon asks before each change in ask mode and in Codex auto mode. In full access mode and in auto mode with other providers, these tools run without asking.
 - The tools can be turned off in Settings on the Instructions & tools page, or with `agentTools.enabled` in the daemon config.
 - The sidebar shows a chat that an agent started indented under the chat that started it.
-- Reading another chat or a terminal needs no approval in any access mode.
+- Read tools, such as listing chats and reading a terminal, need no approval in any mode. This also applies to `notify_user`.
 - An additional Claude account gets the user's own MCP servers without the secrets Gomsoon can recognise. A server with one in its arguments is left out.
 
 ## Worktree workspaces
@@ -67,12 +68,13 @@ A workspace can be a new git worktree of a repository, so that agents work on th
 - A folder whose state git cannot tell, a locked worktree, or a folder holding a repository that worktrees elsewhere depend on is kept.
 - A worktree that Gomsoon did not make can be opened. Archiving it only takes it off the list, and its folder is never deleted.
 - Paired devices can do all of this.
-- Agents do it with `create_workspace` and `archive_workspace`. Archiving fails when something would be lost or stopped, unless the agent passes `force`, which needs no approval of its own. In ask mode the approval card of a forced archive lists what would be lost or stopped, and allowing it covers only that. A locked worktree is kept even then.
+- Agents do it with `create_workspace` and `archive_workspace`. Archiving fails when something would be lost or stopped, unless the agent passes `force`, which needs no approval of its own. When approval is required, the card for a forced archive lists what would be lost or stopped, and allowing it covers only that. A locked worktree is kept even then.
 
 ## Schedules
 
 A schedule is a saved prompt with its folder, provider, model, effort, and access mode, run on a cron expression in a chosen time zone. Each run is a new chat.
 
+- A Codex schedule in auto mode waits for approval when an agent tool needs to make a change, even when nobody is at the Mac.
 - A Codex schedule can use full access. Its runs have no sandbox and no permission prompts, and start whether or not anyone is at the Mac. Through the agent tools, only an agent in a full access chat can set one up, resume it, start it, or change its settings and leave it in full access. Narrowing the mode applies from the next run. The chat of a run that is already going keeps its own mode, also after the run, until someone changes it there.
 - An optional run limit and end date complete a schedule. A completed schedule cannot be edited, paused, resumed, or run.
 - Run once also works while a schedule is paused, counts toward the run limit, and leaves the next scheduled time where it is. One schedule never has two runs at the same time.

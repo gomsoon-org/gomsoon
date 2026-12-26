@@ -7,7 +7,7 @@ import { AgentNotifications } from "./notifications.js";
 import { AgentToolRegistry } from "./registry.js";
 import { builtInTools, type AgentToolDeps } from "./tools.js";
 
-const context = { callerSessionId: "caller", mode: "auto" as const };
+const context = { callerSessionId: "caller", provider: "claude", mode: "auto" } as const;
 
 function registry(deps: Record<string, unknown>) {
   const tools = new AgentToolRegistry({ approve: async () => true });
@@ -48,7 +48,7 @@ async function messaging(busy: string[] = []) {
     tools.call(
       "send_agent_message",
       { agentId: to, prompt: "hi" },
-      { callerSessionId: from, mode: "auto" },
+      { ...context, callerSessionId: from },
     );
   return { notifications, send, sent };
 }
@@ -115,7 +115,7 @@ describe("built-in tools", () => {
     };
     for (const tool of builtInTools(all as unknown as AgentToolDeps)) tools.register(tool);
     await expect(
-      tools.call(name, args, { callerSessionId: "caller", mode: "ask" }),
+      tools.call(name, args, { ...context, mode: "ask" }),
     ).rejects.toThrow("denied");
     return JSON.stringify(shown);
   }
@@ -162,7 +162,7 @@ describe("built-in tools", () => {
     };
     for (const tool of builtInTools(deps as unknown as AgentToolDeps)) tools.register(tool);
     const args = { workspaceId: "w", force: true };
-    await tools.call("archive_workspace", args, { callerSessionId: "caller", mode: "ask" });
+    await tools.call("archive_workspace", args, { ...context, mode: "ask" });
     return { card, asked };
   }
 
@@ -218,7 +218,7 @@ describe("built-in tools", () => {
       .call(
         "send_terminal_keys",
         { terminalId: "t1", text: "ls\r\necho a\nrm \u202eb\u2028c" },
-        { callerSessionId: "caller", mode: "ask" },
+        { ...context, mode: "ask" },
       )
       .catch(() => undefined);
     expect(command).toBe("ls [enter]\necho a [newline]\nrm  [0x202e] b [0x2028] c");
@@ -299,7 +299,7 @@ describe("built-in tools", () => {
         expectsReplyFrom: () => false,
       } as unknown as AgentNotifications,
     });
-    const as = (mode: "auto" | "ask" | "full") => ({ callerSessionId: "caller", mode });
+    const as = (mode: "auto" | "ask" | "full") => ({ ...context, provider: "codex" as const, mode });
     const create = (provider: string, mode: string | undefined, caller: "auto" | "ask" | "full") =>
       tools.call("create_agent", { provider, prompt: "go", ...(mode ? { mode } : {}) }, as(caller));
 

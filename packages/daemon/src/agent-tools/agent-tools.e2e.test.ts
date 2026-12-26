@@ -204,6 +204,7 @@ async function start(seed?: (root: string) => Promise<void>): Promise<Harness> {
     const daemon = await startDaemon({
       homeDir: join(root, "home"),
       autoDiscoverDefaultAccounts: false,
+      notificationSender: { send: async () => ({ sent: true }) },
       accountRoots: { homeDir: join(root, "userhome") },
       baseEnv: { ...process.env, PATH: `${bin}${delimiter}${process.env["PATH"]}`, FAKE_LOG: logPath },
       scannerRoots: {
@@ -516,9 +517,49 @@ describe("built-in agent tools", () => {
     expect(notes(await session(h, caller))).toHaveLength(1);
   });
 
-  it.each(["codex", "antigravity"])("works the same with %s as the caller", async (provider) => {
+  it("lets Codex auto call notify_user without approval", async () => {
     const h = await start();
-    const caller = await chat(h, provider);
+    await h.api("PATCH", "/api/config", { notifications: { enabled: false } });
+    const caller = await chat(h, "codex", "auto");
+    const reply = await callTool(h, caller, "notify_user", { title: "Ready", body: "Done" });
+    expect(reply.data).toEqual({ status: "suppressed", reason: "turned_off" });
+  });
+
+  it("asks before each Codex auto change and leaves no child when denied", async () => {
+    const h = await start();
+    const caller = await chat(h, "codex", "auto");
+    const create = async (decision: "allow_once" | "deny") => {
+      const result = callTool(h, caller, "create_agent", { provider: "claude", prompt: "child work" });
+      const pending = await waitFor(
+        async () => (await session(h, caller)).pendingPermissions[0],
+        "Codex auto to ask before starting an agent",
+      );
+      expect(pending.toolName).toBe("create_agent");
+      await h.api("POST", `/api/chat/sessions/${caller}/permissions/${pending.id}`, { decision });
+      return result;
+    };
+
+    const created = await create("allow_once");
+    expect(created.isError).toBe(false);
+    expect((await session(h, created.data.agentId)).mode).toBe("auto");
+    const note = await waitFor(async () => notes(await session(h, caller))[0], "finish message");
+    expect(note.text).toContain("claude says: child work");
+
+    const denied = await create("deny");
+    expect(denied.isError).toBe(true);
+    expect(denied.text).toContain("denied");
+    const listed = await callTool(h, caller, "list_agents");
+    expect(listed.data.agents.map((a: { agentId: string }) => a.agentId).sort()).toEqual(
+      [caller, created.data.agentId].sort(),
+    );
+  });
+
+  it.each([
+    ["codex", "full"],
+    ["antigravity", "auto"],
+  ])("starts a child without asking in %s %s mode", async (provider, mode) => {
+    const h = await start();
+    const caller = await chat(h, provider, mode);
     const created = await callTool(h, caller, "create_agent", {
       provider: "claude",
       prompt: "child work",
