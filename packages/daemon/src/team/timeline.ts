@@ -2,14 +2,19 @@
  * What connected members see as it happens. History events are numbered and
  * kept, so a member who reconnects asks only for what they missed. Who is typing
  * is neither: it lasts no longer than the connection that said it, and ending a
- * connection ends nothing else.
+ * connection ends nothing else. A question a run has for its author is not
+ * recorded either: it waits here for that member's connections, the current
+ * ones and those still to come.
  */
-import { TeamTypingSchema, type Actor, type TeamEvent, type TeamTyping } from "@gomsoon/protocol";
+import {
+  TeamTypingSchema, type Actor, type TeamEvent, type TeamResponse, type TeamTyping,
+} from "@gomsoon/protocol";
 import { history } from "./history.js";
 import { TeamError } from "./journal.js";
 import { authorized, track } from "./roster.js";
 
-type Listener = (message: TeamEvent | TeamTyping) => void;
+type Message = TeamEvent | TeamTyping | TeamResponse;
+type Listener = (message: Message) => void;
 
 interface Watcher {
   actor: Actor;
@@ -19,9 +24,10 @@ interface Watcher {
 }
 
 const watchers = new Map<string, Set<Watcher>>();
+const questions = new Map<string, Set<{ member: string; message: TeamResponse }>>();
 
 /** Access is checked for every message, with nothing awaited before it is handed over. */
-function tell({ actor, listener }: Watcher, message: TeamEvent | TeamTyping) {
+function tell({ actor, listener }: Watcher, message: Message) {
   if (!authorized(actor)) return;
   try {
     listener(message);
@@ -36,6 +42,17 @@ export function deliver(share: string, events: TeamEvent[]): void {
   for (const watcher of watchers.get(share) ?? []) {
     for (const event of events) tell(watcher, event);
   }
+}
+
+/** Puts a question to one member and to nobody else, until the returned function withdraws it. */
+export function ask(share: string, member: string, message: TeamResponse): () => void {
+  const question = { member, message };
+  const own = questions.get(share) ?? new Set();
+  questions.set(share, own.add(question));
+  for (const watcher of watchers.get(share) ?? []) {
+    if (watcher.actor.member === member) tell(watcher, message);
+  }
+  return () => void own.delete(question);
 }
 
 /** The events after `cursor`, as many as one answer holds. Ask again from the last one. */
@@ -53,6 +70,9 @@ export function watch(actor: Actor, listener: Listener): {
   const own = watchers.get(actor.share) ?? new Set();
   const forget = track(actor, close);
   watchers.set(actor.share, own.add(watcher));
+  for (const question of questions.get(actor.share) ?? []) {
+    if (question.member === actor.member) tell(watcher, question.message);
+  }
 
   function show(tree: string, chat: string, active: boolean) {
     const message = TeamTypingSchema.safeParse({

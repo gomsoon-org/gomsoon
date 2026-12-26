@@ -33,6 +33,7 @@ import { attachmentFile, chatPage, history, startingHistory, visibleIds } from "
 import { actorFor, endShare } from "./roster.js";
 import { createSharing } from "./share.js";
 import { callTeamTool, teamTools } from "./tools.js";
+import { archive, restore } from "./turns.js";
 
 const FAKE_CLAUDE = `#!/usr/bin/env node
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -504,7 +505,7 @@ describe("starting to share", () => {
       },
       chats: {
         list: () => [], read: async () => null, isBusy: () => false, isArchived: () => false,
-        waitForIdle: async () => {}, setArchived: async () => {},
+        waitForIdle: async () => {}, activeTurn: () => null, setArchived: async () => true,
       },
       automations: async () => [],
       // The second runs in a project that has nothing to do with the shared one.
@@ -579,7 +580,7 @@ describe("starting to share", () => {
       chats: {
         list: () => [{ id: "chat-1", cwd: box.repo, archived: false }],
         read: async () => ({ state, truncated: false }),
-        isBusy: () => false, isArchived: () => false, waitForIdle: async () => {}, setArchived: async () => {},
+        isBusy: () => false, isArchived: () => false, waitForIdle: async () => {}, activeTurn: () => null, setArchived: async () => true,
       },
       // Asked last: after the chats were read for the last time, on the third go.
       automations: async () => {
@@ -1078,6 +1079,20 @@ describe("shared history", () => {
     const events = await history(await owner(await h.share()), 0);
     expect(messages(events).filter((m) => m.role === "assistant").map((m) => m.text))
       .toEqual(["Error: handling is what we should fix"]);
+  }, 30_000);
+
+  it("puts one of the host's chats away for the team, and brings it back", async () => {
+    const h = await start();
+    const chat = await h.chat(h.workspaceId);
+    await h.turn(chat, "Hello");
+    const actor = await owner(await h.share());
+    const message = { version: 1 as const, share: actor.share, request: "put-away" };
+    const body = { tree: h.workspaceId, chat };
+
+    expect(await archive(actor, { ...message, action: "archive", body })).toEqual({ archived: true });
+    expect(await h.state(chat)).toMatchObject({ archivedAt: expect.any(String) });
+    await restore(actor, { ...message, request: "bring-back", action: "restore", body });
+    expect((await h.state(chat)).archivedAt).toBeUndefined();
   }, 30_000);
 
   it("replaces the host's error text in records made before it was marked", () => {

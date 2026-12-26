@@ -25,7 +25,7 @@ import {
 import { insideGit, surveyFolder } from "./ignore.js";
 import { committed, openTeam, recordedShares, TeamError, transact } from "./journal.js";
 import { closeTeam, createShare, finishCleanup } from "./roster.js";
-import { deliver } from "./timeline.js";
+import { ask, deliver } from "./timeline.js";
 import { configureTeamTurns, createTurns, type TurnRuntime, type Turns } from "./turns.js";
 
 /** What the owner is shown before agreeing. `preview` names exactly this. */
@@ -54,8 +54,14 @@ export interface SharingHost {
     isBusy(id: string): boolean;
     isArchived(id: string): boolean;
     waitForIdle(id: string): Promise<void>;
-    /** Puts one of the host's own chats away, or brings it back, for a member who did. */
-    setArchived(id: string, archived: boolean): Promise<void>;
+    /** The turn that is running in one of the host's own chats. */
+    activeTurn(id: string): string | null;
+    /**
+     * Puts one of the host's own chats away, or brings it back, for a member who
+     * did. Putting it away stops its turn, so it does nothing and says false when
+     * that turn is not `stops`, with nothing awaited between looking and marking.
+     */
+    setArchived(id: string, archived: boolean, stops?: string): Promise<boolean>;
   };
   /** The folders of the automations that would still run. */
   automations(): Promise<string[]>;
@@ -219,8 +225,9 @@ export function createSharing(host: SharingHost) {
       upload: storedFile,
       hold: (chat, ids) => uploads.reserve(chat, ids),
       knows: (chat) => host.chats.list().some((found) => found.id === chat),
-      busy: (chat) => host.chats.isBusy(chat),
-      setArchived: (chat, archived) => host.chats.setArchived(chat, archived),
+      turn: (chat) => host.chats.activeTurn(chat) ?? undefined,
+      setArchived: (chat, archived, stops) => host.chats.setArchived(chat, archived, stops),
+      ask,
       publish: host.publish?.bind(host),
       runtime: host.runtime,
     });

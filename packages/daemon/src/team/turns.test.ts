@@ -8,7 +8,8 @@ import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } fr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  TeamEventSchema, type Actor, type ChatSessionState, type TeamEvent, type TeamRequest, type TeamTyping,
+  TeamEventSchema, TeamResponseSchema, type Actor, type ChatSessionState, type TeamEvent, type TeamRequest,
+  type TeamResponse, type TeamTyping,
 } from "@gomsoon/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AttachmentStore } from "../attachments/store.js";
@@ -219,8 +220,10 @@ async function shared(imported: Record<string, Partial<ChatSessionState>> = {}) 
 
   const archived = new Set<string>();
   const published: { share: string; run: string; completed: string[] }[] = [];
-  /** Chats in which the owner has a turn of their own going. */
-  const busy = new Set<string>();
+  /** The turn of their own that the owner has going in a chat. */
+  const turning = new Map<string, string>();
+  /** Stands for whatever happens between the daemon's look at a chat and its putting it away. */
+  const meanwhile = { archive: () => {} };
   const hostChats = new Map(Object.entries(imported).map(([id, state]) => [id, {
     sessionId: id, workspaceId: "ws-1", provider: "claude", title: "Before sharing", cwd: repo, mode: "full",
     status: "idle", activeTurnId: null, quotaWait: null, pendingPermissions: [], messages: [],
@@ -235,10 +238,18 @@ async function shared(imported: Record<string, Partial<ChatSessionState>> = {}) 
     chats: {
       list: () => [...hostChats].map(([id, state]) => ({ id, cwd: state.cwd, archived: archived.has(id) })),
       read: async (id) => ({ state: hostChats.get(id)!, truncated: false }),
-      isBusy: (id) => busy.has(id),
+      isBusy: (id) => turning.has(id),
+      activeTurn: (id) => turning.get(id) ?? null,
       isArchived: (id) => archived.has(id),
       waitForIdle: async () => {},
-      setArchived: async (id, on) => void (on ? archived.add(id) : archived.delete(id)),
+      setArchived: async (id, on, stops) => {
+        meanwhile.archive();
+        // As the daemon does it: a turn that was not listed is left alone, and so is the chat.
+        if (on && turning.has(id) && turning.get(id) !== stops) return false;
+        if (on) archived.add(id);
+        else archived.delete(id);
+        return true;
+      },
     },
     automations: async () => [],
     setups: () => [],
@@ -259,14 +270,18 @@ async function shared(imported: Record<string, Partial<ChatSessionState>> = {}) 
     expect(await memberLogin(actor, "codex")).toBe("ready");
     vms.at(-1)!.member = actor.member;
   }
-  return { home, repo, share, owner, member, archived, busy, published, host: sharingHost };
+  return { home, repo, share, owner, member, archived, turning, meanwhile, published, host: sharingHost };
 }
 
 let requests = 0;
 type Send = Extract<TeamRequest, { action: "send" }>;
 const send = (actor: Actor, text: string, body: Partial<Send["body"]> = {}): Send => ({
   version: 1, share: actor.share, request: "req-" + ++requests, action: "send",
-  body: { tree: "ws-1", chat: null, provider: "codex", text, ...body },
+  body: { tree: "ws-1", chat: null, provider: "codex", text, mode: "auto", ...body },
+});
+const consent = (actor: Actor, run: string, permission: string, decision: "allow_once" | "deny"): TeamRequest => ({
+  version: 1, share: actor.share, request: "req-" + ++requests, action: "consent",
+  body: { to: "permission", run, permission, decision },
 });
 const cancel = (actor: Actor, run: string): TeamRequest =>
   ({ version: 1, share: actor.share, request: "req-" + ++requests, action: "cancel", body: { run } });
@@ -302,6 +317,17 @@ const texts = (events: TeamEvent[], run: string) => {
 const chatOf = async (actor: Actor, run: string) => (await runOf(actor.share, run)).chat;
 const turn = (at: number) => until(() => turns[at]);
 const eventTypes = (events: TeamEvent[], type: TeamEvent["type"]) => events.filter((event) => event.type === type);
+type Message_ = TeamEvent | TeamTyping | TeamResponse;
+type Question = Extract<TeamResponse, { type: "permission" }>;
+/** The questions put to one connection, as against the shared events that one is waiting. */
+const questions = (messages: Message_[]) => messages.filter((message): message is Question =>
+  message.type === "permission" && "body" in message && "tool" in message.body);
+const connect = (actor: Actor) => {
+  const got: Message_[] = [];
+  return { got, link: watch(actor, (message) => got.push(message)) };
+};
+const waits = async (actor: Actor) => eventTypes(await history(actor, 0), "permission")
+  .map((event) => (event.body as { state: string }).state);
 
 describe("who may stop a run", () => {
   it("does not transfer approval to a different member", () => {
@@ -466,12 +492,9 @@ describe("a request in a shared chat", () => {
     await ended(h.share, three);
   });
 
-  it("starts nothing for a provider, model or mode that was not proven here", async () => {
+  it("starts nothing for a provider or model that was not proven here", async () => {
     const h = await shared();
-    for (const body of [
-      { provider: "claude" as const }, { model: "some-model" }, { reasoningEffort: "high" },
-      { mode: "full" as const }, { mode: "ask" as const }, { mode: "plan" as const },
-    ]) {
+    for (const body of [{ provider: "claude" as const }, { model: "some-model" }, { reasoningEffort: "high" }]) {
       await expect(accept(h.member, send(h.member, "No", body))).rejects.toMatchObject({ code: "unsupported" });
     }
     await expect(accept(h.member, send(h.member, "No", { tree: "elsewhere" })))
@@ -727,6 +750,225 @@ describe("stopping a run", () => {
   });
 });
 
+describe("asking the author before a change", () => {
+  it("asks the author alone, once for each call, before anything that can change files", async () => {
+    const h = await shared();
+    const author = connect(h.member);
+    const other = connect(h.owner);
+    const run = await accept(h.member, send(h.member, "Change it", { mode: "ask" }));
+    const only = await turn(0);
+    const vm = projectVms()[0]!;
+
+    const written = only.tool("write_file", { path: "src/app.ts", content: "two\n" });
+    const first = await until(() => questions(author.got)[0]);
+    expect(TeamResponseSchema.safeParse(first).success).toBe(true);
+    expect(first.body).toEqual({
+      run, permission: expect.any(String), tool: "Write", detail: '"src/app.ts"\ntwo\n',
+    });
+    expect(questions(other.got)).toEqual([]);
+    expect(await waits(h.owner)).toEqual(["waiting"]);
+    expect(JSON.stringify(eventTypes(await history(h.owner, 0), "permission"))).not.toContain("app.ts");
+    expect(vm.log).toEqual(["stage"]);
+
+    const permission = first.body.permission;
+    await expect(accept(h.owner, consent(h.owner, run, permission, "allow_once")))
+      .rejects.toMatchObject({ code: "not_allowed" });
+    await expect(accept(h.member, consent(h.member, run, "perm-other", "allow_once")))
+      .rejects.toMatchObject({ code: "stale" });
+    expect(vm.log).toEqual(["stage"]);
+    const yes = consent(h.member, run, permission, "allow_once");
+    expect(await accept(h.member, yes)).toBe(run);
+    expect(await accept(h.member, yes)).toBe(run);
+    expect(await written).toMatchObject({ success: true });
+    expect(await readFile(join(vm.work, "src/app.ts"), "utf8")).toBe("two\n");
+
+    expect(await only.tool("read_file", { path: "src/app.ts" })).toMatchObject({ success: true });
+    const command = only.tool("run_command", { argv: ["touch", "a b"] });
+    const second = await until(() => questions(author.got)[1]);
+    expect(second.body).toMatchObject({ tool: "Command", detail: '["touch","a b"]' });
+    expect(second.body.permission).not.toBe(permission);
+    // Allowing once says nothing about the next call.
+    await expect(accept(h.member, consent(h.member, run, permission, "allow_once")))
+      .rejects.toMatchObject({ code: "stale" });
+    const ran = vm.log.length;
+    await accept(h.member, consent(h.member, run, second.body.permission, "deny"));
+    expect(await command).toMatchObject({ success: false });
+    expect(vm.log).toHaveLength(ran);
+    expect(questions(author.got)).toHaveLength(2);
+
+    only.finish();
+    expect(await ended(h.share, run)).toMatchObject({ state: "completed", held: null });
+    expect(await waits(h.owner)).toEqual(["waiting", "resolved", "waiting", "resolved"]);
+    expect((await record(h.share)).completed).toEqual([run]);
+  });
+
+  it("waits while its author is away and asks again on return, while others go on", async () => {
+    const h = await shared();
+    const author = connect(h.member);
+    const run = await accept(h.member, send(h.member, "Change it", { mode: "ask" }));
+    const only = await turn(0);
+    const written = only.tool("write_file", { path: "src/app.ts", content: "two\n" });
+    const { permission } = (await until(() => questions(author.got)[0])).body;
+    author.link.close();
+
+    const other = await accept(h.owner, send(h.owner, "Meanwhile"));
+    (await turn(1)).finish();
+    expect(await ended(h.share, other)).toMatchObject({ state: "completed" });
+    expect((await runOf(h.share, run)).state).toBe("running");
+    expect(projectVms()[0]!.log).toEqual(["stage"]);
+
+    const back = connect(h.member);
+    expect(questions(back.got).map((question) => question.body.permission)).toEqual([permission]);
+    expect(questions(connect(h.owner).got)).toEqual([]);
+    await accept(h.member, consent(h.member, run, permission, "allow_once"));
+    expect(await written).toMatchObject({ success: true });
+    expect(questions(connect(h.member).got)).toEqual([]);
+    only.finish();
+    await ended(h.share, run);
+  });
+
+  it("drops the question when its author stops the run", async () => {
+    const h = await shared();
+    const author = connect(h.member);
+    const run = await accept(h.member, send(h.member, "Change it", { mode: "ask" }));
+    const only = await turn(0);
+    void only.tool("write_file", { path: "src/app.ts", content: "two\n" });
+    const { permission } = (await until(() => questions(author.got)[0])).body;
+
+    await accept(h.member, cancel(h.member, run));
+    expect(await ended(h.share, run)).toMatchObject({ state: "cancelled" });
+    expect(projectVms()[0]!.log).toEqual(["stage", "collect", "close"]);
+    expect(await waits(h.owner)).toEqual(["waiting", "resolved"]);
+    await expect(accept(h.member, consent(h.member, run, permission, "allow_once")))
+      .rejects.toMatchObject({ code: "stale" });
+    expect(questions(connect(h.member).got)).toEqual([]);
+  });
+
+  it("drops the question when its author is removed, keeping what was allowed before", async () => {
+    const h = await shared();
+    const author = connect(h.member);
+    const run = await accept(h.member, send(h.member, "Change it", { mode: "ask" }));
+    const only = await turn(0);
+    const half = only.tool("write_file", { path: "src/half.ts", content: "half\n" });
+    const first = (await until(() => questions(author.got)[0])).body.permission;
+    await accept(h.member, consent(h.member, run, first, "allow_once"));
+    await half;
+    void only.tool("write_file", { path: "src/never.ts", content: "never\n" });
+    const second = (await until(() => questions(author.got)[1])).body.permission;
+
+    await removeMember(h.owner, h.member.member);
+    expect(projectVms()[0]!.log).toEqual(["stage", "exec", "collect", "close"]);
+    expect(await ended(h.share, run)).toMatchObject({ state: "cancelled", held: "requester_removed" });
+    const kept = (await collected(h.share, run))!;
+    expect(await readFile(join(kept.result, "src/half.ts"), "utf8")).toBe("half\n");
+    await expect(stat(join(kept.result, "src/never.ts"))).rejects.toThrow();
+    expect(await waits(h.owner)).toEqual(["waiting", "resolved", "waiting", "resolved"]);
+    await expect(accept(h.member, consent(h.member, run, second, "allow_once")))
+      .rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it("asks when no mode was chosen, and asks again in a retry", async () => {
+    const h = await shared();
+    const author = connect(h.member);
+    const run = await accept(h.member, send(h.member, "Change it", { mode: undefined }));
+    const only = await turn(0);
+    void only.tool("run_command", { argv: ["true"] });
+    await until(() => questions(author.got)[0]);
+    only.finish("failed", "usageLimitExceeded");
+    await ended(h.share, run);
+
+    const next = await accept(h.member, retry(h.member, run));
+    void (await turn(1)).tool("run_command", { argv: ["true"] });
+    expect((await until(() => questions(author.got)[1])).body.run).toBe(next);
+    expect(projectVms().flatMap((vm) => vm.log)).not.toContain("exec");
+    await accept(h.member, cancel(h.member, next));
+    await ended(h.share, next);
+  });
+
+  it("offers plan mode no tool that changes anything", async () => {
+    const h = await shared();
+    const author = connect(h.member);
+    const run = await accept(h.member, send(h.member, "Plan it", { mode: "plan" }));
+    const only = await turn(0);
+    expect(only.tools).toEqual(["read_file", "list_chats", "read_chat"]);
+    expect(await only.tool("write_file", { path: "src/app.ts", content: "two\n" })).toMatchObject({ success: false });
+    expect(await only.tool("run_command", { argv: ["touch", "x"] })).toMatchObject({ success: false });
+    expect(projectVms()[0]!.log).toEqual(["stage"]);
+    expect(await only.tool("read_file", { path: "src/app.ts" })).toMatchObject({ success: true });
+    expect(questions(author.got)).toEqual([]);
+    only.finish();
+    expect(await ended(h.share, run)).toMatchObject({ state: "completed" });
+  });
+
+  it("gives full mode nothing beyond the shared project", async () => {
+    const h = await shared();
+    const author = connect(h.member);
+    const run = await accept(h.member, send(h.member, "Do it all", { mode: "full" }));
+    const only = await turn(0);
+    const vm = projectVms()[0]!;
+    expect(only.tools).toEqual(["run_command", "read_file", "write_file", "list_chats", "read_chat"]);
+    await expect(stat(join(vm.work, ".env"))).rejects.toThrow();
+    expect(await only.tool("write_file", { path: "../outside", content: "x" })).toMatchObject({ success: false });
+    expect(await only.tool("write_file", { path: "src/app.ts", content: "two\n" })).toMatchObject({ success: true });
+    expect(questions(author.got)).toEqual([]);
+    only.finish();
+    await ended(h.share, run);
+    expect(await readFile(join(h.repo, "src/app.ts"), "utf8")).toBe("one\n");
+  });
+});
+
+describe("saving how a run ended", () => {
+  it("is done once the disk works again, without asking the provider anew", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Job"));
+    const only = await turn(0);
+    await only.tool("write_file", { path: "src/new.ts", content: "kept\n" });
+    const journal = join(h.home, "team");
+    await chmod(journal, 0o500);
+    try {
+      only.finish();
+      await until(() => projectVms()[0]!.closed);
+      await settle();
+      expect(h.published).toEqual([]);
+      await expect(accept(h.member, retry(h.member, run))).rejects.toThrow();
+    } finally {
+      await chmod(journal, 0o700);
+    }
+
+    expect(await ended(h.share, run)).toMatchObject({ state: "completed", held: null, collected: true });
+    expect((await record(h.share)).completed).toEqual([run]);
+    expect(statesOf(await history(h.owner, 0), run)).toEqual(["queued", "running", "completed"]);
+    await until(() => h.published.length);
+    expect(h.published).toHaveLength(1);
+    expect(turns).toHaveLength(1);
+    expect(projectVms()).toHaveLength(1);
+    const kept = (await collected(h.share, run))!;
+    expect(await readFile(join(kept.result, "src/new.ts"), "utf8")).toBe("kept\n");
+  });
+
+  it("is known again after the daemon dies before saving it", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Job"));
+    (await turn(0)).finish();
+    await ended(h.share, run);
+    await sharing!.close();
+    openTeam(h.home);
+    // As the record stood had the end never reached it.
+    await transact(h.share, (state) => {
+      Object.assign(state.runs![0]!, { state: "running", reported: false, collected: false, held: undefined });
+      state.completed.length = 0;
+    });
+    await closeTeam();
+    sharing = createSharing(h.host);
+    await sharing.open();
+    expect(await ended(h.share, run)).toMatchObject({ state: "completed", held: null, collected: true });
+    expect((await record(h.share)).completed).toEqual([run]);
+    expect(statesOf(await history((await actorFor(h.share, "host"))!, 0), run))
+      .toEqual(["queued", "running", "completed"]);
+    expect(turns).toHaveLength(1);
+  });
+});
+
 describe("putting a chat away", () => {
   it("shows what would stop and lets only the owner stop another's work", async () => {
     const h = await shared();
@@ -771,7 +1013,7 @@ describe("putting a chat away", () => {
 
   it("counts the owner's own turn in a host chat as running work", async () => {
     const h = await shared({ "chat-old": {} });
-    h.busy.add("chat-old");
+    h.turning.set("chat-old", "turn-1");
     const asked = await archive(h.member, archiving(h.member, "chat-old"));
     expect(asked).toMatchObject({ runs: [{ run: expect.any(String), member: h.owner.member }] });
     await expect(archive(h.member, archiving(h.member, "chat-old", (asked as { confirmation: string }).confirmation)))
@@ -780,6 +1022,36 @@ describe("putting a chat away", () => {
     const owners = await archive(h.owner, archiving(h.owner, "chat-old")) as { confirmation: string };
     expect(await archive(h.owner, archiving(h.owner, "chat-old", owners.confirmation))).toEqual({ archived: true });
     expect([...h.archived]).toEqual(["chat-old"]);
+  });
+
+  it("refuses a confirmation that no longer covers the owner's turn, and stops nothing", async () => {
+    const h = await shared({ "chat-old": {} });
+    const run = await accept(h.member, send(h.member, "Job", { chat: "chat-old" }));
+    const only = await turn(0);
+    h.turning.set("chat-old", "turn-1");
+    const first = await archive(h.owner, archiving(h.owner, "chat-old")) as { confirmation: string };
+
+    // Another turn takes its place just as the chat is being put away.
+    h.meanwhile.archive = () => void h.turning.set("chat-old", "turn-2");
+    await expect(archive(h.owner, archiving(h.owner, "chat-old", first.confirmation)))
+      .rejects.toMatchObject({ code: "stale" });
+    h.meanwhile.archive = () => {};
+    expect([...h.archived]).toEqual([]);
+    expect((await runOf(h.share, run)).state).toBe("running");
+    expect(only.interrupted).toBe(false);
+    await expect(archive(h.owner, archiving(h.owner, "chat-old", first.confirmation)))
+      .rejects.toMatchObject({ code: "stale" });
+
+    const second = await archive(h.owner, archiving(h.owner, "chat-old")) as { confirmation: string };
+    expect(await archive(h.owner, archiving(h.owner, "chat-old", second.confirmation))).toEqual({ archived: true });
+    expect(await ended(h.share, run)).toMatchObject({ state: "cancelled" });
+  });
+
+  it("stops no turn of the owner's that started after the chat was looked at", async () => {
+    const h = await shared({ "chat-old": {} });
+    h.meanwhile.archive = () => void h.turning.set("chat-old", "turn-1");
+    await expect(archive(h.member, archiving(h.member, "chat-old"))).rejects.toMatchObject({ code: "stale" });
+    expect([...h.archived]).toEqual([]);
   });
 
   it("needs no confirmation when nothing would stop, and reaches the host's own chat", async () => {
@@ -794,8 +1066,8 @@ describe("putting a chat away", () => {
 describe("following a shared chat", () => {
   it("sends each member what they may still see, and only what they missed", async () => {
     const h = await shared();
-    const seen: (TeamEvent | TeamTyping)[] = [];
-    const mine: (TeamEvent | TeamTyping)[] = [];
+    const seen: Message_[] = [];
+    const mine: Message_[] = [];
     const before = (await history(h.member, 0)).at(-1)!.seq;
     const link = watch(h.member, (message) => mine.push(message));
     const other = watch(h.owner, (message) => seen.push(message));
@@ -819,7 +1091,7 @@ describe("following a shared chat", () => {
     expect(JSON.stringify(missed)).not.toContain('"typing"');
     expect(await replay(h.member, missed.at(-1)!.seq)).toEqual([]);
 
-    const after: (TeamEvent | TeamTyping)[] = [];
+    const after: Message_[] = [];
     watch(h.member, (message) => after.push(message));
     await removeMember(h.owner, h.member.member);
     const next = await accept(h.owner, send(h.owner, "Private now"));
@@ -833,6 +1105,25 @@ describe("following a shared chat", () => {
 });
 
 describe("the host stopping", () => {
+  it("answers a waiting question as it stops, and keeps the run from asking again", async () => {
+    const h = await shared();
+    const author = connect(h.member);
+    const run = await accept(h.member, send(h.member, "Change it", { mode: "ask" }));
+    const only = await turn(0);
+    void only.tool("write_file", { path: "src/app.ts", content: "two\n" });
+    await until(() => questions(author.got)[0]);
+    await sharing!.close();
+    openTeam(h.home);
+    expect(await runOf(h.share, run)).toMatchObject({ state: "interrupted" });
+    await closeTeam();
+    sharing = createSharing(h.host);
+    await sharing.open();
+    const owner = (await actorFor(h.share, "host"))!;
+    expect(await waits(owner)).toEqual(["waiting", "resolved"]);
+    expect(questions(connect((await actorFor(h.share, "device-b"))!).got)).toEqual([]);
+    expect(turns).toHaveLength(1);
+  });
+
   it("does not take a run that is just starting for one left behind", async () => {
     const h = await shared();
     let release = () => {};
@@ -845,8 +1136,9 @@ describe("the host stopping", () => {
       upload: async () => undefined,
       hold: async () => { throw new Error("no files here"); },
       knows: () => false,
-      busy: () => false,
-      setArchived: async () => {},
+      turn: () => undefined,
+      ask: () => () => {},
+      setArchived: async () => true,
     });
     const starting = own.accept(h.member, send(h.member, "Job"));
     await until(() => appends);

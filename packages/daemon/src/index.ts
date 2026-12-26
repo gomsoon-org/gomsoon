@@ -893,13 +893,19 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       isBusy: (sessionId) => chatRuntime.isBusy(sessionId),
       isArchived: (sessionId) => chatRuntime.isArchived(sessionId),
       waitForIdle: (sessionId) => chatRuntime.waitForIdle(sessionId),
-      setArchived: async (sessionId, archived) => {
+      activeTurn: (sessionId) =>
+        chatRuntime.isBusy(sessionId) ? chatRuntime.peekSession(sessionId)?.activeTurnId ?? null : null,
+      setArchived: async (sessionId, archived, stops) => {
+        // Nothing is awaited from this look until the chat is marked, so no other turn gets in between.
+        const turn = chatRuntime.isBusy(sessionId) ? chatRuntime.peekSession(sessionId)?.activeTurnId : null;
+        if (archived && turn && turn !== stops) return false;
         if (chatRuntime.peekSession(sessionId)) {
           if (archived) await agentTools.archiveChat(sessionId);
           else await chatRuntime.unarchiveSession(sessionId);
         }
         // An imported chat keeps its mark in the importer, whether or not it is open.
         await agentTools.setImportedArchived(sessionId, archived);
+        return true;
       },
     },
     automations: () => schedules!.folders(),

@@ -16,7 +16,8 @@ import { mkdir, open, readdir, readFile, rename, rm, unlink, type FileHandle } f
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
-  TeamIdSchema, type Actor, type ChatSessionProvider, type Invite, type TeamEvent, type TeamResponse,
+  TeamIdSchema, type Actor, type ChatSessionProvider, type Invite, type PermissionMode, type TeamEvent,
+  type TeamResponse,
 } from "@gomsoon/protocol";
 
 export type TeamErrorCode = Extract<TeamResponse, { type: "error" }>["body"]["code"];
@@ -91,6 +92,10 @@ export interface TeamRun {
   /** What was asked, kept so that only its author's explicit retry can ask it again. */
   prompt: string;
   attachments?: string[];
+  /** Chosen for this run alone. */
+  mode: PermissionMode;
+  /** The question its author has not answered yet. */
+  permission?: string;
   state: RunState;
   /** Asked for before the run had ended. */
   stop?: "cancel" | "archive";

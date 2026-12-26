@@ -6,21 +6,24 @@
  * Nothing here changes a project. A run's work is collected into a folder of the
  * host's own and recorded; applying it is for whatever is installed as
  * `publish`. A request is never asked of a provider a second time unless its
- * author asks for that.
+ * author asks for that. A run that may not change the project by itself asks
+ * its author, and only its author can answer.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
-  TeamRequestSchema, type Actor, type ChatAttachment, type TeamEvent, type TeamRequest,
+  TeamRequestSchema, type Actor, type ChatAttachment, type TeamEvent, type TeamRequest, type TeamResponse,
 } from "@gomsoon/protocol";
 import type { AttachmentHold } from "../attachments/store.js";
 import { handoff } from "./context.js";
 import { openGuest, type Guest } from "./guest.js";
 import { allHistory, teamFile, type Entry } from "./history.js";
 import { listAllowed } from "./ignore.js";
-import { TeamError, transact, type RunState, type TeamErrorCode, type TeamRun, type TeamState } from "./journal.js";
+import {
+  TeamError, transact, type HeldReason, type RunState, type TeamErrorCode, type TeamRun, type TeamState,
+} from "./journal.js";
 import { ProviderRunError, runProvider, type ProviderRunFailure, type RunSharing, type ToolStep } from "./provider.js";
 import { authorized, bindGuest, permits, track } from "./roster.js";
 import { releaseSnapshot, snapshot, snapshotChanges, type Snapshot, type SnapshotChanges } from "./snapshot.js";
@@ -47,9 +50,12 @@ export interface TurnsHost {
   hold(chat: string, ids: string[]): Promise<AttachmentHold>;
   /** Whether a chat is one of the host's own, as against one made for the team. */
   knows(chat: string): boolean;
-  /** Whether the owner has a turn of their own going in one of the host's chats. */
-  busy(chat: string): boolean;
-  setArchived(chat: string, archived: boolean): Promise<void>;
+  /** The turn of their own that the owner has going in one of the host's chats. */
+  turn(chat: string): string | undefined;
+  /** False when the chat was left alone, because a turn other than `stops` is running in it. */
+  setArchived(chat: string, archived: boolean, stops?: string): Promise<boolean>;
+  /** Puts a question to one member alone. Returns how to withdraw it. */
+  ask(share: string, member: string, question: TeamResponse): () => void;
   /** Told of a completed run with nothing holding its changes, once that is saved. */
   publish?(share: string, run: string): Promise<void>;
   runtime?: Partial<TurnRuntime>;
@@ -63,6 +69,20 @@ export type ArchiveAnswer =
 interface Live {
   abort: AbortController;
   done: Promise<void>;
+  /** The question its author has been asked and has not answered. */
+  waiting?: { permission: string; withdraw(): void; answer(allowed: boolean): void };
+  /** Set when the provider is gone, after which nothing is asked. */
+  over?: boolean;
+}
+
+/** What is known of how a run ended, before the record says so. */
+interface End {
+  failure?: TeamErrorCode | "usage_limit";
+  /** Whether the VM was given the files, so that there may be work. */
+  staged: boolean;
+  collected: boolean;
+  /** Missing when the result could not be compared. */
+  changes?: { held: HeldReason | null; changed: boolean };
 }
 
 /** A guest that still holds work nobody could collect. */
@@ -136,6 +156,9 @@ const runState = (run: TeamRun, state: RunState): Entry => ({
 const limit = (run: TeamRun, state: "waiting" | "cleared"): Entry =>
   ({ type: "limit", body: { run: run.id, state } });
 
+const permissionState = (run: string, permission: string, state: "waiting" | "resolved"): Entry =>
+  ({ type: "permission", body: { run, permission, state } });
+
 /** What the history is told when a request is accepted. */
 function opening(run: TeamRun, files: Attached[]): Entry[] {
   const place = { tree: run.tree, chat: run.chat };
@@ -159,7 +182,9 @@ function opening(run: TeamRun, files: Attached[]): Entry[] {
 
 /** What the history is told when a run has ended. */
 function closing(run: TeamRun): Entry[] {
-  const entries: Entry[] = run.state === "limited" ? [limit(run, "waiting")] : [];
+  // A question that was never answered is not waited on any more.
+  const entries: Entry[] = run.permission ? [permissionState(run.id, run.permission, "resolved")] : [];
+  if (run.state === "limited") entries.push(limit(run, "waiting"));
   entries.push(runState(run, run.state));
   if (run.state === "failed") {
     const code = run.failure && run.failure !== "usage_limit" ? run.failure : "failed";
@@ -249,6 +274,20 @@ async function sync(path: string) {
   }
 }
 
+/** A file of the host's own that is either whole or not there. */
+async function writeWhole(folder: string, name: string, text: string) {
+  const part = join(folder, name + ".part");
+  const file = await open(part, "w", 0o600);
+  try {
+    await file.writeFile(text);
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+  await rename(part, join(folder, name));
+  await sync(folder);
+}
+
 /** What the run left unreadable cannot be asked to sync. */
 const sealed = (error: NodeJS.ErrnoException) => {
   if (error.code !== "EACCES") throw error;
@@ -279,15 +318,7 @@ async function gather(guest: Guest, taken: Snapshot): Promise<Links | undefined>
       await mkdir(result, { mode: 0o700 });
       const links = await guest.collect(result);
       await syncTree(result);
-      const file = await open(join(home, "links.json.part"), "w", 0o600);
-      try {
-        await file.writeFile(JSON.stringify(links));
-        await file.sync();
-      } finally {
-        await file.close();
-      }
-      await rename(join(home, "links.json.part"), join(home, "links.json"));
-      await sync(home);
+      await writeWhole(home, "links.json", JSON.stringify(links));
       return links;
     } catch (error) {
       console.error("A shared run's work could not be collected:", error);
@@ -295,6 +326,37 @@ async function gather(guest: Guest, taken: Snapshot): Promise<Links | undefined>
   }
   return undefined;
 }
+
+/** Fixes how a run ended, in one step with the check of its author's access. */
+function conclude(record: TeamRun, state: TeamState, end: End) {
+  const role = state.members.find((m) => m.id === record.member)?.role;
+  const removed = !role || !permits(state, { share: state.share, member: record.member, role, epoch: record.epoch });
+  const outcome: RunState = removed || record.stop ? "cancelled"
+    : end.failure === "usage_limit" ? "limited"
+    : end.failure === "interrupted" ? "interrupted"
+    : end.failure || !end.collected ? "failed" : "completed";
+  Object.assign(record, {
+    state: outcome,
+    failure: end.failure ?? (end.staged && !end.collected ? "failed" : undefined),
+    snapshot: end.staged ? record.snapshot : undefined,
+    collected: end.collected,
+    changed: !end.staged ? false : end.changes?.changed ?? true,
+    held: !end.staged ? null : removed ? "requester_removed" : !end.collected ? "unsupported"
+      : outcome !== "completed" ? "interrupted" : end.changes ? end.changes.held : "unsupported",
+  });
+  if (outcome === "completed" && !state.completed.includes(record.id)) state.completed.push(record.id);
+}
+
+/** The end of a run, beside its work, for a daemon that could not put it in the record. */
+async function keepEnd(taken: Snapshot, end: End): Promise<void> {
+  const home = dirname(taken.root);
+  await writeWhole(home, "end.json", JSON.stringify(end));
+}
+
+const keptEnd = (run: TeamRun): Promise<End | undefined> => run.snapshot
+  ? readFile(join(dirname(run.snapshot.root), "end.json"), "utf8").then((text) => JSON.parse(text) as End)
+    .catch(() => undefined)
+  : Promise.resolve(undefined);
 
 /** Whether a run's work was collected, whatever was recorded about it. */
 const kept = (run: TeamRun) => run.snapshot
@@ -314,8 +376,15 @@ export async function collected(share: string, id: string) {
   return { run, snapshot: run.snapshot, result: join(home, "result"), links };
 }
 
+interface Writer {
+  say(entry: Entry): void;
+  reply(text: string): void;
+  /** Whether everything said so far is saved. */
+  written(): Promise<boolean>;
+}
+
 /** Puts one run's reply and tool calls into the history, in the order they happen. */
-function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live) {
+function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live): Writer {
   const queue: Entry[] = [];
   let writing: Promise<void> | undefined;
   let message: string | undefined;
@@ -408,12 +477,17 @@ export function createTurns(host: TurnsHost) {
   const stranded = new Map<string, Stranded>();
   const gates = new Map<string, Promise<unknown>>();
   const publications = new Set<Promise<void>>();
+  /** Runs that are over and whose end is not yet saved and told. */
+  const unsaved = new Map<string, { share: string; end: End }>();
+  let retrying: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
   /** One decision about a share's requests and chats at a time. No run is carried out inside. */
   function gated<T>(share: string, work: () => Promise<T>): Promise<T> {
-    const next = (gates.get(share) ?? Promise.resolve()).then(() => {
+    const next = (gates.get(share) ?? Promise.resolve()).then(async () => {
       if (closed) throw new TeamError("unavailable");
+      // What is decided now has to know how the runs before it ended.
+      await settle(share);
       return work();
     });
     gates.set(share, next.catch(() => {}));
@@ -427,13 +501,72 @@ export function createTurns(host: TurnsHost) {
 
   /** Tells the history how a run ended, hands a clean one on, and records both as done. */
   async function report(share: string, run: TeamRun) {
-    await host.append(share, run.request, closing(run));
+    // A try that failed after writing the history does not write it twice.
+    const told = (await host.read(share)).some((event) => run.state === "limited"
+      ? event.type === "limit" && event.body.run === run.id
+      : event.type === "state" && event.body.of === "run" && event.body.run === run.id && event.body.state === run.state);
+    if (!told) await host.append(share, run.request, closing(run));
     if (run.state === "completed" && !run.held && host.publish) {
       const published = host.publish(share, run.id).catch(note("A shared result could not be handed on:"));
       publications.add(published);
       void published.then(() => publications.delete(published));
     }
-    await update(share, run.id, (record) => void (record.reported = true));
+    await update(share, run.id, (record) => {
+      record.reported = true;
+      delete record.permission;
+    });
+  }
+
+  /** Saves and tells how a run ended. Saving it again changes nothing. */
+  async function finish(share: string, id: string, end: End) {
+    const run = await update(share, id, (record, state) => {
+      if (unfinished(record)) conclude(record, state, end);
+      return structuredClone(record);
+    });
+    if (!run.reported) await report(share, run);
+    unsaved.delete(id);
+  }
+
+  /** Tries the ends that are not saved yet. Nothing is asked of a provider for any of them. */
+  async function settle(share: string) {
+    for (const [id, left] of unsaved) {
+      if (left.share === share) await finish(share, id, left.end).catch(note("How a shared run ended is not saved yet:"));
+    }
+  }
+
+  function retryLater(delay = 1_000) {
+    if (closed || retrying || !unsaved.size) return;
+    retrying = setTimeout(async () => {
+      // Taking a turn at each share's gate is what tries its ends again.
+      await Promise.all([...new Set([...unsaved.values()].map(({ share }) => share))]
+        .map((share) => gated(share, async () => {}).catch(() => {})));
+      retrying = undefined;
+      retryLater(Math.min(delay * 2, 60_000));
+    }, delay);
+    retrying.unref();
+  }
+
+  /** Asks the run's author about one call, and waits however long the answer takes. */
+  async function permit(actor: Actor, run: TeamRun, live: Live, writer: Writer, tool: string, args: any) {
+    const detail = tool === "run_command" ? JSON.stringify(args.argv) : `${JSON.stringify(args.path)}\n${args.content}`;
+    // What cannot be shown whole cannot be agreed to.
+    if (detail.length > textLimit) return false;
+    const permission = `perm-${randomUUID()}`;
+    // A question that cannot be kept is not asked, and the call does not run.
+    const kept = await update(actor.share, run.id, (record) => void (record.permission = permission))
+      .then(() => true, (error: unknown) => void console.error("A shared run's question could not be saved:", error));
+    if (!kept) return false;
+    writer.say(permissionState(run.id, permission, "waiting"));
+    if (!await writer.written() || live.over || live.abort.signal.aborted || !authorized(actor)) return false;
+    return new Promise<boolean>((answer) => {
+      live.waiting = {
+        permission, answer,
+        withdraw: host.ask(actor.share, actor.member, {
+          version: 1, share: actor.share, request: run.request, type: "permission",
+          body: { run: run.id, permission, tool: toolNames[tool]!, detail },
+        }),
+      };
+    });
   }
 
   async function execute(actor: Actor, run: TeamRun, prompt: string, live: Live) {
@@ -473,6 +606,11 @@ export function createTurns(host: TurnsHost) {
             const entry = toolEntry(run, shared, step);
             if (entry) writer.say(entry);
           },
+          readOnly: run.mode === "plan",
+          // Every mode stays inside the run's own VM; only this one stops to ask.
+          ...(run.mode === "ask"
+            ? { permit: (tool: string, args: unknown) => permit(actor, run, live, writer, tool, args) }
+            : {}),
         };
         if (await writer.written() && !stopped()) {
           asked = true;
@@ -486,6 +624,10 @@ export function createTurns(host: TurnsHost) {
     } catch (error) {
       failure = reason(error, asked);
     }
+    live.over = true;
+    live.waiting?.withdraw();
+    live.waiting?.answer(false);
+    live.waiting = undefined;
     if (!await writer.written()) failure = "failed";
     if (!finished) failure ??= "interrupted";
 
@@ -511,26 +653,17 @@ export function createTurns(host: TurnsHost) {
     // Copies that no guest was given hold nothing to compare with.
     if (taken && !staged) await releaseSnapshot(taken).catch(note("Unused copies could not be removed:"));
 
-    // Saved in one step with the check of access, in the order that removals are saved in.
-    const ended = await update(actor.share, run.id, (record, state) => {
-      const removed = !permits(state, actor);
-      const outcome: RunState = removed || record.stop ? "cancelled"
-        : failure === "usage_limit" ? "limited"
-        : failure === "interrupted" ? "interrupted"
-        : failure || !links ? "failed" : "completed";
-      Object.assign(record, {
-        state: outcome,
-        failure: failure ?? (staged && !links ? "failed" : undefined),
-        snapshot: staged ? record.snapshot : undefined,
-        collected: !!links,
-        changed: !staged ? false : changes ? changes.files.length > 0 : true,
-        held: !staged ? null : removed ? "requester_removed" : !links ? "unsupported"
-          : outcome !== "completed" ? "interrupted" : changes ? changes.held : "unsupported",
-      });
-      if (outcome === "completed") state.completed.push(record.id);
-      return structuredClone(record);
+    const end: End = {
+      failure, staged, collected: !!links,
+      ...(changes ? { changes: { held: changes.held, changed: changes.files.length > 0 } } : {}),
+    };
+    if (taken && staged) await keepEnd(taken, end).catch(note("A shared run's end could not be kept:"));
+    // If it cannot be saved now it is tried again; the provider is never asked twice for it.
+    await finish(actor.share, run.id, end).catch((error: unknown) => {
+      console.error("How a shared run ended could not be saved:", error);
+      unsaved.set(run.id, { share: actor.share, end });
+      retryLater();
     });
-    await report(actor.share, ended);
   }
 
   function launch(actor: Actor, run: TeamRun, prompt: string) {
@@ -599,7 +732,7 @@ export function createTurns(host: TurnsHost) {
     if (prior) return prior;
     const { tree, chat: named, provider, text, mode, model, reasoningEffort, attachments = [] } = request.body;
     // Only what has been shown to stay inside the VM can be chosen: one provider, its defaults.
-    if (provider !== "codex" || model !== undefined || reasoningEffort !== undefined || (mode ?? "auto") !== "auto") {
+    if (provider !== "codex" || model !== undefined || reasoningEffort !== undefined) {
       throw new TeamError("unsupported");
     }
     const events = await allHistory(actor);
@@ -611,7 +744,8 @@ export function createTurns(host: TurnsHost) {
     const files = await attached(chat, attachments);
     return start(actor, request, {
       id: `run-${randomUUID()}`, request: request.request, member: actor.member, epoch: actor.epoch,
-      tree, chat, provider, prompt: text, state: "queued",
+      // Nobody's own settings are taken over: without a choice the author is asked.
+      tree, chat, provider, prompt: text, mode: mode ?? "ask", state: "queued",
       ...(attachments.length ? { attachments } : {}),
       ...(named ? {} : { title: titleOf(text) }),
     }, files, events);
@@ -628,10 +762,10 @@ export function createTurns(host: TurnsHost) {
     const events = await allHistory(actor);
     openChat(events, old.tree, old.chat);
     const files = await attached(old.chat, old.attachments ?? []);
-    const { tree, chat, provider, prompt, attachments } = old;
+    const { tree, chat, provider, prompt, mode, attachments } = old;
     return start(actor, request, {
       id: `run-${randomUUID()}`, request: request.request, member: actor.member, epoch: actor.epoch,
-      tree, chat, provider, prompt, state: "queued", retryOf: old.id,
+      tree, chat, provider, prompt, mode, state: "queued", retryOf: old.id,
       ...(attachments ? { attachments } : {}),
     }, files, events, old);
   }
@@ -656,6 +790,39 @@ export function createTurns(host: TurnsHost) {
     return run.id;
   }
 
+  /** The author's own answer to the question their run is waiting on. */
+  async function consent(actor: Actor, request: Request<"consent">): Promise<string> {
+    const prior = await previous(actor, request);
+    if (prior) return prior;
+    const { body } = request;
+    // Trusting the host is agreed to when signing in, not for a run.
+    if (body.to !== "permission") throw new TeamError("unsupported");
+    const { run: id, permission, decision } = body;
+    const run = await transact(actor.share, (state) => {
+      permitted(state, actor);
+      const target = found(state, id);
+      if (!canStop(actor, target.member)) throw new TeamError("not_allowed");
+      const live = running.get(id);
+      if (target.stop || target.permission !== permission || live?.waiting?.permission !== permission) {
+        throw new TeamError("stale");
+      }
+      delete target.permission;
+      answer(state, actor, request, id);
+      return structuredClone(target);
+    });
+    // The run may have ended meanwhile; the question is answered in the history all the same.
+    const live = running.get(id);
+    const waiting = live?.waiting?.permission === permission ? live.waiting : undefined;
+    if (waiting) live!.waiting = undefined;
+    waiting?.withdraw();
+    try {
+      await host.append(actor.share, run.request, [permissionState(id, permission, "resolved")]);
+    } finally {
+      waiting?.answer(decision === "allow_once");
+    }
+    return id;
+  }
+
   return {
     /** Takes a request from a member's authenticated connection. Returns the run it stands for. */
     async accept(actor: Actor, message: TeamRequest): Promise<string> {
@@ -666,6 +833,7 @@ export function createTurns(host: TurnsHost) {
       if (request.action === "send") return gated(actor.share, () => send(actor, request));
       if (request.action === "retry") return gated(actor.share, () => retry(actor, request));
       if (request.action === "cancel") return gated(actor.share, () => cancel(actor, request));
+      if (request.action === "consent") return gated(actor.share, () => consent(actor, request));
       throw new TeamError("invalid");
     },
 
@@ -681,32 +849,43 @@ export function createTurns(host: TurnsHost) {
       if (share !== actor.share) return Promise.reject(new TeamError("not_allowed"));
       return gated(actor.share, async () => {
         const current = latestChat(await allHistory(actor), tree, chat);
-        // Putting a host chat away stops the owner's own turn too, so that is listed with the runs.
-        const own = host.knows(chat) && host.busy(chat) ? `own-${hash(chat).slice(0, 32)}` : undefined;
+        // Putting a host chat away stops the owner's own turn too, so that turn is listed with the runs.
+        const turn = host.knows(chat) ? host.turn(chat) : undefined;
         type Pending = Pick<TeamRun, "id" | "member">;
         const pending = (state: TeamState): (TeamRun | Pending)[] => [
           ...(state.runs ?? []).filter((run) => run.chat === chat && (unfinished(run) || run.state === "limited")),
-          ...(own ? [{ id: own, member: state.members.find((m) => m.role === "owner")!.id }] : []),
+          ...(turn ? [{
+            id: `own-${hash([chat, turn]).slice(0, 32)}`, member: state.members.find((m) => m.role === "owner")!.id,
+          }] : []),
         ];
         const nameOf = (runs: Pending[]) =>
           `confirm-${hash([share, chat, actor.member, runs.map((run) => run.id).sort()]).slice(0, 32)}`;
-        const stops = await transact(share, (state) => {
+        const listed = await transact(share, (state) => {
           permitted(state, actor);
           const runs = pending(state);
-          if (!runs.length) return [];
           if (!confirmation) {
-            return { confirmation: nameOf(runs), runs: runs.map(({ id, member }) => ({ run: id, member })) };
+            return runs.length
+              ? { confirmation: nameOf(runs), runs: runs.map(({ id, member }) => ({ run: id, member })) }
+              : undefined;
           }
-          // Good for exactly the runs that were listed.
-          if (confirmation !== nameOf(runs)) throw new TeamError("stale");
+          // Good for exactly what was listed.
+          if (runs.length && confirmation !== nameOf(runs)) throw new TeamError("stale");
           if (actor.role !== "owner" && runs.some((run) => !canStop(actor, run.member))) {
             throw new TeamError("not_allowed");
           }
+          return undefined;
+        });
+        if (listed) return listed;
+        // The host's own turn first: if another one has started, nothing at all is stopped.
+        if (!current.archived && host.knows(chat) && !await host.setArchived(chat, true, turn)) {
+          throw new TeamError("stale");
+        }
+        const stops = await transact(share, (state) => {
+          permitted(state, actor);
           // The owner's own turn is stopped by putting the chat away, not here.
-          return runs.flatMap((run) =>
+          return pending(state).flatMap((run) =>
             "state" in run ? [{ left: halt(run, "archive"), run: structuredClone(run) }] : []);
         });
-        if (!Array.isArray(stops)) return stops;
         for (const { run, left } of stops) {
           if (left === "stopping") running.get(run.id)?.abort.abort();
           if (left !== "ended") continue;
@@ -714,7 +893,6 @@ export function createTurns(host: TurnsHost) {
           await host.append(share, run.request, [limit(run, "cleared"), runState(run, "cancelled")]);
         }
         if (!current.archived) {
-          if (host.knows(chat)) await host.setArchived(chat, true);
           await host.append(share, parsed.data.request, [{ type: "chat", body: { ...current, archived: true } }]);
         }
         return { archived: true };
@@ -741,9 +919,18 @@ export function createTurns(host: TurnsHost) {
     recover(share: string): Promise<void> {
       // In turn with requests: one that is being started has not been left behind.
       return gated(share, async () => {
+        const open = await transact(share, (state) =>
+          structuredClone((state.runs ?? []).filter((run) => unfinished(run) && !running.has(run.id))));
+        const ends = new Map<string, End>();
+        for (const run of open) {
+          const end = await keptEnd(run);
+          if (end) ends.set(run.id, end);
+        }
         const left = await transact(share, (state) => (state.runs ?? []).flatMap((run) => {
           if (running.has(run.id)) return [];
-          if (unfinished(run)) {
+          const end = ends.get(run.id);
+          if (end && unfinished(run)) conclude(run, state, end);
+          else if (unfinished(run)) {
             const active = !state.ended && state.members.some((m) => m.id === run.member && m.state === "active");
             Object.assign(run, {
               state: "interrupted", failure: "interrupted", collected: false, changed: !!run.snapshot,
@@ -772,6 +959,10 @@ export function createTurns(host: TurnsHost) {
       const lives = [...running.values()];
       for (const live of lives) live.abort.abort();
       await Promise.all(lives.map((live) => live.done));
+      clearTimeout(retrying);
+      // A retry that had already fired is waited for, then each end gets a last try.
+      await Promise.all(gates.values());
+      for (const share of new Set([...unsaved.values()].map((left) => left.share))) await settle(share);
       await Promise.all(publications);
       for (const [id, { share, guest, snapshot: taken }] of stranded) {
         stranded.delete(id);
