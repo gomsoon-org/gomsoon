@@ -1327,6 +1327,8 @@ function refusing(h: Awaited<ReturnType<typeof shared>>) {
     turn: () => undefined,
     setArchived: async () => true,
     ask: (_share, _member, response) => (log.asked.push(response), () => {}),
+    // A run that is applied gives up its kept work, which these tests go on to read.
+    publish: h.host.publish,
   };
   return { log, host, own: createTurns(host) };
 }
