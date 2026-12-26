@@ -77,7 +77,9 @@ export interface SharedTrees {
    * confirmed before the listing, as members can reach it from then on.
    * `announce` then tells them.
    */
-  adopt(workspaceId: string, path: string, repository: string, from: { source: string }): Promise<{
+  adopt(
+    workspaceId: string, path: string, repository: string, from: { source: string; base?: string | null },
+  ): Promise<{
     announce(): Promise<void>;
     warnings: string[];
     files?: IncludedFiles & { confirm(): Promise<{ warnings: string[] }>; discard(): Promise<void> };
@@ -266,7 +268,7 @@ export class WorktreeService {
       };
       try {
         if (shared) {
-          adopted = await this.deps.team?.adopt(id, made.path, made.commonDir, { source });
+          adopted = await this.deps.team?.adopt(id, made.path, made.commonDir, { source, base: made.base });
           warnings.push(...(adopted?.warnings ?? []));
           // Before the workspace is listed, so that no member sees a copy that is not settled.
           await include();

@@ -48,6 +48,8 @@ export interface TreeScope {
   repository: string | null;
   rel: string;
   trees: readonly { tree: string; folder: string }[];
+  /** Folders it was not given, each with the checkouts whose rules it has to pass as well. */
+  withheld?: readonly { folder: string; origins: readonly string[] }[];
 }
 
 export interface TreesHost {
@@ -59,11 +61,15 @@ export interface TreesHost {
   knows(folder: string): boolean;
   /** Whether a workspace of this ID was ever saved. */
   listed(tree: string): boolean;
+  /** Whether any workspace or chat of the host's is in this folder or below it. */
+  used(folder: string): boolean;
   add(input: Pick<WorkspaceRecord, "id" | "name" | "cwd" | "worktree">): Promise<unknown>;
   /** Whether a folder is being removed. */
   removing(folder: string): boolean;
   /** Saves that a share covers this folder, before its workspace is listed. */
   register(share: string, tree: string, folder: string): Promise<void>;
+  /** Saves what a folder that was not given to a share came from. */
+  withhold(share: string, folder: string, origins: string[]): Promise<void>;
   /** Tells a share's history of what it has not heard yet. */
   announce(share: string): Promise<unknown>;
 }
@@ -122,14 +128,30 @@ interface Target {
   storage: string;
 }
 
-/** The same for the owner's own new worktree, against the folder that was shared. */
-async function requireWithinProject(scope: TreeScope, tree: string, folder: string): Promise<Target> {
+/**
+ * The same for the owner's own new worktree, against the folder that was shared
+ * and against the checkouts it came from.
+ */
+async function requireWithinProject(
+  scope: TreeScope, tree: string, folder: string, origins: readonly string[],
+): Promise<Target> {
   const owner = await actorFor(scope.share, "host");
   if (!owner) throw new TeamError("not_found");
   // Also refused when the repository is not the one that was approved.
   const view = await treeView(owner, scope.project);
-  const shown = await reading(view.root, () => survey(view));
-  await requireNoWider(view, shown, tree, folder);
+  const roots = new Set([view.root]);
+  for (const origin of origins) {
+    // One that has gone can no longer say what it kept back, so this fails.
+    if (!(await lstat(origin)).isDirectory()) throw new TeamError("failed");
+    const root = await placed(origin, scope.rel);
+    if (root) roots.add(root);
+  }
+  // Twice, so that a rule added while the new tree was looked through is seen.
+  for (const root of [...roots, ...roots]) {
+    const from = root === view.root ? view : { ...view, root, grants: new Set<string>() };
+    const shown = await reading(root, () => survey(from));
+    await requireNoWider(view, shown, tree, folder);
+  }
   return { project: view.project, tree, folder, storage: view.storage };
 }
 
@@ -253,9 +275,11 @@ export function createTrees(host: TreesHost) {
       if (found.missing || !isWithin(found.path, root)) continue;
       const note = await ownerNote(found.path);
       if (note?.id !== tree || note.path !== found.path) continue;
-      // Only the branch made for it, and only while nothing was committed there.
-      const madeBranchAt = found.branch === branch ? commit : null;
-      await discardWorktree(checkout, { path: found.path, branch, madeBranchAt, isolated: true });
+      if (host.used(found.path)) {
+        throw new TeamError("failed", { cause: new Error(`${found.path} is in use and is left as it is`) });
+      }
+      // Refused unless it is still on its branch, at its commit, with nothing done there.
+      await discardWorktree(checkout, { path: found.path, branch, madeBranchAt: commit, isolated: true });
     }
     // The branch, or a folder named for it, shows a stop before the note was written.
     const named = new RegExp(`^${branch}(-\\d+)?$`);
@@ -391,16 +415,21 @@ export function createTrees(host: TreesHost) {
 
     /**
      * For a worktree of the owner's: one just made in the app, with `source` the
-     * checkout it was made from, or one `opened` there as that folder.
+     * checkout it was made from and `base` the branch it starts at, or one
+     * `opened` there as that folder.
      */
     async adopt(
-      tree: string, path: string, repository: string, { source, opened }: { source?: string; opened?: string } = {},
+      tree: string, path: string, repository: string,
+      { source, base, opened }: { source?: string; base?: string | null; opened?: string } = {},
     ): Promise<Adopted> {
       const own = await realpath(repository);
       const joined: string[] = [];
       const warnings: string[] = [];
       const sources: Parameters<typeof included>[0] = [];
       const targets: Target[] = [];
+      const holders = base
+        ? (await listWorktrees(path)).filter((found) => found.branch === base && !found.missing)
+        : [];
       for (const scope of host.scopes()) {
         if (scope.repository !== own || committed(scope.share)?.ended) continue;
         const folder = await placed(path, scope.rel).catch(() => undefined);
@@ -409,15 +438,21 @@ export function createTrees(host: TreesHost) {
         if (scope.trees.some((found) => found.tree === tree || (found.folder === folder && host.listed(found.tree)))) {
           continue;
         }
+        const origins = [...new Set([
+          ...(source === undefined ? [] : [source]),
+          ...holders.map((found) => found.path),
+          ...(scope.withheld?.find((found) => found.folder === folder)?.origins ?? []),
+        ])].filter((origin) => origin !== path);
         let target: Target;
         try {
-          target = await guarded(() => requireWithinProject(scope, tree, folder));
+          target = await guarded(() => requireWithinProject(scope, tree, folder, origins));
         } catch (error) {
           // The owner keeps the worktree; the team is not given it.
           const why = (error as TeamError).code === "not_allowed"
             ? "it has files that the shared project keeps back"
             : "it could not be checked against the shared project";
           warnings.push(`The team was not given this worktree: ${why}`);
+          if (origins.length) await host.withhold(scope.share, folder, origins);
           continue;
         }
         await host.register(scope.share, tree, folder);

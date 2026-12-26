@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rmdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveFilterNeutralizationEnv, runGit } from "../git/run-git.js";
 import {
@@ -9,6 +10,7 @@ import {
   WorktreeError,
 } from "./errors.js";
 import { repositoryName } from "./describe.js";
+import { keepLooseCommits } from "./keep.js";
 import {
   commonDirOf,
   defaultBase,
@@ -22,6 +24,8 @@ import {
 const CHECKOUT_TIMEOUT_MS = 120_000;
 /** In a worktree's git folder: says Gomsoon made it, and for which workspace. */
 export const OWNER_FILE = "gomsoon-worktree.json";
+/** Beside it while an isolated checkout is being filled. */
+const FILLING_FILE = "gomsoon-filling";
 
 export interface CreateWorktreeInput {
   cwd: string;
@@ -134,8 +138,13 @@ export async function createWorktree(input: CreateWorktreeInput): Promise<Create
     created.path = await realpath(path);
     const gitDir = (await mustGit(path, ["rev-parse", "--absolute-git-dir"])).replace(/\n$/, "");
     const note = JSON.stringify({ id: ownerId, path: created.path });
+    // Before the note, so that a noted checkout that never filled can be told from others.
+    if (isolated) await writeFile(join(gitDir, FILLING_FILE), "", { flag: "wx" });
     await writeFile(join(gitDir, OWNER_FILE), note, { flag: "wx" });
-    if (isolated) await checkOutIsolated(created.path);
+    if (isolated) {
+      await checkOutIsolated(created.path);
+      await rm(join(gitDir, FILLING_FILE));
+    }
   } catch (error) {
     await discardWorktree(cwd, created).catch(() => {});
     throw error;
@@ -151,37 +160,78 @@ export async function ownerNote(path: string): Promise<{ id?: unknown; path?: un
     .catch(() => undefined);
 }
 
+const present = (path: string) => lstat(path).then(() => true, (error: NodeJS.ErrnoException) => {
+  if (error.code === "ENOENT") return false;
+  throw error;
+});
+
 /**
- * How a worktree of an isolated creation may be removed, when nothing is in it
- * beyond what its commit has; else undefined. git alone would delete ignored
- * files without a word, and counts every file that a failed checkout did not
- * write as a change.
+ * How a worktree of an isolated creation may be removed: only while it is as it
+ * was made, on its branch with no history of its own, and holds nothing beyond
+ * its commit. Else undefined. Asking changes nothing in it.
  */
-async function removable(path: string): Promise<string[] | undefined> {
-  const env = await isolatedEnv(path);
-  const ask = (args: string[]) =>
-    runGit(path, [...NO_OWN_ATTRIBUTES, ...args], Infinity, env, { timeoutMs: CHECKOUT_TIMEOUT_MS });
-  // A finished checkout has an index, and what it says of that one is left alone.
-  const index = await ask(["ls-files", "--stage", "-z"]);
-  if (index.exitCode !== 0) return;
-  const unfilled = !index.stdout;
-  if (unfilled && (await ask(["read-tree", "HEAD"])).exitCode !== 0) return;
-  const status = await ask(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames"]);
-  if (status.exitCode !== 0) return;
-  const found = status.stdout.split("\0").filter(Boolean);
-  if (!unfilled) return found.length ? undefined : [];
-  return found.every((line) => line.startsWith(" D ")) ? ["--force"] : undefined;
+async function removable({ path, branch, madeBranchAt }: Pick<CreatedWorktree, "path" | "branch" | "madeBranchAt">) {
+  const env: Record<string, string> = { ...(await isolatedEnv(path)), GIT_OPTIONAL_LOCKS: "0" };
+  const ask = (args: string[], own: Record<string, string> = env) =>
+    runGit(path, [...NO_OWN_ATTRIBUTES, ...args], Infinity, own, { timeoutMs: CHECKOUT_TIMEOUT_MS });
+  const lines = async (args: string[]) => {
+    const result = await ask(args);
+    return result.exitCode === 0 ? result.stdout.split("\n").filter(Boolean) : [];
+  };
+
+  const gitDir = (await mustGit(path, ["rev-parse", "--absolute-git-dir"])).replace(/\n$/, "");
+  const [on] = await lines(["symbolic-ref", "--quiet", "HEAD"]);
+  const [head] = await lines(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (on !== `refs/heads/${branch}` || !head || (madeBranchAt && head !== madeBranchAt)) return;
+  const history = (ref: string) => lines(["log", "-g", "--no-show-signature", "--format=%H %gs", ref, "--"]);
+  // Newest first. Making it writes one entry, and filling it one more.
+  const moves = await history("HEAD");
+  const filled = `${head} reset: moving to HEAD`;
+  if (!moves.length || moves.length > 2 || !moves.at(-1)!.startsWith(`${head} `)) return;
+  if (moves.length === 2 && moves[0] !== filled) return;
+  if (madeBranchAt) {
+    const own = await history(`refs/heads/${branch}`);
+    if (own.length !== 1 || !own[0]!.startsWith(`${head} `)) return;
+  }
+  // git may still be at work there, or have been cut off.
+  if (await present(join(gitDir, "index.lock"))) return;
+
+  const unfilled = !(await present(join(gitDir, "index")));
+  // An index that is gone from a checkout that was filled says nothing about what was done to it.
+  if (unfilled && !(await present(join(gitDir, FILLING_FILE)))) return;
+  // A checkout that was never filled is compared through an index apart, so that it gets none.
+  const apart = unfilled ? await mkdtemp(join(tmpdir(), "gomsoon-index-")) : undefined;
+  try {
+    const through = apart ? { ...env, GIT_INDEX_FILE: join(apart, "index") } : env;
+    if (apart && (await ask(["read-tree", "HEAD"], through)).exitCode !== 0) return;
+    const status = await ask(
+      ["status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames"], through);
+    if (status.exitCode !== 0) return;
+    const found = status.stdout.split("\0").filter(Boolean);
+    // To git, every file that a failed checkout did not write is a change.
+    if (unfilled ? !found.every((line) => line.startsWith(" D ")) : found.length) return;
+    return { gitDir, head, force: unfilled ? ["--force"] : [] };
+  } finally {
+    if (apart) await rm(apart, { recursive: true, force: true });
+  }
 }
 
-/** Takes back a worktree nothing has used yet. Git refuses if it holds anything to lose. */
+/**
+ * Takes back a worktree nothing has used yet. Git refuses if it holds anything to
+ * lose, and an isolated one is also left when it is no longer as it was made.
+ */
 export async function discardWorktree(
   cwd: string,
   made: Pick<CreatedWorktree, "path" | "branch" | "madeBranchAt" | "isolated">,
 ): Promise<void> {
   const env = await checkoutEnv(cwd, made.isolated);
-  const force = made.isolated ? await removable(made.path) : [];
-  if (!force) {
-    throw new WorktreeError(`The new worktree is left at ${made.path}: it holds files that are not its commit's`);
+  let force: string[] = [];
+  if (made.isolated) {
+    const found = await removable(made);
+    if (!found) throw new WorktreeError(`The new worktree is left at ${made.path}: it is not as it was made`);
+    // What only its own records name outlasts them.
+    await keepLooseCommits(made.path, found.gitDir, await commonDirOf(cwd), found.head, env);
+    force = found.force;
   }
   const removed = await runGit(
     cwd,

@@ -93,9 +93,11 @@ interface Scope {
   rel: string;
   /**
    * `id` is which folder each was. A tree that had gone by then has none and stays closed.
-   * `below` marks one made since whose workspace is the whole checkout around it.
+   * `below` marks one whose workspace is the whole checkout around it.
    */
   trees: { tree: string; folder: string; spelled: string; id?: string; below?: boolean }[];
+  /** Folders it was not given, and the checkouts each came from. */
+  withheld?: { folder: string; origins: string[] }[];
   /** Written before the share's record was, and not yet seen to have one. */
   unconfirmed?: boolean;
 }
@@ -106,6 +108,8 @@ interface Tree {
   folder: string;
   spelled: string;
   removed: boolean;
+  /** Its workspace shows the whole checkout around the folder. */
+  below?: boolean;
 }
 
 const real = (path: string): string => {
@@ -224,8 +228,21 @@ export function createSharing(host: SharingHost) {
       if (!scope || !id) throw new TeamError("failed");
       const made = { tree, folder, spelled: folder, id, ...(scope.rel ? { below: true } : {}) };
       const next = [...scope.trees.filter((found) => found.tree !== tree), made];
-      await save(scopesFile, scopes.map((found) => (found === scope ? { ...scope, trees: next } : found)));
-      scope.trees = next;
+      const withheld = scope.withheld?.filter((found) => found.folder !== folder);
+      const changed = { ...scope, trees: next, withheld };
+      await save(scopesFile, scopes.map((found) => (found === scope ? changed : found)));
+      Object.assign(scope, { trees: next, withheld });
+    });
+  }
+
+  /** Keeps what a worktree that was not given to a share came from, for when it is opened again. */
+  function withhold(share: string, folder: string, origins: string[]): Promise<void> {
+    return listed(async () => {
+      const scope = scopes.find((found) => found.share === share);
+      if (!scope) throw new TeamError("failed");
+      const withheld = [...(scope.withheld ?? []).filter((found) => found.folder !== folder), { folder, origins }];
+      await save(scopesFile, scopes.map((found) => (found === scope ? { ...scope, withheld } : found)));
+      scope.withheld = withheld;
     });
   }
 
@@ -268,9 +285,12 @@ export function createSharing(host: SharingHost) {
       trees = createTrees({
         ...host.trees,
         listed: (tree) => host.workspaces.allWorkspaces().some((workspace) => workspace.id === tree),
+        used: (folder) => [...host.workspaces.allWorkspaces(), ...host.chats.list()]
+          .some(({ cwd }) => inside(folder, cwd)),
         root: join(home, "worktrees"),
         scopes: () => scopes,
         register,
+        withhold,
         announce: readInTurn,
       });
       configureTeamTrees(trees);
@@ -435,21 +455,36 @@ export function createSharing(host: SharingHost) {
     const unknown = new Set<string>();
     let unplaced = 0;
     const chats = host.chats.list();
-    // The shared workspace first, then those in use, so that one folder is one tree.
-    const ordered = [anchor, ...workspaces.filter((w) => !w.archivedAt), ...workspaces.filter((w) => w.archivedAt)];
+    /**
+     * The project's folder in another checkout that a workspace shows as a whole,
+     * when it is a real folder there that no link leads to.
+     */
+    const under = (workspace: WorkspaceRecord): string | undefined => {
+      const top = real(workspace.cwd);
+      if (!rel || checkoutsOf(top)[0]?.top !== top) return undefined;
+      const folder = join(top, rel);
+      const there = real(folder) === folder && lstatSync(folder, { throwIfNoEntry: false })?.isDirectory();
+      return there && isWorktreeOf(folder, { repository, rel }) ? folder : undefined;
+    };
+    // The shared workspace first, then those in use, and one of the very folder
+    // before one around it, so that one folder is one tree.
+    const rank = (w: WorkspaceRecord) => (w.archivedAt ? 2 : 0) + (under(w) ? 1 : 0);
+    const ordered = [anchor, ...workspaces.map((w) => [rank(w), w] as const).sort((a, b) => a[0] - b[0])
+      .map(([, w]) => w)];
     for (const workspace of new Set(ordered)) {
       const present = identity(workspace.cwd) !== undefined;
       const at = real(workspace.cwd);
       const removed =
         !present && !!repository && !!workspace.worktree && same(real(workspace.worktree.commonDir), repository);
       if (removed) gone.push(at);
+      const below = present && workspace !== anchor ? under(workspace) : undefined;
       // Of a worktree that has gone, too, only the project's own folder is taken.
-      const folder = removed ? join(at, rel) : at;
+      const folder = removed ? join(at, rel) : below ?? at;
       if (trees.some((tree) => same(tree.folder, folder))) continue;
       const worktree = present && isWorktreeOf(folder, { repository, rel });
       if (workspace === anchor || worktree || removed) {
-        const spelled = removed ? join(workspace.cwd, rel) : workspace.cwd;
-        trees.push({ tree: workspace.id, name: workspace.name, folder, spelled, removed });
+        const spelled = removed || below ? join(workspace.cwd, rel) : workspace.cwd;
+        trees.push({ tree: workspace.id, name: workspace.name, folder, spelled, removed, below: !!below });
       } else if (!present && repository && !workspace.worktree) {
         // Nothing says any more whether this folder belonged to the project.
         unknown.add(workspace.cwd);
@@ -459,7 +494,7 @@ export function createSharing(host: SharingHost) {
     const scope: Scope = {
       share: "", project, root, repository, rel,
       repositoryId: repository === null ? undefined : identity(repository),
-      trees: trees.map(({ tree, folder, spelled }) => ({ tree, folder, spelled })),
+      trees: trees.map(({ tree, folder, spelled, below }) => ({ tree, folder, spelled, ...(below ? { below } : {}) })),
     };
     /** The deepest tree that holds a folder. */
     const treeOf = (folder: string) => {
@@ -616,7 +651,7 @@ export function createSharing(host: SharingHost) {
     /** What the worktree service asks. With nothing shared there is nothing to say. */
     trees: {
       opened,
-      adopt: (workspace: string, path: string, repository: string, from: { source: string }) =>
+      adopt: (workspace: string, path: string, repository: string, from: { source: string; base?: string | null }) =>
         trees
           ? trees.adopt(workspace, path, repository, from)
           : Promise.resolve({ warnings: [], announce: async () => {} }),

@@ -9,7 +9,7 @@ import { existsSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node
 import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Actor, TeamEvent, TeamRequest } from "@gomsoon/protocol";
+import type { Actor, ChatSessionState, TeamEvent, TeamRequest } from "@gomsoon/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionImportService } from "../sessions/session-importer.js";
 import { RemovingFolders } from "../worktrees/removing.js";
@@ -49,6 +49,8 @@ vi.mock("./files.js", async (original) => {
 const refused = vi.hoisted(() => [] as string[]);
 /** Run once, right after git has listed the files that a new worktree asks for. */
 const afterListing = vi.hoisted(() => ({ run: undefined as (() => void) | undefined }));
+/** Run right before each git command. */
+const onGit = vi.hoisted(() => ({ run: undefined as ((args: string[], cwd: string) => void) | undefined }));
 vi.mock("node:child_process", async (original) => {
   const real = await original<typeof import("node:child_process")>();
   const refuse = (command: string) => {
@@ -60,6 +62,7 @@ vi.mock("node:child_process", async (original) => {
     spawn: refuse,
     execFile: (command: string, ...rest: unknown[]) => {
       if (command !== "git") return refuse(command);
+      onGit.run?.(rest[0] as string[], (rest[1] as { cwd: string }).cwd);
       const run = afterListing.run;
       if (run && (rest[0] as string[]).some((arg) => arg.startsWith("--exclude-from="))) {
         const done = rest.pop() as (...args: unknown[]) => void;
@@ -85,6 +88,8 @@ let owner: Actor;
 let member: Actor;
 let requests = 0;
 const shells: string[] = [];
+/** The host's own chats, as shared projects are told of them. */
+const chats: { id: string; cwd: string; archived: boolean }[] = [];
 const scripts = new Map<string, (work: string) => Promise<void>>();
 const unfinished = new Set<() => void>();
 /** Holds back the listing of a new workspace, so that a creation can be caught half way. */
@@ -139,7 +144,8 @@ async function boot() {
     homeDir: home,
     workspaces: { allWorkspaces: () => workspaces.allWorkspaces(), settled: () => workspaces.settled() },
     chats: {
-      list: () => [], read: async () => null, isBusy: () => false, isArchived: () => false,
+      list: () => chats, isBusy: () => false, isArchived: () => false,
+      read: async () => ({ state: { messages: [] } as unknown as ChatSessionState, truncated: false }),
       waitForIdle: async () => {}, activeTurn: () => null, setArchived: async () => true,
     },
     automations: async () => [],
@@ -278,6 +284,8 @@ afterEach(async () => {
   interrupt = undefined;
   afterListing.run = undefined;
   beforeRead.run = undefined;
+  onGit.run = undefined;
+  chats.length = 0;
   vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true });
 });
@@ -550,6 +558,128 @@ describe("the owner's own new worktree in a shared project", () => {
     expect(await readFile(join(made.workspace.cwd, "a.copy"), "utf8")).toBe("mine\n");
     expect(await history(owner, 0)).toEqual(before);
     await expect(listAllowed(member, made.workspace.id)).rejects.toMatchObject({ code: "not_found" });
+  });
+});
+
+describe("a new tree from one that keeps a committed file back", () => {
+  const rule = { ".gomsoonignore": "notes.txt\n" };
+  let side: string;
+  let from: string;
+
+  /** A shared worktree with a committed file of its own that an uncommitted rule there keeps back. */
+  async function shareWithSide(rules: Record<string, string> = rule) {
+    side = join(root, "side");
+    git(repo, "worktree", "add", "-q", "-b", "side", side);
+    await write(side, { "notes.txt": "kept back\n" });
+    git(side, "add", "-A");
+    git(side, "commit", "-q", "-m", "notes");
+    await write(side, rules);
+    await shareFolder();
+    from = (await workspaces.createWorkspace({ cwd: side })).workspace.id;
+    expect(await stateOf(from)).toEqual(["active"]);
+  }
+  const branchFromSide = (checkout: string) =>
+    service.create(checkout, { branch: { kind: "new", name: "topic", base: "side" } });
+  const open = async (cwd: string) => { await workspaces.createWorkspace({ cwd }); };
+  const withheld = async (tree: string) => {
+    await expect(listAllowed(member, tree)).rejects.toMatchObject({ code: "not_found" });
+    expect(await stateOf(tree)).toEqual([]);
+  };
+
+  it("is refused to a member", async () => {
+    await shareWithSide();
+    await expect(createTree(member, from)).rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it.each([
+    ["made from that worktree", () => side],
+    ["only based on its branch", () => repo],
+  ])("is not listed for the team when the owner's is %s", async (_how, checkout) => {
+    await shareWithSide();
+    const made = await branchFromSide(checkout());
+
+    expect(made.warnings).toContain(
+      "The team was not given this worktree: it has files that the shared project keeps back");
+    await withheld(made.workspace.id);
+  });
+
+  it("stays unlisted when opened again, until the rule is gone", async () => {
+    await shareWithSide();
+    const made = await branchFromSide(side);
+    await open(made.workspace.cwd);
+    await withheld(made.workspace.id);
+    await restart();
+    await open(made.workspace.cwd);
+    await withheld(made.workspace.id);
+
+    await rm(join(side, ".gomsoonignore"));
+    await open(made.workspace.cwd);
+    expect(await listAllowed(member, made.workspace.id)).toContain("notes.txt");
+  });
+
+  it("is withheld when the rule appears while the new tree is being checked", async () => {
+    await shareWithSide({});
+    let looked = false;
+    onGit.run = (args, cwd) => {
+      if (!args.includes("ls-files")) return;
+      looked ||= cwd === side;
+      if (!looked || !cwd.startsWith(join(home, "worktrees") + "/")) return;
+      onGit.run = undefined;
+      writeFileSync(join(side, ".gomsoonignore"), rule[".gomsoonignore"]!);
+    };
+
+    const made = await branchFromSide(side);
+    expect(onGit.run).toBeUndefined();
+    await withheld(made.workspace.id);
+  });
+});
+
+describe("a checkout already open at its top when a folder of the repository is shared", () => {
+  let side: string;
+  const open = async (cwd: string) => (await workspaces.createWorkspace({ cwd })).workspace.id;
+  const outside = () => {
+    side = join(root, "side");
+    git(repo, "worktree", "add", "-q", "-b", "side", side);
+  };
+  const sharedTrees = async () => (await sharing.preview(project)).trees.map((tree) => [tree.tree, tree.chats]);
+
+  it("is shared for that folder alone, also after a restart", async () => {
+    outside();
+    const top = await open(side);
+    await shareFolder("src");
+
+    expect(await listAllowed(member, top)).toEqual(["app.ts"]);
+    expect(await stateOf(top)).toEqual(["active"]);
+    await restart();
+    expect(await listAllowed(member, top)).toEqual(["app.ts"]);
+  });
+
+  it("brings only the chats of that folder", async () => {
+    outside();
+    const top = await open(side);
+    chats.push({ id: "c-top", cwd: side, archived: false }, { id: "c-src", cwd: join(side, "src"), archived: false });
+    project = await open(join(repo, "src"));
+
+    expect(await sharedTrees()).toEqual([[project, 0], [top, 1]]);
+  });
+
+  it("goes by the workspace of the folder itself where there is one", async () => {
+    outside();
+    await open(side);
+    const exact = await open(join(side, "src"));
+    project = await open(join(repo, "src"));
+
+    expect(await sharedTrees()).toEqual([[project, 0], [exact, 0]]);
+  });
+
+  it("is left out when the folder there is a link", async () => {
+    outside();
+    await open(side);
+    await rm(join(side, "src"), { recursive: true });
+    await symlink(join(repo, "src"), join(side, "src"));
+    project = await open(join(repo, "src"));
+
+    expect(await sharedTrees()).toEqual([[project, 0]]);
   });
 });
 
@@ -867,6 +997,119 @@ describe("a creation that was cut short", () => {
     }
     expect(await createTree(member, project, request())).toBe(tree);
     expect(worktrees()).toBe(2);
+  });
+
+  /** As if the daemon had stopped with the worktree made and its workspace not yet saved. */
+  async function stoppedBeforeSaving() {
+    await shareFolder();
+    const tree = await createTree(member, project, request());
+    const folder = workspaceOf(tree).cwd;
+    await shutdown();
+    const file = join(home, "workspaces.json");
+    const saved = JSON.parse(await readFile(file, "utf8")) as { id: string }[];
+    await writeFile(file, JSON.stringify(saved.filter((workspace) => workspace.id !== tree)));
+    await boot();
+    return { tree, folder, gitDir: git(folder, "rev-parse", "--absolute-git-dir").trim() };
+  }
+  const retry = () => createTree(member, project, request());
+  const open = async (cwd: string) => { await workspaces.createWorkspace({ cwd }); };
+  const commit = (folder: string) => git(folder, "commit", "-q", "--allow-empty", "-m", "own");
+  const head = (folder: string) => git(folder, "rev-parse", "HEAD").trim();
+
+  it.each([
+    ["been opened in the app", open],
+    ["had a folder of it opened", (folder: string) => open(join(folder, "src"))],
+    ["been committed to", commit],
+    ["been committed to on a detached HEAD", (folder: string) => {
+      git(folder, "checkout", "-q", "--detach");
+      commit(folder);
+    }],
+    ["had a commit reset away", (folder: string) => {
+      commit(folder);
+      git(folder, "reset", "-q", "--hard", "HEAD~1");
+    }],
+    ["been switched to another branch", (folder: string) => { git(folder, "switch", "-q", "-c", "other"); }],
+  ])("keeps a leftover that has since %s", async (_since, use) => {
+    const { folder } = await stoppedBeforeSaving();
+    await use(folder);
+    const [left, at] = [now(), head(folder)];
+
+    await expect(retry()).rejects.toMatchObject({ code: "failed" });
+    expect(now()).toEqual(left);
+    expect(head(folder)).toBe(at);
+  });
+
+  it("keeps the commits that only the leftover itself names", async () => {
+    const { tree, folder } = await stoppedBeforeSaving();
+    const loose = git(folder, "commit-tree", "HEAD^{tree}", "-m", "loose").trim();
+    git(folder, "update-ref", "refs/worktree/saved", loose);
+
+    expect(await retry()).toBe(tree);
+    expect(git(repo, "for-each-ref", "--format=%(objectname)", "refs/gomsoon/kept").trim()).toBe(loose);
+  });
+
+  it("keeps a leftover whose whole content was staged for removal", async () => {
+    const { folder, gitDir } = await stoppedBeforeSaving();
+    git(folder, "rm", "-r", "-q", ".");
+    const index = await readFile(join(gitDir, "index"));
+    const left = now();
+
+    await expect(retry()).rejects.toMatchObject({ code: "failed" });
+    expect(now()).toEqual(left);
+    expect((await readFile(join(gitDir, "index"))).equals(index)).toBe(true);
+  });
+
+  it("keeps a filled leftover whose index is gone", async () => {
+    const { folder, gitDir } = await stoppedBeforeSaving();
+    await rm(join(gitDir, "index"));
+    const left = now();
+
+    await expect(retry()).rejects.toMatchObject({ code: "failed" });
+    expect(now()).toEqual(left);
+    expect(existsSync(join(folder, "src/app.ts"))).toBe(true);
+    expect(existsSync(join(gitDir, "index"))).toBe(false);
+  });
+
+  /** A leftover that was never filled: git could not write it, nor was it taken back. */
+  async function neverFilled() {
+    await shareFolder();
+    let folder = "";
+    let gitDir = "";
+    onGit.run = (args, cwd) => {
+      if (!args.includes("reset")) return;
+      onGit.run = undefined;
+      folder = cwd;
+      gitDir = git(cwd, "rev-parse", "--absolute-git-dir").trim();
+      writeFileSync(join(gitDir, "index.lock"), "");
+    };
+    await expect(retry()).rejects.toMatchObject({ code: "failed" });
+    expect(existsSync(folder)).toBe(true);
+    expect(existsSync(join(gitDir, "index"))).toBe(false);
+    return { folder, gitDir };
+  }
+
+  it("takes back a checkout that was never filled and holds nothing, on a repeat", async () => {
+    const { gitDir } = await neverFilled();
+    await rm(join(gitDir, "index.lock"));
+
+    expect(await retry()).toMatch(/^ws-/);
+    expect([worktrees(), branches().length]).toEqual([2, 2]);
+  });
+
+  it.each([
+    ["holds a file of someone's", async (folder: string, gitDir: string) => {
+      await rm(join(gitDir, "index.lock"));
+      await writeFile(join(folder, "own.txt"), "the host's own\n");
+    }],
+    ["may still be written by git", async () => {}],
+  ])("keeps a checkout that was never filled and %s", async (_how, leave) => {
+    const { folder, gitDir } = await neverFilled();
+    await leave(folder, gitDir);
+    const left = now();
+
+    await expect(retry()).rejects.toMatchObject({ code: "failed" });
+    expect(now()).toEqual(left);
+    expect(existsSync(join(gitDir, "index"))).toBe(false);
   });
 
   it("returns no ID of a workspace that the daemon stopped before saving", async () => {
