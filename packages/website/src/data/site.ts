@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.7",
+    date: "2026-12-26",
+    summary: "Delete a chat and keep its files.",
+    changes: [
+      "Choose Delete chat… from a chat’s menu, even after archiving it. Confirming stops any running task first.",
+      "Files stay in place by default. Only a verified private folder created for that chat can move to Trash. Project files and shared folders stay in place.",
+      "Deleted imports stay hidden in Gomsoon without changing the original conversations in the source app.",
+    ],
+  },
+  {
     version: "0.1.6",
     date: "2026-12-26",
     summary: "Start a chat without a project and organize it later.",
