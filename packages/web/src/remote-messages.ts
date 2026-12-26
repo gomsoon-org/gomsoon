@@ -35,6 +35,7 @@ const size = z.enum(["mine", "other", "free"]);
 
 /** Messages that are used as they are. The hello and the lists are read entry by entry below. */
 const MESSAGES: Record<string, z.ZodTypeAny> = {
+  chat_session_deleted: z.object({ sessionId: id }).passthrough(),
   chat_session_updated: z.object({ session: ChatSessionStateSchema }).passthrough(),
   chat_turn_delta: z.object({ ...inTurn, messageId: id, delta: z.string() }).passthrough(),
   chat_tool_call: z.object({ ...inTurn, messageId: id, toolCall: ChatToolCallSchema }).passthrough(),

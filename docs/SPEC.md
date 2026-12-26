@@ -34,6 +34,12 @@ Moving keeps the same conversation and leaves existing files in place. Future tu
 - A terminal takes the size of the device in use. Another device that shows it at the same time shrinks it to fit and offers "Use here".
 - A chat that the app cannot read shows an error in its own place, and everything else keeps working. Only when the whole app cannot be drawn does it offer to disconnect.
 
+## Deleting chats
+
+- Choose **Delete chat…** from a chat’s sidebar menu, including in Show archived. Cancel leaves the chat, any running turn and its files alone. Confirming stops the turn before deleting the chat. An imported chat stays hidden in Gomsoon even after another import. Its external source remains intact.
+- Each confirmation starts with **Keep this folder**. Only a verified, idle, private folder created for this chat can be moved to Trash. Moving the chat into a project and back does not transfer ownership of the project folder. Other chats sharing a folder can still use it after the original chat is gone.
+- The Mac checks the folder again on confirmation. If it is no longer eligible or the system Trash utility is unavailable, Gomsoon keeps the files and reports the outcome. Archiving a chat never moves its files.
+
 ## Chat settings
 
 The composer chooses the model, the effort, and the access mode, for a new chat and between turns. A change applies from the next turn and keeps the conversation. A turn that is running keeps the settings it started with, and its access mode cannot be changed until it ends. A reply waiting for quota takes no change until the wait ends.

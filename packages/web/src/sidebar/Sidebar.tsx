@@ -56,6 +56,7 @@ export function Sidebar({
   onMoveChat,
   onNewChat,
   onArchiveRecent,
+  onDeleteChat,
   onNewChatInProject,
   places = NO_PLACES,
   onNewWorktree,
@@ -77,6 +78,7 @@ export function Sidebar({
   onMoveChat?: MoveChat;
   onAddWorkspace?: () => void;
   onNewChat?: () => void;
+  onDeleteChat?: (id: string, title: string) => void;
   onArchiveRecent?: (id: string) => void;
   onNewChatInProject?: (projectId: string) => void;
   /** Where each project's folder stands in git, by project id. */
@@ -305,6 +307,20 @@ export function Sidebar({
                   }}
                 >
                   <span>Restore session</span>
+                </button>
+              )}
+
+              {onDeleteChat && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-menu-item"
+                  onClick={() => {
+                    setOpenRowMenu(null);
+                    onDeleteChat(ws.id, ws.name);
+                  }}
+                >
+                  Delete chat…
                 </button>
               )}
 

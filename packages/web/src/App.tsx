@@ -22,12 +22,15 @@ import {
 } from "@gomsoon/protocol";
 import { computePublicKeyFingerprint } from "@gomsoon/relay/e2ee";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { DeleteChatDialog } from "./components/DeleteChatDialog";
 import { createAccountsStore } from "./accounts/accounts-store";
 import { WorkspaceAccountOrderModal } from "./accounts/WorkspaceAccountOrderModal";
 import {
   accountsApi,
   archiveRecentChat,
   moveChatSession,
+  deleteChat,
+  deletionFolder,
   archiveSession,
   cancelChatTurn,
   connectDaemonWs,
@@ -199,10 +202,20 @@ export function App() {
 
   const [wsConnected, setWsConnected] = useState(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
-  const [importedSessions, setImportedSessions] = useState<ImportedSessionRecord[]>([]);
-  const [chatSessionsMap, setChatSessionsMap] = useState<Record<string, ChatSessionState>>({});
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string; folder: string | null } | null>(null);
+  const [deleted, setDeleted] = useState<ReadonlySet<string>>(() => new Set());
+  const [rawImportedSessions, setImportedSessions] = useState<ImportedSessionRecord[]>([]);
+  const [rawChatSessionsMap, setChatSessionsMap] = useState<Record<string, ChatSessionState>>({});
   const [terminals, setTerminals] = useState<TerminalSessionSummary[]>([]);
   const [providerCatalogs, setProviderCatalogs] = useState<ProviderCatalogSnapshot[]>([]);
+  // Older pages and pending HTTP responses may arrive after a deletion event.
+  const importedSessions = useMemo(() => rawImportedSessions.filter(s => !deleted.has(s.id)), [rawImportedSessions, deleted]);
+  const chatSessionsMap = useMemo(() => {
+    if (!deleted.size) return rawChatSessionsMap;
+    const live = { ...rawChatSessionsMap };
+    for (const id of deleted) delete live[id];
+    return live;
+  }, [rawChatSessionsMap, deleted]);
   const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
 
   const [sessionLoading, setSessionLoading] = useState(false);
@@ -247,6 +260,7 @@ export function App() {
   const knownPairedDeviceIdsRef = useRef<Set<string> | null>(null);
   const [lastArchived, setLastArchived] = useState<{ id: string } | null>(null);
 
+  const deletePreviewSeq = useRef(0);
   const scanSeqRef = useRef(0);
   const jumpNonceRef = useRef(0);
   const wsClientRef = useRef<DaemonWsClient | null>(null);
@@ -291,6 +305,18 @@ export function App() {
         if (list) setListPartial(false);
       }),
   );
+  const forgetChat = useCallback((id: string) => {
+    failedSends.succeeded(id);
+    setDeleted(prev => new Set(prev).add(id));
+    setPendingDelete(prev => prev?.id === id ? null : prev);
+    setImportedSessions(prev => prev.filter(s => s.id !== id));
+    setChatSessionsMap(({ [id]: _removed, ...rest }) => rest);
+    setDraftsBySession(({ [id]: _removed, ...rest }) => rest);
+    setOpenedRunChatId(prev => prev === id ? null : prev);
+    setLastArchived(prev => prev?.id === id ? null : prev);
+    setUnreadable([id], false);
+  }, [failedSends, setUnreadable]);
+
   const termListenersRef = useRef(new Set<(event: TerminalWsEvent) => void>());
   const addWsDialogRef = useRef<HTMLDialogElement>(null);
 
@@ -328,11 +354,11 @@ export function App() {
       updatedAt: session.updatedAt,
     }));
     const activeIds = new Set(activeEntries.map((entry) => entry.id));
-    const archivedRecents = Object.values(chatSessionsMap)
-      .filter(session => session.projectId === null && session.archivedAt && !activeIds.has(session.sessionId))
+    const archivedChats = Object.values(chatSessionsMap)
+      .filter(session => session.archivedAt && !session.importedAt && !activeIds.has(session.sessionId))
       .map(session => ({
         id: session.sessionId,
-        projectId: null,
+        projectId: session.projectId ?? null,
         name: session.title,
         parentId: session.parentSessionId,
         status: "done" as const,
@@ -340,7 +366,7 @@ export function App() {
         createdAt: session.createdAt ?? session.updatedAt,
         updatedAt: session.updatedAt,
       }));
-    for (const entry of archivedRecents) activeIds.add(entry.id);
+    for (const entry of archivedChats) activeIds.add(entry.id);
     const archivedEntries = importedSessions
       .filter((session) => session.archivedAt !== null && !activeIds.has(session.id))
       .map((session) => ({
@@ -359,7 +385,7 @@ export function App() {
         path: ws.cwd,
         createdAt: ws.createdAt,
       })),
-      workspaces: [...activeEntries, ...archivedRecents, ...archivedEntries],
+      workspaces: [...activeEntries, ...archivedChats, ...archivedEntries],
     };
   }, [workspaces, unifiedSessions, importedSessions, chatSessionsMap]);
 
@@ -383,12 +409,12 @@ export function App() {
     if (!showArchived) return base;
     const seen = new Set(base.map((s) => s.id));
     for (const session of Object.values(chatSessionsMap)) {
-      if (session.projectId !== null || !session.archivedAt || seen.has(session.sessionId)) continue;
+      if (session.importedAt || !session.archivedAt || seen.has(session.sessionId)) continue;
       seen.add(session.sessionId);
       base.push({
         id: session.sessionId,
         title: session.title,
-        workspaceName: "Recents",
+        workspaceName: session.projectId ? wsNameById.get(session.projectId) ?? "Workspace" : "Recents",
         provider: session.provider,
         updatedAt: session.updatedAt,
       });
@@ -511,8 +537,11 @@ export function App() {
       setAdding(false);
       setNewWsPath("");
       setNewWsError(null);
+      deletePreviewSeq.current += 1;
       daemonBootIdRef.current = null;
       setWorkspaces([]);
+      setDeleted(new Set());
+      setPendingDelete(null);
       setImportedSessions([]);
       setChatSessionsMap({});
       setTerminals([]);
@@ -618,6 +647,10 @@ export function App() {
         }
       },
       onUnreadableChats: (sessionIds) => setUnreadable(sessionIds, true),
+      onChatDeleted: (id) => {
+        forgetChat(id);
+        if (activeHostKeyRef.current) sessionList.restart();
+      },
       onChatEvent: (event) => {
         // The whole chat, so whatever could not be read before is replaced.
         if (event.type === "chat_session_updated") setUnreadable([event.session.sessionId], false);
@@ -668,6 +701,7 @@ export function App() {
     };
   }, [
     accountsStore,
+    forgetChat,
     loadStateFromHttp,
     sessionList,
     setUnreadable,
@@ -1161,7 +1195,7 @@ export function App() {
 
   const handleRestoreSession = useCallback(
     async (sessionId: string) => {
-      if (chatSessionsMap[sessionId]?.projectId === null) {
+      if (chatSessionsMap[sessionId] && !chatSessionsMap[sessionId]?.importedAt) {
         return handleRestoreChat(sessionId);
       }
       try {
@@ -1339,6 +1373,19 @@ export function App() {
     notify: setBanner,
   });
 
+  async function openDeletion(id: string, title: string) {
+    // An older folder scan must never replace the chat being confirmed.
+    const request = ++deletePreviewSeq.current;
+    try {
+      const folder = await deletionFolder(id);
+      if (request !== deletePreviewSeq.current) return;
+      setPendingDelete({ id, title, folder });
+    } catch {
+      if (request !== deletePreviewSeq.current) return;
+      setBanner({ kind: "error", text: "Could not check this chat. Try again." });
+    }
+  }
+
   const sidebarNode = (
     <Sidebar
       controller={sidebarController}
@@ -1364,6 +1411,7 @@ export function App() {
       }}
       onNewChat={() => void handleNewChatInWorkspace(null)}
       onArchiveRecent={handleArchive}
+      onDeleteChat={openDeletion}
       onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
       places={worktrees.places}
       onNewWorktree={worktrees.openNewWorktree}
@@ -1386,6 +1434,27 @@ export function App() {
 
   return (
     <>
+      {pendingDelete && !deleted.has(pendingDelete.id) && (
+        <DeleteChatDialog
+          key={pendingDelete.id}
+          title={pendingDelete.title}
+          folder={pendingDelete.folder}
+          running={!!chatSessionsMap[pendingDelete.id]?.activeTurnId}
+          onClose={() => setPendingDelete(null)}
+          onConfirm={async trash => {
+            const outcome = await deleteChat(pendingDelete.id, trash);
+            forgetChat(pendingDelete.id);
+            setLastArchived(null);
+            const text = {
+              kept: "Chat deleted. All files kept.",
+              trashed: "Chat deleted. Original folder moved to Trash.",
+              protected: "Chat deleted. The folder was kept because it could not be verified as safe to move.",
+              unavailable: "Chat deleted. Trash unavailable. The folder was kept.",
+            }[outcome];
+            setBanner({ kind: outcome === "trashed" || outcome === "kept" ? "success" : "info", text });
+          }}
+        />
+      )}
       {activeView === "settings" && banner && (
         <div
           className={`gm-banner ${banner.kind}`}
@@ -1521,6 +1590,15 @@ export function App() {
                   style={{ margin: "10px 14px 0" }}
                 >
                   <span>This chat is archived.</span>
+                  {selectedLiveSession.projectId !== null && (
+                    <button
+                      type="button"
+                      className="gm-ghost-btn"
+                      onClick={() => void openDeletion(selectedLiveSession.sessionId, selectedLiveSession.title)}
+                    >
+                      Delete chat…
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="gm-ghost-btn"

@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { overlapsFolder } from "./chat/private-folder.js";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -57,6 +59,7 @@ import {
   RevealEnvRequestSchema,
   SendTurnRequestSchema,
   MoveChatSessionRequestSchema,
+  DeleteChatRequestSchema,
   UpdateChatSettingsRequestSchema,
   SidebarCatalogSchema,
   SidebarStatePatchSchema,
@@ -1116,6 +1119,31 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     }
 
+    const deletion = /^\/api\/chat\/sessions\/([^/]+)\/delete$/.exec(pathname);
+    if (deletion && (method === "GET" || method === "POST")) {
+      const id = safeDecodePathParam(deletion[1]!);
+      if (method === "GET") {
+        if (!chatRuntime.peekSession(id) &&
+            !sessionImportService.listImportedSessions({ includeArchived: true }).some(s => s.id === id)) {
+          return { status: 404, body: { error: "chat_session_not_found" } };
+        }
+        return { status: 200, body: { folder: await chatRuntime.deletionFolder(id) } };
+      }
+      const choice = DeleteChatRequestSchema.safeParse(await readBody());
+      if (!choice.success) return { status: 400, body: { error: "invalid_chat_deletion" } };
+      try {
+        const outcome = await chatRuntime.deleteSession(id, choice.data.trash);
+        broadcastEverywhere({ type: "chat_session_deleted", sessionId: id });
+        await agentTools.chatDeleted(id).catch(() => console.warn("Could not clear chat notifications"));
+        return { status: 200, body: { outcome } };
+      } catch (error) {
+        if (error instanceof ChatSessionNotFoundError) {
+          return { status: 404, body: { error: "chat_session_not_found" } };
+        }
+        return { status: 409, body: { error: "delete_failed", message: "Could not stop or delete this chat. Try again." } };
+      }
+    }
+
     const archiveRecent = /^\/api\/chat\/sessions\/([^/]+)\/archive$/.exec(pathname);
     if (method === "POST" && archiveRecent) {
       const id = safeDecodePathParam(archiveRecent[1]!);
@@ -2053,6 +2081,17 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     prepareBranchNaming: (workspaceId) => worktrees!.prepareBranchNaming(workspaceId),
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
     isRemoving: removing.has,
+    hideImport: id => sessionImportService.hideImport(id),
+    folderInUse: path =>
+      sessionImportService.protectsFolder(other => overlapsFolder(path, other)) ||
+      removing.hasToolIn(path) ||
+      ptyManager.list().some(t => t.status === "running" && overlapsFolder(path, t.cwd)),
+    moveToTrash: path => {
+      // -s makes the macOS utility fail if it could not move the folder.
+      // Never emulate Trash by deleting files.
+      if (process.platform !== "darwin") throw new Error("Trash unavailable");
+      execFileSync("/usr/bin/trash", ["-s", path], { stdio: "ignore" });
+    },
     resolveImportedSession: (sessionId) =>
       sessionImportService
         .listImportedSessions({ includeArchived: true })

@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import {
   ACCESS_RANK,
   ChatSessionStateSchema,
+  OriginalChatFolderSchema,
   accountOrderScopeId,
   privateWorkspaceId,
   type AccountSwitchedNotice,
@@ -17,6 +18,7 @@ import {
   type ChatToolCall,
   type ContinuityMode,
   type CreateChatSessionRequest,
+  type DeleteChatResult,
   type MoveChatSessionRequest,
   type DaemonConfig,
   type ImportedSessionRecord,
@@ -34,7 +36,7 @@ import {
   type SessionTranscript,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
-import { allocatePrivateFolder, isPrivateWorkspace, ownsPrivateWorkspace, verifyPrivateFolder } from "./private-folder.js";
+import { allocatePrivateFolder, isPrivateWorkspace, ownsPrivateWorkspace, overlapsFolder, verifiedOriginal, verifyPrivateFolder } from "./private-folder.js";
 import {
   acpMcpServers,
   AGENT_TOOLS_SERVER,
@@ -48,6 +50,7 @@ import {
 } from "../agent-tools/launch.js";
 import type { ToolCaller } from "../agent-tools/registry.js";
 import { generateBranchName, type NamingLaunch, type StartBranchNaming } from "./branch-name.js";
+import { nestedRepositories } from "../worktrees/inspect.js";
 import { describeGit } from "../worktrees/describe.js";
 import {
   buildStructuredContextHandoff,
@@ -249,6 +252,9 @@ export class ChatDirectoryError extends Error {
 
 export interface ChatRuntimeOptions {
   documentsDir?: string;
+  folderInUse?: (path: string) => boolean;
+  moveToTrash?: (path: string) => void;
+  hideImport?: (id: string) => void;
   homeDir: string;
   getConfig: () => DaemonConfig;
   baseEnv?: NodeJS.ProcessEnv;
@@ -756,7 +762,7 @@ function signalProcessGroupOrChild(
 async function terminateProcessGroup(
   child: ChildProcessWithoutNullStreams,
   graceMs = CANCEL_GRACE_MS,
-): Promise<void> {
+): Promise<boolean> {
   try {
     child.stdin.end();
   } catch {
@@ -790,13 +796,14 @@ async function terminateProcessGroup(
       poll.unref();
     });
 
+  let stopped = true;
   // Always signal the child's entire process group even if the leader already exited,
   // so surviving descendants cannot outlive cancellation or shutdown.
   if (isStillAlive()) {
     signalProcessGroupOrChild(child, "SIGTERM");
     if (!(await waitUntilGroupGone(graceMs))) {
       signalProcessGroupOrChild(child, "SIGKILL");
-      await waitUntilGroupGone(350);
+      stopped = await waitUntilGroupGone(350);
     }
   }
 
@@ -811,6 +818,7 @@ async function terminateProcessGroup(
   } catch {
     // Ignore already destroyed streams.
   }
+  return stopped;
 }
 
 function writeNdjson(child: ChildProcessWithoutNullStreams, payload: Record<string, unknown>): void {
@@ -875,6 +883,8 @@ export class ChatRuntimeManager {
   private readonly accountManager?: AccountManager;
   private readonly turnRouter?: TurnRouter;
   private readonly sessions = new Map<string, ChatSessionState>();
+  private readonly deleting = new Set<string>();
+  private readonly retained = new Map<string, NonNullable<ChatSessionState["originalFolder"]>>();
   private readonly hydrating = new Map<string, Promise<ChatSessionState | null>>();
   // Check inline before mutating: awaiting a helper on the uncontended path would allow a move to start.
   private readonly moving = new Map<string, Promise<void>>();
@@ -944,14 +954,38 @@ export class ChatRuntimeManager {
     await sweepStaleHandoffFiles(options.homeDir).catch(() => undefined);
     await new AttachmentStore(options.homeDir).sweep(sessionsDir).catch(() => undefined);
     const loaded: ChatSessionState[] = [];
+    const retained = new Map<string, NonNullable<ChatSessionState["originalFolder"]>>();
     try {
       const entries = await readdir(sessionsDir);
       for (const name of entries) {
         if (!name.endsWith(".json")) continue;
         try {
           const raw = await readFile(join(sessionsDir, name), "utf8");
-          const session = ChatSessionStateSchema.parse(JSON.parse(raw));
+          const data = JSON.parse(raw);
+          if (data.deleted === true) {
+            const id = name.slice(0, -5);
+            if (data.imported) options.hideImport?.(id);
+            const folder = OriginalChatFolderSchema.safeParse(data.originalFolder);
+            if (folder.success && folder.data.sessionId === id) retained.set(id, folder.data);
+            continue;
+          }
+          const session = ChatSessionStateSchema.parse(data);
           if (session.projectId === undefined) session.projectId = session.workspaceId;
+          // A crash can leave a draft plus a completed reservation. Never
+          // create or adopt a directory from a pending (path-only) reservation.
+          if (!session.cwd && name === session.sessionId + ".json") {
+            const reservation = join(sessionsDir, name + ".reservation");
+            const saved = await readFile(reservation, "utf8").catch(() => null);
+            if (saved) {
+              try {
+                const original = OriginalChatFolderSchema.parse(JSON.parse(saved));
+                const restored = { ...session, cwd: original.path, originalFolder: original };
+                if (verifiedOriginal(restored, options.documentsDir)) Object.assign(session, restored);
+              } catch {
+                // An incomplete reservation is handled on the next send.
+              }
+            }
+          }
           loaded.push(session);
         } catch {
           // Skip malformed session file rather than blocking daemon boot.
@@ -960,7 +994,9 @@ export class ChatRuntimeManager {
     } catch {
       // Directory empty or unreadable.
     }
-    return new ChatRuntimeManager(sessionsDir, options, loaded);
+    const runtime = new ChatRuntimeManager(sessionsDir, options, loaded);
+    for (const [id, folder] of retained) runtime.retained.set(id, folder);
+    return runtime;
   }
 
   private getSecretsForProvider(provider: ChatSessionProvider): string[] {
@@ -1044,8 +1080,9 @@ export class ChatRuntimeManager {
     const state =
       this.sessions.get(sessionId) ?? (await this.hydrateImportedSessionIfPresent(sessionId));
     while (this.moving.has(sessionId)) await this.moving.get(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     if (this.disposed) throw new Error("Chat runtime is shutting down");
-    if (!state) throw new ChatSessionNotFoundError(sessionId);
+    if (!state || this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
     const line = note.text.replace(/\s+/g, " ").trim();
     const text = line.length > PLUGIN_NOTE_CHARS ? `${line.slice(0, PLUGIN_NOTE_CHARS - 1)}…` : line;
@@ -1086,8 +1123,9 @@ export class ChatRuntimeManager {
     const state =
       this.sessions.get(sessionId) ?? (await this.hydrateImportedSessionIfPresent(sessionId));
     while (this.moving.has(sessionId)) await this.moving.get(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     if (this.disposed) throw new Error("Chat runtime is shutting down");
-    if (!state) throw new ChatSessionNotFoundError(sessionId);
+    if (!state || this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
     if (state.status === "waiting_for_quota") {
       throw new ChatSettingsHeldError(
@@ -1148,9 +1186,9 @@ export class ChatRuntimeManager {
     return this.summaries(true);
   }
 
-  private summaries(includeArchivedRecents: boolean): ChatSessionState[] {
+  private summaries(includeArchived: boolean): ChatSessionState[] {
     return [...this.sessions.values()]
-      .filter((state) => !state.archivedAt || (includeArchivedRecents && state.projectId === null))
+      .filter((state) => !state.archivedAt || includeArchived)
       .map((state) => ({
         ...state,
         pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
@@ -1168,7 +1206,7 @@ export class ChatRuntimeManager {
   async moveSession(sessionId: string, request: MoveChatSessionRequest): Promise<ChatSessionState> {
     const state = this.sessions.get(sessionId) ?? await this.hydrateImportedSessionIfPresent(sessionId);
     if (this.disposed) throw new Error("Chat runtime is shutting down");
-    if (!state || !this.sessionFilePath(sessionId)) throw new ChatSessionNotFoundError(sessionId);
+    if (!state || this.sessions.get(sessionId) !== state || !this.sessionFilePath(sessionId)) throw new ChatSessionNotFoundError(sessionId);
     if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
     if (this.isBusy(sessionId)) throw new ChatTurnConflictError(sessionId);
     if (request.revision !== state.revision) throw new ChatRevisionConflictError(sessionId);
@@ -1217,17 +1255,94 @@ export class ChatRuntimeManager {
   }
 
   isBusy(sessionId: string): boolean {
-    return this.activeTurns.has(sessionId) || this.moving.has(sessionId);
+    return this.activeTurns.has(sessionId) || this.moving.has(sessionId) || this.deleting.has(sessionId);
+  }
+
+  async deletionFolder(id: string): Promise<string | null> {
+    const path = this.deletionCandidate(id);
+    if (!path) return null;
+    try {
+      if ((await nestedRepositories(path)).length) return null;
+    } catch {
+      // A directory we cannot inspect could contain another project.
+      return null;
+    }
+    return this.deletionCandidate(id) === path ? path : null;
+  }
+
+  private deletionCandidate(id: string): string | null {
+    const state = this.sessions.get(id);
+    if (!state || this.activeTurns.has(id) || this.moving.has(id)) return null;
+    const path = state.originalFolder?.path;
+    if (!path || !this.options.folderInUse || this.options.folderInUse(path) || this.options.isRemoving?.(path)) {
+      return null;
+    }
+    for (const other of this.sessions.values()) {
+      if (other === state) continue;
+      if (other.workspaceId === privateWorkspaceId(id) || overlapsFolder(path, other.cwd) ||
+          overlapsFolder(path, other.originalFolder?.path ?? "")) return null;
+    }
+    return verifiedOriginal(state, this.options.documentsDir);
+  }
+
+  async deleteSession(id: string, trash: boolean): Promise<DeleteChatResult["outcome"]> {
+    const file = this.sessionFilePath(id);
+    const imported = !!this.options.resolveImportedSession?.(id);
+    if (!file || (!this.sessions.has(id) && !imported)) throw new ChatSessionNotFoundError(id);
+    if (this.deleting.has(id) || this.moving.has(id)) throw new ChatTurnConflictError(id);
+    this.deleting.add(id);
+    try {
+      const requested = trash && !imported ? this.deletionCandidate(id) : null;
+      await this.cancelTurn(id, "user_cancel", undefined, true);
+      await this.waitForIdle(id);
+      await this.hydrating.get(id);
+      await this.sessionWriteQueues.get(id);
+      if (this.activeTurns.has(id)) throw new ChatTurnConflictError(id);
+      const state = this.sessions.get(id);
+      // Children still verify their workspace against the original owner's identity.
+      const originalFolder = [...this.sessions.values()].some(s => s !== state && s.workspaceId === privateWorkspaceId(id))
+        ? state?.originalFolder : undefined;
+      if (originalFolder || imported) {
+        await writeJsonAtomic0600(file, { deleted: true, imported, originalFolder });
+        if (originalFolder) this.retained.set(id, originalFolder);
+        if (imported) this.options.hideImport?.(id);
+      } else {
+        await unlink(file);
+      }
+      await unlink(file + ".reservation").catch(() => undefined);
+      this.allowedGrantsBySession.delete(id);
+      try {
+        if (!trash) return "kept";
+        if (!requested || requested !== await this.deletionFolder(id)) return "protected";
+        // Do not yield between the last ownership check and the synchronous OS call.
+        if (this.deletionCandidate(id) !== requested) return "protected";
+        if (!this.options.moveToTrash) return "unavailable";
+        try {
+          this.options.moveToTrash(requested);
+          return "trashed";
+        } catch {
+          return "unavailable";
+        }
+      } finally {
+        this.sessions.delete(id);
+      }
+    } finally {
+      this.deleting.delete(id);
+    }
   }
 
   async archiveSession(sessionId: string): Promise<void> {
     while (this.moving.has(sessionId)) await this.moving.get(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state) throw new ChatSessionNotFoundError(sessionId);
     // Marked first, so that nothing can start a turn while the current one stops.
     state.archivedAt = new Date().toISOString();
     this.bumpRevision(state);
     await this.cancelTurn(sessionId);
+    // A deletion can finish while the archive is waiting for the same turn.
+    if (this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     await this.persistSession(state);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
   }
@@ -1243,6 +1358,7 @@ export class ChatRuntimeManager {
   /** Lets a restored chat take turns again after an agent had archived it. */
   async unarchiveSession(sessionId: string): Promise<void> {
     while (this.moving.has(sessionId)) await this.moving.get(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state?.archivedAt) return;
     state.archivedAt = undefined;
@@ -1281,6 +1397,7 @@ export class ChatRuntimeManager {
   private async hydrateImportedSessionIfPresent(
     sessionId: string,
   ): Promise<ChatSessionState | null> {
+    if (this.deleting.has(sessionId)) return null;
     const already = this.sessions.get(sessionId);
     if (already) return already;
 
@@ -1353,6 +1470,7 @@ export class ChatRuntimeManager {
     const now = new Date().toISOString();
     const sessionId = `chat-${randomUUID()}`;
     const parent = origin.parentSessionId ? this.sessions.get(origin.parentSessionId) : undefined;
+    if (parent && this.deleting.has(parent.sessionId)) throw new ChatTurnConflictError(parent.sessionId);
     let workspaceId = request.workspaceId;
     let projectId = request.workspaceId;
     let cwd: string;
@@ -1489,13 +1607,13 @@ export class ChatRuntimeManager {
       if ((this.stopRequests.get(sessionId) ?? 0) !== stopsBefore) {
         throw new ChatTurnStoppedError(sessionId);
       }
-      if (this.moving.has(sessionId)) throw new ChatTurnConflictError(sessionId);
+      if (this.deleting.has(sessionId) || this.moving.has(sessionId) || this.sessions.get(sessionId) !== state) throw new ChatTurnConflictError(sessionId);
       // The mode may have changed while this message waited.
       refuseWiderAccess();
       if (isPrivateWorkspace(state)) {
         try {
           if (state.cwd) {
-            verifyPrivateFolder(state, this.sessions);
+            verifyPrivateFolder(state, this.sessions, this.retained);
           } else {
             const title = state.title === "New chat" ? deriveTitle(request.prompt || files[0]!.name) : state.title;
             const file = this.sessionFilePath(sessionId);
@@ -1745,6 +1863,7 @@ export class ChatRuntimeManager {
     sessionId: string,
     reason: QuotaWaitCancelReason = "user_cancel",
     turnId?: string,
+    requireStop = false,
   ): Promise<boolean> {
     const run = this.activeTurns.get(sessionId);
     if (turnId !== undefined && run?.turnId !== turnId) return false;
@@ -1774,19 +1893,22 @@ export class ChatRuntimeManager {
       }
     }
 
+    let stopped = true;
     try {
       await run.cancelHook?.();
     } catch {
-      // Fall through to process group termination.
+      // Still try to stop the child, but do not discard a chat on a failed stop.
+      stopped = false;
     }
 
     if (run.child) {
       // Give the provider a brief moment to react to the protocol interrupt before SIGTERM.
       await new Promise((r) => setTimeout(r, INTERRUPT_GRACE_MS));
       if (run.child) {
-        await terminateProcessGroup(run.child, CANCEL_GRACE_MS);
+        if (!await terminateProcessGroup(run.child, CANCEL_GRACE_MS)) stopped = false;
       }
     }
+    if (requireStop && !stopped) throw new ChatTurnConflictError(sessionId);
     return true;
   }
 
@@ -1953,7 +2075,7 @@ export class ChatRuntimeManager {
   }
 
   private launchDirectory(state: ChatSessionState): string {
-    if (isPrivateWorkspace(state)) verifyPrivateFolder(state, this.sessions);
+    if (isPrivateWorkspace(state)) verifyPrivateFolder(state, this.sessions, this.retained);
     if (!state.cwd) throw new Error("Missing chat directory");
     return state.cwd;
   }
