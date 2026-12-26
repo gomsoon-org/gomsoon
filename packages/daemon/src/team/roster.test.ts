@@ -1,0 +1,817 @@
+/**
+ * Membership against the real journal on disk, the real sign-in module and the
+ * real VM gateway. Only the VM and the provider CLI inside it are stand-ins.
+ */
+import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TeamResponseSchema, type Actor } from "@gomsoon/protocol";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Egress } from "./egress.js";
+import type { CliEvents, Guest } from "./guest.js";
+import type { Identity } from "./identity.js";
+import { openTeam, transact, type TeamState } from "./journal.js";
+import { login, providerSession, revokeLogin } from "./login.js";
+import {
+  actorFor, allowed, authorized, bindGuest, closeTeam, createShare, endShare, leave, memberLogin, permits, removeMember,
+  track,
+} from "./roster.js";
+import {
+  approveInvite, cancelInvite, claimant, claimStatus, createInvite, enroll, rejectInvite,
+} from "./enrollment.js";
+
+const host = vi.hoisted(() => ({
+  openGuest: undefined as unknown as () => Promise<unknown>,
+}));
+vi.mock("./guest.js", () => ({
+  openGuest: () => host.openGuest(),
+  startCli: async (guest: { attach(events: CliEvents): unknown }, events: CliEvents) => guest.attach(events),
+  guestEgress: (guest: { egress: Egress }) => guest.egress,
+}));
+
+/** A sign-in VM whose CLI accepts the sign-in at once. */
+class FakeVm {
+  readonly egress = new Egress(async () => {});
+  closed = false;
+  stuck = false;
+  private events?: CliEvents;
+  attach(events: CliEvents) {
+    this.events = events;
+    const emit = (message: object) => queueMicrotask(() => events.data(JSON.stringify(message) + "\n"));
+    return {
+      write: async (text: string) => {
+        for (const row of text.trim().split("\n")) {
+          const { id, method } = JSON.parse(row);
+          if (id === undefined) continue;
+          if (method === "account/login/start") {
+            emit({ id, result: {
+              type: "chatgptDeviceCode", loginId: "login-1",
+              verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-12345",
+            } });
+            emit({ method: "account/login/completed", params: { loginId: "login-1", success: true } });
+          } else {
+            emit({ id, result: method === "account/read" ? { account: { type: "chatgpt" } } : {} });
+          }
+        }
+      },
+    };
+  }
+  async close() {
+    if (this.stuck) throw new Error("Guest shutdown timed out");
+    this.closed = true;
+    this.egress.close();
+    this.events?.end();
+  }
+}
+
+let vms: FakeVm[] = [];
+host.openGuest = async () => {
+  const vm = new FakeVm();
+  vms.push(vm);
+  return vm;
+};
+
+let home = "";
+const signIns: Identity[] = [];
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "gomsoon-team-"));
+  openTeam(home);
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  for (const vm of vms) vm.stuck = false;
+  while (signIns.length) await revokeLogin(signIns.pop()!).catch(() => {});
+  vms = [];
+  await closeTeam();
+  await rm(home, { recursive: true, force: true });
+});
+
+let count = 0;
+async function shared(share = "share-" + ++count) {
+  return createShare(share, { project: "project-1", device: "owner-device", name: "Owner" });
+}
+
+async function invited(owner: Actor, device = "device-a", name = "Sam") {
+  const { invite, secret } = await createInvite(owner);
+  const code = await enroll(owner.share, invite, device, name, secret);
+  return { invite, secret, code, device };
+}
+
+async function joined(owner: Actor, device = "device-a", name = "Sam") {
+  const { invite } = await invited(owner, device, name);
+  await approveInvite(owner, invite, device);
+  return (await actorFor(owner.share, device))!;
+}
+
+/** As after a daemon restart: everything held in memory is gone. */
+async function restart() {
+  await closeTeam();
+  openTeam(home);
+}
+
+const saved = (share: string) => join(home, "team", share + ".json");
+const stored = (share: string) => transact(share, (state) => structuredClone(state));
+const members = async (share: string) => (await stored(share)).members.map((m) => [m.device, m.state]);
+
+/** Makes every later replacement of the saved file fail on the real disk, until undone. */
+async function unwritable(share: string) {
+  await rename(saved(share), saved(share) + ".aside");
+  await mkdir(saved(share));
+  return async () => {
+    await rm(saved(share), { recursive: true });
+    await rename(saved(share) + ".aside", saved(share));
+  };
+}
+
+/** Replaces the disk sync of a file or of a folder. */
+async function onSync(of: "file" | "folder", run: (real: () => Promise<void>) => Promise<void>) {
+  const probe = await open(join(home, "probe"), "w");
+  const prototype = Object.getPrototypeOf(probe) as FileHandle;
+  await probe.close();
+  const sync = prototype.sync;
+  return vi.spyOn(prototype, "sync").mockImplementation(async function (this: FileHandle) {
+    const real = () => sync.call(this);
+    return (await this.stat()).isDirectory() === (of === "folder") ? run(real) : real();
+  });
+}
+
+const fail = async () => {
+  throw Object.assign(new Error("EIO"), { code: "EIO" });
+};
+
+/** The three points at which saving can fail, each broken once or until undone. */
+const faults = {
+  "the new file cannot be synced": async () => {
+    let left = 1;
+    const spy = await onSync("file", (real) => (left-- > 0 ? fail() : real()));
+    return async () => spy.mockRestore();
+  },
+  "the folder cannot be synced": async () => {
+    let left = 1;
+    const spy = await onSync("folder", (real) => (left-- > 0 ? fail() : real()));
+    return async () => spy.mockRestore();
+  },
+  "the file cannot be replaced": unwritable,
+};
+
+const day = 24 * 60 * 60 * 1000;
+const issued = Date.UTC(2026, 0, 1);
+function clock(at: number) {
+  if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(at);
+}
+
+describe("allowed", () => {
+  const actor: Actor = { share: "s", member: "m", role: "member", epoch: 1 };
+
+  it("invalidates a prepared response", () => {
+    expect(allowed(actor, 2, true)).toBe(false);
+    expect(allowed(actor, 1, false)).toBe(false);
+  });
+
+  it("accepts only the current epoch of an active member", () => {
+    expect(allowed(actor, 1, true)).toBe(true);
+  });
+});
+
+describe("enrollment", () => {
+  it("admits a claimant only after the owner approves the device that was shown", async () => {
+    const owner = await shared();
+    expect(owner).toEqual({ share: owner.share, member: owner.member, role: "owner", epoch: 1 });
+
+    const made = await createInvite(owner);
+    const code = await enroll(owner.share, made.invite, "device-a", "Sam", made.secret);
+    expect(code).toMatch(/^\d{6}$/);
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    const pending = await claimStatus(owner.share, made.invite, "device-a", made.secret);
+    expect(pending).toEqual({ state: "pending", code });
+    const shown = await claimant(owner, made.invite);
+    expect(shown).toEqual({ invite: made.invite, device: "device-a", name: "Sam", code });
+
+    // What goes on the wire is what the protocol accepts.
+    const envelope = { version: 1, share: owner.share, request: "r1" };
+    for (const [type, body] of [["invite", made], ["claim", pending], ["claimant", shown]] as const) {
+      expect(TeamResponseSchema.safeParse({ ...envelope, type, body }).success).toBe(true);
+    }
+
+    const member = await approveInvite(owner, made.invite, "device-a");
+    expect(await actorFor(owner.share, "device-a")).toEqual({ share: owner.share, member, role: "member", epoch: 1 });
+    expect(await claimStatus(owner.share, made.invite, "device-a", made.secret)).toEqual({ state: "approved", member });
+  });
+
+  it("neither consumes a link nor tells anything without its secret", async () => {
+    const owner = await shared();
+    const { invite, secret } = await createInvite(owner);
+    const wrong = "x".repeat(43);
+    await expect(enroll(owner.share, invite, "device-b", "Sam", wrong)).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(enroll(owner.share, "nothing", "device-b", "Sam", secret)).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(enroll("unknown", invite, "device-b", "Sam", secret)).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(claimStatus(owner.share, invite, "device-b", secret)).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await readdir(join(home, "team"))).toEqual([owner.share + ".json"]);
+
+    expect(await enroll(owner.share, invite, "device-a", "Sam", secret)).toMatch(/^\d{6}$/);
+  });
+
+  it("keeps no invite secret on disk, in a file only its owner can read", async () => {
+    const owner = await shared();
+    const { secret } = await invited(owner);
+    expect(await readFile(saved(owner.share), "utf8")).not.toContain(secret);
+    expect((await stat(saved(owner.share))).mode & 0o777).toBe(0o600);
+    expect((await stat(join(home, "team"))).mode & 0o777).toBe(0o700);
+    expect(await readdir(join(home, "team"))).toEqual([owner.share + ".json"]);
+  });
+
+  it("lets only one of two devices with the same name in, across restarts", async () => {
+    const owner = await shared();
+    const { invite, secret } = await createInvite(owner);
+    const claims = await Promise.allSettled(["device-a", "device-b"].map((device) =>
+      enroll(owner.share, invite, device, "Sam", secret)));
+    expect(claims.map((c) => c.status)).toEqual(["fulfilled", "rejected"]);
+
+    await restart();
+    await expect(enroll(owner.share, invite, "device-b", "Sam", secret)).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(approveInvite(owner, invite, "device-b")).rejects.toMatchObject({ code: "stale" });
+    await Promise.all([approveInvite(owner, invite, "device-a"), approveInvite(owner, invite, "device-a")]);
+
+    await restart();
+    await expect(enroll(owner.share, invite, "device-b", "Sam", secret)).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(approveInvite(owner, invite, "device-b")).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await actorFor(owner.share, "device-b")).toBeUndefined();
+    expect(await members(owner.share)).toEqual([["owner-device", "active"], ["device-a", "active"]]);
+  });
+
+  it("answers a repeated claim alike just before the invite expires", async () => {
+    clock(issued);
+    const owner = await shared();
+    const { invite, secret, code } = await invited(owner);
+    clock(issued + day - 1);
+    await restart();
+    expect(await enroll(owner.share, invite, "device-a", "Another name", secret)).toBe(code);
+    expect((await claimant(owner, invite)).name).toBe("Sam");
+  });
+
+  it("closes the invite for good when the same device retries at expiry", async () => {
+    clock(issued);
+    const owner = await shared();
+    const made = await createInvite(owner);
+    expect(made.expiresAt).toBe(new Date(issued + day).toISOString());
+    await enroll(owner.share, made.invite, "device-a", "Sam", made.secret);
+    clock(issued + day);
+    await expect(enroll(owner.share, made.invite, "device-a", "Sam", made.secret))
+      .rejects.toMatchObject({ code: "expired" });
+
+    // A clock set back must not reopen what was found to be expired.
+    clock(issued + 1);
+    await restart();
+    await expect(approveInvite(owner, made.invite, "device-a")).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await claimStatus(owner.share, made.invite, "device-a", made.secret)).toEqual({ state: "closed" });
+  });
+
+  it.each(["approve", "claim status", "claimant", "reject"])(
+    "stores the expiry that %s finds, and admits nobody",
+    async (action) => {
+      clock(issued);
+      const owner = await shared();
+      const { invite, secret } = await invited(owner);
+      clock(issued + day);
+      if (action === "approve") {
+        await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({ code: "expired" });
+      } else if (action === "claim status") {
+        expect(await claimStatus(owner.share, invite, "device-a", secret)).toEqual({ state: "closed" });
+      } else if (action === "claimant") {
+        await expect(claimant(owner, invite)).rejects.toMatchObject({ code: "expired" });
+      } else {
+        await rejectInvite(owner, invite, "device-a");
+      }
+      clock(issued + 1);
+      await restart();
+      await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({ code: "not_allowed" });
+      expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    },
+  );
+
+  it("stores the expiry of an unclaimed invite that a status request finds", async () => {
+    clock(issued);
+    const owner = await shared();
+    const { invite, secret } = await createInvite(owner);
+    clock(issued + day);
+    await expect(claimStatus(owner.share, invite, "device-a", secret)).rejects.toMatchObject({ code: "not_allowed" });
+    clock(issued + 1);
+    await restart();
+    await expect(enroll(owner.share, invite, "device-a", "Sam", secret)).rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it("approves nobody while the clock is behind the issue time", async () => {
+    clock(issued);
+    const owner = await shared();
+    const { invite } = await invited(owner);
+    clock(issued - 1);
+    await expect(approveInvite(owner, invite, "device-a")).rejects.toThrow();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    await cancelInvite(owner, invite);
+    clock(issued + 1);
+    await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it.each([
+    ["cancelled", (owner: Actor, invite: string) => cancelInvite(owner, invite)],
+    ["rejected", (owner: Actor, invite: string) => rejectInvite(owner, invite, "device-a")],
+  ])("never revives a %s invite", async (_, close) => {
+    const owner = await shared();
+    const { invite, secret } = await invited(owner);
+    await close(owner, invite);
+    await restart();
+    await expect(enroll(owner.share, invite, "device-a", "Sam", secret)).rejects.toThrow();
+    await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await claimStatus(owner.share, invite, "device-a", secret)).toEqual({ state: "closed" });
+  });
+
+  it("does not reject the claim of a device the owner was not shown", async () => {
+    const owner = await shared();
+    const { invite } = await invited(owner);
+    await expect(rejectInvite(owner, invite, "device-b")).rejects.toMatchObject({ code: "stale" });
+    await expect(approveInvite(owner, invite, "device-a")).resolves.toEqual(expect.any(String));
+  });
+
+  it("rejects a claim even while the clock is behind the issue time", async () => {
+    clock(issued);
+    const owner = await shared();
+    const { invite, secret } = await invited(owner);
+    clock(issued - 1);
+    await rejectInvite(owner, invite, "device-a");
+    expect((await stored(owner.share)).invites.map((i) => i.state)).toEqual(["closed"]);
+    clock(issued + 1);
+    expect(await claimStatus(owner.share, invite, "device-a", secret)).toEqual({ state: "closed" });
+  });
+
+  it("does not pretend to take back an invite that was used", async () => {
+    const owner = await shared();
+    const { invite } = await invited(owner);
+    await approveInvite(owner, invite, "device-a");
+    await expect(cancelInvite(owner, invite)).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(rejectInvite(owner, invite, "device-a")).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await actorFor(owner.share, "device-a")).toBeDefined();
+  });
+
+  it("records no claim for a device the owner could not name", async () => {
+    const owner = await shared();
+    const { invite, secret } = await createInvite(owner);
+    await expect(enroll(owner.share, invite, "a device", "Sam", secret)).rejects.toMatchObject({ code: "invalid" });
+    await expect(enroll(owner.share, invite, "device-a", "Sam", secret)).resolves.toMatch(/^\d{6}$/);
+  });
+
+  it.each([
+    ["cancellation", (owner: Actor, invite: string) => cancelInvite(owner, invite)],
+    ["rejection", (owner: Actor, invite: string) => rejectInvite(owner, invite, "device-a")],
+  ])("saves a %s that failed to save, when it is repeated", async (_, close) => {
+    const owner = await shared();
+    const { invite } = await invited(owner);
+    const mend = await unwritable(owner.share);
+    await expect(close(owner, invite)).rejects.toMatchObject({ code: "failed" });
+    await mend();
+    await close(owner, invite);
+    await restart();
+    await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it("honours a cancellation that failed to save, before anyone repeats it", async () => {
+    const owner = await shared();
+    const { invite } = await invited(owner);
+    const mend = await unwritable(owner.share);
+    await expect(cancelInvite(owner, invite)).rejects.toMatchObject({ code: "failed" });
+    await mend();
+    await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+  });
+
+  it("keeps one membership per device", async () => {
+    const owner = await shared();
+    const first = await invited(owner);
+    const second = await invited(owner);
+    await approveInvite(owner, first.invite, "device-a");
+    await expect(approveInvite(owner, second.invite, "device-a")).rejects.toMatchObject({ code: "not_allowed" });
+    const third = await createInvite(owner);
+    await expect(enroll(owner.share, third.invite, "device-a", "Sam", third.secret))
+      .rejects.toMatchObject({ code: "not_allowed" });
+    await expect(enroll(owner.share, third.invite, "owner-device", "Sam", third.secret))
+      .rejects.toMatchObject({ code: "not_allowed" });
+    // The link a member opened is still there for someone else.
+    await expect(enroll(owner.share, third.invite, "device-b", "Sam", third.secret)).resolves.toMatch(/^\d{6}$/);
+  });
+
+  it("lets only the current owner decide", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const open = await invited(owner, "device-b");
+    const other = await shared();
+    for (const actor of [member, { ...member, role: "owner" as const }, { ...owner, epoch: 2 },
+      { ...owner, member: member.member }, { ...other, share: owner.share }]) {
+      await expect(createInvite(actor)).rejects.toMatchObject({ code: "not_allowed" });
+      await expect(claimant(actor, open.invite)).rejects.toMatchObject({ code: "not_allowed" });
+      await expect(approveInvite(actor, open.invite, "device-b")).rejects.toMatchObject({ code: "not_allowed" });
+      await expect(rejectInvite(actor, open.invite, "device-b")).rejects.toMatchObject({ code: "not_allowed" });
+      await expect(cancelInvite(actor, open.invite)).rejects.toMatchObject({ code: "not_allowed" });
+      await expect(removeMember(actor, member.member)).rejects.toMatchObject({ code: "not_allowed" });
+      await expect(endShare(actor)).rejects.toMatchObject({ code: "not_allowed" });
+    }
+    await expect(removeMember(owner, owner.member)).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(leave(owner)).rejects.toMatchObject({ code: "not_allowed" });
+    expect(authorized(member)).toBe(true);
+  });
+
+  it.each(Object.entries(faults))("admits nobody when %s during approval", async (_, broken) => {
+    const owner = await shared();
+    const { invite, secret, code } = await invited(owner);
+    const mend = await broken(owner.share);
+    await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({ code: "failed" });
+    expect(authorized(owner)).toBe(true);
+    await mend();
+    await restart();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    expect(await claimStatus(owner.share, invite, "device-a", secret)).toEqual({ state: "pending", code });
+    await approveInvite(owner, invite, "device-a");
+    expect(await actorFor(owner.share, "device-a")).toBeDefined();
+  });
+});
+
+describe("removal", () => {
+  it("stops output, activities and reconnection at once and for good", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const other = await joined(owner, "device-b");
+    const sent: string[] = [];
+    const send = (who: Actor, chunk: string) => {
+      if (authorized(who)) sent.push(chunk);
+    };
+    const cancelled: string[] = [];
+    track(member, () => void cancelled.push("run"));
+    track(member, async () => void cancelled.push("download"));
+    track(member, () => void cancelled.push("finished"))();
+    track(other, () => void cancelled.push("other"));
+
+    send(member, "before");
+    await removeMember(owner, member.member);
+    send(member, "after");
+    send(other, "other");
+
+    expect(sent).toEqual(["before", "other"]);
+    expect(cancelled).toEqual(["run", "download"]);
+    expect(() => track(member, () => {})).toThrow();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    await restart();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    expect(authorized(member)).toBe(false);
+    expect(await actorFor(owner.share, "device-b")).toEqual(other);
+  });
+
+  it("tells a removed member nothing but that their request is closed", async () => {
+    const owner = await shared();
+    const { invite, secret } = await invited(owner);
+    const member = await approveInvite(owner, invite, "device-a");
+    await removeMember(owner, member);
+    expect(await claimStatus(owner.share, invite, "device-a", secret)).toEqual({ state: "closed" });
+    await expect(enroll(owner.share, invite, "device-a", "Sam", secret)).rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it("gives an actor no standing in another share's record", async () => {
+    const owner = await shared();
+    const other = await shared();
+    const record = await stored(owner.share);
+    expect(permits(record, owner)).toBe(true);
+    expect(permits(record, { ...owner, share: other.share })).toBe(false);
+  });
+
+  it("closes an invite the removed device still had waiting", async () => {
+    const owner = await shared();
+    const spare = await invited(owner);
+    const member = await joined(owner);
+    await removeMember(owner, member.member);
+    await expect(approveInvite(owner, spare.invite, "device-a")).rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it("admits a removed device again only as a new member", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    await removeMember(owner, member.member);
+    const again = await joined(owner);
+    expect(again.member).not.toBe(member.member);
+    expect(authorized(member)).toBe(false);
+  });
+
+  it("is ordered with other writes of the share", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const publish = (run: string) => transact(owner.share, (state: TeamState) => {
+      if (!permits(state, member)) return false;
+      state.completed.push(run);
+      return true;
+    });
+    const results = await Promise.all([publish("before"), removeMember(owner, member.member), publish("after")]);
+    expect(results).toEqual([true, undefined, false]);
+    await restart();
+    expect((await stored(owner.share)).completed).toEqual(["before"]);
+  });
+
+  it("refuses the member while the removal is still being saved", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let reached!: () => void;
+    const saving = new Promise<void>((resolve) => { reached = resolve; });
+    await onSync("file", async (real) => {
+      reached();
+      await held;
+      await real();
+    });
+    const removal = removeMember(owner, member.member);
+    await saving;
+    expect(authorized(member)).toBe(false);
+    expect(() => track(member, () => {})).toThrow();
+    release();
+    await removal;
+  });
+
+  it.each(Object.entries(faults))("keeps the member out when %s during removal", async (_, broken) => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const cancel = vi.fn();
+    track(member, cancel);
+    const mend = await broken(owner.share);
+
+    await expect(removeMember(owner, member.member)).rejects.toMatchObject({ code: "failed" });
+    expect(authorized(member)).toBe(false);
+    expect(cancel).toHaveBeenCalled();
+    expect(authorized(owner)).toBe(true);
+
+    await mend();
+    await removeMember(owner, member.member);
+    await restart();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+  });
+
+  it("saves an unsaved removal along with the next write", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const mend = await unwritable(owner.share);
+    await expect(removeMember(owner, member.member)).rejects.toThrow();
+    await expect(createInvite(owner)).rejects.toMatchObject({ code: "failed" });
+    await mend();
+    await createInvite(owner);
+    await restart();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+  });
+
+  it("remembers a cleanup that failed and runs it again on retry", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    let failures = 1;
+    const cancel = vi.fn(async () => {
+      if (failures-- > 0) throw new Error("still running");
+    });
+    track(member, cancel);
+
+    await expect(removeMember(owner, member.member)).rejects.toMatchObject({ code: "unavailable" });
+    expect(authorized(member)).toBe(false);
+    const pending = async () => (await stored(owner.share)).members.find((m) => m.id === member.member)!.cleanup;
+    expect(await pending()).toBe(true);
+
+    await removeMember(owner, member.member);
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(await pending()).toBe(false);
+  });
+
+  it("lets a member leave, and repeat that", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const cancel = vi.fn();
+    track(member, cancel);
+    await leave(member);
+    await leave(member);
+    await expect(leave({ ...member, epoch: member.epoch + 1 })).rejects.toMatchObject({ code: "not_allowed" });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(authorized(member)).toBe(false);
+    await restart();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    expect(await members(owner.share)).toEqual([["owner-device", "active"], ["device-a", "left"]]);
+  });
+
+  async function signIn(actor: Actor) {
+    const who = { share: actor.share, member: actor.member, provider: "codex" };
+    signIns.push(who);
+    expect(await login(who)).toBe("ready");
+    return { who, vm: vms.at(-1)! };
+  }
+
+  it("signs the removed member out of their provider, and nobody else", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const other = await joined(owner, "device-b");
+    const gone = await signIn(member);
+    const kept = await signIn(other);
+
+    await removeMember(owner, member.member);
+
+    expect(providerSession(gone.who)).toBeUndefined();
+    expect(gone.vm.closed).toBe(true);
+    expect(providerSession(kept.who)).toBeDefined();
+    expect(kept.vm.closed).toBe(false);
+  });
+
+  it("opens no sign-in VM for someone whose access is gone", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    signIns.push({ share: owner.share, member: member.member, provider: "codex" });
+    expect(await memberLogin(member, "codex")).toBe("ready");
+    await removeMember(owner, member.member);
+    await expect(async () => memberLogin(member, "codex")).rejects.toMatchObject({ code: "not_allowed" });
+    expect(vms).toHaveLength(1);
+  });
+
+  it("reports a sign-in it could not remove until a retry removes it", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const { who, vm } = await signIn(member);
+    vm.stuck = true;
+
+    await expect(removeMember(owner, member.member)).rejects.toMatchObject({ code: "unavailable" });
+    expect(providerSession(who)).toBeUndefined();
+    expect(authorized(member)).toBe(false);
+
+    vm.stuck = false;
+    await removeMember(owner, member.member);
+    expect(vm.closed).toBe(true);
+  });
+});
+
+describe("end of sharing", () => {
+  const project = () => ({ egress: new Egress(async () => {}) });
+
+  it("ends every access, sign-in, activity and network binding", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const open = await createInvite(owner);
+    const waiting = await invited(owner, "device-b");
+    const cancelled: string[] = [];
+    track(owner, () => void cancelled.push("owner"));
+    track(member, () => void cancelled.push("member"));
+    const bound = project();
+    await bindGuest(member, bound as unknown as Guest);
+    expect(bound.egress.projectShare()).toBe(owner.share);
+    const signedIn = [];
+    for (const actor of [owner, member]) {
+      const who = { share: owner.share, member: actor.member, provider: "codex" };
+      signIns.push(who);
+      await login(who);
+      signedIn.push(who);
+    }
+
+    await endShare(owner);
+
+    expect([authorized(owner), authorized(member)]).toEqual([false, false]);
+    expect(cancelled.sort()).toEqual(["member", "owner"]);
+    expect(bound.egress.projectShare()).toBeUndefined();
+    expect(signedIn.map(providerSession)).toEqual([undefined, undefined]);
+    expect(vms.map((vm) => vm.closed)).toEqual([true, true]);
+    const late = project();
+    await expect(async () => bindGuest(member, late as unknown as Guest)).rejects.toThrow();
+    expect(late.egress.projectShare()).toBeUndefined();
+    bound.egress.close();
+
+    await restart();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    expect(await actorFor(owner.share, "owner-device")).toBeUndefined();
+    await expect(enroll(owner.share, open.invite, "device-c", "Sam", open.secret)).rejects.toThrow();
+    await expect(approveInvite(owner, waiting.invite, "device-b")).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(createInvite(owner)).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await claimStatus(owner.share, waiting.invite, "device-b", waiting.secret)).toEqual({ state: "closed" });
+    // The record stays, and no epoch brings anyone back.
+    const record = await stored(owner.share);
+    expect(record.ended).toBe(true);
+    expect(permits(record, { ...owner, epoch: record.members[0]!.epoch })).toBe(false);
+    for (const actor of [member, { ...owner, role: "member" as const }]) {
+      await expect(endShare(actor)).rejects.toMatchObject({ code: "not_allowed" });
+    }
+    await endShare(owner);
+  });
+
+  it("needs a new approval to share the project again", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    await endShare(owner);
+    await expect(shared(owner.share)).rejects.toMatchObject({ code: "not_allowed" });
+    const next = await shared();
+    expect(await actorFor(next.share, "device-a")).toBeUndefined();
+    expect(authorized({ ...member, share: next.share })).toBe(false);
+  });
+
+  it.each(Object.entries(faults))("stays ended when %s", async (_, broken) => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const mend = await broken(owner.share);
+    await expect(endShare(owner)).rejects.toMatchObject({ code: "failed" });
+    expect([authorized(owner), authorized(member)]).toEqual([false, false]);
+    await mend();
+    await endShare(owner);
+    await restart();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+  });
+});
+
+describe("journal", () => {
+  it("never creates a share by reading it", async () => {
+    await shared();
+    expect(await actorFor("unknown", "device-a")).toBeUndefined();
+    await expect(transact("unknown", () => 1)).rejects.toMatchObject({ code: "not_found" });
+    await expect(transact("../escape", () => 1)).rejects.toMatchObject({ code: "not_found" });
+    expect((await readdir(join(home, "team"))).length).toBe(1);
+  });
+
+  it("refuses a share ID that exists, however it is capitalised", async () => {
+    const results = await Promise.allSettled([shared("Same"), shared("same"), shared("Same")]);
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected", "rejected"]);
+    expect(await actorFor("same", "owner-device")).toBeUndefined();
+    await restart();
+    expect(await actorFor("same", "owner-device")).toBeUndefined();
+    await expect(shared("SAME")).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await actorFor("Same", "owner-device")).toBeDefined();
+  });
+
+  it.each([
+    ["the new record cannot be synced", "file"],
+    ["the record's name cannot be synced", "folder"],
+  ] as const)("creates nothing when %s", async (_, of) => {
+    // Fails only once the record itself is being written.
+    const spy = await onSync(of, async (real) => {
+      const writing = (await readdir(join(home, "team"))).some((name) => name.startsWith("new.json"));
+      return writing ? fail() : real();
+    });
+    await expect(shared("new")).rejects.toMatchObject({ code: "failed" });
+    spy.mockRestore();
+    expect(await readdir(join(home, "team"))).toEqual([]);
+    expect(await actorFor("new", "owner-device")).toBeUndefined();
+    await expect(shared("new")).resolves.toBeDefined();
+  });
+
+  it("changes nothing when an update throws", async () => {
+    const owner = await shared();
+    await expect(transact(owner.share, (state) => {
+      state.completed.push("half");
+      throw new Error("no");
+    })).rejects.toThrow("no");
+    expect((await stored(owner.share)).completed).toEqual([]);
+  });
+
+  it("does not let a caller reach the stored state after its turn", async () => {
+    const owner = await shared();
+    const held = await transact(owner.share, (state) => state);
+    held.members.length = 0;
+    held.ended = true;
+    expect(authorized(owner)).toBe(true);
+  });
+
+  it("runs concurrent updates one at a time", async () => {
+    const owner = await shared();
+    await Promise.all(Array.from({ length: 20 }, (_, i) =>
+      transact(owner.share, (state) => void state.completed.push("run-" + i))));
+    await restart();
+    expect((await stored(owner.share)).completed).toHaveLength(20);
+  });
+
+  it("refuses a damaged record", async () => {
+    const owner = await shared();
+    await closeTeam();
+    await writeFile(saved(owner.share), "{\"version\":1");
+    openTeam(home);
+    await expect(actorFor(owner.share, "owner-device")).rejects.toMatchObject({ code: "failed" });
+    expect(authorized(owner)).toBe(false);
+  });
+
+  it("refuses everything once closed, and stops what was running", async () => {
+    const owner = await shared();
+    const cancel = vi.fn();
+    track(owner, cancel);
+    await closeTeam();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(authorized(owner)).toBe(false);
+    await expect(actorFor(owner.share, "owner-device")).rejects.toMatchObject({ code: "unavailable" });
+  });
+
+  it("uses the daemon's home folder, or GOMSOON_HOME without one", async () => {
+    await closeTeam();
+    const fromEnv = join(home, "from-env");
+    const explicit = join(home, "explicit");
+    vi.stubEnv("GOMSOON_HOME", fromEnv);
+    openTeam();
+    await shared("one");
+    expect(await readdir(join(fromEnv, "team"))).toEqual(["one.json"]);
+    expect(() => openTeam(explicit)).toThrow();
+    await closeTeam();
+    openTeam(explicit);
+    await shared("two");
+    expect(await readdir(join(explicit, "team"))).toEqual(["two.json"]);
+  });
+});
