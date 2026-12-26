@@ -31,7 +31,8 @@ import {
  * `HOLD` never answers, and `TOOL {"name":…,"args":…}` calls an agent tool.
  */
 const FAKE_CLAUDE = `#!/usr/bin/env node
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import readline from "node:readline";
 const argv = process.argv.slice(2);
 const at = argv.indexOf("--mcp-config");
@@ -43,6 +44,13 @@ const reply = (text) => {
 };
 readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
+  if (argv.includes("--no-session-persistence")) {
+    const account = process.env.CLAUDE_CONFIG_DIR ?? "default";
+    appendFileSync(fileURLToPath(import.meta.url) + ".requests", JSON.stringify({ account, line, tools: !!process.env.GOMSOON_MCP_TOKEN }) + "\\n");
+    if (line.includes("fix the login page")) console.log("fix-login");
+    else process.exitCode = 1;
+    return;
+  }
   const msg = JSON.parse(line);
   if (msg.type !== "user") return;
   const prompt = msg.message.content;
@@ -195,6 +203,68 @@ describe("worktree workspaces", () => {
     expect(readFileSync(join(two.cwd, "cart.ts"), "utf8")).toBe("from the second agent\n");
     expect(git(sandbox.repo, "status", "--porcelain").trim()).toBe("");
   }, 30_000);
+
+  it("renames the suggested branch from the first chat and keeps the checkout in place", async () => {
+    const made = await newWorktree(undefined, { suggestedName: "quiet-seoul" });
+    expect(made.git?.branch).toBe("quiet-seoul");
+    await daemon.close();
+    const now = new Date().toISOString();
+    const accounts = ["first", "backup"].map((id) => ({
+      id, provider: "claude", kind: "isolated", label: id, createdAt: now, updatedAt: now,
+    }));
+    write(home, "accounts.json", JSON.stringify({ version: 1, providers: { claude: { provider: "claude", accounts } } }));
+    daemon = await boot();
+    const first = await chatIn(made.id);
+    await say(first, "fix the login page");
+    await idle(first);
+    await waitFor(async () => {
+      const current = (await listed()).find((w) => w.id === made.id);
+      return current?.git?.branch === "fix-login" && current.name === "fix-login";
+    }, "rename");
+    expect((await listed()).find((w) => w.id === made.id)?.name).toBe("fix-login");
+    expect(git(made.cwd, "branch", "--show-current").trim()).toBe("fix-login");
+    expect(git(made.cwd, "branch", "--list", "quiet-seoul")).toBe("");
+    expect((await session(first)).messages.at(-1)?.text).toBe("claude says: fix the login page");
+    const next = await chatIn(made.id);
+    await say(next, "another login");
+    await idle(next);
+    const requests = readFileSync(join(sandbox.dir, "fake-claude.mjs.requests"), "utf8").trim().split("\n");
+    expect(requests).toHaveLength(1);
+    expect((await session(first)).activeAccountId).toBe("first");
+    expect(JSON.parse(requests[0]!)).toEqual({
+      line: expect.stringContaining("fix the login page"),
+      account: join(home, "accounts", "claude", "first"),
+      tools: false,
+    });
+  }, 25_000);
+
+  it("does not retry a failed naming request on a later chat after restart", async () => {
+    const made = await newWorktree();
+    const chat = await chatIn(made.id);
+    await say(chat, "name generation fails");
+    await idle(chat);
+    const log = join(sandbox.dir, "fake-claude.mjs.requests");
+    await waitFor(async () => existsSync(log), "first request");
+    await daemon.close();
+    daemon = await boot();
+    const later = await chatIn(made.id);
+    await say(later, "fix the login page");
+    await idle(later);
+    expect((await listed()).find((w) => w.id === made.id)?.pendingBranch).toBeUndefined();
+    expect(git(made.cwd, "branch", "--show-current").trim()).toBe(made.git?.branch);
+    expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
+  }, 20_000);
+
+  it("never submits a typed name for replacement even if it looks generated", async () => {
+    const made = await newWorktree("quiet-seoul");
+    const chat = await chatIn(made.id);
+    await say(chat, "fix login");
+    await idle(chat);
+    await daemon.close();
+    daemon = await boot();
+    expect(existsSync(join(sandbox.dir, "fake-claude.mjs.requests"))).toBe(false);
+    expect(git(made.cwd, "branch", "--show-current").trim()).toBe("quiet-seoul");
+  });
 
   it("names a branch when none is given", async () => {
     const made = await newWorktree();

@@ -11,7 +11,7 @@ const options: WorktreeOptions = {
   defaultBase: "origin/main",
   local: ["main", "topic"],
   remote: ["origin/main", "origin/review"],
-  suggestedName: "quiet-river",
+  suggestedName: "quiet-seoul",
   worktrees: [],
 };
 
@@ -48,7 +48,13 @@ describe("failedArchive", () => {
 describe("newWorktreeRequest", () => {
   it("sends the suggested name when none was typed", () => {
     expect(newWorktreeRequest({ mode: "new", name: " ", base: "", existing: "" }, options)).toEqual({
-      branch: { kind: "new", name: "quiet-river", base: "origin/main" },
+      branch: { kind: "new", suggestedName: "quiet-seoul", base: "origin/main" },
+    });
+  });
+
+  it("keeps a typed name even if it matches the suggestion", () => {
+    expect(newWorktreeRequest({ mode: "new", name: "quiet-seoul", base: "", existing: "" }, options)).toEqual({
+      branch: { kind: "new", name: "quiet-seoul", base: "origin/main" },
     });
   });
 

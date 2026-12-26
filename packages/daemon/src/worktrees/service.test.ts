@@ -69,6 +69,43 @@ async function setUp(
   return { service, workspace, workspaces };
 }
 
+it("gives only one simultaneous chat the naming attempt, even across a restart", async () => {
+  const { service, workspaces } = await setUp(() => [], async () => {});
+  const { workspace } = await service.create(sandbox.repo, { branch: { kind: "new" } });
+  const claims = await Promise.all([workspaces.claimNamingAttempt(workspace.id), workspaces.claimNamingAttempt(workspace.id)]);
+  expect(claims.map((c) => c?.pendingBranch)).toEqual([workspace.git?.branch, undefined]);
+  const reopened = await SessionImportService.create({ homeDir: join(sandbox.dir, "home") });
+  expect(await reopened.claimNamingAttempt(workspace.id)).toBeNull();
+});
+
+it("keeps a custom workspace label even when it changes during naming", async () => {
+  const { workspace, workspaces } = await setUp(() => [], async () => {});
+  const first = workspaces.renameWorkspace(workspace.id, "My label");
+  const second = workspaces.renameWorkspace(workspace.id, "fix-login", workspace.name);
+  await Promise.all([first, second]);
+  expect(workspaces.getWorkspace(workspace.id)?.name).toBe("My label");
+});
+
+it("stops naming when a locked worktree is archived but kept", async () => {
+  const { service } = await setUp(() => [], async () => {});
+  const { workspace } = await service.create(sandbox.repo, { branch: { kind: "new" } });
+  const start = await service.prepareBranchNaming(workspace.id);
+  const started = new Promise<AbortSignal>((resolve) => {
+    start!(async (signal) => {
+      resolve(signal);
+      return new Promise((done) => signal.addEventListener("abort", () => done("fix-login")));
+    });
+  });
+  const signal = await started;
+  try {
+    git(sandbox.repo, "worktree", "lock", workspace.cwd);
+    expect(await service.archive(workspace.id, { force: true })).toMatchObject({ removedFolder: false });
+    expect(signal.aborted).toBe(true);
+  } finally {
+    service.close();
+  }
+});
+
 describe("archiving a worktree workspace", () => {
   it("archives every chat even when one fails", async () => {
     const archived: string[] = [];

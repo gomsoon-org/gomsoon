@@ -44,6 +44,7 @@ import {
   type AgentToolsConnection,
 } from "../agent-tools/launch.js";
 import type { ToolCaller } from "../agent-tools/registry.js";
+import { generateBranchName, type NamingLaunch, type StartBranchNaming } from "./branch-name.js";
 import { describeGit } from "../worktrees/describe.js";
 import {
   buildStructuredContextHandoff,
@@ -238,6 +239,7 @@ export interface ChatRuntimeOptions {
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   /** See `ProviderRegistry.modelsWithout`. Without it no account is checked. */
   modelsWithout?: ProviderRegistry["modelsWithout"];
+  prepareBranchNaming?: (workspaceId: string) => Promise<StartBranchNaming | null>;
   resolveWorkspace: (workspaceId: string) => WorkspaceRecord | null;
   /** Whether a folder is being removed, so that nothing new may start in it. */
   isRemoving?: (folder: string) => boolean;
@@ -257,6 +259,8 @@ interface PendingPermissionEntry {
 }
 
 interface ActiveTurnRun {
+  /** Bound to the first launch, never to a quota retry or a different account. */
+  onFirstLaunch?: (launch: NamingLaunch) => void;
   turnId: string;
   /** Settles once the message is on disk, or was dropped because it could not be saved. */
   saving?: Promise<void>;
@@ -1378,7 +1382,8 @@ export class ChatRuntimeManager {
     const requestId = request.clientRequestId ?? randomUUID();
     const turnId = `turn-${requestId}`;
 
-    if (state.messages.every((m) => m.plugin) && state.title === "New chat") {
+    const firstMessage = state.messages.every((m) => m.plugin);
+    if (firstMessage && state.title === "New chat") {
       state.title = deriveTitle(request.prompt || files[0]!.name);
     }
     const hasFiles = files.length > 0 || state.messages.some((m) => m.attachments?.length);
@@ -1451,6 +1456,16 @@ export class ChatRuntimeManager {
     };
     try {
       await this.persistSession(state);
+      if (firstMessage && this.options.resolveWorkspace(state.workspaceId)?.pendingBranch) {
+        const nameBranch = await this.options.prepareBranchNaming?.(state.workspaceId).catch(() => null);
+        if (nameBranch && request.prompt.trim()) {
+          run.onFirstLaunch = (launch) => {
+            delete run.onFirstLaunch;
+            const prompt = redactOnboardingText(request.prompt, this.getSecretsForProvider(state.provider));
+            nameBranch((signal) => generateBranchName(state.provider, launch, prompt, signal));
+          };
+        }
+      }
       // The saved message lists the files now. If marking fails they stay held, so nothing removes them.
       if (!this.disposed) await hold?.commit().catch(() => undefined);
       if (this.disposed) {
@@ -2496,7 +2511,8 @@ export class ChatRuntimeManager {
       "claude",
       execOpts.accountOverride,
     );
-    if (run.cancelled) return;
+    if (this.disposed || run.cancelled) return;
+    run.onFirstLaunch?.({ binaryPath, prefixArgs, env, model: input.model });
 
     const args = [
       ...prefixArgs,
@@ -2944,6 +2960,7 @@ export class ChatRuntimeManager {
       execOpts.accountOverride,
     );
     if (this.disposed || run.cancelled) return;
+    run.onFirstLaunch?.({ binaryPath, prefixArgs, env, model: input.model });
 
     if (prefixArgs.includes("exec")) {
       await this.runCodexExecJsonTurn(
@@ -3671,6 +3688,7 @@ export class ChatRuntimeManager {
       execOpts.accountOverride,
     );
     if (this.disposed || run.cancelled) return;
+    run.onFirstLaunch?.({ binaryPath, prefixArgs, env, model: input.model });
 
     let args: string[];
     if (provider === "antigravity") {

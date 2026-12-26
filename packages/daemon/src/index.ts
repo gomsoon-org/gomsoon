@@ -1985,6 +1985,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     accountManager,
     turnRouterOptions: options.turnRouterOptions,
     modelsWithout: (provider, account, model) => providerRegistry.modelsWithout(provider, account, model),
+    prepareBranchNaming: (workspaceId) => worktrees!.prepareBranchNaming(workspaceId),
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
     isRemoving: removing.has,
     resolveImportedSession: (sessionId) =>
