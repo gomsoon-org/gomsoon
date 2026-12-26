@@ -110,6 +110,45 @@ describe("@gomsoon/daemon", () => {
     }
   });
 
+  it("archives and restores global chats without creating a project or archiving a project chat", async () => {
+    tempHome = await mkdtemp(join(tmpdir(), "gomsoon-recents-"));
+    daemon = await startDaemon({
+      homeDir: tempHome,
+      config: { host: "127.0.0.1", port: 0 },
+      autoDiscoverDefaultAccounts: false,
+    });
+    const api = `http://${daemon.host}:${daemon.port}/api`;
+    const chats = `${api}/chat/sessions`;
+    const post = (url: string, body = {}) => fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const create = async (workspaceId: string | null) => {
+      const response = await post(chats, { workspaceId, provider: "claude" });
+      expect(response.status).toBe(201);
+      return (await response.json()).session;
+    };
+    const recent = await create(null);
+    expect(recent).toMatchObject({ projectId: null, cwd: "" });
+    expect((await (await fetch(`${api}/workspaces`)).json()).workspaces).toEqual([]);
+    const url = `${chats}/${recent.sessionId}`;
+    const archived = (await (await post(`${url}/archive`)).json()).session;
+    expect(archived.archivedAt).toEqual(expect.any(String));
+    expect((await (await post(`${url}/archive`)).json()).session).toEqual(archived);
+    expect((await (await fetch(chats)).json()).sessions).toEqual([]);
+    expect((await (await fetch(`${chats}?sidebar=1`)).json()).sessions).toMatchObject([
+      { sessionId: recent.sessionId, archivedAt: archived.archivedAt, messages: [] },
+    ]);
+    expect((await post(`${url}/unarchive`)).status).toBe(200);
+    expect((await (await fetch(chats)).json()).sessions).toMatchObject([{ sessionId: recent.sessionId }]);
+    const { workspace } = await (await post(`${api}/workspaces`, { cwd: tempHome })).json();
+    const assigned = await create(workspace.id);
+    expect(assigned.projectId).toBe(workspace.id);
+    expect((await post(`${chats}/${assigned.sessionId}/archive`)).status).toBe(409);
+    expect((await post(`${chats}/absent/archive`)).status).toBe(404);
+  });
+
   it("serves /healthz and persists sidebar ordering atomically", async () => {
     tempHome = await mkdtemp(join(tmpdir(), "gomsoon-daemon-test-"));
     daemon = await startDaemon({

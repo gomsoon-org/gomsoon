@@ -161,7 +161,11 @@ export interface ProjectedProjectGroup {
   totalCount: number;
 }
 
+// Project IDs are workspace IDs. Reserve a separate ordering bucket for unassigned chats.
+export const RECENTS_ORDER_KEY = "sidebar:recents";
+
 export interface ProjectedSidebarView {
+  recents: Pick<ProjectedProjectGroup, "workspaces" | "totalCount">;
   pinnedWorkspaces: WorkspaceSummary[];
   projectGroups: ProjectedProjectGroup[];
 }
@@ -201,15 +205,15 @@ export function projectSidebarView(
     (project) => project.id,
   );
 
-  const allGroups: ProjectedProjectGroup[] = orderedProjects.map((project) => {
-    const projectWorkspaces = visibleWorkspaces.filter((ws) => ws.projectId === project.id);
+  function groupFor(projectId: string | null) {
+    const projectWorkspaces = visibleWorkspaces.filter((ws) => ws.projectId === projectId);
     const unpinned = projectWorkspaces.filter((ws) => !pinnedSet.has(ws.id));
 
     let ordered: WorkspaceSummary[];
     if (state.workspaceSort === "manual") {
       ordered = applyStoredOrdering(
         unpinned,
-        state.workspaceOrderByProject[project.id] ?? [],
+        state.workspaceOrderByProject[projectId ?? RECENTS_ORDER_KEY] ?? [],
         (ws) => ws.id,
       );
     } else if (state.workspaceSort === "created") {
@@ -222,12 +226,10 @@ export function projectSidebarView(
       );
     }
 
-    return {
-      project,
-      workspaces: ordered,
-      totalCount: projectWorkspaces.length,
-    };
-  });
+    return { workspaces: ordered, totalCount: projectWorkspaces.length };
+  }
+
+  const allGroups = orderedProjects.map(project => ({ project, ...groupFor(project.id) }));
 
   const projectGroups = state.visibility.showEmptyProjects
     ? allGroups
@@ -235,6 +237,7 @@ export function projectSidebarView(
 
   return {
     pinnedWorkspaces,
+    recents: groupFor(null),
     projectGroups,
   };
 }
