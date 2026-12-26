@@ -718,6 +718,26 @@ describe("a creation that was cut short", () => {
     expect(await stateOf(tree)).toEqual(["active"]);
   });
 
+  it("keeps an ignored file that someone else put in a checkout it cannot hand out", async () => {
+    await shareFolder();
+    let file = "";
+    interrupt = (cwd) => {
+      file = join(cwd, "own.local");
+      writeFileSync(file, "the host's own\n");
+      throw new Error("interrupted");
+    };
+    await expect(createTree(member, project, request())).rejects.toMatchObject({ code: "failed" });
+    interrupt = undefined;
+    const left = now();
+    await expect(createTree(member, project, request())).rejects.toMatchObject({ code: "failed" });
+    expect(await readFile(file, "utf8")).toBe("the host's own\n");
+    expect(now()).toEqual(left);
+
+    await rm(file);
+    expect(await createTree(member, project, request())).toMatch(/^ws-/);
+    expect([worktrees(), branches().length]).toEqual([2, 2]);
+  });
+
   it("returns no ID of a workspace that the daemon stopped before saving", async () => {
     await shareFolder();
     const tree = await createTree(member, project, request());
