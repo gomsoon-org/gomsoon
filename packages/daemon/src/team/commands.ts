@@ -2,9 +2,9 @@
  * What a team request does, for a member's connection and for the host's own
  * window alike. Who is asking comes from the connection, never from the message,
  * and each command is checked against that again here. A request that changes
- * something is carried out once, however often it is sent.
+ * something is carried out once, however often it is sent, also across restarts.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   TeamRequestSchema, type Actor, type ChatSessionProvider, type TeamEvent, type TeamRequest, type TeamResponse,
 } from "@gomsoon/protocol";
@@ -15,7 +15,8 @@ import { approveInvite, cancelInvite, claimant, createInvite, rejectInvite } fro
 import { grantFile } from "./files.js";
 import { allHistory, chatPage, recordHistory, refreshHistory } from "./history.js";
 import { listAllowed } from "./ignore.js";
-import { committed, openShares, TeamError } from "./journal.js";
+import { committed, digestOf, openShares, TeamError } from "./journal.js";
+import { grantOnce, startOnce, withdrawOnce } from "./ledger.js";
 import { revokeLogin } from "./login.js";
 import { actorFor, authorized, endShare, leave, removeMember } from "./roster.js";
 import type { SharePreview } from "./share.js";
@@ -73,12 +74,15 @@ export function teamRequest(actor: Actor, message: unknown): TeamRequest {
   return request;
 }
 
-/** What has been carried out, by who asked and under which ID, for as long as this daemon runs. */
+/**
+ * What this daemon has carried out or is carrying out, so that a repeat shares
+ * it. The lasting record is the ledger's: an entry lost from here grants nothing.
+ */
 const carried = new Map<string, { asked: string; result: Promise<TeamResponse> }>();
 
 function once(who: unknown[], request: TeamRequest, work: () => Promise<TeamResponse>): Promise<TeamResponse> {
   const key = JSON.stringify([...who, request.request]);
-  const asked = createHash("sha256").update(JSON.stringify([request.action, request.body])).digest("hex");
+  const asked = digestOf(request);
   const prior = carried.get(key);
   if (prior) {
     if (prior.asked !== asked) return Promise.reject(new TeamError("invalid"));
@@ -99,7 +103,7 @@ const trustKey = (actor: Actor, provider: ChatSessionProvider) =>
 
 /**
  * For a daemon that is stopping. Sign-ins end with it, so what was agreed to for
- * them and what was answered from memory go too.
+ * them goes too, and what was answered from memory is left to the lasting record.
  */
 export function forgetTeamRequests(): void {
   trusted.clear();
@@ -127,8 +131,13 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
     sink.answer(response(request, type, body));
   const accepted = async (run: string | null = null) =>
     response(request, "accepted", { seq: await lastSeq(actor), run });
-  const single = async (work: () => Promise<TeamResponse>) =>
-    void await sink.answer(await once([actor.share, actor.member, actor.epoch], request, work));
+  const who = [actor.share, actor.member, actor.epoch];
+  /** A change that only takes access away: at once, and again if its end is not known. */
+  const taking = async (work: () => Promise<TeamResponse>) => void await sink.answer(
+    await once(who, request, () => withdrawOnce(actor.share, actor.member, request, work)));
+  /** A change that grants something: written down first, and never carried out twice. */
+  const granting = (work: () => Promise<TeamResponse>, keep?: (answer: TeamResponse) => unknown) =>
+    once(who, request, () => grantOnce(actor.share, actor.member, request, work, keep));
   const live = () => {
     if (!sink.live) throw new TeamError("unsupported");
     return sink.live;
@@ -156,10 +165,10 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
       const { body } = request;
       if (body.to === "permission") return void await sink.answer(await accepted(await accept(actor, request)));
       if (body.notice !== HOST_TRUST_NOTICE) throw new TeamError("stale");
-      return single(() => {
+      return void await sink.answer(await granting(() => {
         trusted.add(trustKey(actor, body.provider));
         return accepted();
-      });
+      }));
     }
     case "login": {
       const { provider } = request.body;
@@ -170,7 +179,7 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
     }
     case "logout": {
       const { provider } = request.body;
-      return single(async () => {
+      return taking(async () => {
         await revokeLogin({ share: actor.share, member: actor.member, provider }).catch(() => {
           throw new TeamError("unavailable");
         });
@@ -224,53 +233,70 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
     }
     case "invite": {
       const { body } = request;
-      return single(async () => {
-        if (body.op === "create") return response(request, "invite", await createInvite(actor));
-        await cancelInvite(actor, body.invite);
-        return accepted();
-      });
+      if (body.op === "cancel") {
+        return taking(async () => {
+          await cancelInvite(actor, body.invite);
+          return accepted();
+        });
+      }
+      const created = await granting(
+        async () => response(request, "invite", await createInvite(actor)),
+        // The secret is for the link alone, and is written down nowhere.
+        (answer) => {
+          const { secret: _, ...kept } = (answer as Extract<TeamResponse, { type: "invite" }>).body;
+          return { ...answer, body: kept };
+        },
+      ) as Extract<TeamResponse, { type: "invite" }>;
+      // So a repeat after a restart has no link to show: that takes a new invite.
+      if (!created.body.secret) throw new TeamError("stale");
+      return void await sink.answer(created);
     }
     case "approve": {
       const { op, invite, device } = request.body;
-      return single(async () => {
+      const decide = async () => {
         await membership(actor.share, () =>
           op === "approve" ? approveInvite(actor, invite, device) : rejectInvite(actor, invite, device));
         return accepted();
-      });
+      };
+      return op === "approve" ? void await sink.answer(await granting(decide)) : taking(decide);
     }
     case "revoke":
-      return single(async () => {
+      return taking(async () => {
         await membership(actor.share, () => removeMember(actor, request.body.member));
         return accepted();
       });
     case "leave":
-      return single(async () => {
+      return taking(async () => {
         await membership(actor.share, () => leave(actor));
         return unordered();
       });
     case "end":
-      return single(async () => {
+      return taking(async () => {
         await closeShare(actor);
         return unordered();
       });
     case "grantFile": {
       const { op, tree, path } = request.body;
-      return single(async () => {
+      const change = async () => {
         await grantFile(actor, request.body);
         await recordHistory(actor.share, request.request,
           [{ type: "file", body: { of: "access", tree, path, shared: op === "grant" } }]);
         return accepted();
-      });
+      };
+      return op === "grant" ? void await sink.answer(await granting(change)) : taking(change);
     }
     case "grantOrigin": {
       const { op, origin, policy } = request.body;
-      return single(async () => {
+      const change = async () => {
         if ((committed(actor.share)?.fileGrants?.policy ?? 0) !== policy) throw new TeamError("stale");
-        // Nothing is awaited from the owner check to the approval.
+        // Nothing is awaited from the owner check to the approval, which is made as it is called.
         if (!authorized(actor)) throw new TeamError("not_allowed");
-        allowDestination(actor.share, origin, op === "grant");
+        await allowDestination(actor.share, origin, op === "grant").catch(() => {
+          throw new TeamError("invalid");
+        });
         return accepted();
-      });
+      };
+      return op === "grant" ? void await sink.answer(await granting(change)) : taking(change);
     }
     case "share":
     case "claim":
@@ -281,6 +307,8 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
 export interface OwnerHost {
   preview(project: string): Promise<SharePreview>;
   startShare(project: string, revision: string): Promise<string>;
+  /** The file in which share starts are written down. */
+  requests: string;
 }
 
 /**
@@ -312,9 +340,12 @@ export function ownerDesk(host: OwnerHost) {
         } else {
           const { project, preview } = request.body;
           out.push(await once([HOST_DEVICE], request, async () => {
-            const share = await host.startShare(project, preview);
-            const actor = await ownerOf(share);
-            return response({ share, request: request.request }, "accepted", { seq: await lastSeq(actor), run: null });
+            const started = await startOnce(host.requests, request, async () => {
+              const share = await host.startShare(project, preview);
+              return { share, seq: await lastSeq(await ownerOf(share)) };
+            });
+            return response({ share: started.share, request: request.request }, "accepted",
+              { seq: started.seq, run: null });
           }));
         }
       } catch (error) {

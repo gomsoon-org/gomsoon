@@ -550,24 +550,46 @@ export function transact<T>(share: string, update: (state: TeamState) => T): Pro
   });
 }
 
-const digestOf = (request: TeamRequest) =>
+export const digestOf = (request: TeamRequest) =>
   createHash("sha256").update(JSON.stringify([request.action, request.body])).digest("hex");
 
-/** What this member was already answered under this request ID, if anything. */
-export function answered<T = string>(state: Readonly<TeamState>, actor: Actor, request: TeamRequest): T | undefined {
-  const found = state.requests.find((r) => r.member === actor.member && r.request === request.request);
+/** How a request ended. One with neither was asked for and is not known to have ended. */
+export interface Outcome<T = unknown> {
+  answer?: T;
+  failed?: TeamErrorCode;
+}
+
+/** What is written down of this member's request, if anything. */
+export function recorded<T = unknown>(
+  state: Readonly<TeamState>, member: string, request: TeamRequest,
+): Outcome<T> | undefined {
+  const found = state.requests.find((r) => r.member === member && r.request === request.request);
   if (!found) return undefined;
-  const result = found.result as { answer: T; digest: string };
+  const result = found.result as Outcome<T> & { digest: string };
   // A repeat asks the same thing; anything else under the ID is a mistake.
   if (result.digest !== digestOf(request)) throw new TeamError("invalid");
-  return result.answer;
+  return result;
 }
+
+/** Writes down what is asked, and nothing yet of how it ended. */
+export const intend = (state: TeamState, member: string, request: TeamRequest) =>
+  void state.requests.push({ member, request: request.request, result: { digest: digestOf(request) } });
+
+/** Writes down how a request ended. */
+export function conclude(state: TeamState, member: string, request: TeamRequest, outcome: Outcome) {
+  const found = state.requests.find((r) => r.member === member && r.request === request.request);
+  const result = { digest: digestOf(request), ...outcome };
+  if (found) found.result = result;
+  else state.requests.push({ member, request: request.request, result });
+}
+
+/** What this member was already answered under this request ID, if anything. */
+export const answered = <T = string>(state: Readonly<TeamState>, actor: Actor, request: TeamRequest): T | undefined =>
+  recorded<T>(state, actor.member, request)?.answer;
 
 /** Saved by the same `transact` that decides, so that a repeat cannot decide again. */
 export const answer = (state: TeamState, actor: Actor, request: TeamRequest, given: unknown) =>
-  void state.requests.push({
-    member: actor.member, request: request.request, result: { answer: given, digest: digestOf(request) },
-  });
+  conclude(state, actor.member, request, { answer: given });
 
 /** Saved with the decision itself, so that no failed write of the history loses it. */
 export const owe = (state: TeamState, request: string, after: number, entries: HistoryEntry[]) =>
