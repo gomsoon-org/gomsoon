@@ -48,15 +48,15 @@ export function ChatAccountStatus({
 }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const { provider } = session;
-  const pool = provider === "antigravity" ? null : snapshot.accounts.providers[provider];
+  const pool = snapshot.accounts.providers[provider];
   const nowMs = useNow(
     Boolean(session.quotaWait) || Boolean(pool?.accounts.some((a) => a.status === "cooldown")),
   );
   // React IDs contain characters that a CSS anchor name cannot hold.
   const menuId = `account-status-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
 
-  // Antigravity has no managed accounts, and before the first snapshot there is nothing true to say.
-  if (isRemoteHost || provider === "antigravity" || !pool || !snapshot.hydrated) {
+  // Only the local Mac has an account snapshot to display.
+  if (isRemoteHost || !pool || !snapshot.hydrated) {
     return <span className="ws-account-pill">{PROVIDER_LABELS[provider]}</span>;
   }
   return (

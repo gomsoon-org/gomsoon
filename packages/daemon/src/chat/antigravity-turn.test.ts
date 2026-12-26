@@ -1,9 +1,9 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ProviderConfigSchema, type ChatSessionState } from "@gomsoon/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { startDaemon, type RunningDaemon } from "../index.js";
 
 const tempDirs: string[] = [];
@@ -19,11 +19,41 @@ const notice = (resetsIn: string) =>
   `\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ${resetsIn}.\n`;
 
 const fakeAgy = (logFile: string) => `#!/usr/bin/env node
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import readline from "node:readline";
 const LOG = ${JSON.stringify(logFile)};
-const signedOut = Boolean(process.env.FAKE_SIGNED_OUT);
-const log = (entry) => appendFileSync(LOG, JSON.stringify({ args: process.argv.slice(2), mark: process.env.AGY_MARK, ...entry }) + "\\n");
+const args = process.argv.slice(2);
+const root = args.includes("--gemini-dir") ? args[args.indexOf("--gemini-dir")+1] : process.env.HOME + "/.gemini";
+const signedOut = Boolean(process.env.FAKE_SIGNED_OUT) || (process.env.EXPIRE_MAIN && !root.includes("/accounts/"));
+const log = (entry) => appendFileSync(LOG, JSON.stringify({ home: process.env.HOME, args: process.argv.slice(2), mark: process.env.AGY_MARK, ...entry }) + "\\n");
+if (args.includes("--status")) {
+  if (!existsSync(root + "/antigravity-cli/example")) process.exit(1);
+  console.log("Signed in as " + readFileSync(root + "/antigravity-cli/example", "utf8") + " (Google OAuth).");
+  process.exit(0);
+}
+if (args.includes("--login")) {
+  log({method:"login", params:{root}});
+  if (!args.includes("--gemini-dir") || !root.includes("/accounts/")) process.exit(3);
+  console.log("Open https://accounts.google.com/o/oauth2/v2/auth?client_id=test");
+  process.stdin.once("data", () => {
+    mkdirSync(root + "/antigravity-cli", {recursive:true});
+    writeFileSync(root + "/antigravity-cli/example", "backup@example.com");
+    process.exit(0);
+  });
+  await new Promise(() => {});
+}
+if (args.includes("models")) {
+  log({method:"models", params:{root}});
+  if (process.env.NO_MAIN_MODELS && !root.includes("/accounts/")) {
+    console.error("Please sign in");
+    process.exit(1);
+  }
+  if (process.env.LOW_ONLY && !root.includes("/accounts/")) {
+    console.log("gemini-4-neon-high\\tGemini Neon (High)");
+  }
+  console.log("gemini-4-neon-low\\tGemini Neon (Low)");
+  process.exit(0);
+}
 const say = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
 const chunk = (sessionId, text) => say({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
 const notice = ${notice.toString()};
@@ -38,8 +68,21 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if ((msg.method === "session/new" || msg.method === "session/load") && signedOut) {
     return say({ id: msg.id, error: { code: -32000, message: "Authentication required" } });
   }
+  if (msg.method === "session/new" && process.env.FAIL_BACKUP && root.includes("/accounts/")) {
+    const timer = setInterval(() => {
+      if (existsSync(LOG + ".recovered")) {
+        clearInterval(timer);
+        say({ id: msg.id, error: { code: -32000, message: "Authentication required" } });
+      }
+    }, 20);
+    return;
+  }
   if (msg.method === "session/new") return reply({ sessionId: "agy-session-1", modes: {} });
+  if (msg.method === "session/set_mode" && process.env.EXPIRE_MODE && !root.includes("/accounts/")) {
+    return say({id:msg.id,error:{code:-32000,message:"invalid_grant"}});
+  }
   if (msg.method === "session/load") {
+    if (process.env.MISSING_SESSION) return say({id:msg.id,error:{code:-32002,message:"Session not found"}});
     chunk(msg.params.sessionId, "replayed history");
     return reply({ modes: {} });
   }
@@ -65,10 +108,10 @@ interface Harness {
   daemon: RunningDaemon;
   dir: string;
   homeDir: string;
-  calls: (method: string) => Promise<Array<{ params: any; mark?: string; args: string[] }>>;
+  calls: (method: string) => Promise<Array<{ params: any; home: string; mark?: string; args: string[] }>>;
 }
 
-async function start(options: { env?: Record<string, string>; importId?: string } = {}): Promise<Harness> {
+async function start(options: { env?: Record<string, string>; importId?: string; managed?: boolean } = {}): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), "gomsoon-agy-"));
   tempDirs.push(dir);
   const homeDir = join(dir, "home");
@@ -102,9 +145,20 @@ async function start(options: { env?: Record<string, string>; importId?: string 
   const cli = join(dir, "fake-agy.mjs");
   await writeFile(cli, fakeAgy(logFile), "utf8");
   await chmod(cli, 0o755);
+  const host = join(dir, "host");
+  if (options.managed) {
+    await mkdir(join(host, ".gemini/antigravity-cli"), { recursive: true });
+    await writeFile(join(host, ".gemini/antigravity-cli/example"), "main@example.com");
+    await mkdir(join(host, ".gemini/config/skills"), { recursive: true });
+    await writeFile(join(host, ".gemini/config/GEMINI.md"), "global rules");
+    await writeFile(join(host, ".gemini/config/mcp_config.json"), JSON.stringify({
+      mcpServers: { safe: {command: "tool", env: {API_KEY: "private-example", LANG: "en"}} },
+    }));
+  }
   const daemon = await startDaemon({
+    accountRoots: { homeDir: host },
     homeDir,
-    autoDiscoverDefaultAccounts: false,
+    autoDiscoverDefaultAccounts: options.managed ?? false,
     scannerRoots: { geminiDir, claudeDir: join(dir, "claude"), codexDir: join(dir, "codex") },
     config: {
       port: 0,
@@ -182,7 +236,165 @@ async function send(harness: Harness, sessionId: string, body: Record<string, un
 
 const reply = (state: ChatSessionState) => state.messages.at(-1)!.text;
 
+async function addBackup({ daemon }: Harness) {
+  const session = await daemon.startAccountOnboarding({ provider: "antigravity", label: "Backup" });
+  expect(session.mode).toBe("manual_code");
+  expect(session.signInCommand).toBeNull();
+  const auth = () => daemon.getAccountOnboardingSession(session.sessionId)!;
+  await vi.waitFor(() => expect(auth().authUrl).toContain("accounts.google.com"), { timeout: 4000 });
+  await daemon.submitAccountOnboardingInput(session.sessionId, "example-code");
+  await vi.waitFor(() => expect(auth().status).toBe("succeeded"), { timeout: 4000 });
+  return session.accountId;
+}
+
 describe("Antigravity chat turns", () => {
+  it("uses the same private HOME for agy login, status, models, chat and logout", async () => {
+    const h = await start({ managed: true });
+    const id = await addBackup(h);
+    const home = await realpath(join(h.homeDir, "accounts", "antigravity", id));
+    const [login] = await h.calls("login");
+    expect(login?.home).toBe(home);
+    expect(login?.params.root).toBe(join(home, ".gemini"));
+    await h.daemon.reorderProviderAccounts("antigravity", [id, "default-antigravity"]);
+    const session = await createChat(h);
+    await send(h, session, { prompt: "hi", model: "gemini-4-neon-low" });
+    expect((await waitFor(h, session, finished)).nativeAccountId).toBe(id);
+    expect((await h.calls("models")).some((call) => call.home === home)).toBe(true);
+    expect((await h.calls("session/prompt"))[0]?.home).toBe(home);
+    await h.daemon.removeProviderAccount("antigravity", id);
+    expect((await h.calls("logout"))[0]?.home).toBe(home);
+  }, 15000);
+
+  it.each(["quota", "expired"])("switches accounts after %s without loading another account's native session", async (reason) => {
+    const h = await start({ managed: true, env: reason === "expired" ? { EXPIRE_MAIN: "1" } : {} });
+    const pool = () => h.daemon.getAccountsState().providers.antigravity;
+    expect(pool().accounts[0]?.accountHint).toBe("main@example.com");
+    expect(h.daemon.getAccountsState().providers.gemini.accounts).toHaveLength(0);
+    const id = await addBackup(h);
+    expect(pool().accounts[1]?.accountHint).toBe("backup@example.com");
+    const session = await createChat(h);
+    await send(h, session, { prompt: reason === "quota" ? "partial-quota" : "hi", model: "gemini-4-neon", reasoningEffort: "low" });
+    const result = await waitFor(h, session, finished);
+    expect(result.status).toBe("idle");
+    expect(result.nativeAccountId).toBe(id);
+    expect(result.accountSwitches?.[0]).toMatchObject({
+      toAccountId: id,
+      continuityMode: "context_handoff",
+      reason: reason === "quota" ? "quota_exhausted" : "auth_expired",
+    });
+    expect(pool().accounts[0]?.status).toBe(reason === "quota" ? "cooldown" : "reauth_required");
+    const prompt = (await h.calls("session/prompt")).at(-1)!;
+    const dir = await realpath(join(h.homeDir, "accounts", "antigravity", id, ".gemini"));
+    expect(prompt.args).toContain(dir);
+    expect((await h.calls("models")).some(c => c.params.root === dir)).toBe(true);
+    expect((await h.calls("session/set_model")).at(-1)?.params.modelId).toBe("gemini-4-neon-low");
+    expect(JSON.stringify(prompt.params)).toContain("Account Handoff Context");
+    if (reason === "quota") expect(JSON.stringify(prompt.params)).toContain("Half done.");
+    expect(await h.calls("session/load")).toHaveLength(0);
+    expect(await readFile(join(dir, "config/GEMINI.md"), "utf8")).toBe("global rules");
+    const shared = await readFile(join(dir, "config/mcp_config.json"), "utf8");
+    expect(shared).toContain("tool");
+    expect(shared).not.toContain("private-example");
+    const removed = await h.daemon.removeProviderAccount("antigravity", id);
+    expect(removed.logoutAttempted).toBe(true);
+    expect(removed.logoutError).toBeUndefined();
+    expect((await h.calls("logout"))[0]?.args).toContain(dir);
+    await expect(readFile(join(dir, "antigravity-cli/example"))).rejects.toMatchObject({code:"ENOENT"});
+    expect(await readFile(join(h.dir, "host/.gemini/antigravity-cli/example"),"utf8")).toBe("main@example.com");
+  }, 15000);
+
+  it("continues partial output when the original account recovers during a switch", async () => {
+    const h = await start({ managed: true, env: { FAIL_BACKUP: "1" } });
+    await addBackup(h);
+    const session = await createChat(h);
+    await send(h, session, { prompt: "partial-quota" });
+    await vi.waitFor(async () => {
+      expect(await h.calls("session/new")).toHaveLength(2);
+    }, { timeout: 5000 });
+    await h.daemon.resetAccountCooldown("antigravity", "default-antigravity");
+    await writeFile(join(h.dir, "calls.jsonl.recovered"), "");
+    expect((await waitFor(h, session, finished)).status).toBe("idle");
+    expect(JSON.stringify((await h.calls("session/prompt")).at(-1)?.params)).toContain("Continue fulfilling");
+    expect(await h.calls("session/load")).toHaveLength(1);
+  }, 15000);
+
+  it.each([true, false])("restores chat context if a native session is missing (managed=%s)", async (managed) => {
+    const h = await start({ managed, env: { MISSING_SESSION: "1" } });
+    const session = await createChat(h);
+    await send(h, session, { prompt: "preserve-this-history" });
+    await waitFor(h, session, finished);
+    await send(h, session, { prompt: "continue" });
+    await waitFor(h, session, finished);
+    expect(JSON.stringify((await h.calls("session/prompt")).at(-1)?.params)).toContain("preserve-this-history");
+  });
+
+  it("uses an available managed account for the catalog when default login expires", async () => {
+    const h = await start({ managed: true, env: { NO_MAIN_MODELS: "1" } });
+    await addBackup(h);
+    const catalog = await h.daemon.getProviderCatalog("antigravity", { refresh: true });
+    expect(catalog.models[0]?.id).toBe("gemini-4-neon");
+  });
+
+  it("lists models during cooldown without resuming the waiting turn", async () => {
+    const h = await start({ managed: true, env: { NO_MAIN_MODELS: "1" } });
+    const backup = await addBackup(h);
+    await h.daemon.removeProviderAccount("antigravity", "default-antigravity");
+    const session = await createChat(h);
+    await send(h, session, { prompt: "quota-long" });
+    expect((await waitFor(h, session, waiting)).quotaWait?.targetAccountId).toBe(backup);
+    const catalog = await h.daemon.getProviderCatalog("antigravity", { refresh: true });
+    expect(catalog.models[0]?.id).toBe("gemini-4-neon");
+    expect(await h.calls("session/prompt")).toHaveLength(1);
+    await h.daemon.resetAccountCooldown("antigravity", backup);
+    await waitFor(h, session, finished);
+  }, 15000);
+
+  it("fails over on an expired sign-in while setting the mode", async () => {
+    const h = await start({ managed: true, env: { EXPIRE_MODE: "1" } });
+    const backup = await addBackup(h);
+    const session = await createChat(h);
+    await send(h, session, { prompt: "hi" });
+    expect((await waitFor(h, session, finished)).nativeAccountId).toBe(backup);
+    expect(await h.calls("session/prompt")).toHaveLength(1);
+  });
+
+  it("respects disabled waiting even without managed accounts", async () => {
+    const h = await start();
+    await h.daemon.updateProviderAccountPolicy("antigravity", { waitOnAllExhaustedEnabled: false });
+    const session = await createChat(h);
+    await send(h, session, { prompt: "quota-long" });
+    const state = await waitFor(h, session, s => waiting(s) || finished(s));
+    expect(state.status).toBe("error");
+    expect(state.error).toMatch(/quota/i);
+  });
+
+  it("stops before prompting a backup with a missing effort", async () => {
+    const h = await start({ managed: true, env: { LOW_ONLY: "1" } });
+    await addBackup(h);
+    const session = await createChat(h);
+    await send(h, session, { prompt: "quota-long", model: "gemini-4-neon-high" });
+    const state = await waitFor(h, session, finished);
+    expect(state.error).toContain("gemini-4-neon-high is not available");
+    expect(await h.calls("session/prompt")).toHaveLength(1);
+  });
+
+  it("never runs an unlinked default login", async () => {
+    const h = await start({ managed: true });
+    await h.daemon.removeProviderAccount("antigravity", "default-antigravity");
+    const session = await createChat(h);
+    await send(h, session, { prompt: "hi" });
+    expect((await waitFor(h, session, finished)).error).toContain("Connect an Antigravity account");
+  });
+
+  it("waits on the managed account and resumes when its cooldown clears", async () => {
+    const h = await start({ managed: true });
+    const session = await createChat(h);
+    await send(h, session, { prompt: "quota-long" });
+    const state = await waitFor(h, session, waiting);
+    expect(state.quotaWait?.targetAccountId).toBe("default-antigravity");
+    await h.daemon.resetAccountCooldown("antigravity", "default-antigravity");
+    expect(reply(await waitFor(h, session, finished))).toBe("done");
+  });
   it("runs with the chosen model and effort, using the Antigravity settings", async () => {
     const harness = await start();
     const sessionId = await createChat(harness);

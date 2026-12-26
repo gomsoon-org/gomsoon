@@ -3,6 +3,7 @@ import type { QuotaWaitCancelReason } from "@gomsoon/protocol";
 import { DEFAULT_COOLDOWN_MS } from "../accounts/error-classifier.js";
 import { defaultAbortableSleep } from "../accounts/turn-router.js";
 import {
+  AGY_RESET_SLACK_MS,
   ANTIGRAVITY_SIGN_IN_MESSAGE,
   isAgySignedOut,
   parseAgyQuotaNotice,
@@ -11,8 +12,6 @@ import {
 } from "../providers/antigravity.js";
 
 const MAX_WAITS = 12;
-// agy cuts the reset time down to whole seconds.
-const RESET_SLACK_MS = 2_000;
 
 /** Holds back a chunk that reads as a quota notice until it is clear whether it ends the turn. */
 export class AgyQuotaGate {
@@ -58,6 +57,7 @@ export interface AntigravityTurnParams {
   model?: string;
   signal: AbortSignal;
   cancelReason: () => QuotaWaitCancelReason;
+  waitEnabled?: boolean;
   /** Runs the turn once; `isRetry` marks a run that follows a quota wait. */
   attempt: (isRetry: boolean) => Promise<void>;
   /** Hands over a way to end the current wait early, and takes it back with null. */
@@ -82,10 +82,7 @@ function quotaTarget(model: string | undefined, message: string): QuotaTarget {
     : { id: "antigravity", label: "Antigravity quota" };
 }
 
-/**
- * Antigravity has one sign-in, so a quota refusal has no other account to move to: the turn waits
- * for the reset agy names and runs again.
- */
+/** Standalone fallback for installations with no managed Antigravity account yet. */
 export async function runAntigravityTurn(params: AntigravityTurnParams): Promise<void> {
   let waits = 0;
   for (let isRetry = false; ; isRetry = true) {
@@ -105,6 +102,7 @@ export async function runAntigravityTurn(params: AntigravityTurnParams): Promise
       }
       notice = refused;
     }
+    if (params.waitEnabled === false) throw new AgyQuotaError(notice);
     if (waits >= MAX_WAITS) {
       throw new Error(`Antigravity is still out of quota. ${notice.message}`);
     }
@@ -112,7 +110,7 @@ export async function runAntigravityTurn(params: AntigravityTurnParams): Promise
     const waitToken = `wait-${randomUUID()}`;
     const target = quotaTarget(params.model, notice.message);
     const startedAt = Date.now();
-    const waitMs = (notice.resetsInMs ?? DEFAULT_COOLDOWN_MS) + RESET_SLACK_MS;
+    const waitMs = (notice.resetsInMs ?? DEFAULT_COOLDOWN_MS) + AGY_RESET_SLACK_MS;
     const retry = new AbortController();
     params.setRetry(() => retry.abort());
     params.onQuotaWaitStarted({

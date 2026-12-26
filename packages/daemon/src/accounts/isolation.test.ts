@@ -12,6 +12,7 @@ import { buildAccountLaunchOverride } from "./env-hygiene.js";
 import { redactOnboardingText } from "./discovery.js";
 import {
   ensureIsolatedAccountDir,
+  resolveAccountRoots,
   formatSignInCommand,
   sanitizeClaudeSettingsObject,
   sanitizeCodexConfigToml,
@@ -51,6 +52,28 @@ describe("account isolation, allowlist config sharing, and env hygiene", () => {
     await expect(ensureIsolatedAccountDir(accountsRoot, "codex", "symlinked-acc")).rejects.toThrow(
       /symlink/i,
     );
+  });
+
+  it("shares only safe Antigravity MCP definitions, rules and skills", async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "gomsoon-agy-share-"));
+    const roots = resolveAccountRoots({ homeDir: join(tempDir, "host") });
+    const source = join(roots.geminiDir, "config");
+    const isolatedDir = join(tempDir, "account");
+    await mkdir(join(source, "skills"), { recursive: true });
+    await writeFile(join(source, "skills", "note"), "global skill");
+    await writeFile(join(source, "mcp_config.json"), JSON.stringify({
+      mcpServers: {
+        legacy: { serverUrl: "https://example.org/mcp" },
+        private: { serverUrl: "https://example.org/mcp?token=private-example" },
+        keyed: { command: "server", args: ["--api-key", "private-example"] },
+      },
+    }));
+    await syncIsolatedAccountConfig({ provider: "antigravity", roots, isolatedDir });
+    const config = join(isolatedDir, ".gemini/config");
+    expect(await readFile(join(config, "skills", "note"), "utf8")).toBe("global skill");
+    expect(JSON.parse(await readFile(join(config, "mcp_config.json"), "utf8"))).toEqual({
+      mcpServers: { legacy: { serverUrl: "https://example.org/mcp" } },
+    });
   });
 
   it("shares only allowlisted sanitized Claude non-auth config and never leaks auth or session files", async () => {

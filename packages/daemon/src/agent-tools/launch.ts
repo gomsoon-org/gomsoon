@@ -1,7 +1,6 @@
 /** How each provider CLI is given the agent tools server for one turn. */
 import { readFile } from "node:fs/promises";
-import { isSensitiveEnvEntry } from "@gomsoon/protocol";
-import { sanitizeMcpServersObject } from "../accounts/isolation.js";
+import { hasSecretArgument, sanitizeMcpServersObject } from "../accounts/isolation.js";
 import { isRecord } from "../providers/launch-config.js";
 
 export const AGENT_TOOLS_SERVER = "gomsoon";
@@ -24,21 +23,6 @@ export function withToolToken(
   delete next[TOKEN_ENV];
   if (connection) next[TOKEN_ENV] = connection.token;
   return next;
-}
-
-const SECRET_QUERY = /[?&][^=&]*(?:key|token|secret|auth|password|sig)[^=&]*=/i;
-
-/** A secret in the arguments cannot be cut out without breaking the server. */
-function hasSecretArgument(server: unknown): boolean {
-  if (!isRecord(server) || !Array.isArray(server["args"])) return false;
-  const args = server["args"].map(String);
-  return args.some((arg, index) => {
-    const flag = /^--?([\w-]+)(?:=(.*))?$/.exec(arg);
-    if (!flag) return SECRET_QUERY.test(arg) || isSensitiveEnvEntry("argument", arg);
-    const value = flag[2] ?? args[index + 1];
-    if (value === undefined || value.startsWith("-")) return false;
-    return SECRET_QUERY.test(value) || isSensitiveEnvEntry(flag[1]!.replaceAll("-", "_"), value);
-  });
 }
 
 /**

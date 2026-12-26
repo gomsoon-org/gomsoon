@@ -186,6 +186,7 @@ describe("WorkspaceAccountOrderModalView", () => {
         onClose={vi.fn()}
       />,
     );
+    expect(customHtml).toMatch(/Claude Code.*Codex \/ GPT.*Antigravity.*Gemini CLI/);
     expect(customHtml).toContain("company-api");
     expect(customHtml).toContain("Using this workspace&#x27;s order");
     expect(customHtml).toContain("Use default order");

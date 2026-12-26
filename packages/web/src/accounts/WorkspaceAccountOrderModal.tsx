@@ -20,6 +20,7 @@ import "./accounts.css";
 const PROVIDER_META: Record<ProviderId, { label: string; accent: string }> = {
   claude: { label: "Claude Code", accent: "#e59a4b" },
   codex: { label: "Codex / GPT", accent: "#58b795" },
+  antigravity: { label: "Antigravity", accent: "#34d399" },
   gemini: { label: "Gemini CLI", accent: "#7ea8f8" },
 };
 
