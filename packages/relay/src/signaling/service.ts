@@ -6,6 +6,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { isIP } from "node:net";
 import { performance } from "node:perf_hooks";
 import { WebSocket, WebSocketServer } from "ws";
 import { deriveRelayRouteId, isPreimageRouteId } from "../route-auth.js";
@@ -73,11 +74,37 @@ const CLOSE_GRACE_MS = 1000;
 const MAX_MISSED_PONGS = 2;
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-/** An ICE candidate of a direct path. There is no relay (TURN) type. */
+
+/*
+ * A description reaches the other device as it is, so only what Electron's Chromium writes for a
+ * lone data channel may be in one, in the form it writes it. That leaves no line or word for a
+ * name, a note or another attribute. There is no relay (TURN) candidate type.
+ */
 const CANDIDATE =
-  /^candidate:[a-z0-9+/]{1,32} [0-9]{1,3} (?:udp|tcp) [0-9]{1,10} [a-z0-9.:%-]{1,64} [0-9]{1,5} typ (?:host|srflx|prflx)(?: [a-z0-9-]{1,32} [a-z0-9.:%+/_-]{1,256})*$/i;
-const MAX_CANDIDATE_LENGTH = 512;
-const DATA_CHANNEL_MEDIA = /^m=application [0-9]{1,5} (?:UDP|TCP)\/DTLS\/SCTP webrtc-datachannel$/;
+  /^candidate:[0-9]{1,10} 1 (?:udp|UDP|tcp|TCP) [0-9]{1,10} (?<address>[^ ]{1,45}) [0-9]{1,5} typ (?:host|srflx|prflx)(?: raddr (?<related>[^ ]{1,45}) rport [0-9]{1,5})?(?: tcptype (?:active|passive|so))?(?: generation [0-9]{1,10})?(?: ufrag [A-Za-z0-9+/]{4})?(?: network-id [0-9]{1,5})?(?: network-cost [0-9]{1,5})?$/;
+/** Chromium hides a local address behind a random name of this form. */
+const HIDDEN_ADDRESS = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.local$/;
+const CONNECTION_LINE = /^c=IN IP[46] (?<address>[^ ]{1,45})$/;
+/** Each may appear once. Credentials and the certificate's hash have the lengths Chromium uses. */
+const DESCRIPTION_LINES: readonly RegExp[] = [
+  /^v=0$/,
+  /^o=- [0-9]{1,20} [0-9]{1,10} IN IP4 127\.0\.0\.1$/,
+  /^s=-$/,
+  /^t=0 0$/,
+  /^a=group:BUNDLE 0$/,
+  /^a=extmap-allow-mixed$/,
+  /^a=msid-semantic: WMS$/,
+  /^m=application [0-9]{1,5} (?:UDP|TCP)\/DTLS\/SCTP webrtc-datachannel$/,
+  /^a=ice-ufrag:[A-Za-z0-9+/]{4}$/,
+  /^a=ice-pwd:[A-Za-z0-9+/]{24}$/,
+  /^a=ice-options:trickle$/,
+  /^a=fingerprint:sha-256 (?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/,
+  /^a=setup:(?:actpass|active|passive)$/,
+  /^a=mid:0$/,
+  /^a=sctp-port:[0-9]{1,5}$/,
+  /^a=max-message-size:[0-9]{1,10}$/,
+  /^a=end-of-candidates$/,
+];
 
 type Fields = Record<string, unknown>;
 
@@ -115,22 +142,35 @@ function only(value: Fields, ...names: string[]): boolean {
 
 const isId = (value: unknown): value is string => typeof value === "string" && ID.test(value);
 
-const isCandidate = (value: string): boolean => value.length <= MAX_CANDIDATE_LENGTH && CANDIDATE.test(value);
+/** An IP address, without the zone name that may follow one. */
+const isAddress = (value: string): boolean => isIP(value) !== 0 && !value.includes("%");
+
+function isCandidate(value: string): boolean {
+  const { address, related } = CANDIDATE.exec(value)?.groups ?? {};
+  if (address === undefined || (related !== undefined && !isAddress(related))) return false;
+  return isAddress(address) || HIDDEN_ADDRESS.test(address);
+}
 
 function isDataChannelDescription(sdp: string): boolean {
   const lines = sdp.split(/\r?\n/);
   if (lines.at(-1) === "") lines.pop();
   if (lines[0] !== "v=0") return false;
-  let media = 0;
+  const seen = new Set<RegExp>();
   for (const line of lines) {
-    if (!/^[a-z]=[^\r\n\0]*$/.test(line)) return false;
-    if (line.startsWith("a=candidate:") && !isCandidate(line.slice(2))) return false;
-    if (line.startsWith("m=")) {
-      if (!DATA_CHANNEL_MEDIA.test(line)) return false;
-      media += 1;
+    if (line.startsWith("a=candidate:")) {
+      if (!isCandidate(line.slice(2))) return false;
+      continue;
     }
+    const address = CONNECTION_LINE.exec(line)?.groups?.["address"];
+    const form =
+      address !== undefined && isAddress(address)
+        ? CONNECTION_LINE
+        : DESCRIPTION_LINES.find((pattern) => pattern.test(line));
+    if (!form || seen.has(form)) return false;
+    seen.add(form);
   }
-  return media === 1;
+  // The one media section, which the forms above allow for a data channel only.
+  return lines.some((line) => line.startsWith("m="));
 }
 
 /** A copy with the known fields only, or nothing. */
@@ -142,8 +182,9 @@ function readSignal(value: unknown): SignalingSignal | undefined {
     return { kind, sdp };
   }
   if (kind !== "candidate" || !only(value, "kind", "candidate", "sdpMid", "sdpMLineIndex")) return;
-  if (typeof candidate !== "string" || !isCandidate(candidate) || !isId(sdpMid) || sdpMid.length > 16) return;
-  if (sdpMLineIndex !== 0) return;
+  if (typeof candidate !== "string" || !isCandidate(candidate)) return;
+  // The data channel's section is the only one there is.
+  if (sdpMid !== "0" || sdpMLineIndex !== 0) return;
   return { kind, candidate, sdpMid, sdpMLineIndex };
 }
 

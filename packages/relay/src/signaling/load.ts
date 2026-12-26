@@ -6,6 +6,7 @@
  * GOMSOON_SIGNALING_LOAD_HOSTS and GOMSOON_SIGNALING_LOAD_GUESTS set the size.
  */
 import { fork, type ChildProcess } from "node:child_process";
+import { realpathSync } from "node:fs";
 import type { Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -103,7 +104,7 @@ class Server {
 }
 
 /** Bytes on the wire, counted at the clients' TCP sockets. */
-class Traffic {
+export class Traffic {
   private readonly sockets: Socket[] = [];
 
   add(socket: Socket): void {
@@ -196,6 +197,8 @@ interface Host {
   secret: string;
   route: string;
   client: Client;
+  /** Guests the server has said are gone. */
+  departed: number;
 }
 
 /** Waits on a route and answers every offer as a host would. */
@@ -203,35 +206,54 @@ async function waitAsHost(port: number, traffic: Traffic, secret = generateRelay
   const client = await connect(port, traffic);
   client.send({ type: "wait", secret });
   await client.expect("waiting");
+  const host: Host = { secret, route: deriveRelayRouteId(secret), client, departed: 0 };
   client.socket.on("message", (data) => {
     const message = JSON.parse(String(data)) as SignalingServerMessage;
+    if (message.type === "gone") host.departed += 1;
     if (message.type !== "signal" || !("peer" in message) || message.signal.kind !== "offer") return;
     const { peer } = message;
     client.send({ type: "signal", peer, signal: { kind: "answer", sdp } });
     for (const index of CANDIDATES) client.send({ type: "signal", peer, signal: candidate(index) });
   });
-  return { secret, route: deriveRelayRouteId(secret), client };
+  return host;
 }
 
 /** Hosts that are only the background of a run, opened a few at a time so that none is refused. */
-async function standingHosts(port: number, count: number): Promise<Host[]> {
+export async function standingHosts(port: number, count: number, traffic = new Traffic()): Promise<Host[]> {
   const hosts: Host[] = [];
   while (hosts.length < count) {
     const batch = Math.min(SETUP_BATCH, count - hosts.length);
-    hosts.push(...(await Promise.all(Array.from({ length: batch }, () => waitAsHost(port, new Traffic())))));
+    hosts.push(...(await Promise.all(Array.from({ length: batch }, () => waitAsHost(port, traffic)))));
   }
   return hosts;
 }
 
+/** What a burst leaves to be waited for before its bytes are all on the wire. */
+interface Guests {
+  joined: number;
+  closed: Promise<unknown>[];
+}
+
 /** One whole setup: join, offer and candidates out, answer and candidates back. */
-async function setUp(port: number, traffic: Traffic, route: string, who: { invite: string } | { member: string }) {
+async function setUp(
+  port: number,
+  traffic: Traffic,
+  route: string,
+  who: { invite: string } | { member: string },
+  guests: Guests = { joined: 0, closed: [] },
+) {
   const guest = await connect(port, traffic);
-  guest.send({ type: "join", route, share: "share-1", ...who });
-  await guest.expect("joined");
-  guest.send({ type: "signal", signal: { kind: "offer", sdp } });
-  for (const index of CANDIDATES) guest.send({ type: "signal", signal: candidate(index) });
-  for (let received = 0; received <= CANDIDATES.length; received += 1) await guest.expect("signal");
-  guest.socket.close();
+  guests.closed.push(new Promise((resolve) => guest.socket.once("close", resolve)));
+  try {
+    guest.send({ type: "join", route, share: "share-1", ...who });
+    await guest.expect("joined");
+    guests.joined += 1;
+    guest.send({ type: "signal", signal: { kind: "offer", sdp } });
+    for (const index of CANDIDATES) guest.send({ type: "signal", signal: candidate(index) });
+    for (let received = 0; received <= CANDIDATES.length; received += 1) await guest.expect("signal");
+  } finally {
+    guest.socket.close();
+  }
 }
 
 /** Runs all at once and keeps the time each one took, or why it failed. */
@@ -304,20 +326,49 @@ async function waiting(limits: Limits, count: number) {
   };
 }
 
+/**
+ * Invitations arriving at once at hosts that are already waiting. The bytes are both sides of what
+ * the server received and sent, from here until the hosts have heard that every guest is gone.
+ * Pings that fall in that time are part of it.
+ */
+export async function inviteBurst(port: number, hosts: Host[], hostTraffic: Traffic, guestCount: number) {
+  const guestTraffic = new Traffic();
+  const guests: Guests = { joined: 0, closed: [] };
+  const departed = () => hosts.reduce((sum, host) => sum + host.departed, 0);
+  const departedBefore = departed();
+  const before = hostTraffic.total();
+  const requests = await burst(guestCount, (index) =>
+    setUp(port, guestTraffic, hosts[index % hosts.length]!.route, { invite: `invite-${index}` }, guests),
+  );
+  await Promise.all(guests.closed);
+  const deadline = performance.now() + STEP_MS;
+  while (departed() - departedBefore < guests.joined && performance.now() < deadline) await pause(5);
+  const after = hostTraffic.total();
+  const guestBytes = guestTraffic.total();
+  const hostBytes = { toServer: after.toServer - before.toServer, fromServer: after.fromServer - before.fromServer };
+  return {
+    ...requests,
+    /** Above 0, the host side's bytes are not all counted. */
+    unheardDepartures: guests.joined - (departed() - departedBefore),
+    bytes: {
+      toServer: guestBytes.toServer + hostBytes.toServer,
+      fromServer: guestBytes.fromServer + hostBytes.fromServer,
+    },
+    guestBytes,
+    hostBytes,
+  };
+}
+
 async function joining(limits: Limits, hostCount: number, guestCount: number) {
   const server = await Server.start(limits);
-  const hosts = await standingHosts(server.port, hostCount);
-  const traffic = new Traffic();
+  const hostTraffic = new Traffic();
+  const hosts = await standingHosts(server.port, hostCount, hostTraffic);
   const before = await server.usage();
-  const requests = await burst(guestCount, (index) =>
-    setUp(server.port, traffic, hosts[index % hosts.length]!.route, { invite: `invite-${index}` }),
-  );
+  const requests = await inviteBurst(server.port, hosts, hostTraffic, guestCount);
   const after = await server.usage();
-  // The guests' side only: each setup sends the same amounts the other way through the host.
-  const bytes = traffic.total();
   for (const host of hosts) host.client.socket.terminate();
   await server.close();
-  return { waitingHosts: hostCount, ...requests, ...cost(before, after), guestBytes: bytes };
+  return { waitingHosts: hostCount, ...requests, ...cost(before, after) };
 }
 
 async function reconnecting(limits: Limits, count: number) {
@@ -378,5 +429,9 @@ async function measure(): Promise<void> {
   console.log(JSON.stringify(report, null, 2));
 }
 
-if (process.argv[2] === "serve") serve();
-else await measure();
+// Run as a program, not when its parts are imported.
+const program = process.argv[1];
+if (program && realpathSync(program) === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === "serve") serve();
+  else await measure();
+}

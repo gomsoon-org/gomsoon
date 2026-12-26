@@ -1,7 +1,9 @@
+import { connect as dial, createServer, type AddressInfo, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, type ClientOptions } from "ws";
 import { deriveRelayRouteId, generateRelayRouteSecret } from "../route-auth.js";
 import { admit, readLimits, RequestWindow, type Limits } from "./budget.js";
+import { inviteBurst, standingHosts, Traffic } from "./load.js";
 import { startSignaling, type Signaling, type SignalingOptions } from "./service.js";
 
 type Message = Record<string, any>;
@@ -305,21 +307,37 @@ describe("signaling is not a payload relay", () => {
     expect(await owner.next()).toEqual({ type: "gone", peer });
   });
 
-  it.each<[string, Message, number]>([
-    ["frames", candidate, 64],
-    ["bytes", { ...candidate, candidate: `${candidate.candidate}${" ext value".repeat(30)}` }, 50],
-  ])("stops a session that sends too many %s", async (_case, signal, most) => {
+  it("stops a session that sends too many frames", async () => {
     const server = await start();
-    const { owner, guest, peer } = await pair(server);
+    const { owner, guest } = await pair(server);
 
-    for (let sent = 0; sent <= 64; sent += 1) guest.send({ type: "signal", signal });
+    for (let sent = 0; sent <= 64; sent += 1) guest.send({ type: "signal", signal: candidate });
 
     expect(await guest.closed).toBe(1008);
     let passed = 0;
     while ((await owner.next()).type !== "gone") passed += 1;
-    expect(passed).toBeGreaterThan(0);
-    expect(passed).toBeLessThanOrEqual(most);
-    expect(peer).toEqual(expect.any(String));
+    expect(passed).toBe(64);
+  });
+
+  it("stops a session that sends too many bytes", async () => {
+    const server = await start();
+    const { owner, guest } = await pair(server);
+    const long = {
+      ...candidate,
+      candidate:
+        "candidate:4294967295 1 udp 1685987071 2001:db8:1111:2222:3333:4444:5555:6666 65535 typ srflx" +
+        " raddr 2001:db8:7777:8888:9999:aaaa:bbbb:cccc rport 65535 generation 0 ufrag abcd network-id 10 network-cost 999",
+    };
+
+    // About 11 KiB in the description, then candidates of about 300 bytes each.
+    guest.send({ type: "signal", signal: { kind: "offer", sdp: sdp(...Array(50).fill(`a=${long.candidate}`)) } });
+    for (let sent = 0; sent < 63; sent += 1) guest.send({ type: "signal", signal: long });
+
+    expect(await guest.closed).toBe(1008);
+    let passed = 0;
+    while ((await owner.next()).type !== "gone") passed += 1;
+    expect(passed).toBeGreaterThan(1);
+    expect(passed).toBeLessThan(50);
   });
 
   it.each<[string, unknown]>([
@@ -563,5 +581,186 @@ describe("signaling lifetime", () => {
 
     for (const spy of [...written, out, err]) expect(spy).not.toHaveBeenCalled();
     vi.restoreAllMocks();
+  });
+});
+
+// Captured from Electron 45 (Chromium) on loopback; addresses and credentials replaced.
+const fingerprint = `a=fingerprint:sha-256 ${Array(32).fill("AB").join(":")}`;
+const electron = (setup: "actpass" | "active", port = 9, address = "0.0.0.0", ...candidates: string[]) =>
+  [
+    "v=0",
+    "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
+    "s=-",
+    "t=0 0",
+    "a=group:BUNDLE 0",
+    "a=extmap-allow-mixed",
+    "a=msid-semantic: WMS",
+    `m=application ${port} UDP/DTLS/SCTP webrtc-datachannel`,
+    `c=IN IP4 ${address}`,
+    ...candidates.map((line) => `a=${line}`),
+    "a=ice-ufrag:abcd",
+    "a=ice-pwd:abcdefghijklmnopqrstuvwx",
+    "a=ice-options:trickle",
+    fingerprint,
+    `a=setup:${setup}`,
+    "a=mid:0",
+    "a=sctp-port:5000",
+    "a=max-message-size:262144",
+    "",
+  ].join("\r\n");
+
+/** As written into a description; a trickled one also carries `ufrag`. */
+const gathered = [
+  "candidate:764418745 1 udp 2122129151 192.0.2.1 53721 typ host generation 0 network-id 1 network-cost 10",
+  "candidate:89505002 1 udp 2122265343 2001:db8::3 64323 typ host generation 0 network-id 3 network-cost 10",
+  "candidate:3543846445 1 tcp 1518149375 192.0.2.1 9 typ host tcptype active generation 0 network-id 1 network-cost 10",
+  "candidate:4227819646 1 tcp 1518285567 2001:db8::3 9 typ host tcptype active generation 0 network-id 3 network-cost 10",
+  "candidate:2893356790 1 udp 2122194687 127.0.0.1 53069 typ host generation 0 network-id 4 network-cost 50",
+  "candidate:2171390509 1 udp 2122267903 ::1 56584 typ host generation 0 network-id 5 network-cost 50",
+  "candidate:3723553065 1 udp 1685987071 203.0.113.44 40000 typ srflx raddr 127.0.0.1 rport 53069 generation 0 network-id 4 network-cost 50",
+];
+const trickled = gathered.map((line) => line.replace(" network-id", " ufrag abcd network-id"));
+/** Not captured (the check keeps off multicast): the standard forms of a hidden address and of the end. */
+const hiddenName = "candidate:1 1 udp 2122260223 1f0e2d3c-4b5a-4687-9877-665544332211.local 50000 typ host generation 0 ufrag abcd network-cost 999";
+
+describe("signaling keeps what Electron needs", () => {
+  it.each([
+    ["before gathering", electron("actpass"), electron("active")],
+    [
+      "with its candidates inside",
+      electron("actpass", 40000, "203.0.113.44", ...gathered),
+      electron("active", 62428, "127.0.0.1", ...gathered, "end-of-candidates"),
+    ],
+  ])("passes a description %s unchanged, both ways", async (_case, offered, answered) => {
+    const server = await start();
+    const { owner, guest, peer } = await pair(server);
+
+    guest.send({ type: "signal", signal: { kind: "offer", sdp: offered } });
+    expect(await owner.next()).toEqual({ type: "signal", peer, signal: { kind: "offer", sdp: offered } });
+    owner.send({ type: "signal", peer, signal: { kind: "answer", sdp: answered } });
+    expect(await guest.next()).toEqual({ type: "signal", signal: { kind: "answer", sdp: answered } });
+  });
+
+  it("passes every form of candidate unchanged, both ways", async () => {
+    const server = await start();
+    const { owner, guest, peer } = await pair(server);
+
+    for (const line of [...trickled, hiddenName]) {
+      const signal = { ...candidate, candidate: line };
+      guest.send({ type: "signal", signal });
+      expect(await owner.next()).toEqual({ type: "signal", peer, signal });
+      owner.send({ type: "signal", peer, signal });
+      expect(await guest.next()).toEqual({ type: "signal", signal });
+    }
+  });
+});
+
+/** Neither side can get `signal(kind)` through to the other: its session ends and nothing arrives. */
+async function carriedNowhere(signal: (kind: "offer" | "answer") => unknown) {
+  const server = await start();
+  const outward = await pair(server);
+  outward.guest.send({ type: "signal", signal: signal("offer") });
+  expect(await outward.guest.closed).toBe(1008);
+  expect(await outward.owner.next()).toEqual({ type: "gone", peer: outward.peer });
+
+  const inward = await pair(server);
+  inward.owner.send({ type: "signal", peer: inward.peer, signal: signal("answer") });
+  expect(await inward.guest.closed).toBe(1008);
+  await expect(inward.guest.next()).rejects.toThrow("closed with 1008");
+  expect(await inward.owner.next()).toEqual({ type: "gone", peer: inward.peer });
+}
+
+describe("signaling carries no description of the work", () => {
+  const whole = electron("actpass", 40000, "203.0.113.44", ...gathered);
+  const replaced = (from: string, to: string) => {
+    if (!whole.includes(from)) throw new Error(`the fixture has no ${from}`);
+    return whole.replace(from, to);
+  };
+  const added = (line: string) => replaced("a=mid:0", `a=mid:0\r\n${line}`);
+
+  it.each([
+    ["an information line", added("i=Secret Project notes")],
+    ["a link line", added("u=https://secret-project.example/notes")],
+    ["a contact line", added("e=secret-project@example.com")],
+    ["an attribute of its own", added("a=tool:secret-project")],
+    ["a named session", replaced("s=-", "s=Secret Project")],
+    ["a named origin", replaced("o=- ", "o=secret-project ")],
+    ["a host name as origin", replaced("IN IP4 127.0.0.1", "IN IP4 secret-project.example")],
+    ["a host name as connection", replaced("c=IN IP4 203.0.113.44", "c=IN IP4 secret-project.example")],
+    ["a named media id", replaced("a=mid:0", "a=mid:secret-project")],
+    ["a named group", replaced("BUNDLE 0", "BUNDLE secret-project")],
+    ["a named stream", replaced("WMS", "WMS secret-project")],
+    ["an unknown ICE option", replaced("a=ice-options:trickle", "a=ice-options:secret-project")],
+    ["a long ICE user", replaced("a=ice-ufrag:abcd", "a=ice-ufrag:secretprojectnotes")],
+    ["a long ICE password", replaced("a=ice-pwd:abcd", "a=ice-pwd:secretprojectnotesabcd")],
+    ["a repeated attribute", added("a=ice-pwd:zyxwvutsrqponmlkjihgfedc")],
+    ["a second fingerprint", added(fingerprint)],
+    ["a short fingerprint", replaced(fingerprint, "a=fingerprint:sha-256 AB:CD")],
+    ["a candidate with extra words", replaced("network-cost 10", "network-cost 10 note secret-project")],
+    ["a candidate with a host name", replaced(" 192.0.2.1 53721", " secret-project.example 53721")],
+    ["a candidate with a named foundation", replaced("candidate:764418745", "candidate:secretproject")],
+  ])("does not pass on a description with %s", async (_case, text) => {
+    await carriedNowhere((kind) => ({ kind, sdp: text }));
+  });
+
+  const [first] = trickled as [string, ...string[]];
+  it.each<[string, Message]>([
+    ["extra words", { candidate: `${first} note secret-project` }],
+    ["a host name", { candidate: first.replace("192.0.2.1", "secret-project.example") }],
+    ["a named local host", { candidate: hiddenName.replace("1f0e2d3c-4b5a-4687-9877-665544332211", "secret-project") }],
+    ["a named network zone", { candidate: first.replace("192.0.2.1", "fe80::1%secret-project") }],
+    ["a named foundation", { candidate: first.replace("764418745", "secretproject") }],
+    ["a long ICE user", { candidate: first.replace("ufrag abcd", "ufrag secretprojectnotes") }],
+    ["a named media id", { sdpMid: "secret-project" }],
+  ])("does not pass on a candidate with %s", async (_case, change) => {
+    await carriedNowhere(() => ({ ...candidate, candidate: first, ...change }));
+  });
+});
+
+/** Counts what goes to and from the server, on its way. */
+async function countingProxy(port: number) {
+  const counted = { toServer: 0, fromServer: 0 };
+  const open: Socket[] = [];
+  const proxy = createServer((client) => {
+    const upstream = dial(port, "127.0.0.1");
+    open.push(client, upstream);
+    client.on("data", (data) => (counted.toServer += data.length));
+    upstream.on("data", (data) => (counted.fromServer += data.length));
+    client.on("error", () => upstream.destroy());
+    upstream.on("error", () => client.destroy());
+    client.pipe(upstream).pipe(client);
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  return {
+    port: (proxy.address() as AddressInfo).port,
+    bytes: () => ({ ...counted }),
+    close: async () => {
+      for (const socket of open) socket.destroy();
+      await new Promise((resolve) => proxy.close(resolve));
+    },
+  };
+}
+
+describe("signaling load accounting", () => {
+  it.each([
+    ["all set up", 100, 5, {}],
+    ["all refused", 2, 0, { connections: 5 }],
+  ])("counts both sides of a burst of invitations, %s", async (_case, connections, succeeded, failures) => {
+    const server = await start({ connections }, { heartbeatMs: 60_000, maxSockets: 100 });
+    const wire = await countingProxy(server.port);
+    const hostTraffic = new Traffic();
+    const hosts = await standingHosts(wire.port, 2, hostTraffic);
+    const waiting = wire.bytes();
+
+    const result = await inviteBurst(wire.port, hosts, hostTraffic, 5);
+    const settled = wire.bytes();
+
+    expect(result).toMatchObject({ succeeded, failures });
+    expect(result.bytes).toEqual({
+      toServer: settled.toServer - waiting.toServer,
+      fromServer: settled.fromServer - waiting.fromServer,
+    });
+    for (const host of hosts) host.client.socket.terminate();
+    await wire.close();
   });
 });
