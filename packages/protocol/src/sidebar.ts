@@ -180,8 +180,7 @@ function compareByTimestampDesc(aIso: string, bIso: string, aId: string, bId: st
 
 /**
  * Projects a catalog + SidebarState into pinned workspaces and ordered project groups.
- * Projects whose workspaces are all hoisted into Pinned keep totalCount > 0 so they
- * remain visible even when showEmptyProjects is false.
+ * Pinned workspaces also stay visible in their original project or Recents list.
  */
 export function projectSidebarView(
   catalog: SidebarCatalog,
@@ -207,21 +206,20 @@ export function projectSidebarView(
 
   function groupFor(projectId: string | null) {
     const projectWorkspaces = visibleWorkspaces.filter((ws) => ws.projectId === projectId);
-    const unpinned = projectWorkspaces.filter((ws) => !pinnedSet.has(ws.id));
 
     let ordered: WorkspaceSummary[];
     if (state.workspaceSort === "manual") {
       ordered = applyStoredOrdering(
-        unpinned,
+        projectWorkspaces,
         state.workspaceOrderByProject[projectId ?? RECENTS_ORDER_KEY] ?? [],
         (ws) => ws.id,
       );
     } else if (state.workspaceSort === "created") {
-      ordered = [...unpinned].sort((a, b) =>
+      ordered = [...projectWorkspaces].sort((a, b) =>
         compareByTimestampDesc(a.createdAt, b.createdAt, a.id, b.id),
       );
     } else {
-      ordered = [...unpinned].sort((a, b) =>
+      ordered = [...projectWorkspaces].sort((a, b) =>
         compareByTimestampDesc(a.updatedAt, b.updatedAt, a.id, b.id),
       );
     }

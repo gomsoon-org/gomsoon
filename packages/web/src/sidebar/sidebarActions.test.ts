@@ -185,5 +185,5 @@ it("syncs Recents independently of projects, including manual order, pins and ar
     ...phone, pinnedWorkspaceIds: ["a"], visibility: { ...phone.visibility, showArchived: true },
   });
   expect(shown.pinnedWorkspaces.map(w => w.id)).toEqual(["a"]);
-  expect(shown.recents.workspaces.map(w => w.id)).toEqual(["b", "c"]);
+  expect(shown.recents.workspaces.map(w => w.id)).toEqual(["b", "a", "c"]);
 });

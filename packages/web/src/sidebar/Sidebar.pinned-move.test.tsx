@@ -1,0 +1,121 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { SidebarCatalogSchema, SidebarStateSchema, projectSidebarView } from "@gomsoon/protocol";
+import { Sidebar } from "./Sidebar";
+import { ChatDestinations, type useChatDestinations } from "./ChatDestinations";
+import type { SidebarSyncController } from "./useDaemonSidebarSync";
+import type { GitPlace } from "./repoBlocks";
+
+function makeController(pinnedIds: string[]): SidebarSyncController {
+  const catalog = SidebarCatalogSchema.parse({
+    projects: [
+      { id: "p-gomsoon", name: "gomsoon", path: "/repos/gomsoon" },
+      { id: "p-site", name: "website", path: "/repos/website" },
+    ],
+    workspaces: [
+      {
+        id: "w-proj",
+        projectId: "p-gomsoon",
+        name: "Fix OAuth refresh",
+        createdAt: "2026-12-26T01:00:00Z",
+        updatedAt: "2026-12-26T02:00:00Z",
+      },
+      {
+        id: "w-recent",
+        projectId: null,
+        name: "Draft launch email",
+        createdAt: "2026-12-26T01:00:00Z",
+        updatedAt: "2026-12-26T01:30:00Z",
+      },
+    ],
+  });
+  const sidebarState = SidebarStateSchema.parse({ pinnedWorkspaceIds: pinnedIds });
+  const projected = projectSidebarView(catalog, sidebarState);
+  return {
+    catalog,
+    sidebarState,
+    projected,
+    selectedWorkspaceId: "w-proj",
+    connectionStatus: "connected",
+    isSaving: false,
+    errorMessage: null,
+    announcement: "",
+    selectWorkspace() {},
+    isPinned: (id) => pinnedIds.includes(id),
+    togglePin() {},
+    reorderProjects() {},
+    reorderPinned() {},
+    reorderProjectWorkspaces() {},
+    setWorkspaceSort() {},
+    toggleVisibility() {},
+    loadSampleCatalog: async () => {},
+    reconnect() {},
+    dismissError() {},
+    applyExternalSidebarState() {},
+  };
+}
+
+describe("Pinned chat display and move destinations", () => {
+  it("shows project/Recents membership in Pinned while keeping chats visible in their original lists", () => {
+    const controller = makeController(["w-proj", "w-recent"]);
+    const places = new Map<string, GitPlace>([
+      [
+        "p-gomsoon",
+        {
+          orderScopeId: "repo:gomsoon",
+          managed: false,
+          git: { repositoryId: "repo:gomsoon", repository: "gomsoon", branch: "main", root: true, linked: false },
+        },
+      ],
+    ]);
+    const html = renderToStaticMarkup(<Sidebar controller={controller} places={places} onMoveChat={() => {}} />);
+
+    // Both chats appear in Pinned with their membership labels AND remain in their original sections.
+    expect(html).toContain("gomsoon / main");
+    expect(html).toContain('<span class="sb-row-meta">Recents</span>');
+    expect(html.match(/Fix OAuth refresh/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(html.match(/Draft launch email/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(html).not.toContain("Chats are in Pinned");
+  });
+
+  it("enables the chat's own project/Recents as Unpin here when moving a pinned chat", () => {
+    const controller = makeController(["w-proj"]);
+    const pinnedChat = controller.catalog.workspaces[0]!;
+    const unpinnedChat = controller.catalog.workspaces[1]!;
+    const places = new Map<string, GitPlace>([
+      [
+        "p-gomsoon",
+        {
+          orderScopeId: "repo:gomsoon",
+          managed: false,
+          git: { repositoryId: "repo:gomsoon", repository: "gomsoon", branch: "main", root: true, linked: false },
+        },
+      ],
+    ]);
+    const stubMove = (chat: typeof pinnedChat) =>
+      ({
+        chat,
+        panel: { current: null },
+        pinDrop: { current: null },
+        cancel() {},
+        open() {},
+        choose() {},
+        start() {},
+        end: () => false,
+      }) as unknown as ReturnType<typeof useChatDestinations>;
+
+    const pinnedHtml = renderToStaticMarkup(
+      <ChatDestinations move={stubMove(pinnedChat)} controller={controller} places={places} />,
+    );
+    expect(pinnedHtml).toContain("Move &amp; unpin");
+    expect(pinnedHtml).toContain("gomsoon / main · Unpin here");
+    expect(pinnedHtml).not.toContain("disabled");
+
+    const unpinnedHtml = renderToStaticMarkup(
+      <ChatDestinations move={stubMove(unpinnedChat)} controller={controller} places={places} />,
+    );
+    expect(unpinnedHtml).toContain("Move “Draft launch email” to");
+    expect(unpinnedHtml).toContain("Recents · Current");
+    expect(unpinnedHtml).toContain("disabled");
+  });
+});

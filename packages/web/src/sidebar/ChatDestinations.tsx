@@ -6,12 +6,13 @@ import { FolderIcon } from "./SidebarIcons";
 import type { SidebarSyncController } from "./useDaemonSidebarSync";
 import { useBackHandler } from "../lib/back-stack";
 
-export type Destination = { projectId: string | null } | { create: true };
+export type Destination = { projectId: string | null } | { create: true } | { pin: true };
 export type MoveChat = (chat: WorkspaceSummary, target: Destination) => void;
 
 export function useChatDestinations(onMove: MoveChat | undefined) {
   const [chat, setChat] = useState<WorkspaceSummary | null>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const pinDrop = useRef<HTMLButtonElement>(null);
   const sensor = useRef<AbortController | null>(null);
   const hovered = useRef<HTMLButtonElement | null>(null);
   const point = useRef<{ x: number; y: number } | null>(null);
@@ -21,6 +22,7 @@ export function useChatDestinations(onMove: MoveChat | undefined) {
     sensor.current?.abort();
     sensor.current = null;
     point.current = null;
+    hovered.current?.removeAttribute("data-over");
     hovered.current = null;
     setChat(null);
   }
@@ -28,7 +30,8 @@ export function useChatDestinations(onMove: MoveChat | undefined) {
 
   function targetAt(x: number, y: number) {
     const button = document.elementFromPoint(x, y)?.closest("button");
-    return button && panel.current?.contains(button) && !button.disabled ? button : null;
+    if (!button || button.disabled) return null;
+    return panel.current?.contains(button) || pinDrop.current === button ? button : null;
   }
 
   useEffect(() => {
@@ -66,7 +69,7 @@ export function useChatDestinations(onMove: MoveChat | undefined) {
   }, [chat]);
 
   return {
-    chat, panel, cancel, open: setChat,
+    chat, panel, pinDrop, cancel, open: setChat,
     choose(target: Destination) {
       if (chat) onMove?.(chat, target);
       cancel();
@@ -98,6 +101,7 @@ export function useChatDestinations(onMove: MoveChat | undefined) {
       const moving = !!point.current;
       if (!cancelled && chat && point.current) {
         const button = targetAt(point.current.x, point.current.y);
+        if (button?.hasAttribute("data-pin")) onMove?.(chat, { pin: true });
         if (button?.hasAttribute("data-create")) onMove?.(chat, { create: true });
         if (button?.dataset.project !== undefined) onMove?.(chat, { projectId: button.dataset.project || null });
       }
@@ -114,24 +118,26 @@ export function ChatDestinations({ move, controller, places }: {
 }) {
   const { chat } = move;
   if (!chat) return null;
+  const pinned = controller.isPinned(chat.id);
   const projects = applyStoredOrdering(controller.catalog.projects, controller.sidebarState.projectOrder, p => p.id);
   return (
     <div className="sb-move" ref={move.panel} role="group" aria-label="Move chat"
       onKeyDown={e => { if (e.key === "Escape") move.cancel(); }}>
-      <div className="sb-section-label">Move “{chat.name}” to</div>
+      <div className="sb-section-label">{pinned ? `Move & unpin “${chat.name}” to` : `Move “${chat.name}” to`}</div>
       <button type="button" data-create onClick={() => move.choose({ create: true })}>＋　New project</button>
       {projects.map(p => {
         const git = places.get(p.id)?.git;
         const label = git ? `${git.repository} / ${branchLabel({ git }, p.name)}` : p.name;
+        const same = chat.projectId === p.id;
         return (
-          <button type="button" key={p.id} data-project={p.id} disabled={chat.projectId === p.id}
+          <button type="button" key={p.id} data-project={p.id} disabled={!pinned && same}
             title={p.path} onClick={() => move.choose({ projectId: p.id })}>
-            <FolderIcon size={14} /> {label}{chat.projectId === p.id && " · Current"}
+            <FolderIcon size={14} /> {label}{same ? (pinned ? " · Unpin here" : " · Current") : ""}
           </button>
         );
       })}
-      <button type="button" data-project="" disabled={chat.projectId === null} onClick={() => move.choose({ projectId: null })}>
-        Recents{chat.projectId === null && " · Current"}
+      <button type="button" data-project="" disabled={!pinned && chat.projectId === null} onClick={() => move.choose({ projectId: null })}>
+        Recents{chat.projectId === null ? (pinned ? " · Unpin here" : " · Current") : ""}
       </button>
       <button type="button" onClick={move.cancel}>Cancel</button>
     </div>

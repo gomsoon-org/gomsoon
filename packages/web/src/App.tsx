@@ -1013,6 +1013,7 @@ export function App() {
       if (pendingMove) {
         await moveChat(pendingMove, workspace.id);
         if (host !== hostGenerationRef.current) return;
+        if (sidebarController.isPinned(pendingMove)) sidebarController.togglePin(pendingMove);
         setNewWsPath("");
         setAddWsOpen(false);
         await loadStateFromHttp();
@@ -1394,6 +1395,10 @@ export function App() {
       onOpenImport={openBulkImport}
       onAddWorkspace={() => setAddWsOpen(true)}
       onMoveChat={(chat, target) => {
+        if ("pin" in target) {
+          if (!sidebarController.isPinned(chat.id)) sidebarController.togglePin(chat.id);
+          return;
+        }
         if ("create" in target) {
           setPendingMove(chat.id);
           setNewWsError(null);
@@ -1401,13 +1406,24 @@ export function App() {
           setAddWsOpen(true);
           return;
         }
+        const pinned = sidebarController.isPinned(chat.id);
+        if (pinned && chat.projectId === target.projectId) {
+          sidebarController.togglePin(chat.id);
+          return;
+        }
         const host = hostGenerationRef.current;
-        void moveChat(chat.id, target.projectId).catch(err => {
-          if (host === hostGenerationRef.current) {
-            setBanner({ kind: "error", text: `Move failed: ${err instanceof Error ? err.message : String(err)}` });
-            void loadStateFromHttp();
-          }
-        });
+        void moveChat(chat.id, target.projectId)
+          .then(() => {
+            if (host === hostGenerationRef.current && sidebarController.isPinned(chat.id)) {
+              sidebarController.togglePin(chat.id);
+            }
+          })
+          .catch(err => {
+            if (host === hostGenerationRef.current) {
+              setBanner({ kind: "error", text: `Move failed: ${err instanceof Error ? err.message : String(err)}` });
+              void loadStateFromHttp();
+            }
+          });
       }}
       onNewChat={() => void handleNewChatInWorkspace(null)}
       onArchiveRecent={handleArchive}

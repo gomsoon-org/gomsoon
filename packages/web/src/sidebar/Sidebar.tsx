@@ -162,6 +162,14 @@ export function Sidebar({
     });
   };
 
+  const projectLabel = (projectId: string | null) => {
+    if (projectId === null) return "Recents";
+    const project = controller.catalog.projects.find((p) => p.id === projectId);
+    const git = places.get(projectId)?.git;
+    if (git) return `${git.repository} / ${branchLabel({ git }, project?.name ?? projectId)}`;
+    return project?.name ?? "Project";
+  };
+
   const renderWorkspaceRow = (
     nested: readonly NestedRow[],
     { ws, depth }: NestedRow,
@@ -171,6 +179,7 @@ export function Sidebar({
     const movable = onMoveChat && !ws.archived;
     const selected = !schedulesActive && !pluginScreenActive && controller.selectedWorkspaceId === ws.id;
     const pinned = controller.isPinned(ws.id);
+    const showMeta = scope === "pinned";
     const menuKey = `${scope}:${ws.id}`;
     const isMenuOpen = openRowMenu === menuKey;
 
@@ -188,6 +197,7 @@ export function Sidebar({
       compact ? "sb-row-compact" : "",
       selected ? "sb-row-selected" : "",
       ws.archived ? "sb-row-archived" : "",
+      showMeta ? "sb-row-with-meta" : "",
       depth > 0 ? "sb-row-child" : "",
     ]
       .filter(Boolean)
@@ -219,8 +229,14 @@ export function Sidebar({
           }}
         >
           <span className={`sb-status-dot sb-status-${ws.status}`} aria-hidden="true" />
-          <span className="sb-row-title">{ws.name}</span>
+          <span className="sb-row-text">
+            <span className="sb-row-title">{ws.name}</span>
+            {showMeta && <span className="sb-row-meta">{projectLabel(ws.projectId)}</span>}
+          </span>
           {depth > 0 && <span className="sr-only">, started by another chat</span>}
+          {!showMeta && pinned && (
+            <PinIcon size={11} filled style={{ color: "var(--ink-muted)", flexShrink: 0 }} />
+          )}
           {ws.archived && (
             <ArchiveIcon size={11} style={{ color: "var(--ink-muted)", flexShrink: 0 }} />
           )}
@@ -469,10 +485,10 @@ export function Sidebar({
 
   const renderChats = (
     orderKey: string,
-    { workspaces, totalCount }: typeof projected.recents,
+    { workspaces }: typeof projected.recents,
   ) => {
     if (workspaces.length === 0) {
-      return <div className="sb-empty-note">{totalCount > 0 ? "Chats are in Pinned" : "No chats"}</div>;
+      return <div className="sb-empty-note">No chats</div>;
     }
     const rows = nestByParent(workspaces);
     return (
@@ -747,17 +763,36 @@ export function Sidebar({
         </div>
       )}
 
-      {projected.pinnedWorkspaces.length > 0 && (
+      {(projected.pinnedWorkspaces.length > 0 || (moveChat.chat && !controller.isPinned(moveChat.chat.id))) && (
         <section aria-label="Pinned" className="sb-pinned-section">
           <div className="sb-section-label">Pinned</div>
-          <SortableList
-            items={pinnedRows}
-            getKey={(row) => row.ws.id}
-            enabled
-            onReorder={controller.reorderPinned}
-            className="sb-rows-list"
-            renderItem={(row) => renderWorkspaceRow(pinnedRows, row, "pinned", true)}
-          />
+          {moveChat.chat && !controller.isPinned(moveChat.chat.id) && (
+            <button
+              type="button"
+              ref={moveChat.pinDrop}
+              data-pin="true"
+              className="sb-pin-drop"
+              onClick={() => moveChat.choose({ pin: true })}
+            >
+              <PinIcon size={12} filled />
+              <span>Drop here to pin</span>
+            </button>
+          )}
+          {projected.pinnedWorkspaces.length > 0 && (
+            <SortableList
+              items={pinnedRows}
+              getKey={(row) => row.ws.id}
+              enabled
+              destinations={onMoveChat ? {
+                open: !!moveChat.chat,
+                start: (row, event, list) => moveChat.start(row.ws, event, list, true),
+                end: moveChat.end,
+              } : undefined}
+              onReorder={controller.reorderPinned}
+              className="sb-rows-list"
+              renderItem={(row) => renderWorkspaceRow(pinnedRows, row, "pinned", true)}
+            />
+          )}
         </section>
       )}
 
