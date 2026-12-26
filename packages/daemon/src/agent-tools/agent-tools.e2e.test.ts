@@ -1137,10 +1137,10 @@ describe("built-in agent tools", () => {
     expect(providers.data.providers.map((p: { id: string }) => p.id)).toEqual([
       "claude",
       "codex",
-      "gemini",
       "antigravity",
+      "gemini",
     ]);
-    const antigravity = providers.data.providers.at(-1);
+    const antigravity = providers.data.providers[2];
     expect(antigravity.models).toEqual([
       expect.objectContaining({ id: "gemini-4-neon", efforts: ["low", "high"] }),
     ]);

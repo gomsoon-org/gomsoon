@@ -27,6 +27,7 @@ const PER_CALL = 500;
 export async function keepLooseCommits(
   path: string,
   gitDir: string,
+  commonDir: string,
   head: string | null,
   env: Record<string, string>,
 ): Promise<string[]> {
@@ -40,6 +41,15 @@ export async function keepLooseCommits(
 
   const named = new Set<string>(head ? [head] : []);
   if (head) for (const oid of await run(["rev-list", "--walk-reflogs", "HEAD", "--"])) named.add(oid);
+  // Reftable has no logs/HEAD file. Include old as well as new tips, even
+  // when HEAD is unborn and cannot be walked as a revision.
+  if ((await run(["rev-parse", "--show-ref-format"]))[0] === "reftable") {
+    // --single-worktree still includes shared branch and stash reflogs.
+    // Only add tips which will lose their last reflog when this worktree goes.
+    const tips = ["rev-list", "--single-worktree", "--reflog", "--no-walk", "--all", "--"];
+    const shared = new Set(await run([`--git-dir=${commonDir}`, ...tips]));
+    for (const oid of await run(tips)) if (!shared.has(oid)) named.add(oid);
+  }
   const own = ["refs/worktree", "refs/bisect", "refs/rewritten"];
   for (const oid of await run(["for-each-ref", "--format=%(objectname)", ...own])) named.add(oid);
   const read = (file: string) =>

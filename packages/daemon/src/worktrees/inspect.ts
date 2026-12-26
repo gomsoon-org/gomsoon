@@ -99,7 +99,9 @@ async function inspect(path: string, options: InspectOptions): Promise<Inspectio
     "--porcelain=v1",
     "-z",
     "--untracked-files=all",
-    "--ignore-submodules=none",
+    // Never ask a nested repository to run status with its own filters.
+    // Populated gitlinks are listed and fingerprinted separately below.
+    "--ignore-submodules=dirty",
     "--ignored=matching",
   ]);
   const entries = status.stdout.split("\0");
@@ -131,7 +133,15 @@ async function inspect(path: string, options: InspectOptions): Promise<Inspectio
   const submodules = new Set<string>();
   for (const [file, { mode }] of staged) {
     // What a link leads to is not part of the worktree, and removing it leaves that alone.
-    if (mode !== "160000" || !(await isFolder(path, file))) continue;
+    if (mode !== "160000") continue;
+    const parent = file.split("/").slice(0, -1).join("/");
+    if (parent && !(await isFolder(path, parent))) continue;
+    const info = await lstat(join(path, file)).catch(ignoreMissingFile);
+    if (!info) continue;
+    if (!info.isDirectory()) {
+      changed.add(file);
+      continue;
+    }
     if (await exists(join(path, file, ".git"))) submodules.add(file);
     // Git says nothing about what was put where a submodule was never checked out.
     else for (const found of await filesBelow(path, file)) untracked.push(found);

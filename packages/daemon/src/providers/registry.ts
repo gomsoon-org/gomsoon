@@ -3,6 +3,7 @@ import {
   ProviderCatalogSnapshotSchema,
   type AgentProfile,
   type DaemonConfig,
+  type ModelDescriptor,
   type ProviderCatalogSnapshot,
   type ChatSessionProvider,
 } from "@gomsoon/protocol";
@@ -24,6 +25,7 @@ import type {
 
 export interface ProviderRegistryOptions {
   adapters?: Partial<Record<ChatSessionProvider, ProviderAdapter>>;
+  agyCatalogFallback?: () => AsyncIterable<ProviderAccountLaunchOverride>;
   baseEnv?: NodeJS.ProcessEnv;
   now?: () => Date;
 }
@@ -37,8 +39,16 @@ export interface DiscoverProviderOptions {
 const ACCOUNT_CATALOG_MS = 5 * 60 * 1000;
 const RETRY_MS = 60 * 1000;
 
+// Antigravity advertises a base ID, but saved chats also use the full effort-specific ID.
+function catalogIds(provider: ChatSessionProvider, models: readonly ModelDescriptor[]): string[] {
+  return models.flatMap((model) => provider === "antigravity"
+    ? [model.id, ...model.reasoningLevels.map((level) => `${model.id}-${level}`)]
+    : [model.id]);
+}
+
 export class ProviderRegistry {
   private readonly getConfig: () => DaemonConfig;
+  private readonly agyCatalogFallback?: ProviderRegistryOptions["agyCatalogFallback"];
   private readonly adapters: Record<ChatSessionProvider, ProviderAdapter>;
   private readonly baseEnv: NodeJS.ProcessEnv | undefined;
   private readonly now: () => Date;
@@ -53,6 +63,7 @@ export class ProviderRegistry {
     options: ProviderRegistryOptions = {},
   ) {
     this.getConfig = getConfig;
+    this.agyCatalogFallback = options.agyCatalogFallback;
     this.baseEnv = options.baseEnv;
     this.now = options.now ?? (() => new Date());
     this.adapters = {
@@ -87,7 +98,12 @@ export class ProviderRegistry {
     const work = this.runDiscovery(provider, options);
     this.inFlight.set(provider, work);
     try {
-      return await work;
+      const snapshot = await work;
+      // A login can change while the old CLI is still listing models.
+      if (this.inFlight.get(provider) === work && (snapshot.available || !snapshot.enabled)) {
+        this.cache.set(provider, snapshot);
+      }
+      return snapshot;
     } finally {
       if (this.inFlight.get(provider) === work) {
         this.inFlight.delete(provider);
@@ -116,7 +132,6 @@ export class ProviderRegistry {
           message: `Provider '${provider}' is disabled in configuration`,
         },
       });
-      this.cache.set(provider, disabledSnapshot);
       return disabledSnapshot;
     }
 
@@ -131,11 +146,23 @@ export class ProviderRegistry {
 
     const adapter = this.adapters[provider];
     try {
-      const result = await adapter.discoverModels({
+      const discovery = {
         config,
         baseEnv: this.baseEnv,
         timeoutMs: options.timeoutMs ?? config.catalogRefreshTimeoutMs,
         signal,
+      };
+      const result = await adapter.discoverModels(discovery).catch(async (error) => {
+        if (provider !== "antigravity" || !this.agyCatalogFallback || signal.aborted) throw error;
+        for await (const account of this.agyCatalogFallback()) {
+          if (signal.aborted) throw error;
+          try {
+            return await adapter.discoverModels({ ...discovery, account });
+          } catch {
+            // The next eligible login may still have a readable catalog.
+          }
+        }
+        throw error;
       });
 
       const models = applyConfiguredModels(provider, result.models, providerConfig);
@@ -147,7 +174,6 @@ export class ProviderRegistry {
         models,
         discoveredAt,
       });
-      this.cache.set(provider, snapshot);
       return snapshot;
     } catch (error) {
       const secretValues = collectProviderSecretValues(provider, config, this.baseEnv);
@@ -178,7 +204,7 @@ export class ProviderRegistry {
     model: string,
   ): Promise<string[] | null> {
     const usual = await this.discoverProvider(provider);
-    if (!usual.models.some((entry) => entry.id === model)) return null;
+    if (!catalogIds(provider, usual.models).includes(model)) return null;
 
     const key = `${provider}:${account.accountId}`;
     let listed = this.accountCache.get(key);
@@ -196,7 +222,7 @@ export class ProviderRegistry {
           account,
         });
         const models = applyConfiguredModels(provider, result.models, config.providers?.[provider]);
-        listed = { at: this.now().getTime(), ids: models.map((entry) => entry.id) };
+        listed = { at: this.now().getTime(), ids: catalogIds(provider, models) };
         this.accountCache.set(key, listed);
       } catch {
         // Remembered for a short while, so a listing that times out does not delay every turn.
@@ -248,9 +274,11 @@ export class ProviderRegistry {
       if (!provider || key.startsWith(`${provider}:`)) this.accountCache.delete(key);
     }
     if (provider) {
+      this.inFlight.delete(provider);
       this.cache.delete(provider);
       return;
     }
+    this.inFlight.clear();
     this.cache.clear();
   }
 

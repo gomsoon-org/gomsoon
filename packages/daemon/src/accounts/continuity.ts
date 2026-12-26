@@ -286,7 +286,7 @@ export interface BuildStructuredContextHandoffInput {
   currentUserPrompt: string;
   partialAssistantText: string;
   currentTurnToolCalls: readonly ChatToolCall[];
-  reason: AccountSwitchReason | "priority_recovery";
+  reason: AccountSwitchReason | "priority_recovery" | "session_unavailable";
   secretValues?: readonly string[];
 }
 
@@ -320,7 +320,9 @@ export function buildStructuredContextHandoff(
       ? "the previous account hit its usage quota limit mid-turn"
       : input.reason === "auth_expired"
         ? "the previous account's authentication expired mid-turn"
-        : "the conversation switched back to a higher-priority account";
+        : input.reason === "session_unavailable"
+          ? "the previous session could not be resumed"
+          : "the conversation switched back to a higher-priority account";
 
   const sections: string[] = [
     "[Account Handoff Context]",

@@ -27,6 +27,29 @@ describe("ProviderRegistry", () => {
     }
   });
 
+  it("does not reuse an in-flight catalog from before an Antigravity account change", async () => {
+    let reads = 0;
+    let finishFirst!: () => void;
+    const first = new Promise<void>((resolve) => { finishFirst = resolve; });
+    const antigravity = {
+      id: "antigravity" as const,
+      async discoverModels() {
+        const index = ++reads;
+        if (index === 1) await first;
+        return { binaryPath: "/bin/agy-" + index, models: [] };
+      },
+      buildLaunchSpec() { throw new Error("unused"); },
+    };
+    registry = new ProviderRegistry(() => DaemonConfigSchema.parse({}), { adapters: { antigravity } });
+    const original = registry.discoverProvider("antigravity");
+    registry.invalidateCache("antigravity");
+    const updated = registry.discoverProvider("antigravity");
+    finishFirst();
+    await original;
+    expect((await updated).binaryPath).toBe("/bin/agy-2");
+    expect((await registry.discoverProvider("antigravity")).binaryPath).toBe("/bin/agy-2");
+  });
+
   it("isolates provider errors, respects enabled=false, caches catalogs, and never leaks secrets", async () => {
     tempDir = await mkdtemp(join(tmpdir(), "gomsoon-registry-test-"));
     const countFile = join(tempDir, "claude-count.txt");

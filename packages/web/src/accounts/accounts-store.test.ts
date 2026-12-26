@@ -67,6 +67,20 @@ function setup(api: Partial<AccountsApi>, ids = ["a1", "a2", "a3"]) {
 }
 
 describe("accounts store", () => {
+  it("refreshes model discovery on Antigravity login changes, ignoring unrelated broadcasts", () => {
+    const { store } = setup({});
+    const key = () => store.getAgyCatalogKey();
+    const initial = key();
+    store.receiveAccounts(makeState(6, ["a2"]));
+    expect(key()).toBe(initial);
+    const connected = makeState(7, ["a2"]);
+    connected.providers.antigravity.accounts.push(makeAccount("backup", { provider: "antigravity" }));
+    store.receiveAccounts(connected);
+    expect(key()).not.toBe(initial);
+    store.receiveAccounts(makeState(8, ["a2"]));
+    expect(key()).toBe(initial);
+  });
+
   it("shows a reorder immediately and restores the daemon order when the request fails", async () => {
     const request = deferred<AccountsState>();
     const { store, claudeIds } = setup({ reorderAccounts: () => request.promise });

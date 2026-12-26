@@ -26,6 +26,10 @@ describe("settings search engine", () => {
     expect(SETTINGS_CATALOG.length).toBeGreaterThanOrEqual(16);
   });
 
+  it("opens the Antigravity account tab from settings search", () => {
+    expect(searchSettings(items, "agy accounts")[0]?.controlId).toBe("ctrl-providers-tab-antigravity");
+  });
+
   it("finds settings by multi-token queries in any word order", () => {
     const forward = searchSettings(items, "daemon port");
     const reversed = searchSettings(items, "port daemon");

@@ -9,6 +9,14 @@ import {
 const NOW = new Date("2026-12-23T02:00:00.000Z");
 
 describe("classifyProviderError", () => {
+  it("recognizes Antigravity OAuth expiry and excludes context limits", () => {
+    const classify = (message: string) => classifyProviderError({ provider: "antigravity", message, now: NOW });
+    expect(classify("invalid_grant").kind).toBe("auth_expired");
+    expect(classify("Context window token limit exceeded").kind).toBe("fatal_error");
+    expect(classify("Individual quota reached. Resets in 1m2s.").resetAt)
+      .toBe(new Date(NOW.getTime() + 64_000).toISOString());
+  });
+
   describe("Claude Code signals", () => {
     it("classifies rate_limit_event rejected with Unix epoch resetsAt as quota_exhausted", () => {
       const resetEpochSec = Math.floor(new Date("2026-12-23T05:00:00.000Z").getTime() / 1000);

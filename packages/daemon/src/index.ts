@@ -853,6 +853,21 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   };
 
   const providerRegistry = new ProviderRegistry(() => config, {
+    async *agyCatalogFallback() {
+      const pool = accountManager.getState().providers.antigravity;
+      for (const account of pool.accounts) {
+        if (!account.enabled) continue;
+        // Listing models does not send a prompt or consume the waiting turn.
+        if (account.kind === "isolated" && (account.status === "ready" || account.status === "cooldown")) {
+          try {
+            yield await accountManager.prepareLaunchOverride("antigravity", account.id);
+          } catch {
+            // An account may have been removed since the snapshot.
+          }
+        }
+        if (!pool.policy.autoFallbackEnabled) break;
+      }
+    },
     adapters: options.providerAdapters,
     baseEnv: options.baseEnv,
   });
@@ -1990,6 +2005,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     roots: options.accountRoots,
     autoDiscoverOnStart: options.autoDiscoverDefaultAccounts,
     onAccountsChanged: (accounts) => {
+      providerRegistry.invalidateCache("antigravity");
       broadcast({ type: "accounts_updated", accounts });
     },
     onAuthSessionChanged: (session) => {
@@ -2108,6 +2124,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     timing: options.scheduleTiming,
   });
   plugins = createPlugins({
+    beginTool: (folder) => removing.beginTool(folder),
     homeDir,
     appVersion: options.appVersion ?? daemonVersion(),
     env: options.baseEnv ?? process.env,

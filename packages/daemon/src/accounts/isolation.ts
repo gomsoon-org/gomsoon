@@ -316,6 +316,21 @@ function isSensitiveUrlString(raw: string): boolean {
   }
 }
 
+const SECRET_QUERY = /[?&][^=&]*(?:key|token|secret|auth|password|sig)[^=&]*=/i;
+
+/** A secret in the arguments cannot be cut out without breaking the server. */
+export function hasSecretArgument(server: unknown): boolean {
+  if (!isRecord(server) || !Array.isArray(server["args"])) return false;
+  const args = server["args"].map(String);
+  return args.some((arg, index) => {
+    const flag = /^--?([\w-]+)(?:=(.*))?$/.exec(arg);
+    if (!flag) return SECRET_QUERY.test(arg) || isSensitiveEnvEntry("argument", arg);
+    const value = flag[2] ?? args[index + 1];
+    if (value === undefined || value.startsWith("-")) return false;
+    return SECRET_QUERY.test(value) || isSensitiveEnvEntry(flag[1]!.replaceAll("-", "_"), value);
+  });
+}
+
 export function sanitizeMcpServersObject(raw: unknown): Record<string, unknown> | undefined {
   if (!isRecord(raw)) return undefined;
   const sanitizedServers: Record<string, unknown> = {};
@@ -330,7 +345,7 @@ export function sanitizeMcpServersObject(raw: unknown): Record<string, unknown> 
       if (k === "oauth") {
         continue;
       }
-      if ((k === "url" || k === "httpUrl" || k === "sseUrl") && typeof v === "string") {
+      if ((k === "url" || k === "serverUrl" || k === "httpUrl" || k === "sseUrl") && typeof v === "string") {
         if (isSensitiveUrlString(v)) {
           droppedTransportUrl = true;
           continue;
@@ -367,6 +382,7 @@ export function sanitizeMcpServersObject(raw: unknown): Record<string, unknown> 
     const hasRemainingTransport =
       typeof nextCfg["command"] === "string" ||
       typeof nextCfg["url"] === "string" ||
+      typeof nextCfg["serverUrl"] === "string" ||
       typeof nextCfg["httpUrl"] === "string" ||
       typeof nextCfg["sseUrl"] === "string";
     if (droppedTransportUrl && !hasRemainingTransport) {
@@ -1105,6 +1121,29 @@ export async function syncIsolatedAccountConfig(options: {
     }
     const sanitizedToml = sanitizeCodexConfigToml(baseToml);
     await writeTextAtomicDurable(join(isolatedDir, "config.toml"), sanitizedToml, 0o600);
+    return;
+  }
+
+  if (provider === "antigravity") {
+    const root = join(isolatedDir, ".gemini");
+    const sourceDir = join(roots.geminiDir, "config");
+    const targetDir = join(root, "config");
+    await ensurePrivateDir(root);
+    await ensurePrivateDir(join(root, "antigravity-cli"));
+    await ensurePrivateDir(targetDir);
+    await linkStaticEntries({ sourceDir, targetDir, entries: ["GEMINI.md", "skills"] });
+
+    // Only portable MCP definitions cross accounts. Keep OAuth and CLI state private.
+    const config = await readJsonRecordIfPresent(join(sourceDir, "mcp_config.json"));
+    const safe = sanitizeMcpServersObject(config?.["mcpServers"]) ?? {};
+    const mcpServers = Object.fromEntries(
+      Object.entries(safe).filter(([, server]) => isRecord(server) && !hasSecretArgument(server)),
+    );
+    await writeTextAtomicDurable(
+      join(targetDir, "mcp_config.json"),
+      JSON.stringify({ mcpServers }, null, 2) + "\n",
+      0o600,
+    );
     return;
   }
 

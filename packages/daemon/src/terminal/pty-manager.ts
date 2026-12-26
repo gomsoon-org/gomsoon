@@ -29,6 +29,7 @@ export interface CreateTerminalOptions {
   env?: NodeJS.ProcessEnv;
   /** Run this instead of an interactive shell; the terminal ends with its exit code. */
   script?: string;
+  purpose?: TerminalSessionSummary["purpose"];
 }
 
 export interface TerminalSubscriber {
@@ -223,6 +224,7 @@ export class PtyTerminalManager {
     });
 
     const summary: TerminalSessionSummary = {
+      ...(options.purpose ? { purpose: options.purpose } : {}),
       id,
       workspaceId: options.workspaceId,
       cwd: options.cwd,

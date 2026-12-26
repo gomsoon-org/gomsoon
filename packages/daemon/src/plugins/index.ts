@@ -23,6 +23,7 @@ export interface PluginsOptions {
   notifications: NotificationCenter;
   getConfig: () => DaemonConfig;
   broadcast: (message: Record<string, unknown>) => void;
+  beginTool: (folder: string) => () => void;
   timing?: Partial<PluginTiming>;
 }
 
@@ -46,9 +47,12 @@ export function createPlugins(options: PluginsOptions) {
     registry: options.registry,
     env: options.env,
     agentToolsEnabled: () => options.getConfig().agentTools.enabled,
+    beginTool: options.beginTool,
     agentFor: (sessionId) => {
       const state = options.chat.peekSession(sessionId);
-      if (!state) return null;
+      if (!state || state.archivedAt) return null;
+      const workspace = options.workspaces.getWorkspace(state.workspaceId);
+      if (!workspace || workspace.archivedAt) return null;
       const { workspaceId, cwd: directory, provider, title } = state;
       return { id: state.sessionId, workspaceId, directory, provider, title };
     },

@@ -108,7 +108,11 @@ export function removalText(removal: WorkspaceRemoval, repository: string) {
         ? `Remove the worktree ${named}?`
         : "Remove this worktree?"
       : `Remove ${named ?? "this folder"} from the list?`,
-    lead: removesFolder
+    lead: removal.teardown
+      ? loses
+        ? "If you delete the folder, these changes will be lost:"
+        : "If you delete the folder, it cannot be recovered."
+      : removesFolder
       ? loses
         ? "The folder is deleted. This cannot be undone for:"
         : "The folder is deleted."

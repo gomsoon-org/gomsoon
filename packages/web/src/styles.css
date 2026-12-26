@@ -1642,6 +1642,22 @@ dialog.gm-dialog[open] {
   background: #0d0d0f;
 }
 
+.ws-term-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  background: var(--gm-bg);
+}
+
+.ws-term-tabs + .ws-term-bar,
+.ws-term-tabs + .ws-term-bar .ws-term-actions {
+  flex-wrap: wrap;
+}
+
+.ws-term-tabs + .ws-term-bar .ws-term-title {
+  flex-shrink: 0;
+}
+
 .ws-term-bar {
   display: flex;
   align-items: center;
@@ -2141,6 +2157,35 @@ dialog.gm-dialog[open] {
   color: var(--gm-muted);
 }
 
+.gm-cleanup {
+  background: var(--gm-bg);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 13px;
+}
+
+.gm-cleanup-options {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  font-size: 13px;
+}
+
+.gm-cleanup-options legend {
+  margin-bottom: 6px;
+  color: var(--gm-muted);
+}
+
+.gm-cleanup-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-height: 28px;
+}
+
 .gm-worktree-risk {
   flex: none;
   border-left: 3px solid #d97757;
@@ -2167,6 +2212,38 @@ dialog.gm-dialog[open] {
 }
 
 /* Setup commands a repository asks to run in a new worktree. */
+/* Let the command preview shrink before it pushes the composer out of the pane. */
+.gm-setup-card + .ws-chat-surface {
+  flex: 1 0 auto;
+}
+
+.gm-setup-card + .ws-chat-surface .ws-scroll {
+  height: 0;
+}
+
+.va-chat-col:has(> .gm-setup-card) {
+  container-type: size;
+}
+
+@container (max-height: 460px) {
+  .gm-setup-card + .ws-chat-surface .ws-scroll {
+    padding-block: 0;
+  }
+
+  .gm-setup-card + .ws-chat-surface .ws-pane-empty {
+    display: none;
+  }
+
+  .va-chat-col > .gm-setup-card {
+    gap: 5px;
+    padding: 7px 10px;
+  }
+
+  .va-chat-col > .gm-setup-card pre {
+    padding: 5px 8px;
+  }
+}
+
 .gm-setup-card {
   display: flex;
   flex-direction: column;
@@ -2192,6 +2269,7 @@ dialog.gm-dialog[open] {
  * Long commands wrap, so nothing sits out of sight to the side, and characters show
  * in the order they run, whatever their writing direction.
  */
+.gm-cleanup pre,
 .gm-setup-card pre {
   direction: ltr;
   unicode-bidi: bidi-override;
@@ -2207,6 +2285,10 @@ dialog.gm-dialog[open] {
   background: rgba(0, 0, 0, 0.35);
   border: 1px solid var(--gm-border);
   border-radius: 8px;
+}
+
+.gm-cleanup pre {
+  margin-block: 8px;
 }
 
 .gm-setup-card p {

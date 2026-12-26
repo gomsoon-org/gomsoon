@@ -10,13 +10,13 @@ export const FEATURES: Feature[] = [
   {
     id: "limits",
     title: "Accounts and limits",
-    text: "Add several subscription accounts for Claude Code, Codex or Gemini CLI and put them in order. When one runs out of quota, the chat continues on the next.",
+    text: "Add accounts for Claude Code, Codex, Antigravity or Gemini CLI and choose their order. When one runs out of quota, the chat continues on the next.",
     points: [
       "An expired sign-in moves the chat on too.",
       "When every account is used up, the chat waits for the first reset and then continues.",
-      "Switching and waiting can each be turned off for these three.",
+      "You can turn off switching or waiting for each provider.",
       "If the next account does not have the model you chose, the chat stops and tells you instead of switching models.",
-      "Antigravity has a single sign-in, so it does not switch. It always waits for the reset.",
+      "Antigravity uses your default login and any personal Google accounts you add. A new session carries over recent messages and work in progress when you switch accounts.",
     ],
   },
   {

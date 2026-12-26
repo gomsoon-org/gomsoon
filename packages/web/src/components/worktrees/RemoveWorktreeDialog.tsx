@@ -1,4 +1,6 @@
-import type { WorkspaceRemoval } from "@gomsoon/protocol";
+import { useState } from "react";
+import { readable } from "./SetupCard";
+import type { TeardownDecision, WorkspaceRemoval } from "@gomsoon/protocol";
 import { ModalDialog } from "./ModalDialog";
 import { removalText } from "./worktree-text";
 
@@ -21,8 +23,10 @@ export function RemoveWorktreeDialog({
   busy: boolean;
   error: string | null;
   onCancel: () => void;
-  onConfirm: (pending: PendingRemoval) => void;
+  onConfirm: (pending: PendingRemoval, choice?: TeardownDecision) => void;
 }) {
+  const [choice, choose] = useState<TeardownDecision | "keep">();
+  const cleanup = pending?.removal.teardown;
   const text = pending && removalText(pending.removal, pending.repository);
   return (
     <ModalDialog
@@ -39,6 +43,19 @@ export function RemoveWorktreeDialog({
               This changed while you were looking. Check again.
             </div>
           )}
+          {cleanup?.error && <div className="gm-worktree-error" role="alert">{cleanup.error}</div>}
+          {cleanup && cleanup.commands.length > 0 && (
+            <div className="gm-cleanup">
+              <strong>{cleanup.error ? "Cleanup commands" : "Before deletion"} · gomsoon.json</strong>
+              {cleanup.commands.map((command, index) => (
+                <pre className="gm-mono" tabIndex={0} key={index} aria-label={`Cleanup command ${index + 1}`}>{readable(command)}</pre>
+              ))}
+              {!cleanup.error && <div className="gm-worktree-note">
+                Scroll to read long commands. Running them lets agents run this list when deleting
+                other worktrees of this repository.
+              </div>}
+            </div>
+          )}
           <div className="gm-worktree-note">{text.lead}</div>
           {text.risks.map((risk) => (
             <div key={risk.title} className="gm-worktree-risk">
@@ -53,10 +70,28 @@ export function RemoveWorktreeDialog({
             </div>
           ))}
           {text.footer && <div className="gm-worktree-note">{text.footer}</div>}
-          {error && (
+          {error && error !== cleanup?.error && (
             <div className="gm-worktree-error" role="alert">
               {error}
             </div>
+          )}
+          {cleanup && (
+            <fieldset className="gm-cleanup-options" disabled={busy}>
+              <legend>{cleanup.error ? "What should happen next?" : "Cleanup before deletion"}</legend>
+              <label>
+                <input
+                  type="radio"
+                  name="cleanup"
+                  checked={choice === (cleanup.error ? "keep" : "run")}
+                  onChange={() => choose(cleanup.error ? "keep" : "run")}
+                />
+                {cleanup.error ? "Keep folder" : "Run cleanup, then delete"}
+              </label>
+              <label>
+                <input type="radio" name="cleanup" checked={choice === "skip"} onChange={() => choose("skip")} />
+                {cleanup.error && cleanup.commands.length ? "Delete without retrying" : "Delete without cleanup"}
+              </label>
+            </fieldset>
           )}
           <div className="gm-worktree-actions">
             <button type="button" className="gm-ghost-btn" autoFocus disabled={busy} onClick={onCancel}>
@@ -64,11 +99,11 @@ export function RemoveWorktreeDialog({
             </button>
             <button
               type="button"
-              className="ws-btn danger"
-              disabled={busy}
-              onClick={() => onConfirm(pending)}
+              className={choice === "keep" ? "ws-btn" : "ws-btn danger"}
+              disabled={busy || (!!cleanup && !choice)}
+              onClick={() => choice === "keep" ? onCancel() : onConfirm(pending, choice)}
             >
-              {busy ? "Working…" : text.action}
+              {busy ? "Working…" : cleanup ? "Continue" : text.action}
             </button>
           </div>
         </>

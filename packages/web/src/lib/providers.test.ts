@@ -28,7 +28,7 @@ describe("installedProviders", () => {
   });
 
   it("offers every provider before the catalogs arrive or when none is installed", () => {
-    const all = ["claude", "codex", "gemini", "antigravity"];
+    const all = ["claude", "codex", "antigravity", "gemini"];
     expect(installedProviders([])).toEqual(all);
     expect(
       installedProviders(

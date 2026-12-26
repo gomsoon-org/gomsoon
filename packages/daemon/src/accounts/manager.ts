@@ -7,6 +7,7 @@ import {
   AccountOnboardingSessionSchema,
   AccountsStateSchema,
   PROVIDER_IDS,
+  SUPPORTED_OAUTH_LOGIN_MODES,
   ProviderAccountPolicySchema,
   ProviderAccountSchema,
   ReorderProviderAccountsRequestSchema,
@@ -39,6 +40,7 @@ import {
   resolveExecutablePath,
   resolveProviderCommand,
 } from "../providers/launch-config.js";
+import { agyAcpArgs } from "../providers/antigravity.js";
 import type { ProviderAccountLaunchOverride } from "../providers/types.js";
 import {
   probeProviderAccountAuth,
@@ -77,12 +79,14 @@ const DISPOSE_LOGOUT_TIMEOUT_MS = 2_500;
 const DEFAULT_LABELS: Readonly<Record<ProviderId, string>> = {
   claude: "Claude Default",
   codex: "Codex Default",
+  antigravity: "Antigravity Default",
   gemini: "Gemini Default",
 };
 
 const PROVIDER_DISPLAY_PREFIX: Readonly<Record<ProviderId, string>> = {
   claude: "Claude",
   codex: "Codex",
+  antigravity: "Antigravity",
   gemini: "Gemini",
 };
 
@@ -277,6 +281,7 @@ function parseOnboardingOutputSignals(
   let authUrl: string | null = null;
   for (const match of urlMatches) {
     const candidate = trimTrailingUrlPunctuation(match[0]);
+    if (provider === "antigravity" && !candidate.startsWith("https://accounts.google.com/")) continue;
     if (!isSafeAuthInitiationUrl(candidate)) {
       continue;
     }
@@ -341,7 +346,7 @@ function customDefaultDirForProvider(roots: AccountRoots, provider: ProviderId):
   if (resolvedActual === hostDefault) {
     return undefined;
   }
-  return provider === "gemini" ? resolve(roots.homeDir) : resolvedActual;
+  return provider === "gemini" || provider === "antigravity" ? resolve(roots.homeDir) : resolvedActual;
 }
 
 export class AccountManager {
@@ -1128,7 +1133,7 @@ export class AccountManager {
     this.assertNotDisposed();
     const request = StartAccountOnboardingRequestSchema.parse(requestInput);
     const { provider } = request;
-    const mode: OAuthLoginMode = request.mode ?? "browser";
+    const mode: OAuthLoginMode = request.mode ?? SUPPORTED_OAUTH_LOGIN_MODES[provider][0]!;
     const timeoutMs = request.timeoutMs ?? DEFAULT_ONBOARDING_TIMEOUT_MS;
 
     // Reserve concurrency slot synchronously before any await.
@@ -1232,7 +1237,7 @@ export class AccountManager {
   ): Promise<AccountOnboardingSession> {
     this.assertNotDisposed();
     assertValidAccountId(accountId);
-    const mode: OAuthLoginMode = options.mode ?? "browser";
+    const mode: OAuthLoginMode = options.mode ?? SUPPORTED_OAUTH_LOGIN_MODES[provider][0]!;
     if (!isSupportedOAuthLoginMode(provider, mode)) {
       throw new AccountValidationError(
         `OAuth login mode '${mode}' is not supported for provider '${provider}'`,
@@ -1376,8 +1381,9 @@ export class AccountManager {
     });
     const resolvedCommand = resolveProviderCommand(provider, config);
     const cleanPrefixArgs = stripRuntimeSubcommandArgs(resolvedCommand.prefixArgs);
-    const loginArgs = this.buildLoginArgs(provider, cleanPrefixArgs, mode);
-    const signInCommand = this.buildSignInCommandLine(
+    const loginArgs = this.buildLoginArgs(provider, cleanPrefixArgs, mode, accountOverride);
+    // agy reads the code from this exact process. A separate shell would start a different login.
+    const signInCommand = provider === "antigravity" ? undefined : this.buildSignInCommandLine(
       provider,
       resolvedCommand.binary,
       loginArgs,
@@ -1481,7 +1487,7 @@ export class AccountManager {
         args: loginArgs,
         cwd: isolatedDir ?? this.homeDir,
         env,
-        usePty: true,
+        usePty: provider !== "antigravity",
         signal: record.spawnAbortController.signal,
         onOutput: (chunk) => {
           if (record.finished) return;
@@ -1812,7 +1818,11 @@ export class AccountManager {
     provider: ProviderId,
     prefixArgs: string[],
     mode: OAuthLoginMode,
+    account: ProviderAccountLaunchOverride,
   ): string[] {
+    if (provider === "antigravity") {
+      return [...prefixArgs, ...agyAcpArgs(account, true)];
+    }
     if (provider === "claude") {
       return [...prefixArgs, "auth", "login"];
     }

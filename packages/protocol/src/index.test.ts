@@ -757,6 +757,11 @@ describe("@gomsoon/protocol sidebar ordering helpers", () => {
     expect(defaultPolicy.waitOnAllExhaustedEnabled).toBe(true);
 
     const emptyState = AccountsStateSchema.parse({});
+    const legacy = AccountsStateSchema.parse({ providers: { gemini: emptyState.providers.gemini } });
+    expect(legacy.providers.antigravity.accounts).toEqual([]);
+    expect(legacy.providers.antigravity.policy.autoFallbackEnabled).toBe(true);
+    expect(StartAccountOnboardingRequestSchema.parse({ provider: "antigravity", mode: "manual_code" }).provider).toBe("antigravity");
+    expect(() => StartAccountOnboardingRequestSchema.parse({ provider: "antigravity", mode: "device_auth" })).toThrow();
     expect(emptyState.version).toBe(0);
     expect(emptyState.providers.claude.policy.autoFallbackEnabled).toBe(true);
     expect(emptyState.providers.claude.policy.waitOnAllExhaustedEnabled).toBe(true);

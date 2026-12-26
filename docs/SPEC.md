@@ -18,7 +18,7 @@
 5. Settings page with keyword search.
 6. End-to-end encrypted relay pairing via QR code with automatic reconnect after sleep or reboot. Paired devices run agents, approve permissions, read diffs, and use terminals; API keys, provider accounts, profiles, daemon settings, and pairing are managed only on the Mac.
 7. macOS DMG and Android APK release builds.
-8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider. Antigravity is the exception: it uses the one sign-in of `agy`, and a turn always waits for its quota to reset.
+8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider. Antigravity accepts the default `agy` login and additional personal Google accounts. Each has one cooldown across models. A switch starts a fresh conversation with recent context, the current request and any partial progress. Only the default login is scanned for native imports.
 
 ## Chats and terminals that go on elsewhere
 
@@ -32,7 +32,7 @@
 
 The composer chooses the model, the effort, and the access mode, for a new chat and between turns. A change applies from the next turn and keeps the conversation. A turn that is running keeps the settings it started with, and its access mode cannot be changed until it ends. A reply waiting for quota takes no change until the wait ends.
 
-- The lists come from each CLI's model list. Effort is a setting of its own for Claude Code and Codex. Antigravity names it in the model ID, and Gemini CLI has none.
+- Provider tabs and pickers use Claude Code, Codex, Antigravity, then Gemini CLI. The lists come from each CLI's model list. Effort is a setting of its own for Claude Code and Codex. Antigravity names it in the model ID, and Gemini CLI has none.
 - Each device remembers the last choice for each provider and applies it to new chats, including full access.
 - A message never gives a chat more access than it has. Only a change to the setting does, so a device with an old view cannot bring back full access.
 - A chat with no model or effort picked runs the CLI's default and says so. Codex keeps that model for the conversation, so Gomsoon records and shows it once the conversation starts.
@@ -66,11 +66,13 @@ A workspace can be a new git worktree of a repository, so that agents work on th
 - Worktrees go under `worktrees/` in Gomsoon's data folder. The repository's git hooks do not run while one is made.
 - Ignored files listed in `.worktreeinclude` at the top of the repository are copied into a new worktree.
 - `gomsoon.json` can list setup commands, as `{"worktree": {"setup": ["pnpm install"]}}`. They run in a terminal of the new workspace, and only after the user has allowed that list for that repository. A changed list is asked about again.
+- Before deleting a worktree, Gomsoon offers to run the commands in `{"worktree": {"teardown": ["docker compose down"]}}` in `gomsoon.json`. Choose whether to run or skip them, then confirm. Running approves that exact list for agent archives in the same repository. Setup approval is separate. Agents skip unreadable or unapproved lists, even with `force`.
+- Cleanup runs in the worktree, in order, in separate shells with a shared one-minute timeout. A failure stops the list and leaves the folder and workspace in place. Choose whether to keep the folder or delete it without retrying. An agent cannot override this decision. If cleanup has already started, retrying the archive does not run it again.
 - Archiving a worktree that Gomsoon made deletes its folder and archives its chats. The branch stays. When files are not committed, commits are not on any remote, a merge or rebase is unfinished, the folder holds a submodule or another repository, or chats or terminals are running there, the app first lists what would be lost or stopped. Nothing new can be started in a folder while it is being removed. Ignored files are deleted with the folder and are not listed. Commits that nothing but the worktree still referred to, including edits a stopped rebase had set aside, are kept under `refs/gomsoon/kept/`. A commit whose content is already on the remote, such as after a squash merge, does not count.
 - A folder whose state git cannot tell, a locked worktree, or a folder holding a repository that worktrees elsewhere depend on is kept.
 - A worktree that Gomsoon did not make can be opened. Archiving it only takes it off the list, and its folder is never deleted.
 - Paired devices can do all of this.
-- Agents do it with `create_workspace` and `archive_workspace`. Archiving fails when something would be lost or stopped, unless the agent passes `force`, which needs no approval of its own. When approval is required, the card for a forced archive lists what would be lost or stopped, and allowing it covers only that. A locked worktree is kept even then.
+- Agents do it with `create_workspace` and `archive_workspace`. Archiving fails when something would be lost or stopped, unless the agent passes `force`, which needs no approval of its own. When approval is required, the card for a forced archive lists what would be lost or stopped, and allowing it covers only that. A locked worktree is kept even then. If a plugin tool is still working in the folder or a subfolder, deletion must wait for it to finish or the plugin to stop, even with `force`.
 
 ## Schedules
 

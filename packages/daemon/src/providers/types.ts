@@ -12,6 +12,8 @@ export interface ProviderAccountLaunchOverride {
   env: Record<string, string>;
   unsetEnv: readonly string[];
   unsetEnvPrefixes?: readonly string[];
+  /** Account home shared by agy authentication, discovery, and ACP sessions. */
+  agyHome?: string;
 }
 
 export interface ProviderDiscoveryOptions {

@@ -41,3 +41,21 @@ describe("remove worktree dialog", () => {
     expect(disabled(true)).toBe(3);
   });
 });
+
+it("requires a choice and makes hidden characters visible before cleanup", () => {
+  const show = (error?: string) => renderToStaticMarkup(
+    <RemoveWorktreeDialog
+      pending={{ ...pending, removal: { ...pending.removal, teardown: {
+        commands: ["echo test\u202E"], error,
+      } } }}
+      busy={false} error={null} onCancel={() => {}} onConfirm={() => {}}
+    />,
+  );
+  expect(show()).toContain("[U+202E]");
+  expect(show().match(/type="radio"/g)).toHaveLength(2);
+  expect(show()).toMatch(/disabled="">Continue/);
+  expect(show("Cleanup failed")).toContain("Delete without retrying");
+  expect(show("Cleanup failed")).toContain("If you delete the folder");
+  expect(show("Cleanup failed")).not.toContain("The folder is deleted.");
+  expect(show("Cleanup failed")).not.toContain("Run cleanup");
+});

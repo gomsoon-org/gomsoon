@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import type {
   CreateWorktreeRequest,
+  TeardownDecision,
   WorkspaceRecord,
   WorkspaceRemoval,
   WorkspaceSetupDecision,
@@ -25,15 +26,20 @@ import { copyIncluded, INCLUDE_FILE } from "./include.js";
 import { holdsWork, repositoriesAtRisk, type Inspection } from "./inspect.js";
 import { renamePlaceholder } from "./auto-name.js";
 import { randomBranchName } from "./names.js";
-import type { RemovingFolders } from "./removing.js";
+import { isWithin, type RemovingFolders } from "./removing.js";
 import { examineWorktree, removeWorktree, type OwnedWorktree } from "./remove.js";
-import { listBranches, listWorktrees, mustGit } from "./repository.js";
-import { CONFIG_FILE, readSetup, SetupApprovals, setupScript, type SetupCommands } from "./setup.js";
+import { listBranches, listWorktrees, mainCheckout, mustGit } from "./repository.js";
+import { planCleanup, runCleanup } from "./teardown.js";
+import { commandHash, CONFIG_FILE, readCommands, CommandApprovals, setupScript, type CommandList } from "./setup.js";
 
 /** How often checkouts are looked at for a branch switched by an agent or a terminal. */
 const BRANCH_CHECK_MS = 3_000;
 /** A killed shell and its children need a moment before the folder is looked at again. */
 const TERMINAL_EXIT_MS = 500;
+
+function setupFailure(error: unknown): string {
+  return `Setup commands could not be started: ${error instanceof Error ? error.message : String(error)}`;
+}
 
 export class WorktreeRequestError extends Error {
   constructor(
@@ -87,7 +93,8 @@ export type ArchiveResult =
 
 export class WorktreeService {
   private readonly root: string;
-  private readonly approvals: SetupApprovals;
+  private readonly cleanupApprovals: CommandApprovals;
+  private readonly approvals: CommandApprovals;
   private readonly archiving = new Set<string>();
   /** Workspaces still being made, or whose setup question is being answered. */
   private readonly deciding = new Set<string>();
@@ -99,7 +106,8 @@ export class WorktreeService {
 
   constructor(private readonly deps: WorktreeServiceDeps) {
     this.root = join(deps.homeDir, "worktrees");
-    this.approvals = new SetupApprovals(deps.homeDir);
+    this.cleanupApprovals = new CommandApprovals(deps.homeDir, "teardown");
+    this.approvals = new CommandApprovals(deps.homeDir);
     this.branches = this.readBranches();
     this.watcher = setInterval(() => {
       const next = this.readBranches();
@@ -180,11 +188,11 @@ export class WorktreeService {
       return { workspace, created: false, setup: { status: "none" }, warnings: [] };
     }
 
-    let setup: SetupCommands | null = null;
+    let setup: CommandList | null = null;
     const warnings: string[] = [];
     try {
-      const own = await readSetup(made.path);
-      setup = (own === undefined ? await readSetup(source) : own) ?? null;
+      const own = await readCommands(made.path);
+      setup = (own === undefined ? await readCommands(source) : own) ?? null;
     } catch (error) {
       warnings.push(`${CONFIG_FILE} was ignored: ${(error as Error).message}`);
     }
@@ -216,11 +224,9 @@ export class WorktreeService {
       let state: WorktreeSetup = setup ? { status: "needs_approval", ...setup } : { status: "none" };
       if (setup) {
         try {
-          if (await this.approvals.has(made.commonDir, setup.hash)) {
-            const release = this.claimSetup(workspace);
-            if (release) ({ workspace, state } = await this.runSetup(workspace, release));
-          }
+          ({ workspace, state } = await this.runSetup(workspace, "check"));
         } catch (error) {
+          workspace = this.deps.workspaces.getWorkspace(workspace.id) ?? workspace;
           warnings.push(`Setup commands were not started: ${(error as Error).message}`);
         }
       }
@@ -287,7 +293,7 @@ export class WorktreeService {
     const pending = record.worktree?.pendingSetup;
     const stale = !record.worktree || !pending || pending.hash !== decision.hash;
     // Claimed before anything yields, so that two answers cannot start the commands twice.
-    if (stale || this.deciding.has(workspaceId)) {
+    if (stale || this.deciding.has(workspaceId) || this.archiving.has(workspaceId)) {
       throw new WorktreeRequestError(409, "These commands are no longer waiting");
     }
     this.deciding.add(workspaceId);
@@ -297,19 +303,10 @@ export class WorktreeService {
         await this.deps.workspaces.setWorktree(workspaceId, worktree);
         return { status: "none" };
       }
-      const release = this.claimSetup(record);
-      if (!release) {
-        throw new WorktreeRequestError(409, "Setup commands cannot run in a shared project yet");
-      }
       try {
-        await this.approvals.allow(record.worktree!.commonDir, pending!.hash);
-        return (await this.runSetup(record, release)).state;
+        return (await this.runSetup(record, "allow")).state;
       } catch (error) {
-        release();
-        throw new WorktreeRequestError(
-          409,
-          `Setup commands could not be started: ${(error as Error).message}`,
-        );
+        throw new WorktreeRequestError(409, setupFailure(error));
       }
     } finally {
       this.deciding.delete(workspaceId);
@@ -317,39 +314,57 @@ export class WorktreeService {
   }
 
   /** Cleared before the commands start, so they cannot run twice; put back if they do not. */
-  private async runSetup(record: WorkspaceRecord, release: () => void) {
+  private async runSetup(record: WorkspaceRecord, approval: "allow" | "check") {
     const { pendingSetup, ...worktree } = record.worktree!;
+    const waiting = { workspace: record, state: { status: "needs_approval" as const, ...pendingSetup! } };
+    let release: (() => void) | undefined;
     try {
-      const workspace = (await this.deps.workspaces.setWorktree(record.id, worktree)) ?? record;
-      try {
-        const { state, ended } = await this.startSetup(record, pendingSetup!.commands);
-        void ended.then(release);
-        return { workspace, state };
-      } catch (error) {
-        await this.deps.workspaces.setWorktree(record.id, record.worktree);
-        throw error;
+      if (approval === "check" && !(await this.approvals.has(worktree.commonDir, pendingSetup!.hash))) {
+        return waiting;
       }
+      // Sharing may have started while the saved approval was read.
+      release = this.claimSetup(record);
+      if (!release) {
+        if (approval === "check") return waiting;
+        throw new WorktreeRequestError(409, "Setup commands cannot run in a shared project yet");
+      }
+      if (approval === "allow") await this.approvals.allow(worktree.commonDir, pendingSetup!.hash);
+      const workspace = (await this.deps.workspaces.setWorktree(record.id, worktree)) ?? record;
+      const { state, ended } = await this.startSetup(record, pendingSetup!.commands);
+      void ended.then(release, release);
+      return { workspace, state };
     } catch (error) {
-      release();
+      release?.();
+      await this.deps.workspaces.setWorktree(record.id, {
+        ...worktree,
+        pendingSetup: { ...pendingSetup!, startError: setupFailure(error) },
+      });
       throw error;
     }
   }
 
-  private async startSetup(record: WorkspaceRecord, commands: string[]) {
-    const source = (await listWorktrees(record.cwd))[0]?.path ?? record.cwd;
+  private async commandOptions(record: WorkspaceRecord) {
+    const source = (await mainCheckout(record.cwd)) ?? record.cwd;
     const preferred = resolveDefaultShell();
-    const terminal = this.deps.terminals.create({
-      workspaceId: record.id,
-      cwd: record.cwd,
+    return {
       // The script is POSIX; other shells would not read it.
       shell: /\/(ba|z)?sh$/.test(preferred) ? preferred : "/bin/sh",
-      script: setupScript(commands),
       env: {
         ...process.env,
         GOMSOON_SOURCE_CHECKOUT_PATH: source,
         GOMSOON_WORKTREE_PATH: record.cwd,
         GOMSOON_BRANCH_NAME: describeGit(record.cwd)?.branch ?? "",
       },
+    };
+  }
+
+  private async startSetup(record: WorkspaceRecord, commands: string[]) {
+    const terminal = this.deps.terminals.create({
+      workspaceId: record.id,
+      cwd: record.cwd,
+      purpose: "setup",
+      script: setupScript(commands),
+      ...(await this.commandOptions(record)),
     });
     const state: WorktreeSetup = { status: "running", terminalId: terminal.id };
     // Asked for at once: a terminal that is closed later can no longer be asked about.
@@ -362,7 +377,7 @@ export class WorktreeService {
     if (!record.worktree) return [record];
     return this.deps.workspaces
       .listWorkspaces()
-      .filter((w) => w.cwd === record.cwd || w.cwd.startsWith(`${record.cwd}/`));
+      .filter((w) => isWithin(w.cwd, record.cwd));
   }
 
   /**
@@ -372,7 +387,7 @@ export class WorktreeService {
   private activity(workspaces: WorkspaceRecord[], folder?: string) {
     const ids = new Set(workspaces.map((w) => w.id));
     const inside = (cwd: string) =>
-      folder !== undefined && (cwd === folder || cwd.startsWith(`${folder}/`));
+      folder !== undefined && isWithin(cwd, folder);
     const goes = (item: { workspaceId: string; cwd: string }) =>
       ids.has(item.workspaceId) || inside(item.cwd);
     // A plain folder keeps its terminals; a worktree's go with it.
@@ -403,7 +418,7 @@ export class WorktreeService {
     return this.removal(workspaceId);
   }
 
-  async removal(workspaceId: string): Promise<WorkspaceRemoval> {
+  async removal(workspaceId: string, agent = false): Promise<WorkspaceRemoval> {
     const record = this.workspace(workspaceId);
     let found: Inspection | null = null;
     let keptReason: string | undefined;
@@ -416,6 +431,10 @@ export class WorktreeService {
         keptReason = error.message;
       }
     }
+    const teardown = found ? await planCleanup(record) : undefined;
+    const cleanupKey = teardown
+      ? createHash("sha256").update(JSON.stringify([workspaceId, teardown, record.worktree?.teardownAttempt?.id])).digest("hex")
+      : null;
     const active = this.activity(this.affected(workspaceId), found ? record.cwd : undefined);
     const running = createHash("sha256")
       .update(JSON.stringify([active.runningChats, active.runningTerminals]))
@@ -425,8 +444,10 @@ export class WorktreeService {
     return {
       removesFolder: found !== null,
       keptReason,
-      needsConfirmation: busy || keptReason !== undefined || (found !== null && holdsWork(found)),
-      confirmation: `${found?.fingerprint ?? "keep"}.${running}`,
+      teardown,
+      needsConfirmation:
+        (!agent && !!teardown) || busy || keptReason !== undefined || (found !== null && holdsWork(found)),
+      confirmation: `${found?.fingerprint ?? "keep"}.${running}${cleanupKey ? "." + cleanupKey : ""}`,
       // A branch with no commit yet does not exist, so nothing can be said to stay on it.
       branch: found ? (found.head ? found.branch : null) : (describeGit(record.cwd)?.branch ?? null),
       changed: found?.changed ?? [],
@@ -441,13 +462,44 @@ export class WorktreeService {
     };
   }
 
+  private async cleanup(record: WorkspaceRecord, commands: string[], agent: boolean) {
+    const tree = record.worktree!;
+    const hash = commandHash(commands);
+    if (agent) {
+      if (!(await this.cleanupApprovals.has(tree.commonDir, hash))) return;
+    } else {
+      await this.cleanupApprovals.allow(tree.commonDir, hash);
+    }
+    const { env, shell } = await this.commandOptions(record);
+    // If deletion is interrupted, even a restart must not replay the commands.
+    const id = randomUUID();
+    const mark = (message: string) =>
+      this.deps.workspaces.setWorktree(record.id, {
+        ...tree,
+        teardownAttempt: { id, hash, message },
+      });
+    await mark("Cleanup was started. Check the folder before deleting it.");
+    try {
+      await runCleanup(record.cwd, commands, env, shell);
+    } catch (error) {
+      const message = error instanceof WorktreeError ? error.message : "Cleanup could not start";
+      await mark(message);
+      throw new WorktreeError(message);
+    }
+  }
+
   /**
    * Takes a workspace out of the lists, and deletes its folder when Gomsoon made it. Work
    * that would be lost stops this unless `confirm` matches what was shown, or `force` is set.
    */
   async archive(
     workspaceId: string,
-    { confirm, force }: { confirm?: string; force?: boolean } = {},
+    { confirm, force, teardown, byAgent = false }: {
+      confirm?: string;
+      force?: boolean;
+      teardown?: TeardownDecision;
+      byAgent?: boolean;
+    } = {},
   ): Promise<ArchiveResult> {
     if (this.archiving.has(workspaceId)) {
       throw new WorktreeRequestError(409, "This workspace is already being archived");
@@ -460,15 +512,39 @@ export class WorktreeService {
     try {
       // Held before the folder is looked at, so that nothing starts work in it from here on.
       const asked = this.workspace(workspaceId);
-      if (asked.worktree) release = this.deps.removing.hold(asked.cwd);
-      const removal = await this.removal(workspaceId);
-      if (!force && removal.needsConfirmation && confirm !== removal.confirmation) {
+      release = this.deps.removing.hold(asked.cwd, Boolean(asked.worktree));
+      const removal = await this.removal(workspaceId, byAgent);
+      const cleanup = removal.teardown;
+      // An unreadable list cannot be approved. A prior attempt, however, needs a person.
+      if (byAgent && cleanup?.error && asked.worktree?.teardownAttempt) {
+        throw new WorktreeError(cleanup.error);
+      }
+      const stale = confirm !== removal.confirmation;
+      if (
+        (cleanup && !byAgent && (!teardown || stale)) ||
+        (teardown === "run" && (!cleanup || cleanup.error)) ||
+        (stale && (confirm !== undefined || (!force && removal.needsConfirmation)))
+      ) {
         return { status: "blocked", removal };
       }
       const record = this.workspace(workspaceId);
       const affected = this.affected(workspaceId);
       // Someone who agreed to keep the folder has not agreed to lose it.
       const remove = removal.removesFolder && !confirm?.startsWith("keep.");
+      if (remove && this.deps.removing.hasToolIn(record.cwd)) {
+        throw new WorktreeRequestError(409, "A plugin tool is still running in this folder. Wait for it to finish or turn off the plugin, then try again.");
+      }
+      if (remove && cleanup && !cleanup.error && (teardown === "run" || byAgent)) {
+        const finished = this.claimSetup(record);
+        if (!finished) {
+          throw new WorktreeRequestError(409, "Cleanup commands cannot run in a shared project");
+        }
+        try {
+          await this.cleanup(record, cleanup.commands, byAgent);
+        } finally {
+          finished();
+        }
+      }
       const gone = remove ? affected : [record];
       await this.stop(gone, remove ? record.cwd : undefined);
       for (const { id } of gone) this.naming.get(id)?.abort();

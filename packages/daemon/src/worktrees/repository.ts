@@ -38,6 +38,8 @@ export async function listWorktrees(cwd: string): Promise<Worktree[]> {
   await commonDirOf(cwd);
   const output = await mustGit(cwd, ["worktree", "list", "--porcelain", "-z"]);
   const found: Worktree[] = [];
+  // A bare first entry still occupies the main slot, even though we omit it.
+  let first = true;
   let bare = false;
   let current: Worktree | null = null;
   // Fields end with NUL and records with an extra one.
@@ -48,7 +50,8 @@ export async function listWorktrees(cwd: string): Promise<Worktree[]> {
       bare = false;
     } else if (field.startsWith("worktree ")) {
       const path = field.slice("worktree ".length);
-      current = { path, branch: null, main: found.length === 0, locked: false, missing: false };
+      current = { path, branch: null, main: first, locked: false, missing: false };
+      first = false;
     } else if (field === "bare") {
       bare = true;
     } else if (current && field.startsWith("branch refs/heads/")) {
@@ -60,6 +63,10 @@ export async function listWorktrees(cwd: string): Promise<Worktree[]> {
     }
   }
   return found.sort((a, b) => Number(b.main) - Number(a.main) || a.path.localeCompare(b.path));
+}
+
+export async function mainCheckout(cwd: string): Promise<string | undefined> {
+  return (await listWorktrees(cwd)).find((tree) => tree.main && !tree.missing)?.path;
 }
 
 export async function refExists(cwd: string, ref: string): Promise<boolean> {

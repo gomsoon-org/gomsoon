@@ -31,6 +31,7 @@ const TOOL_NAME = /^[a-z][a-z0-9_]*$/;
 const NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 export interface PluginTiming {
+  callMs: number;
   /** How long the entry may take. */
   loadMs: number;
   pingMs: number;
@@ -41,6 +42,7 @@ export interface PluginTiming {
 }
 
 export const DEFAULT_TIMING: PluginTiming = {
+  callMs: TOOL_CALL_CEILING_MS,
   loadMs: 30_000,
   pingMs: 5_000,
   silenceMs: 30_000,
@@ -161,6 +163,8 @@ export class PluginProcess {
   private readonly channel: Socket;
   private readonly pid: number;
   private readonly timing: PluginTiming;
+  // A timeout rejects the caller but cannot prove the plugin stopped writing.
+  private readonly toolReleases = new Map<number, () => void>();
   private readonly calls = new Map<
     number,
     { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
@@ -261,8 +265,15 @@ export class PluginProcess {
     return !this.ended;
   }
 
-  call(tool: string, input: unknown, agent: CallingAgent): Promise<unknown> {
-    return this.ask((id) => ({ type: "call", id, tool, input, agent }), `${tool} took longer than 10 minutes`);
+  call(tool: string, input: unknown, agent: CallingAgent, release?: () => void): Promise<unknown> {
+    if (this.ended) {
+      release?.();
+      return Promise.reject(new Error("The plugin is not running"));
+    }
+    return this.ask((id) => {
+      if (release) this.toolReleases.set(id, release);
+      return { type: "call", id, tool, input, agent };
+    }, `${tool} took longer than 10 minutes`);
   }
 
   request(name: string, input: unknown): Promise<unknown> {
@@ -303,6 +314,10 @@ export class PluginProcess {
         await Promise.allSettled(this.saving);
         if (!(await waitUntil(() => read() || this.saving.size > 0, 1_000))) break;
       }
+      if (gone()) {
+        for (const release of this.toolReleases.values()) release();
+        this.toolReleases.clear();
+      }
       untrackChildGroup(this.pid);
       this.options.log.flush();
     })();
@@ -317,7 +332,7 @@ export class PluginProcess {
         this.calls.delete(id);
         this.send({ type: "cancel", id });
         reject(new Error(timeout));
-      }, TOOL_CALL_CEILING_MS);
+      }, this.timing.callMs);
       timer.unref();
       this.calls.set(id, { resolve, reject, timer });
       this.send(message(id));
@@ -440,6 +455,8 @@ export class PluginProcess {
         this.failedToLoad?.(new PluginError(message.error));
         return;
       case "result": {
+        this.toolReleases.get(message.id)?.();
+        this.toolReleases.delete(message.id);
         const pending = this.calls.get(message.id);
         if (!pending) return;
         this.calls.delete(message.id);

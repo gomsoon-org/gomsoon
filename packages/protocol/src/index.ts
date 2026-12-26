@@ -12,13 +12,13 @@ export * from "./updates.js";
 export * from "./worktrees.js";
 
 /** Providers with managed accounts. */
-export const ProviderIdSchema = z.enum(["claude", "codex", "gemini"]);
+export const ProviderIdSchema = z.enum(["claude", "codex", "antigravity", "gemini"]);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
 
 export const PROVIDER_IDS: readonly ProviderId[] = ProviderIdSchema.options;
 
-/** Every CLI that can run a chat. Antigravity signs in only through its own CLI. */
-export const ChatSessionProviderSchema = z.enum([...ProviderIdSchema.options, "antigravity"]);
+/** Every CLI that can run a chat, in picker order. */
+export const ChatSessionProviderSchema = ProviderIdSchema;
 export type ChatSessionProvider = z.infer<typeof ChatSessionProviderSchema>;
 
 export const CHAT_PROVIDER_IDS: readonly ChatSessionProvider[] = ChatSessionProviderSchema.options;
@@ -836,6 +836,7 @@ export const CreateTerminalRequestSchema = z.object({
 export type CreateTerminalRequest = z.infer<typeof CreateTerminalRequestSchema>;
 
 export const TerminalSessionSummarySchema = z.object({
+  purpose: z.literal("setup").optional(),
   id: z.string().min(1),
   workspaceId: z.string().min(1),
   cwd: z.string().min(1),
@@ -1095,11 +1096,13 @@ export const AccountsStateSchema = z.object({
     .object({
       claude: ProviderAccountsPoolSchema.default(makeDefaultProviderPool("claude")),
       codex: ProviderAccountsPoolSchema.default(makeDefaultProviderPool("codex")),
+      antigravity: ProviderAccountsPoolSchema.default(makeDefaultProviderPool("antigravity")),
       gemini: ProviderAccountsPoolSchema.default(makeDefaultProviderPool("gemini")),
     })
     .default({
       claude: makeDefaultProviderPool("claude"),
       codex: makeDefaultProviderPool("codex"),
+      antigravity: makeDefaultProviderPool("antigravity"),
       gemini: makeDefaultProviderPool("gemini"),
     }),
   unlinkedDefaultProviders: z.array(ProviderIdSchema).default([]),
@@ -1172,6 +1175,7 @@ export type OAuthLoginMode = z.infer<typeof OAuthLoginModeSchema>;
 export const SUPPORTED_OAUTH_LOGIN_MODES: Readonly<Record<ProviderId, readonly OAuthLoginMode[]>> = {
   claude: ["browser", "manual_code"],
   codex: ["browser", "device_auth"],
+  antigravity: ["manual_code"],
   gemini: ["browser", "manual_code"],
 };
 

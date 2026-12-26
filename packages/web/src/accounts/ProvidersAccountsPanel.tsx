@@ -97,25 +97,6 @@ export interface ProvidersAccountsPanelProps {
   onDismissMessage: () => void;
 }
 
-export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
-  const { activeProvider } = props;
-  if (activeProvider !== "antigravity") {
-    return <AccountsPanel {...props} activeProvider={activeProvider} />;
-  }
-  // Antigravity has no managed accounts, only the sign-in of its own CLI.
-  return (
-    <div>
-      <ProviderTabs {...props} />
-      <div role="tabpanel" id="pa-tabpanel" aria-labelledby={`pa-tab-${activeProvider}`}>
-        <div className="gm-empty-well" role="note">
-          Antigravity uses the account signed in with <code className="gm-mono">agy</code>.
-        </div>
-        <CliDisclosure {...props} />
-      </div>
-    </div>
-  );
-}
-
 function CliDisclosure(props: ProvidersAccountsPanelProps) {
   return (
     <details
@@ -132,7 +113,7 @@ function CliDisclosure(props: ProvidersAccountsPanelProps) {
   );
 }
 
-function AccountsPanel(props: ProvidersAccountsPanelProps & { activeProvider: ProviderId }) {
+export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
   const { accountsState, activeProvider, highlightedControlId, nowMs } = props;
   const tab = PROVIDER_TABS[activeProvider];
   const { accounts, policy } = accountsState.providers[activeProvider];
@@ -391,7 +372,7 @@ function ProviderTabs({
   return (
     <div className="pa-tabs" role="tablist" aria-label="Providers" onKeyDown={onKeyDown}>
       {CHAT_PROVIDER_IDS.map((id) => {
-        const accounts = id === "antigravity" ? [] : accountsState.providers[id].accounts;
+        const accounts = accountsState.providers[id].accounts;
         const usable = accounts.filter((account) => isAccountUsable(account, nowMs)).length;
         const controlId = `ctrl-providers-tab-${id}`;
         const selected = id === activeProvider;
@@ -417,7 +398,7 @@ function ProviderTabs({
               aria-hidden="true"
             />
             <span>{PROVIDER_TABS[id].label}</span>
-            {id !== "antigravity" && !loading && unavailableReason === null && (
+            {!loading && unavailableReason === null && (
               <span
                 className="pa-tab-count"
                 aria-label={`${usable} of ${accounts.length} accounts ready`}
@@ -494,26 +475,30 @@ function AddAccountForm({
           Close
         </button>
       </div>
-      <fieldset className="pa-modes">
-        <legend className="gm-sr-only">Sign-in method</legend>
-        {modes.map((option) => (
-          <label key={option} className="pa-mode">
-            <input
-              type="radio"
-              name="pa-login-mode"
-              checked={mode === option}
-              onChange={() => setMode(option)}
-            />
-            <span>{LOGIN_MODE_LABELS[option]}</span>
-          </label>
-        ))}
-      </fieldset>
+      {provider === "antigravity" ? (
+        <p className="gm-setting-desc">Sign in with a personal Google Account, then paste the code here.</p>
+      ) : (
+        <fieldset className="pa-modes">
+          <legend className="gm-sr-only">Sign-in method</legend>
+          {modes.map((option) => (
+            <label key={option} className="pa-mode">
+              <input
+                type="radio"
+                name="pa-login-mode"
+                checked={mode === option}
+                onChange={() => setMode(option)}
+              />
+              <span>{LOGIN_MODE_LABELS[option]}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
       <div className="pa-inline-form">
         <input
           type="text"
           className="gm-input"
           aria-label="Account name"
-          placeholder={`Name (optional), e.g. ${PROVIDER_TABS[provider].shortLabel} Work`}
+          placeholder={provider === "antigravity" ? "Name (optional), e.g. Backup" : `Name (optional), e.g. ${PROVIDER_TABS[provider].shortLabel} Work`}
           maxLength={100}
           value={label}
           autoFocus
@@ -547,7 +532,9 @@ function OnboardingCard({
       : session.deviceCode
         ? "Open the link and enter this code:"
         : session.authUrl && session.mode === "manual_code"
-          ? "Open this link, sign in, then paste the code below:"
+          ? session.provider === "antigravity"
+            ? "Sign in with your personal Google Account and paste the code below."
+            : "Open this link, sign in, then paste the code below:"
           : session.authUrl
             ? "Finish signing in with the browser window that opened, or use this link:"
             : "Waiting for the CLI to start sign-in…";
@@ -590,7 +577,7 @@ function OnboardingCard({
             rel="noreferrer"
             className="pa-auth-link gm-mono"
           >
-            {session.authUrl}
+            {session.provider === "antigravity" ? "Sign in with Google" : session.authUrl}
           </a>
           <CopyButton text={session.authUrl} label="Copy link" />
         </div>

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, rm, stat } from "node:fs/promises";
+import { lstat, readFile, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AccountKind, DaemonConfig, ProviderId } from "@gomsoon/protocol";
@@ -12,6 +12,7 @@ import {
   resolveExecutablePath,
   resolveProviderCommand,
 } from "../providers/launch-config.js";
+import { agyAcpArgs } from "../providers/antigravity.js";
 import { buildAccountLaunchOverride } from "./env-hygiene.js";
 import type { AccountRoots } from "./isolation.js";
 
@@ -114,6 +115,7 @@ function signalProcessGroup(pid: number | undefined, signal: NodeJS.Signals): vo
 function runCommandCapture(options: {
   command: string;
   args: string[];
+  input?: string;
   env: Record<string, string>;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -134,8 +136,10 @@ function runCommandCapture(options: {
       env: options.env,
       shell: false,
       detached,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
+    child.stdin.on("error", () => {});
+    child.stdin.end(options.input);
 
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -485,7 +489,9 @@ export async function probeProviderAccountAuth(options: {
   }
 
   if (kind === "default_cli") {
-    const defaultDir = provider === "claude" ? roots.claudeDir : roots.codexDir;
+    const defaultDir = provider === "antigravity"
+      ? join(roots.geminiDir, "antigravity-cli")
+      : provider === "claude" ? roots.claudeDir : roots.codexDir;
     if (!(await isExistingDirectory(defaultDir))) {
       return { authenticated: false, accountHint: null };
     }
@@ -495,9 +501,11 @@ export async function probeProviderAccountAuth(options: {
 
   const customDefaultDir =
     kind === "default_cli"
-      ? provider === "claude"
-        ? customDefaultDirIfNonHost(roots.claudeDir, ".claude")
-        : customDefaultDirIfNonHost(roots.codexDir, ".codex")
+      ? provider === "antigravity"
+        ? roots.homeDir
+        : provider === "claude"
+          ? customDefaultDirIfNonHost(roots.claudeDir, ".claude")
+          : customDefaultDirIfNonHost(roots.codexDir, ".codex")
       : undefined;
 
   const accountOverride = buildAccountLaunchOverride({
@@ -518,6 +526,20 @@ export async function probeProviderAccountAuth(options: {
     return { authenticated: false, accountHint: null };
   }
   const cleanPrefixArgs = stripRuntimeSubcommandArgs(resolvedCommand.prefixArgs);
+
+  if (provider === "antigravity") {
+    const result = await runCommandCapture({
+      command: binaryPath,
+      args: [...cleanPrefixArgs, "--no-server", "login", "--status"],
+      env: { ...env, HOME: isolatedDir ?? roots.homeDir },
+      timeoutMs,
+      signal: options.signal,
+    });
+    const status = result.stdout + "\n" + result.stderr;
+    const authenticated =
+      result.exitCode === 0 && !result.timedOut && /signed in as .+\(Google OAuth\)/i.test(status);
+    return { authenticated, accountHint: authenticated ? extractEmailHint(status) : null };
+  }
 
   if (provider === "claude") {
     const result = await runCommandCapture({
@@ -614,6 +636,32 @@ export async function runIsolatedProviderLogout(options: {
     };
   }
   const cleanPrefixArgs = stripRuntimeSubcommandArgs(resolvedCommand.prefixArgs);
+
+  if (provider === "antigravity") {
+    // Use only the account-scoped ACP server. Never log out the user's default CLI.
+    const root = join(isolatedDir, ".gemini");
+    for (const dir of [root, join(root, "antigravity-cli"), join(root, "config")]) {
+      if (!(await lstat(dir).catch(() => null))?.isDirectory()) {
+        return { attempted: false, ok: false, error: "No private Antigravity folder for logout" };
+      }
+    }
+    const result = await runCommandCapture({
+      command: binaryPath,
+      args: [...cleanPrefixArgs, ...agyAcpArgs(accountOverride)],
+      env: { ...env, HOME: isolatedDir },
+      input: [
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } },
+        { jsonrpc: "2.0", id: 2, method: "logout", params: {} },
+      ].map((message) => JSON.stringify(message) + "\n").join(""),
+      timeoutMs,
+      signal: options.signal,
+    });
+    const ok = result.exitCode === 0 && !result.timedOut && result.stdout.split("\n").some((line) => {
+      const reply = parseJsonObjectFromOutput(line);
+      return reply?.["id"] === 2 && "result" in reply && !reply["error"];
+    });
+    return ok ? { attempted: true, ok } : { attempted: true, ok, error: "Antigravity logout failed" };
+  }
 
   const logoutArgs =
     provider === "claude"

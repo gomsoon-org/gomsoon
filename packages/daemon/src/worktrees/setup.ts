@@ -1,5 +1,5 @@
 /**
- * The commands a repository asks to have run in a new worktree (`gomsoon.json`). They come from
+ * The commands a repository asks to have run in a worktree (`gomsoon.json`). They come from
  * the repository, so none runs until the user has allowed that exact list for it.
  */
 import { createHash } from "node:crypto";
@@ -11,13 +11,23 @@ import { readRepositoryFile } from "./repository-file.js";
 
 export const CONFIG_FILE = "gomsoon.json";
 
-export interface SetupCommands {
+// A malformed teardown must not suppress setup, or vice versa.
+const worktree = RepositoryConfigSchema.shape.worktree.unwrap();
+const phaseConfig = {
+  setup: RepositoryConfigSchema.extend({ worktree: worktree.pick({ setup: true }).optional() }),
+  teardown: RepositoryConfigSchema.extend({ worktree: worktree.pick({ teardown: true }).optional() }),
+};
+
+export interface CommandList {
   commands: string[];
   hash: string;
 }
 
 /** Null when the folder asks for nothing. Throws when the file cannot be understood. */
-export async function readSetup(folder: string): Promise<SetupCommands | null | undefined> {
+export async function readCommands(
+  folder: string,
+  phase: "setup" | "teardown" = "setup",
+): Promise<CommandList | null | undefined> {
   const text = await readRepositoryFile(folder, CONFIG_FILE);
   // Undefined means there is no file here, so another folder's may be used.
   if (text === undefined) return undefined;
@@ -28,25 +38,29 @@ export async function readSetup(folder: string): Promise<SetupCommands | null | 
     // The parser's own message quotes the file.
     throw new Error(`${CONFIG_FILE} is not valid JSON`);
   }
-  const parsed = RepositoryConfigSchema.safeParse(value);
+  const parsed = phaseConfig[phase].safeParse(value);
   if (!parsed.success) {
-    throw new Error("worktree.setup must be a command or a list of up to 20 commands");
+    throw new Error(`worktree.${phase} must be a command or a list of up to 20 commands`);
   }
-  const setup = parsed.data.worktree?.setup;
-  const commands = typeof setup === "string" ? [setup] : (setup ?? []);
+  const config: typeof worktree._output | undefined = parsed.data.worktree;
+  const list = config?.[phase];
+  const commands = typeof list === "string" ? [list] : (list ?? []);
   if (commands.length === 0) return null;
+  return { commands, hash: commandHash(commands) };
+}
+
+export function commandHash(commands: string[]): string {
   // All of it: the list comes from the repository, so a shortened hash could be matched.
-  const hash = createHash("sha256").update(JSON.stringify(commands)).digest("hex");
-  return { commands, hash };
+  return createHash("sha256").update(JSON.stringify(commands)).digest("hex");
 }
 
 /** Which lists the user has allowed, by repository. */
-export class SetupApprovals {
+export class CommandApprovals {
   private readonly path: string;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(homeDir: string) {
-    this.path = join(homeDir, "worktree-setup.json");
+  constructor(homeDir: string, phase: "setup" | "teardown" = "setup") {
+    this.path = join(homeDir, `worktree-${phase}.json`);
   }
 
   private async read(): Promise<Record<string, string[]>> {

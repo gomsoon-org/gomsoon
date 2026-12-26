@@ -180,6 +180,27 @@ describe("inspectWorktree", () => {
     expect(await inspect()).toMatchObject({ operation: "rebase", branch: null });
   });
 
+  it("reports a file replacing a skipped gitlink", async () => {
+    const head = git(made.path, "rev-parse", "HEAD").trim();
+    git(made.path, "update-index", "--add", "--cacheinfo", `160000,${head},lib`);
+    git(made.path, "commit", "-qm", "gitlink");
+    git(made.path, "update-index", "--skip-worktree", "lib");
+    write(made.path, "lib", "mine");
+    expect((await inspect()).changed).toContain("lib");
+  });
+
+  it("does not run the populated submodule's own clean filter", async () => {
+    git(made.path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sandbox.remote, "lib");
+    git(made.path, "commit", "-qm", "add lib");
+    const lib = join(made.path, "lib");
+    git(lib, "config", "filter.example.clean", "touch ran-filter && cat");
+    write(lib, ".gitattributes", "*.ts filter=example");
+    write(lib, "cart.ts", "export const total = 1;\n");
+    utimesSync(join(lib, "cart.ts"), 100, 100);
+    expect((await inspect()).submodules).toContain("lib");
+    expect(existsSync(join(lib, "ran-filter"))).toBe(false);
+  });
+
   it("lists a submodule that has been checked out", async () => {
     git(made.path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sandbox.remote, "lib");
     git(made.path, "commit", "-qm", "add lib");

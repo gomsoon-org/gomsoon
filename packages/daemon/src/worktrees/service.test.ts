@@ -1,12 +1,12 @@
 /** Parts of archiving that need a chat or an importer to misbehave. */
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatSessionState, ImportedSessionRecord } from "@gomsoon/protocol";
 import { SessionImportService } from "../sessions/session-importer.js";
 import { RemovingFolders } from "./removing.js";
-import { SetupApprovals } from "./setup.js";
+import { CommandApprovals } from "./setup.js";
 import { WorktreeService, type WorktreeServiceDeps } from "./service.js";
 import { commit, git, makeSandbox, useTestGitConfig, type Sandbox } from "./test-support.js";
 
@@ -43,6 +43,7 @@ async function setUp(
     workspaces.listImportedSessions = () =>
       imported(made).map((id) => ({ id, workspaceId: made, cwd: "" }) as ImportedSessionRecord);
   }
+  const removing = new RemovingFolders();
   service = new WorktreeService({
     homeDir,
     workspaces,
@@ -64,15 +65,65 @@ async function setUp(
       kill: () => true,
       exited: extra.exited ?? (async () => {}),
     },
-    removing: new RemovingFolders(),
+    removing,
     refusesSetup: extra.refusesSetup,
   });
   const { workspace } = await service.create(sandbox.repo, {
     branch: { kind: "new", name: "topic" },
   });
   made = workspace.id;
-  return { service, workspace, workspaces };
+  return { service, workspace, workspaces, removing };
 }
+
+it("holds plain folders throughout archival and releases them afterwards", async () => {
+  const { service, workspaces, removing } = await setUp(() => [], async () => {});
+  const { workspace } = await workspaces.createWorkspace({ cwd: sandbox.repo });
+  const done = service.archive(workspace.id);
+  const held = removing.has(workspace.cwd);
+  const nested = removing.has(join(workspace.cwd, "other"));
+  await done;
+  expect(held).toBe(true);
+  expect(nested).toBe(false);
+  expect(removing.has(workspace.cwd)).toBe(false);
+});
+
+it("does not run cleanup on the host when sharing starts before removal", async () => {
+  commit(sandbox.repo, "gomsoon.json", JSON.stringify({ worktree: { teardown: "touch cleaned" } }));
+  git(sandbox.repo, "push", "-q", "origin", "main");
+  let sharing = false;
+  const { service, workspace } = await setUp(
+    () => [], async () => {}, () => [], () => {}, () => false, async () => {},
+    { refusesSetup: () => sharing },
+  );
+  const { confirmation } = await service.removal(workspace.id);
+  sharing = true;
+  await expect(service.archive(workspace.id, { confirm: confirmation, teardown: "run" }))
+    .rejects.toThrow(/shared project/);
+  expect(existsSync(workspace.cwd)).toBe(true);
+  expect(existsSync(join(workspace.cwd, "cleaned"))).toBe(false);
+});
+
+
+it("blocks cleanup before it runs while a plugin still holds the worktree", async () => {
+  commit(sandbox.repo, "gomsoon.json", JSON.stringify({ worktree: { teardown: "touch cleaned" } }));
+  git(sandbox.repo, "push", "-q", "origin", "main");
+  const { service, workspace, removing } = await setUp(() => [], async () => {});
+  const finish = removing.beginTool(workspace.cwd);
+  const { confirmation } = await service.removal(workspace.id);
+  await expect(service.archive(workspace.id, { confirm: confirmation, teardown: "run" })).rejects.toThrow(/plugin tool/);
+  expect(existsSync(join(workspace.cwd, "cleaned"))).toBe(false);
+  finish();
+});
+
+it("refuses removal while a tool can still write under the folder", async () => {
+  const { service, workspace, removing } = await setUp(() => [], async () => {});
+  const finish = removing.beginTool(join(workspace.cwd, "sub"));
+  await expect(service.archive(workspace.id, { force: true })).rejects.toThrow(/plugin tool/);
+  expect(existsSync(workspace.cwd)).toBe(true);
+  finish();
+  await service.archive(workspace.id, { force: true });
+  expect(existsSync(workspace.cwd)).toBe(false);
+});
 
 it("gives only one simultaneous chat the naming attempt, even across a restart", async () => {
   const { service, workspaces } = await setUp(() => [], async () => {});
@@ -185,9 +236,26 @@ describe("answering the setup question", () => {
       if (broken) throw new Error("no shell");
     });
     await expect(service.decideSetup(workspace.id, decision)).rejects.toThrow("no shell");
-    expect(workspaces.getWorkspace(workspace.id)?.worktree?.pendingSetup).toBeDefined();
+    expect(workspaces.getWorkspace(workspace.id)?.worktree?.pendingSetup?.startError).toContain("no shell");
     broken = false;
     expect(await service.decideSetup(workspace.id, decision)).toMatchObject({ status: "running" });
+  });
+
+  it("keeps the reason when the saved approvals cannot be read", async () => {
+    const { service, workspaces } = await setUpAsking(() => { throw new Error("unexpected start"); });
+    await writeFile(join(sandbox.dir, "home", "worktree-setup.json"), "{");
+    const next = await service.create(sandbox.repo, { branch: { kind: "new", name: "second" } });
+    expect(next.setup.status).toBe("needs_approval");
+    expect(workspaces.getWorkspace(next.workspace.id)?.worktree?.pendingSetup?.startError).toContain("worktree-setup.json");
+  });
+
+  it("keeps the reason when saving the approval alone fails", async () => {
+    let starts = 0;
+    const { service, workspace, workspaces, decision } = await setUpAsking(() => void starts++);
+    await mkdir(join(sandbox.dir, "home", "worktree-setup.json.tmp"));
+    await expect(service.decideSetup(workspace.id, decision)).rejects.toThrow("EISDIR");
+    expect(starts).toBe(0);
+    expect(workspaces.getWorkspace(workspace.id)?.worktree?.pendingSetup?.startError).toContain("EISDIR");
   });
 
   it("starts nothing when the answer cannot be saved", async () => {
@@ -216,7 +284,7 @@ describe("setup commands and a project being shared", () => {
       refusesSetup: () => sharing,
     });
     await ask();
-    vi.spyOn(SetupApprovals.prototype, "has").mockImplementation(async () => {
+    vi.spyOn(CommandApprovals.prototype, "has").mockImplementation(async () => {
       sharing = true;
       return true;
     });
@@ -233,7 +301,7 @@ describe("setup commands and a project being shared", () => {
     await ask();
     const made = await service.create(sandbox.repo, { branch: { kind: "new" } });
     let counted = 0;
-    vi.spyOn(SetupApprovals.prototype, "allow").mockImplementation(async () => {
+    vi.spyOn(CommandApprovals.prototype, "allow").mockImplementation(async () => {
       counted = service.runningSetups().length;
     });
 
