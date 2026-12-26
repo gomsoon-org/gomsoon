@@ -73,6 +73,17 @@ export async function allowDestination(share: string, origin: string, enabled: b
   for (const gateway of gateways) gateway.withdraw(share, url.origin);
 }
 
+/**
+ * Ends a share's network access: its approvals are forgotten, and every VM it
+ * has loses its open connections and can make no new one. Call when sharing
+ * ends. A VM bound to the share afterwards is the caller's to prevent.
+ */
+export async function dropShare(share: string): Promise<void> {
+  assertShare(share);
+  approvals.delete(share);
+  for (const gateway of gateways) gateway.end(share);
+}
+
 /** One permitted connection, kept so that it can be cut. */
 interface Link {
   token: string;
@@ -141,6 +152,8 @@ function forwarded(headers: IncomingMessage["headers"]) {
 /** The gateway of one VM. It denies everything until the VM belongs to a share. */
 export class Egress {
   private share?: string;
+  private role?: "project" | ChatSessionProvider;
+  private ended = false;
   private readonly grants = new Map<string, Grant>();
   private readonly links = new Set<Link>();
   private readonly streams = new Map<number, Duplex>();
@@ -161,14 +174,32 @@ export class Egress {
     gateways.add(this);
   }
 
+  /** Marks the VM as holding project files or commands, which it then stays. */
+  claimProject() {
+    if (this.role && this.role !== "project") throw new Error("This guest is reserved for a provider");
+    this.role = "project";
+  }
+
   bind(share: string) {
     assertShare(share);
+    this.claimProject();
     if (this.share !== undefined && this.share !== share) throw new Error("Guest belongs to another share");
+    this.share = share;
+  }
+
+  /** Reserves a VM that nothing has used for one provider of one share. */
+  bindProvider(share: string, provider: ChatSessionProvider) {
+    assertShare(share);
+    if (!Object.hasOwn(providerOrigins, provider)) throw new Error("Unknown provider");
+    if (this.role) throw new Error("Only an unused guest can be reserved for a provider");
+    this.role = provider;
     this.share = share;
   }
 
   /** A capability for one run step. It stops working when revoked. */
   grant(grant: Grant): string {
+    if (grant.kind !== "provider") this.claimProject();
+    else if (this.role !== grant.provider) throw new Error("This guest's role does not allow a provider");
     const token = randomBytes(24).toString("base64url");
     this.grants.set(token, grant);
     return token;
@@ -185,11 +216,21 @@ export class Egress {
     }
   }
 
+  end(share: string) {
+    if (this.share !== share) return;
+    this.ended = true;
+    this.disconnect();
+  }
+
   close() {
+    this.disconnect();
+    gateways.delete(this);
+  }
+
+  private disconnect() {
     this.grants.clear();
     for (const link of this.links) this.cut(link);
     for (const stream of this.streams.values()) stream.destroy();
-    gateways.delete(this);
   }
 
   /** Returns a promise when the guest should not be read until it settles. */
@@ -255,7 +296,7 @@ export class Egress {
   private async authorize(request: IncomingMessage, origin: string) {
     const { token, grant } = this.grantOf(request);
     const share = this.share;
-    if (!grant || share === undefined) return;
+    if (!grant || share === undefined || this.ended) return;
     const host = bare(new URL(origin).hostname);
     const target: NetworkTarget = isLocal(host) ? "private"
       : origin === registryOrigin ? "registry"

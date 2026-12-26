@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resultWriter, sourceFrames, type FileFrame } from "./guest-files.js";
 import { prepareImage, verifyHelper } from "./guest-image.js";
+import { configureGuest, configureProviderGuest } from "./guest-policy.js";
 import { configureGuestRuntime, guestAction, openGuest } from "./guest.js";
 
 const roots: string[] = [];
@@ -193,6 +194,61 @@ macTest.each([
   }
 }, 20_000);
 
+macTest("closes a guest that reports processes outliving their step", async () => {
+  await replyingHelper('{"t":"survivors"}');
+  const guest = await openGuest("run", "default");
+  try {
+    await expect(guest.exec(["true"])).rejects.toThrow(/survived/i);
+    await expect(guest.exec(["true"])).rejects.toThrow(/closed/i);
+  } finally {
+    await guest.close();
+  }
+}, 20_000);
+
+macTest("keeps a provider VM free of project files and commands, in either order", async () => {
+  await replyingHelper('{"t":"exit","code":0}');
+  const source = await folder();
+  const result = await folder();
+  const reserved = await openGuest("provider-run", "default");
+  try {
+    await configureProviderGuest(reserved, "share", "claude");
+    await expect(reserved.stage(source)).rejects.toThrow(/provider/i);
+    await expect(reserved.exec(["true"])).rejects.toThrow(/provider/i);
+    await expect(reserved.install()).rejects.toThrow(/provider/i);
+    await expect(reserved.collect(result)).rejects.toThrow(/provider/i);
+    await expect(configureGuest(reserved, "share")).rejects.toThrow(/provider/i);
+  } finally {
+    await reserved.close();
+  }
+  const uses: ((guest: Awaited<ReturnType<typeof openGuest>>) => Promise<unknown>)[] = [
+    (guest) => guest.exec(["true"]),
+    (guest) => guest.stage(source).catch(() => {}),
+    (guest) => guest.install().catch(() => {}),
+    (guest) => guest.collect(result).catch(() => {}),
+    (guest) => configureGuest(guest, "share"),
+  ];
+  for (const use of uses) {
+    await replyingHelper('{"t":"exit","code":0}');
+    const project = await openGuest("project-run", "default");
+    try {
+      // Claimed as soon as it is asked for, before the guest has answered.
+      const used = use(project);
+      await expect(configureProviderGuest(project, "share", "claude")).rejects.toThrow(/unused/i);
+      if (use !== uses[0]) await project.close();
+      await used.catch(() => {});
+    } finally {
+      await project.close();
+    }
+  }
+}, 60_000);
+
+it("refuses to test a packaged overlay that differs from the sources", async () => {
+  const packaged = await folder();
+  await writeFile(join(packaged, "boot.cpio"), "an earlier build");
+  const script = fileURLToPath(new URL("../../../desktop/scripts/boot-archive.mjs", import.meta.url));
+  expect(() => execFileSync(process.execPath, [script, packaged, packaged], { stdio: "pipe" })).toThrow(/stale/i);
+});
+
 macTest("reports a shutdown deadline when the helper does not respond to EOF", async () => {
   await helperFixture();
   const guest = await openGuest("run", "default");
@@ -309,12 +365,18 @@ macTest("rejects names that would merge on a case-insensitive Mac volume", async
   expect(await readdir(result)).toEqual([]);
 });
 
-const resources = process.env.GOMSOON_TEST_GUEST_RESOURCES ??
-  fileURLToPath(new URL("../../../desktop/dist/native/team/", import.meta.url));
+// Never an earlier build's overlay: it is assembled from the sources here, or a
+// packaged one is first matched against them.
+async function testResources() {
+  const script = fileURLToPath(new URL("../../../desktop/scripts/boot-archive.mjs", import.meta.url));
+  return execFileSync(process.execPath, [script, await folder(), process.env.GOMSOON_TEST_GUEST_RESOURCES ?? ""],
+    { encoding: "utf8" }).trim();
+}
 
 // Opt in on a Mac with virtualization. Only this suite may fetch the pinned image.
 describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real Linux guest", () => {
   it("checks both Mac slices and refuses a valid signature without the entitlement", async () => {
+    const resources = await testResources();
     const root = await folder();
     const helper = join(root, "TeamGuest");
     await copyFile(join(resources, "TeamGuest"), helper);
@@ -328,6 +390,7 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real Linux guest", () =>
   });
 
   it("boots a clean VM twice and keeps Linux commands off the host", async () => {
+    const resources = await testResources();
     const cache = await folder();
     configureGuestRuntime({ resources, cache, packaged: false });
     const marker = join(cache, "host-marker");

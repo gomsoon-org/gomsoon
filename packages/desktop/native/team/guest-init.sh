@@ -10,6 +10,6 @@ ifconfig lo 127.0.0.1 netmask 255.0.0.0 up
 chmod 600 /dev/hvc0
 exec </dev/hvc0 >/dev/hvc0 2>/dev/null
 stty raw -echo
-# PID 1 stays a shell, so that it reaps whatever a stopped command leaves.
+# PID 1 stays a shell, so that the guest powers off when the agent ends.
 /usr/local/bin/node /guest-agent.cjs || true
 poweroff -f

@@ -4,15 +4,13 @@ import { once } from "node:events";
 import { realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
-import type { ChatSessionProvider } from "@gomsoon/protocol";
 import { Egress, type Grant, type StreamMessage } from "./egress.js";
 import { resultWriter, sourceFrames, type FileFrame } from "./guest-files.js";
 import { guestEnv, prepareImage, verifyHelper, type GuestRuntime } from "./guest-image.js";
-import { providerOrigins } from "./network.js";
 
 export interface Guest {
-  /** Runs a task command, or a provider's own CLI with only that provider's hosts. */
-  exec(argv: string[], options?: { provider: ChatSessionProvider }): Promise<number>;
+  /** Runs a task command, with command rights only. */
+  exec(argv: string[]): Promise<number>;
   /** Installs the locked dependencies; their scripts run without registry access. */
   install(): Promise<number>;
   /** Copies a prefiltered private tree into the empty work folder. */
@@ -196,8 +194,10 @@ async function start(helper: string, boot: string): Promise<Guest> {
   }
   const refused = (message: Message) => new Error("Guest refused: " + String(message.message).slice(0, 300));
 
+  /** One project operation at a time, on a VM that is then only for the project. */
   async function exclusive<T>(work: () => Promise<T>): Promise<T> {
     if (closed) throw new Error("Guest is closed");
+    egress.claimProject();
     if (busy) throw new Error("Guest is busy");
     busy = true;
     try {
@@ -212,6 +212,12 @@ async function start(helper: string, boot: string): Promise<Guest> {
     const token = egress.grant(grant);
     try {
       return await ask<number>(30 * 60_000, (message) => {
+        if (message !== "READY" && message.t === "survivors") {
+          // Powering off the VM is the only cleanup: close its lifetime pipe.
+          const error = new Error("Guest processes survived their step");
+          stop(error);
+          throw error;
+        }
         if (message === "READY" || message.t !== "exit") return unexpected();
         const code = message.code as number;
         return Number.isInteger(code) && code >= 0 && code <= 255 ? { done: code } : unexpected();
@@ -231,10 +237,7 @@ async function start(helper: string, boot: string): Promise<Guest> {
   }
 
   const guest: Guest = {
-    exec: (argv, options) => exclusive(async () => {
-      if (options && !Object.hasOwn(providerOrigins, options.provider)) throw new Error("Unknown provider");
-      return run(argv, options ? { kind: "provider", provider: options.provider } : { kind: "command" });
-    }),
+    exec: (argv) => exclusive(async () => run(argv, { kind: "command" })),
     install: () => exclusive(async () => {
       const npm = [
         "npm", "ci", "--no-audit", "--no-fund", "--registry=http://registry.npmjs.org/",

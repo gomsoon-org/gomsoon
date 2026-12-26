@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { once } from "node:events";
@@ -11,8 +12,8 @@ import { Duplex } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { allowDestination, Egress, type Grant } from "./egress.js";
-import { configureGuest } from "./guest-policy.js";
+import { allowDestination, dropShare, Egress, type Grant } from "./egress.js";
+import { configureGuest, configureProviderGuest } from "./guest-policy.js";
 import { configureGuestRuntime, openGuest, type Guest } from "./guest.js";
 import { decideNetwork, isPublicAddress } from "./network.js";
 
@@ -75,7 +76,7 @@ async function listen(server: Server) {
 }
 
 async function gateway(options: {
-  share?: string; addresses?: Record<string, string[]>; reply?: Buffer; delay?: number;
+  share?: string; provider?: "claude" | "codex"; addresses?: Record<string, string[]>; reply?: Buffer; delay?: number;
 } = {}) {
   const received: Buffer[] = [];
   const upstreamSockets: Socket[] = [];
@@ -105,7 +106,8 @@ async function gateway(options: {
     if (message.t === "close") stream?.destroy();
   }, { lookup, connect, secure });
   cleanups.push(() => egress.close());
-  if (options.share) egress.bind(options.share);
+  if (options.provider) egress.bindProvider(options.share!, options.provider);
+  else if (options.share) egress.bind(options.share);
 
   let next = 0;
   function open() {
@@ -295,12 +297,71 @@ describe("egress gateway", () => {
   });
 
   it("limits a provider to its own hosts", async () => {
-    const net = await gateway({ share: newShare() });
+    const net = await gateway({ share: newShare(), provider: "claude" });
     const token = net.egress.grant({ kind: "provider", provider: "claude" });
     expect((await net.tunnel(token, "api.anthropic.com:443")).status).toBe(200);
     expect((await net.tunnel(token, "chatgpt.com:443")).status).toBe(403);
     expect((await net.tunnel(token, "registry.npmjs.org:443")).status).toBe(403);
-    expect((await net.tunnel(net.egress.grant(command), "api.anthropic.com:443")).status).toBe(403);
+    const project = await gateway({ share: newShare() });
+    expect((await project.tunnel(project.egress.grant(command), "api.anthropic.com:443")).status).toBe(403);
+  });
+
+  it("never lets one VM hold both project work and a provider", async () => {
+    const provider: Grant = { kind: "provider", provider: "claude" };
+    const project = await gateway({ share: "role-a" });
+    expect(() => project.egress.bindProvider("role-a", "claude")).toThrow(/unused/i);
+    expect(() => project.egress.grant(provider)).toThrow(/role/i);
+
+    // A command is use enough, even before any share is bound.
+    const used = await gateway();
+    used.egress.grant(command);
+    expect(() => used.egress.bindProvider("role-a", "claude")).toThrow(/unused/i);
+
+    const reserved = await gateway({ share: "role-a", provider: "claude" });
+    expect(() => reserved.egress.bind("role-a")).toThrow(/provider/i);
+    expect(() => reserved.egress.claimProject()).toThrow(/provider/i);
+    expect(() => reserved.egress.grant(command)).toThrow(/provider/i);
+    expect(() => reserved.egress.grant({ kind: "install" })).toThrow(/provider/i);
+    expect(() => reserved.egress.grant({ kind: "provider", provider: "codex" })).toThrow(/role/i);
+    expect(() => reserved.egress.bindProvider("role-a", "claude")).toThrow(/unused/i);
+  });
+
+  it("cuts and forgets everything of an ended share, and nothing of another", async () => {
+    const ended = newShare();
+    const kept = newShare();
+    await allowDestination(ended, "https://api.example.com", true);
+    await allowDestination(kept, "https://api.example.com", true);
+    const project = await gateway({ share: ended });
+    const provider = await gateway({ share: ended, provider: "claude" });
+    const other = await gateway({ share: kept });
+    const commandToken = project.egress.grant(command);
+    const providerToken = provider.egress.grant({ kind: "provider", provider: "claude" });
+    const open = [
+      await project.tunnel(commandToken, "api.example.com:443"),
+      await provider.tunnel(providerToken, "api.anthropic.com:443"),
+      await other.tunnel(other.egress.grant(command), "api.example.com:443"),
+    ];
+    expect(open.map((tunnel) => tunnel.status)).toEqual([200, 200, 200]);
+
+    await dropShare(ended);
+    await vi.waitFor(() => expect([open[0].stream.destroyed, open[1].stream.destroyed]).toEqual([true, true]));
+    expect(open[2].stream.destroyed).toBe(false);
+    // Neither an old token, a new one, nor a new approval revives that VM.
+    await allowDestination(ended, "https://api.example.com", true);
+    expect((await project.tunnel(commandToken, "api.example.com:443")).status).toBe(403);
+    expect((await project.tunnel(project.egress.grant(command), "api.example.com:443")).status).toBe(403);
+    expect((await provider.tunnel(provider.egress.grant({ kind: "provider", provider: "claude" }),
+      "api.anthropic.com:443")).status).toBe(403);
+    expect((await other.tunnel(other.egress.grant(command), "api.example.com:443")).status).toBe(200);
+    await expect(dropShare("../share")).rejects.toThrow(/share/i);
+  });
+
+  it("forgets an ended share's approvals", async () => {
+    const share = newShare();
+    await allowDestination(share, "https://api.example.com", true);
+    await dropShare(share);
+    const net = await gateway({ share });
+    expect((await net.tunnel(net.egress.grant(command), "api.example.com:443")).status).toBe(403);
   });
 
   it("gives a command no plain HTTP path, even to an approved host", async () => {
@@ -417,8 +478,13 @@ const holdTunnel = `
   setTimeout(() => process.exit(1), Number(process.argv[1]));
 `;
 
-const resources = process.env.GOMSOON_TEST_GUEST_RESOURCES ??
-  fileURLToPath(new URL("../../../desktop/dist/native/team/", import.meta.url));
+// Never an earlier build's overlay: it is assembled from the sources here, or a
+// packaged one is first matched against them.
+function testResources(into: string) {
+  const script = fileURLToPath(new URL("../../../desktop/scripts/boot-archive.mjs", import.meta.url));
+  return execFileSync(process.execPath, [script, into, process.env.GOMSOON_TEST_GUEST_RESOURCES ?? ""],
+    { encoding: "utf8" }).trim();
+}
 
 // Opt in on a Mac with virtualization. Fetches the pinned boot files and the
 // example's public packages.
@@ -426,6 +492,7 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real guest network", () 
   let root: string;
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "team-network-"));
+    const resources = testResources(join(root, "resources"));
     configureGuestRuntime({ resources, cache: join(root, "cache"), packaged: false });
   });
   afterAll(async () => {
@@ -523,13 +590,17 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real guest network", () 
   }, 300_000);
 
   it("ties each right to its own step, so a saved token is worthless afterwards", async () => {
-    await shared("role-share", async (guest) => {
-      expect(await guest.exec(["sh", "-c", 'printf %s "$HTTPS_PROXY" > provider-proxy'], { provider: "claude" })).toBe(0);
-      expect(await guest.exec(["node", "-e", connectStatus, "api.anthropic.com:443"], { provider: "claude" })).toBe(0);
-      expect(await guest.exec(["node", "-e", connectStatus, "chatgpt.com:443"], { provider: "claude" })).toBe(3);
-      expect(await guest.exec(["node", "-e", connectStatus, "api.anthropic.com:443"])).toBe(3);
-      expect(await guest.exec(["sh", "-c", 'node -e "$1" api.anthropic.com:443 "$(cat provider-proxy)"', "sh", connectStatus]))
-        .toBe(3);
+    const share = "role-share";
+    await allowDestination(share, "https://registry.npmjs.org", true);
+    await shared(share, async (guest) => {
+      expect(await guest.exec(["sh", "-c", 'printf %s "$HTTPS_PROXY" > saved-proxy'])).toBe(0);
+      expect(await guest.exec(["node", "-e", connectStatus, "registry.npmjs.org:443"])).toBe(0);
+      expect(await guest.exec(["sh", "-c", 'node -e "$1" registry.npmjs.org:443 "$(cat saved-proxy)"', "sh",
+        connectStatus])).toBe(3);
+      // Project work has command rights only, whatever a caller passes along.
+      const exec = guest.exec as (argv: string[], options?: unknown) => Promise<number>;
+      expect(await exec(["node", "-e", connectStatus, "api.anthropic.com:443"], { provider: "claude" })).toBe(3);
+      await expect(configureProviderGuest(guest, share, "claude")).rejects.toThrow(/unused/i);
     });
   }, 300_000);
 
@@ -541,8 +612,14 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real guest network", () 
     await shared("file-share", async (guest) => {
       await guest.stage(source);
       await expect(guest.stage(source)).rejects.toThrow(/empty/i);
-      expect(await guest.exec(["sh", "-c", "sleep 600 & setsid sleep 600 &"])).toBe(0);
-      expect(await guest.exec(["sh", "-c", 'test -z "$(pidof sleep)"'])).toBe(0);
+      // Writers left in the background, one in its own session. They end with
+      // the step, and the same VM carries on.
+      expect(await guest.exec(["sh", "-c",
+        "(while :; do echo >> ticks; sleep 0.1; done) & setsid sh -c 'while :; do echo >> ticks; sleep 0.1; done' & sleep 1",
+      ])).toBe(0);
+      expect(await guest.exec(["sh", "-c", 'a=$(wc -c < ticks); test "$a" -gt 0; sleep 1; test "$a" = "$(wc -c < ticks)"']))
+        .toBe(0);
+      expect(await guest.exec(["rm", "ticks"])).toBe(0);
       expect(await guest.exec(["sh", "-c", "test -x tool.sh && ln -s /etc/passwd stolen"])).toBe(0);
       await expect(guest.collect(result)).rejects.toThrow(/unsupported/i);
       expect(await readdir(result)).toEqual([]);

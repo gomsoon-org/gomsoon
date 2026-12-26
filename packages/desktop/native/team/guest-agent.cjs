@@ -2,10 +2,9 @@
 // control port. Project commands run as an unprivileged user that cannot open
 // it, and reach other machines only through the loopback port relayed here.
 "use strict";
-const { spawn, spawnSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const net = require("node:net");
-const os = require("node:os");
 const tty = require("node:tty");
 
 const user = 65534;
@@ -46,9 +45,9 @@ const proxy = net.createServer({ allowHalfOpen: true }, (socket) => {
   });
 });
 
-/** Processes of the command user, ignoring ones that only await their parent. */
-function running() {
-  return fs.readdirSync("/proc").filter((pid) => {
+/** Whether anything of the command user is left, ignoring what only awaits its parent. */
+function survivors() {
+  return fs.readdirSync("/proc").some((pid) => {
     if (!/^[0-9]+$/.test(pid)) return false;
     try {
       const status = fs.readFileSync("/proc/" + pid + "/status", "utf8");
@@ -56,16 +55,7 @@ function running() {
     } catch {
       return false;
     }
-  }).length;
-}
-
-// Nothing a step started outlives it, so it cannot use a later step's rights.
-async function reap() {
-  for (let attempt = 0; running(); attempt++) {
-    if (attempt === 200) throw new Error("Processes survived their step");
-    spawnSync("/usr/bin/kill", ["-9", "-1"], { uid: user, gid: user, stdio: "ignore" });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  });
 }
 
 async function exec({ argv, token }) {
@@ -79,14 +69,17 @@ async function exec({ argv, token }) {
     npm_config_proxy: url, npm_config_https_proxy: url, npm_config_update_notifier: "false",
     NODE_USE_ENV_PROXY: "1",
   };
+  // Each step gets its own process and mount namespace, with its own /proc.
+  // What it starts ends when the step's first process does.
   const code = await new Promise((resolve) => {
-    const child = spawn(argv[0], argv.slice(1), {
-      cwd: work, env, uid: user, gid: user, detached: true, stdio: "ignore",
-    });
-    child.on("error", () => resolve(127));
-    child.on("exit", (status, signal) => resolve(signal ? 128 + os.constants.signals[signal] : status));
+    const step = spawn("/usr/bin/unshare", [
+      "--fork", "--pid", "--mount-proc", "--", process.execPath, "/guest-step.cjs", ...argv,
+    ], { cwd: "/", env, detached: true, stdio: "ignore" });
+    step.on("error", () => resolve(127));
+    step.on("exit", (status) => resolve(status ?? 1));
   });
-  await reap();
+  // The isolation above should leave nothing. If it does, the host ends the VM.
+  if (survivors()) return send({ t: "survivors" });
   for (const socket of sockets.values()) socket.destroy();
   fs.rmSync(home, { recursive: true, force: true });
   await send({ t: "exit", code });
