@@ -171,7 +171,7 @@ export function releaseSnapshot(taken: Snapshot): Promise<void> {
   return guarded(async () => rm(await homeOf(taken), { recursive: true, force: true }));
 }
 
-type Produced = { type: "file"; full: string; mode: number } | { type: "link"; target: string } | { type: "refused" };
+export type Produced = { type: "file"; full: string; mode: number } | { type: "link"; target: string } | { type: "refused" };
 
 async function digest(path: string) {
   const hash = createHash("sha256");
@@ -232,8 +232,8 @@ async function differences(record: SnapshotRecord, found: Map<string, Produced>)
 }
 
 // On a Mac volume these are one name.
-const folded = (path: string) => path.normalize("NFC").toLowerCase();
-const parents = (path: string) => {
+export const folded = (path: string) => path.normalize("NFC").toLowerCase();
+export const parents = (path: string) => {
   const parts = path.split("/");
   return parts.map((_, at) => parts.slice(0, at + 1).join("/"));
 };
@@ -274,6 +274,25 @@ async function inProject(view: TreeView, found: Survey, path: string) {
     (!repository || path.startsWith(repository + "/")) && tracked.has(inRepositoryTerms(repository, path)));
 }
 
+/** One look at a run's work and at its tree as it is now. */
+export interface Review extends SnapshotChanges {
+  record: SnapshotRecord;
+  view: TreeView;
+  current: Survey;
+  /** What the run left at each path; nothing where it deleted. */
+  made: Map<string, Produced>;
+  /** Paths that are not shared now, and so may not be written. */
+  barred: Set<string>;
+  /** Paths that cannot be written whatever is shared. */
+  unfit: Set<string>;
+  /** Changed rules files, which may only be found to be in place already. */
+  rules: Set<string>;
+  /** Names that are not to be told to members. */
+  unnamed: Set<string>;
+  /** The run left something that is no file of the tree at all. */
+  strange: boolean;
+}
+
 /**
  * What a run changed, and whether it may be applied as a whole. `result` is the
  * folder its work was collected into, and `links` what that collection returned.
@@ -284,15 +303,27 @@ async function inProject(view: TreeView, found: Survey, path: string) {
 export function snapshotChanges(
   actor: Actor, taken: Snapshot, result: string, links: ResultLink[],
 ): Promise<SnapshotChanges> {
+  return reviewChanges(actor, taken, result, links).then(({ files, held }) => ({ files, held }));
+}
+
+/** The record of a snapshot, from the host's own folder for it. */
+export function readSnapshot(taken: Snapshot): Promise<{ home: string; record: SnapshotRecord }> {
+  return guarded(async () => {
+    const home = await homeOf(taken);
+    const text = await readFile(join(home, "manifest.json"), "utf8").catch((error: Error) => {
+      throw new TeamError("not_found", { cause: error });
+    });
+    return { home, record: JSON.parse(text) as SnapshotRecord };
+  });
+}
+
+/** `snapshotChanges` with everything it looked at, for comparing and applying. */
+export function reviewChanges(actor: Actor, taken: Snapshot, result: string, links: ResultLink[]): Promise<Review> {
   return guarded(() => judge(actor, taken, result, links));
 }
 
-async function judge(actor: Actor, taken: Snapshot, result: string, links: ResultLink[]): Promise<SnapshotChanges> {
-  const record = JSON.parse(
-    await readFile(join(await homeOf(taken), "manifest.json"), "utf8").catch((error: Error) => {
-      throw new TeamError("not_found", { cause: error });
-    }),
-  ) as SnapshotRecord;
+async function judge(actor: Actor, taken: Snapshot, result: string, links: ResultLink[]): Promise<Review> {
+  const { record } = await readSnapshot(taken);
   if (record.share !== actor.share) throw new TeamError("not_allowed");
   const view = await treeView(actor, record.tree);
   if (view.project !== record.project) throw new TeamError("not_allowed");
@@ -304,8 +335,7 @@ async function judge(actor: Actor, taken: Snapshot, result: string, links: Resul
   const excluded = new Set([...current.excluded.keys()].map(folded));
   const shared = new Map(current.entries.map((entry) => [entry.path, entry.type]));
 
-  let unsupported = strange;
-  let held = false;
+  const [barred, unfit, rules] = [new Set<string>(), new Set<string>(), new Set<string>()];
   const kept: FileChange[] = [];
   /** Paths that are new, or gone from the host since: the rules are asked by name. */
   const unseen: string[] = [];
@@ -317,23 +347,50 @@ async function judge(actor: Actor, taken: Snapshot, result: string, links: Resul
       continue;
     }
     kept.push(file);
-    if (!TeamPathSchema.safeParse(path).success) unsupported = true;
-    else if (rulesFile.test(path) || parents(path).some((at) => excluded.has(folded(at)))) held = true;
+    if (!TeamPathSchema.safeParse(path).success) unfit.add(path);
+    else if (parents(path).some((at) => excluded.has(folded(at)))) barred.add(path);
+    else if (rulesFile.test(path)) rules.add(path);
     else if (!shared.has(path)) {
       // Writing below a link would write somewhere else.
-      if (parents(path).some((at) => shared.get(at) === "link")) unsupported = true;
-      else if (isProtected(path)) held = true;
+      if (parents(path).some((at) => shared.get(at) === "link")) unfit.add(path);
+      else if (isProtected(path)) barred.add(path);
       else unseen.push(path);
     }
-    if (unmakeable.has(path)) unsupported = true;
+    if (unmakeable.has(path)) unfit.add(path);
   }
   const taking = await ruledOut(view.storage, current.rules, unseen.flatMap((path) =>
     parents(path).map((at) => ({ path: at, folder: at !== path }))));
-  if (taking.size) held = true;
   const { ignored, unknown } = await gitIgnores(view, current, unseen.filter((path) => !view.grants.has(path)));
-  if (ignored.size) held = true;
-  if (unknown.size) unsupported = true;
+  for (const path of unseen) {
+    if (ignored.has(path) || parents(path).some((at) => taking.has(at))) barred.add(path);
+    if (unknown.has(path)) unfit.add(path);
+  }
 
   stillCurrent(actor, view);
-  return { files: kept, held: held ? "excluded" : unsupported ? "unsupported" : null };
+  const held = barred.size || rules.size ? "excluded" : strange || unfit.size ? "unsupported" : null;
+  const unnamed = new Set([...barred, ...unknown]);
+  return { files: kept, held, record, view, current, made, barred, unfit, rules, unnamed, strange };
+}
+
+/**
+ * An identifier of how these files of a tree are now, for the files a
+ * conversation used: it changes when one of them does and at no other time. What
+ * is not shared counts as absent, so nothing can be learnt of it from this.
+ * Null when there are no files to speak of.
+ */
+export function relatedVersion(actor: Actor, tree: string, paths: string[]): Promise<string | null> {
+  return guarded(async () => {
+    const view = await treeView(actor, tree);
+    const found = await survey(view);
+    const shared = new Map(found.entries.map((entry) => [entry.path, entry]));
+    const states: unknown[] = [];
+    for (const path of [...new Set(paths)].sort()) {
+      const entry = shared.get(path);
+      if (entry?.type === "file") {
+        states.push([path, "file", Number(entry.stamp.mode) & 0o111 ? 1 : 0, await copy(view, entry, [])]);
+      } else states.push([path, entry?.type === "link" ? entry.target : null]);
+    }
+    stillCurrent(actor, view);
+    return states.length ? createHash("sha256").update(JSON.stringify([tree, states])).digest("hex") : null;
+  });
 }

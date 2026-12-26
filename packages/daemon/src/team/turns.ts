@@ -17,15 +17,17 @@ import {
   TeamRequestSchema, type Actor, type ChatAttachment, type TeamEvent, type TeamRequest, type TeamResponse,
 } from "@gomsoon/protocol";
 import type { AttachmentHold } from "../attachments/store.js";
+import { preparePublication, publicationQueue, releaseDiscarded, resolveHeld } from "./conflicts.js";
 import { handoff } from "./context.js";
 import { openGuest, type Guest } from "./guest.js";
 import { allHistory, teamFile, type Entry } from "./history.js";
 import { listAllowed } from "./ignore.js";
 import {
-  TeamError, transact, type HeldReason, type RunState, type TeamErrorCode, type TeamRun, type TeamState,
+  answer, answered, owe, TeamError, transact, type HeldReason, type RunState, type TeamErrorCode, type TeamRun,
+  type TeamState,
 } from "./journal.js";
 import { ProviderRunError, runProvider, type ProviderRunFailure, type RunSharing, type ToolStep } from "./provider.js";
-import { authorized, bindGuest, permits, track } from "./roster.js";
+import { authorized, bindGuest, lapsed, permits, track } from "./roster.js";
 import { releaseSnapshot, snapshot, snapshotChanges, type Snapshot, type SnapshotChanges } from "./snapshot.js";
 import { callTeamTool } from "./tools.js";
 
@@ -56,7 +58,10 @@ export interface TurnsHost {
   setArchived(chat: string, archived: boolean, stops?: string): Promise<boolean>;
   /** Puts a question to one member alone. Returns how to withdraw it. */
   ask(share: string, member: string, question: TeamResponse): () => void;
-  /** Told of a completed run with nothing holding its changes, once that is saved. */
+  /**
+   * Told of a run whose changes nothing holds, once that is saved: completed, or
+   * asked for again and found clear. A nudge only; `publicationQueue` is owed.
+   */
   publish?(share: string, run: string): Promise<void>;
   runtime?: Partial<TurnRuntime>;
 }
@@ -102,22 +107,6 @@ export const canStop = (actor: Actor, author: string): boolean => actor.member =
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const note = (what: string) => (error: unknown) => console.error(what, error);
 
-/** What this member was already answered under this request ID, if anything. */
-function answered<T = string>(state: Readonly<TeamState>, actor: Actor, request: TeamRequest): T | undefined {
-  const found = state.requests.find((r) => r.member === actor.member && r.request === request.request);
-  if (!found) return undefined;
-  const result = found.result as { answer: T; digest: string };
-  // A repeat asks the same thing; anything else under the ID is a mistake.
-  if (result.digest !== hash([request.action, request.body])) throw new TeamError("invalid");
-  return result.answer;
-}
-
-const answer = (state: TeamState, actor: Actor, request: TeamRequest, given: string | true | ArchiveAnswer) =>
-  void state.requests.push({
-    member: actor.member, request: request.request,
-    result: { answer: given, digest: hash([request.action, request.body]) },
-  });
-
 function permitted(state: Readonly<TeamState>, actor: Actor) {
   if (!permits(state, actor)) throw new TeamError("not_allowed");
 }
@@ -132,12 +121,6 @@ const update = <T>(share: string, id: string, change: (run: TeamRun, state: Team
   transact(share, (state) => change(found(state, id), state));
 
 const unfinished = (run: TeamRun) => run.state === "queued" || run.state === "running";
-
-/** Whether the access a run was asked with has been taken away since. */
-function gone(state: Readonly<TeamState>, run: TeamRun): boolean {
-  const role = state.members.find((m) => m.id === run.member)?.role;
-  return !role || !permits(state, { share: state.share, member: run.member, role, epoch: run.epoch });
-}
 
 /** Asks a run to stop. One that only waits for a limit ends here. */
 function halt(run: TeamRun, why: "cancel" | "archive"): "stopping" | "ended" | "over" {
@@ -167,10 +150,6 @@ const permissionState = (run: string, permission: string, state: "waiting" | "re
 
 /** What the history is told when a run no longer waits for a limit and will not run. */
 const givenUp = (run: TeamRun): Entry[] => [limit(run, "cleared"), runState(run, "cancelled")];
-
-/** Saved with the decision itself, so that no failed write of the history loses it. */
-const owe = (state: TeamState, request: string, after: number, entries: Entry[]) =>
-  void (state.untold ??= []).push({ request, after, entries });
 
 /** The same event however its fields are ordered. */
 const spelled = (value: unknown) => JSON.stringify(value, (_key, held: unknown) =>
@@ -346,7 +325,7 @@ async function gather(guest: Guest, taken: Snapshot): Promise<Links | undefined>
 
 /** Fixes how a run ended, in one step with the check of its author's access. */
 function conclude(record: TeamRun, state: TeamState, end: End) {
-  const removed = gone(state, record);
+  const removed = lapsed(state, record);
   const outcome: RunState = removed || record.stop ? "cancelled"
     : end.failure === "usage_limit" ? "limited"
     : end.failure === "interrupted" ? "interrupted"
@@ -385,7 +364,8 @@ const kept = (run: TeamRun) => run.snapshot
  * Host-only: whoever calls it decides who may see what of it.
  */
 export async function collected(share: string, id: string) {
-  const run = await transact(share, (state) => structuredClone(state.runs?.find((r) => r.id === id)));
+  const run = await transact(share, (state) => state.publications.some((p) => p.run === id && p.state === "discarded")
+    ? undefined : structuredClone(state.runs?.find((r) => r.id === id)));
   if (!run?.collected || !run.snapshot) return undefined;
   const home = dirname(run.snapshot.root);
   const links = JSON.parse(await readFile(join(home, "links.json"), "utf8")) as Links;
@@ -550,7 +530,7 @@ export function createTurns(host: TurnsHost) {
 
   /** Gives up the waits for a limit that their authors can no longer come back to. */
   async function lapse(share: string) {
-    const lost = (run: TeamRun, state: Readonly<TeamState>) => run.state === "limited" && gone(state, run);
+    const lost = (run: TeamRun, state: Readonly<TeamState>) => run.state === "limited" && lapsed(state, run);
     if (await transact(share, (state) => !!state.runs?.some((run) => lost(run, state)))) {
       const after = await seen(share);
       await transact(share, (state) => {
@@ -577,6 +557,14 @@ export function createTurns(host: TurnsHost) {
     }
   }
 
+  /** A nudge to publish. The queue in the record is what is owed, so a lost one loses nothing. */
+  function handOn(share: string, id: string): void {
+    if (!host.publish) return;
+    const published = host.publish(share, id).catch(note("A shared result could not be handed on:"));
+    publications.add(published);
+    void published.then(() => publications.delete(published));
+  }
+
   /** Tells the history how a run ended, hands a clean one on, and records both as done. */
   async function report(share: string, run: TeamRun) {
     const events = await host.read(share);
@@ -587,11 +575,7 @@ export function createTurns(host: TurnsHost) {
       event.type === "state" && event.body.of === "run" && event.body.run === run.id && event.body.state === run.state);
     // A wait that was told and then given up before that was recorded is cleared with its end.
     if (!told) await host.append(share, run.request, [...(waited ? [limit(run, "cleared")] : []), ...closing(run)]);
-    if (run.state === "completed" && !run.held && host.publish) {
-      const published = host.publish(share, run.id).catch(note("A shared result could not be handed on:"));
-      publications.add(published);
-      void published.then(() => publications.delete(published));
-    }
+    if (run.state === "completed" && !run.held) handOn(share, run.id);
     await update(share, run.id, (record, state) => {
       record.reported = true;
       delete record.permission;
@@ -916,6 +900,20 @@ export function createTurns(host: TurnsHost) {
     return id;
   }
 
+  /** Its requester's or the owner's word on a held change. */
+  async function resolve(actor: Actor, request: Request<"resolve">): Promise<string> {
+    const { tree, change, revision, resolution } = request.body;
+    await transact(actor.share, (state) => {
+      permitted(state, actor);
+      if (found(state, change).tree !== tree) throw new TeamError("not_found");
+    });
+    await tell(actor.share);
+    await resolveHeld(actor, change, resolution, { request: request.request, revision });
+    await catchUp(actor.share);
+    if (await transact(actor.share, (state) => publicationQueue(state).includes(change))) handOn(actor.share, change);
+    return change;
+  }
+
   return {
     /** Takes a request from a member's authenticated connection. Returns the run it stands for. */
     async accept(actor: Actor, message: TeamRequest): Promise<string> {
@@ -927,6 +925,7 @@ export function createTurns(host: TurnsHost) {
       if (request.action === "retry") return gated(actor.share, () => retry(actor, request));
       if (request.action === "cancel") return gated(actor.share, () => cancel(actor, request));
       if (request.action === "consent") return gated(actor.share, () => consent(actor, request));
+      if (request.action === "resolve") return gated(actor.share, () => resolve(actor, request));
       throw new TeamError("invalid");
     },
 
@@ -1034,6 +1033,18 @@ export function createTurns(host: TurnsHost) {
     },
 
     /**
+     * For whatever publishes: a queued run compared now, or nothing when it was
+     * held instead, which members are told before this answers.
+     */
+    prepare(share: string, run: string) {
+      return gated(share, async () => {
+        const plan = await preparePublication(share, run);
+        await catchUp(share);
+        return plan;
+      });
+    },
+
+    /**
      * For a daemon that has just started: runs the last one did not see end are
      * recorded as interrupted and told so. None of them is started again.
      */
@@ -1075,6 +1086,7 @@ export function createTurns(host: TurnsHost) {
           return run.state === "limited" && role ? [{ share, member: run.member, role, epoch: run.epoch }] : [];
         }));
         for (const actor of limits) await watchWait(actor);
+        await releaseDiscarded(share, true);
       });
     },
 
@@ -1123,3 +1135,5 @@ export const archive = (actor: Actor, request: Request<"archive">): Promise<Arch
   current().then((installed) => installed.archive(actor, request));
 export const restore = (actor: Actor, request: Request<"restore">): Promise<void> =>
   current().then((installed) => installed.restore(actor, request));
+export const prepare = (share: string, run: string) =>
+  current().then((installed) => installed.prepare(share, run));

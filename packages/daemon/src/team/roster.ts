@@ -27,6 +27,12 @@ export function permits(state: Readonly<TeamState>, actor: Actor): boolean {
     allowed(actor, member.epoch, !state.ended && member.state === "active");
 }
 
+/** Whether the access something was asked with has been taken away since. */
+export function lapsed(state: Readonly<TeamState>, asked: { member: string; epoch: number }): boolean {
+  const role = state.members.find((m) => m.id === asked.member)?.role;
+  return !role || !permits(state, { share: state.share, member: asked.member, role, epoch: asked.epoch });
+}
+
 /**
  * The check to make right before handing anything over, with nothing awaited in
  * between. A removal counts from the moment it is being saved.

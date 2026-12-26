@@ -29,7 +29,7 @@ const cooperative: Record<string, { forms: RegExp[]; imports?: string[] }> = {
     forms: [/\bnew AbortController\(\)/, /\babort: AbortController\b/, /\babort\.signal\b/],
     imports: [
       "node:crypto", "node:fs", "node:fs/promises", "node:path", "@gomsoon/protocol", "../attachments/store.js",
-      "./context.js", "./guest.js", "./history.js", "./ignore.js", "./journal.js", "./provider.js",
+      "./conflicts.js", "./context.js", "./guest.js", "./history.js", "./ignore.js", "./journal.js", "./provider.js",
       "./roster.js", "./snapshot.js", "./tools.js",
     ],
   },

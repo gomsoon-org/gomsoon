@@ -1,0 +1,230 @@
+/**
+ * Held changes, and the queue of those that may go on. A run's requester or the
+ * owner may ask for a held result again, which compares it afresh, or throw it
+ * away. Once the requester's access is gone, only the owner may.
+ *
+ * Every decision is saved with what the history is still to be told of it, and
+ * names the version it was made about, so that of two made about one version
+ * only the first counts. Nothing here writes to a project.
+ */
+import { dirname, join } from "node:path";
+import { TeamPathSchema, type Actor, type TeamRequest, type TeamResponse } from "@gomsoon/protocol";
+import {
+  answer, answered, owe, TeamError, transact, type HeldReason, type Publication, type TeamRun, type TeamState,
+} from "./journal.js";
+import { planPublication, resultLinks, type ReadyPlan } from "./merge.js";
+import { authorized, lapsed, permits } from "./roster.js";
+import { releaseSnapshot, reviewChanges, type FileChange, type Snapshot } from "./snapshot.js";
+
+export type HeldChange = Extract<TeamResponse, { type: "held" }>["body"];
+
+/**
+ * A plan to write now. It depends on the access of `authority`, its requester or
+ * whoever asked for it again, which whatever writes it checks once more, along
+ * with the plan's `policy` and every expected state.
+ */
+export type PreparedPlan = ReadyPlan & { authority: { member: string; epoch: number } };
+
+/** What one `held` response can carry. */
+const shownLimit = 10_000;
+
+const published = (state: Readonly<TeamState>, run: string) => state.publications.find((entry) => entry.run === run);
+
+/**
+ * The runs whose changes wait to be applied, in the order to take them. It is
+ * read from the record, so nothing is lost with a daemon or a missed call.
+ */
+export function publicationQueue(state: Readonly<TeamState>): string[] {
+  const runs = new Map(state.runs?.map((run) => [run.id, run]));
+  return state.completed.filter((id) => {
+    const run = runs.get(id);
+    return run?.held === null && !!run.changed && published(state, id)?.state !== "applied";
+  });
+}
+
+/**
+ * For the host alone: the runs whose changes are held and were not thrown away.
+ * With `publicationQueue` that is all a share has unresolved, also after it ends.
+ */
+export function heldRuns(state: Readonly<TeamState>): string[] {
+  return (state.runs ?? [])
+    .filter((run) => !!run.held && !!run.changed && published(state, run.id)?.state !== "discarded")
+    .map((run) => run.id);
+}
+
+/** The run, for someone who may act on it. */
+function reachable(state: Readonly<TeamState>, actor: Actor, id: string): TeamRun {
+  if (!permits(state, actor)) throw new TeamError("not_allowed");
+  const run = state.runs?.find((found) => found.id === id);
+  if (!run) throw new TeamError("not_found");
+  if (actor.role !== "owner" && (run.member !== actor.member || lapsed(state, run))) {
+    throw new TeamError("not_allowed");
+  }
+  return run;
+}
+
+/** Its version, while it has changes that are held and were not thrown away. */
+function held(state: Readonly<TeamState>, run: TeamRun): { revision: number; reason: HeldReason } {
+  const entry = published(state, run.id);
+  if (!run.reported || !run.changed || !run.held || entry?.state === "discarded") throw new TeamError("stale");
+  return { revision: entry?.revision ?? 0, reason: run.held };
+}
+
+function shown(state: Readonly<TeamState>, run: TeamRun, revision: number): void {
+  if (held(state, run).revision !== revision) throw new TeamError("stale");
+}
+
+/** Records a decision as the next version of the run's change. Returns that version. */
+function decide(state: TeamState, run: string, to: Publication["state"], by?: Actor): number {
+  const revision = (published(state, run)?.revision ?? 0) + 1;
+  state.publications = [
+    ...state.publications.filter((entry) => entry.run !== run),
+    { run, state: to, revision, ...(by ? { by: { member: by.member, epoch: by.epoch } } : {}) },
+  ];
+  return revision;
+}
+
+function hold(state: TeamState, run: TeamRun, reason: HeldReason, request?: string): void {
+  run.held = reason;
+  const revision = decide(state, run.id, "held");
+  owe(state, request ?? `host-${run.id}-${revision}`, 0, [{
+    type: "file",
+    body: { of: "change", tree: run.tree, change: run.id, run: run.id, revision, state: "held", reason },
+  }]);
+}
+
+const resultOf = (taken: Snapshot): Snapshot => ({ ...taken, root: join(dirname(taken.root), "result") });
+
+/**
+ * Removes the copies of the results that were thrown away. A run that was not
+ * collected may still have its guest, so its copies stay until a restart.
+ */
+export async function releaseDiscarded(share: string, restarted = false): Promise<void> {
+  const left = await transact(share, (state) => (state.runs ?? []).flatMap((run) =>
+    run.snapshot && (restarted || run.collected) && published(state, run.id)?.state === "discarded"
+      ? [{ id: run.id, snapshot: run.snapshot }] : []));
+  for (const { id, snapshot } of left) {
+    try {
+      await releaseSnapshot(snapshot);
+      await transact(share, (state) => {
+        const run = state.runs!.find((found) => found.id === id)!;
+        delete run.snapshot;
+        run.collected = false;
+      });
+    } catch (error) {
+      // The decision stands; the next start tries again.
+      console.error("The copies of a discarded result could not be removed:", error);
+    }
+  }
+}
+
+/**
+ * For the run's requester or the owner: compares a held result afresh, or throws
+ * it away. `seen` is the request and the version of the change that was shown;
+ * the same request again changes nothing. A result that is clear is queued for
+ * publication, never called applied.
+ */
+export async function resolveHeld(
+  actor: Actor, runId: string, choice: "retry" | "discard", seen: { request: string; revision: number },
+): Promise<void> {
+  const asked = (run: TeamRun): TeamRequest => ({
+    version: 1, share: actor.share, request: seen.request, action: "resolve",
+    body: { tree: run.tree, change: runId, revision: seen.revision, resolution: choice },
+  });
+  const first = await transact(actor.share, (state) => {
+    const run = reachable(state, actor, runId);
+    const repeat = !!answered(state, actor, asked(run));
+    if (!repeat) shown(state, run, seen.revision);
+    return { repeat, run: structuredClone(run) };
+  });
+
+  if (!first.repeat && choice === "discard") {
+    await transact(actor.share, (state) => {
+      const run = reachable(state, actor, runId);
+      if (answered(state, actor, asked(run))) return;
+      shown(state, run, seen.revision);
+      const revision = decide(state, runId, "discarded");
+      answer(state, actor, asked(run), runId);
+      owe(state, seen.request, 0, [{
+        type: "file", body: { of: "change", tree: run.tree, change: runId, run: runId, revision, state: "discarded" },
+      }]);
+    });
+  }
+  if (choice === "discard") return releaseDiscarded(actor.share);
+  if (first.repeat) return;
+
+  const taken = first.run.snapshot;
+  // Without all of the run's work there is nothing to compare.
+  if (!first.run.collected || !taken) throw new TeamError("unsupported");
+  const plan = await planPublication(runId, taken, resultOf(taken), actor);
+  await transact(actor.share, (state) => {
+    const run = reachable(state, actor, runId);
+    if (answered(state, actor, asked(run))) return;
+    // Decided meanwhile by someone else, about the same version.
+    shown(state, run, seen.revision);
+    if (plan.status === "apply") {
+      run.held = null;
+      decide(state, runId, "ready", actor);
+      state.completed = [...state.completed.filter((id) => id !== runId), runId];
+    } else hold(state, run, plan.reason, seen.request);
+    answer(state, actor, asked(run), runId);
+  });
+}
+
+/**
+ * What a held change is, for its requester or the owner: why, and which files.
+ * A file that is not shared now is left out by name.
+ */
+export async function heldChange(actor: Actor, runId: string): Promise<HeldChange> {
+  const found = await transact(actor.share, (state) => {
+    const run = reachable(state, actor, runId);
+    const owner = state.members.find((member) => member.role === "owner")!;
+    return {
+      ...held(state, run), run: structuredClone(run),
+      host: { share: state.share, member: owner.id, role: owner.role, epoch: owner.epoch } satisfies Actor,
+    };
+  });
+  const { snapshot, collected, tree } = found.run;
+  let files: FileChange[] = [];
+  if (collected && snapshot) {
+    // When nothing can be said about which names are shared, none is given.
+    files = await resultLinks(snapshot)
+      .then((links) => reviewChanges(found.host, snapshot, resultOf(snapshot).root, links))
+      .then((review) => review.files.filter((file) =>
+        !review.unnamed.has(file.path) && TeamPathSchema.safeParse(file.path).success), () => []);
+  }
+  if (!authorized(actor)) throw new TeamError("not_allowed");
+  return { tree, change: runId, revision: found.revision, reason: found.reason, files: files.slice(0, shownLimit) };
+}
+
+/**
+ * For whatever publishes, in the queue's order and one tree at a time: compares
+ * a queued run right before it is applied. Returns the plan to apply, or
+ * nothing when the run is not queued or has just been held.
+ */
+export async function preparePublication(share: string, runId: string): Promise<PreparedPlan | undefined> {
+  const look = (state: Readonly<TeamState>) => publicationQueue(state).includes(runId)
+    ? { run: state.runs!.find((run) => run.id === runId)!, entry: published(state, runId) }
+    : undefined;
+  const seen = await transact(share, (state) => structuredClone(look(state)));
+  if (!seen) return undefined;
+  const taken = seen.run.snapshot!;
+  const plan = await planPublication(runId, taken, resultOf(taken)).catch((error: unknown) => {
+    // A tree or a result that is not what it was cannot be written from.
+    if (error instanceof TeamError && ["stale", "not_found", "failed", "unsupported"].includes(error.code)) {
+      return undefined;
+    }
+    throw error;
+  });
+  return transact(share, (state) => {
+    const now = look(state);
+    if (!now || now.entry?.revision !== seen.entry?.revision) return undefined;
+    // Access may have gone while it was being compared.
+    const { member, epoch } = now.entry?.by ?? now.run;
+    const reason: HeldReason | undefined = lapsed(state, { member, epoch }) ? "requester_removed"
+      : !plan ? "unsupported" : plan.status === "hold" ? plan.reason : undefined;
+    if (!reason) return { ...(plan as ReadyPlan), authority: { member, epoch } };
+    hold(state, now.run, reason);
+    return undefined;
+  });
+}

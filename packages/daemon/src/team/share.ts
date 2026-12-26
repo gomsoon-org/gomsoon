@@ -68,8 +68,9 @@ export interface SharingHost {
   /** The setup commands of new worktrees that have not ended. */
   setups(): { folder: string; repository: string; ended: Promise<void> }[];
   /**
-   * Told when a run completed with nothing holding its changes, after that was
-   * saved. Nothing is applied to a project unless this does it.
+   * Told of a run whose changes nothing holds, after that was saved: completed,
+   * or asked for again and found clear. Nothing is applied to a project unless
+   * this does it.
    */
   publish?(share: string, run: string): Promise<void>;
   /** What runs a request; the real VM and provider when unset. */

@@ -10,14 +10,14 @@
  * to the pending record, is synced too. That record's name is on disk by then,
  * so no later step matters and removing it is only tidying.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, unlink, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   TeamIdSchema, type Actor, type ChatSessionProvider, type Invite, type PermissionMode, type TeamEvent,
-  type TeamResponse,
+  type TeamRequest, type TeamResponse,
 } from "@gomsoon/protocol";
 import type { Entry as HistoryEntry } from "./history.js";
 
@@ -125,6 +125,20 @@ export interface Untold {
   entries: HistoryEntry[];
 }
 
+/**
+ * What was last decided about a finished run's changes after it ended. None for
+ * a run means nothing was: its own `held` says whether they wait to be applied.
+ */
+export interface Publication {
+  run: string;
+  /** `ready` was asked for again and found clear; `applied` is for whatever applies it. */
+  state: "held" | "ready" | "discarded" | "applied";
+  /** The version a member has to name to act on it. */
+  revision: number;
+  /** On whose word it is ready, when someone asked for it again. */
+  by?: { member: string; epoch: number };
+}
+
 export interface TeamState {
   version: 1;
   share: string;
@@ -136,10 +150,9 @@ export interface TeamState {
   requests: { member: string; request: string; result: unknown }[];
   runs?: TeamRun[];
   untold?: Untold[];
-  /** Runs in the order they finished. */
+  /** Runs in the order their results are taken: as they finished, one asked for again at the end. */
   completed: string[];
-  /** What was decided about each finished run's changes. */
-  publications: { run: string; state: string }[];
+  publications: Publication[];
   /**
    * Ignored files the owner let through one by one, by tree. `policy` is the
    * version of this list, which a change to it has to name.
@@ -291,7 +304,7 @@ async function syncFolder(path: string) {
 }
 
 /** Replaces the file, and returns only once both it and its name are on disk. */
-async function save(file: string, text: string) {
+export async function save(file: string, text: string | Uint8Array) {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temporary, "wx", 0o600);
@@ -507,3 +520,26 @@ export function transact<T>(share: string, update: (state: TeamState) => T): Pro
     return result;
   });
 }
+
+const digestOf = (request: TeamRequest) =>
+  createHash("sha256").update(JSON.stringify([request.action, request.body])).digest("hex");
+
+/** What this member was already answered under this request ID, if anything. */
+export function answered<T = string>(state: Readonly<TeamState>, actor: Actor, request: TeamRequest): T | undefined {
+  const found = state.requests.find((r) => r.member === actor.member && r.request === request.request);
+  if (!found) return undefined;
+  const result = found.result as { answer: T; digest: string };
+  // A repeat asks the same thing; anything else under the ID is a mistake.
+  if (result.digest !== digestOf(request)) throw new TeamError("invalid");
+  return result.answer;
+}
+
+/** Saved by the same `transact` that decides, so that a repeat cannot decide again. */
+export const answer = (state: TeamState, actor: Actor, request: TeamRequest, given: unknown) =>
+  void state.requests.push({
+    member: actor.member, request: request.request, result: { answer: given, digest: digestOf(request) },
+  });
+
+/** Saved with the decision itself, so that no failed write of the history loses it. */
+export const owe = (state: TeamState, request: string, after: number, entries: HistoryEntry[]) =>
+  void (state.untold ??= []).push({ request, after, entries });
