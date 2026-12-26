@@ -20,6 +20,12 @@
 7. macOS DMG and Android APK release builds.
 8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider. Antigravity accepts the default `agy` login and additional personal Google accounts. Each has one cooldown across models. A switch starts a fresh conversation with recent context, the current request and any partial progress. Only the default login is scanned for native imports.
 
+## Moving chats
+
+Drag a chat by its handle to see projects and Recents, or choose **Move to…** in the chat menu. In manual order, drag within a list to reorder it or past the top or bottom of the list to show destinations. Empty projects and empty Recents accept chats. **New project** opens the folder dialog. Cancelling leaves the chat in place.
+
+Moving keeps the same conversation and leaves existing files in place. Future turns use the destination project folder. Moving back to Recents keeps the last working folder.
+
 ## Chats and terminals that go on elsewhere
 
 - A paired device shows the newest part of a chat first and loads earlier messages while the user scrolls up.

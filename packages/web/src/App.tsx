@@ -27,6 +27,7 @@ import { WorkspaceAccountOrderModal } from "./accounts/WorkspaceAccountOrderModa
 import {
   accountsApi,
   archiveRecentChat,
+  moveChatSession,
   archiveSession,
   cancelChatTurn,
   connectDaemonWs,
@@ -208,6 +209,8 @@ export function App() {
   const [sendError, setSendError] = useState<string | null>(null);
 
   const [addWsOpen, setAddWsOpen] = useState(false);
+  const [pendingMove, setPendingMove] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const [newWsPath, setNewWsPath] = useState("");
   const [newWsError, setNewWsError] = useState<string | null>(null);
   const [newChatProvider, setNewChatProvider] = useState<ChatSessionProvider>("claude");
@@ -503,6 +506,11 @@ export function App() {
       activeHostKeyRef.current = nextHostKey;
       switchPluginHost();
       hostGenerationRef.current += 1;
+      setAddWsOpen(false);
+      setPendingMove(null);
+      setAdding(false);
+      setNewWsPath("");
+      setNewWsError(null);
       daemonBootIdRef.current = null;
       setWorkspaces([]);
       setImportedSessions([]);
@@ -730,7 +738,7 @@ export function App() {
 
   useBackHandler(activeView === "settings" || activeView === "plugin", () => setActiveView("workspace"));
   useBackHandler(isMobileViewport && mobileOpen, () => setMobileOpen(false));
-  useBackHandler(addWsOpen, () => setAddWsOpen(false));
+  useBackHandler(addWsOpen, () => { if (!adding) setAddWsOpen(false); });
   useBackHandler(dialogOpen, () => {
     if (!importing) setDialogOpen(false);
   });
@@ -948,17 +956,40 @@ export function App() {
     }
   }, [loadStateFromHttp, sidebarController]);
 
+  const moveChat = useCallback(async (id: string, projectId: string | null) => {
+    const host = hostGenerationRef.current;
+    // Imported rows may not have a live revision until first opened.
+    const session = chatSessionsMap[id] ?? await fetchChatSession(id);
+    if (host !== hostGenerationRef.current) return;
+    const moved = await moveChatSession(id, projectId, session.revision);
+    if (host !== hostGenerationRef.current) return;
+    setChatSessionsMap(prev => mergeNewerSessionSnapshot(prev, moved));
+    setBanner({ kind: "info", text: `Moved "${moved.title}".` });
+  }, [chatSessionsMap]);
+
   const handleAddWorkspace = useCallback(async () => {
     const cwd = newWsPath.trim();
-    if (!cwd) return;
+    if (!cwd || adding) return;
+    const host = hostGenerationRef.current;
+    setAdding(true);
     setNewWsError(null);
     try {
       const { workspace } = await createWorkspace({ cwd });
+      if (host !== hostGenerationRef.current) return;
+      if (pendingMove) {
+        await moveChat(pendingMove, workspace.id);
+        if (host !== hostGenerationRef.current) return;
+        setNewWsPath("");
+        setAddWsOpen(false);
+        await loadStateFromHttp();
+        return;
+      }
       const createdChat = await createChatSession({
         workspaceId: workspace.id,
         provider: chatProvider,
         ...newChatSettings(chatProvider, catalogModels(chatProvider)),
       });
+      if (host !== hostGenerationRef.current) return;
       setChatSessionsMap((prev) => ({ ...prev, [createdChat.sessionId]: createdChat }));
       sidebarController.selectWorkspace(createdChat.sessionId);
       setActiveView("workspace");
@@ -966,9 +997,11 @@ export function App() {
       setAddWsOpen(false);
       await loadStateFromHttp();
     } catch (err) {
-      setNewWsError(err instanceof Error ? err.message : String(err));
+      if (host === hostGenerationRef.current) setNewWsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (host === hostGenerationRef.current) setAdding(false);
     }
-  }, [newWsPath, chatProvider, catalogModels, loadStateFromHttp, sidebarController]);
+  }, [pendingMove, moveChat, adding, newWsPath, chatProvider, catalogModels, loadStateFromHttp, sidebarController]);
 
   const handleNewChatInWorkspace = useCallback(
     async (workspaceId: string | null) => {
@@ -1313,6 +1346,22 @@ export function App() {
       onOpenSettings={handleOpenSettings}
       onOpenImport={openBulkImport}
       onAddWorkspace={() => setAddWsOpen(true)}
+      onMoveChat={(chat, target) => {
+        if ("create" in target) {
+          setPendingMove(chat.id);
+          setNewWsError(null);
+          setNewWsPath("");
+          setAddWsOpen(true);
+          return;
+        }
+        const host = hostGenerationRef.current;
+        void moveChat(chat.id, target.projectId).catch(err => {
+          if (host === hostGenerationRef.current) {
+            setBanner({ kind: "error", text: `Move failed: ${err instanceof Error ? err.message : String(err)}` });
+            void loadStateFromHttp();
+          }
+        });
+      }}
       onNewChat={() => void handleNewChatInWorkspace(null)}
       onArchiveRecent={handleArchive}
       onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
@@ -1652,7 +1701,12 @@ export function App() {
         ref={addWsDialogRef}
         className="gm-dialog"
         aria-label="Add workspace folder"
-        onClose={() => setAddWsOpen(false)}
+        onCancel={event => { if (adding) event.preventDefault(); }}
+        onClose={() => {
+          setAddWsOpen(false);
+          setPendingMove(null);
+          setNewWsError(null);
+        }}
       >
         <div className="gm-dialog-surface">
           <div className="gm-dialog-header">
@@ -1660,6 +1714,7 @@ export function App() {
             <button
               type="button"
               className="gm-ghost-btn"
+              disabled={adding}
               onClick={() => setAddWsOpen(false)}
             >
               Close
@@ -1682,9 +1737,9 @@ export function App() {
               autoFocus
             />
             <div style={{ display: "flex", gap: 8 }}>
-              {providerPicker}
-              <button type="submit" className="gm-primary-btn" style={{ padding: "8px 14px" }}>
-                Add workspace
+              {!pendingMove && providerPicker}
+              <button disabled={adding} type="submit" className="gm-primary-btn" style={{ padding: "8px 14px" }}>
+                {pendingMove ? "Move chat" : "Add workspace"}
               </button>
             </div>
             {newWsError && (
