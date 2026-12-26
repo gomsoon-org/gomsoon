@@ -16,7 +16,7 @@ Developers who already use AI coding tools such as Claude Code or Codex and want
 
 ## Product Purpose
 
-Gomsoon is a Mac app and an Android app for running Claude Code, Codex, Gemini CLI and Antigravity side by side. The site exists so that people and AI search tools can find Gomsoon, understand at once what it is, and download it or open its repository.
+Gomsoon is a Mac app and an Android app for running Claude Code, Codex, Antigravity and Gemini CLI side by side. The site exists so that people and AI search tools can find Gomsoon, understand at once what it is, and download it or open its repository.
 
 ## Positioning
 
@@ -27,7 +27,7 @@ Gomsoon uses the command line tools and accounts the user already has. When an a
 - The Mac app needs macOS 13 or later, on Apple silicon or Intel. The Android app needs Android 7 or later.
 - Agents run on the user's Mac, and the Mac has to be awake.
 - Phones pair with a QR code over an end-to-end encrypted relay. Phones do not get notifications yet.
-- Antigravity has one sign-in: it waits for its limit to reset and does not switch accounts.
+- Antigravity supports the default CLI login and additional personal Google accounts. Account switches carry recent chat context into a new session.
 - Plugins run with the user's access. They are not sandboxed.
 - There is no iPhone, Windows or Linux app yet.
 - `docs/SPEC.md` and the release notes are the sources for every claim on the site.
