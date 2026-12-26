@@ -16,6 +16,7 @@ import { RemovingFolders } from "../worktrees/removing.js";
 import { WorktreeService, type WorktreeServiceDeps } from "../worktrees/service.js";
 import { CommandApprovals, commandHash } from "../worktrees/setup.js";
 import { startDaemon } from "../index.js";
+import { refuseSignals } from "../test-support.js";
 import { approveInvite, createInvite, enroll } from "./enrollment.js";
 import { grantFile } from "./files.js";
 import { resultWriter, sourceFrames } from "./guest-files.js";
@@ -863,6 +864,7 @@ describe("removing a tree of a shared project", () => {
 describe("in the daemon", () => {
   it("gives the team the trees made by a member and in the app, and runs nothing for them", async () => {
     await shutdown();
+    const signals = refuseSignals();
     const daemon = await startDaemon({
       homeDir: join(root, "daemon"),
       autoDiscoverDefaultAccounts: false,
@@ -900,8 +902,11 @@ describe("in the daemon", () => {
       git(repo, "worktree", "add", "-q", "-b", "side", side);
       const opened = (await api("/api/workspaces", { cwd: side })).body.workspace.id as string;
       expect((await treeStates()).filter((state) => state.tree === opened).map((s) => s.state)).toEqual(["active"]);
+      expect(await listAllowed(owner, opened)).toContain("src/app.ts");
     } finally {
       await daemon.close();
+      expect(signals).not.toHaveBeenCalled();
+      signals.mockRestore();
       await boot();
     }
   }, 30_000);
