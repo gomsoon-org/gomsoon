@@ -3,7 +3,7 @@
  * real VM gateway. Only the VM and the provider CLI inside it are stand-ins.
  */
 import { cp, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, symlink, writeFile, type FileHandle } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { cpSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { TeamResponseSchema, type Actor } from "@gomsoon/protocol";
@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Egress } from "./egress.js";
 import type { CliEvents, Guest } from "./guest.js";
 import type { Identity } from "./identity.js";
-import { openTeam, recordedShares, transact, type TeamState } from "./journal.js";
+import { openShares, openTeam, recordedShares, transact, type TeamState } from "./journal.js";
 import { login, providerSession, revokeLogin } from "./login.js";
 import {
   actorFor, allowed, authorized, bindGuest, closeTeam, createShare, endShare, finishCleanup, leave, memberLogin, permits,
@@ -154,7 +154,7 @@ async function restart() {
  */
 async function crash() {
   const found = await mkdtemp(join(tmpdir(), "gomsoon-team-"));
-  await cp(join(home, "team"), join(found, "team"), { recursive: true });
+  await copyDisk(join(home, "team"), join(found, "team"));
   await closeTeam().catch(() => {});
   // Whatever the dead daemon still holds can only land in an emptied folder.
   await rm(join(home, "team"), { recursive: true, force: true });
@@ -162,6 +162,30 @@ async function crash() {
   homes.push(found);
   home = found;
   openTeam(home);
+}
+
+/**
+ * Copies the folder while no write is under way. The writes of a share, those it
+ * retries by itself included, take turns in one queue, so a copy made in a turn
+ * of that queue has none beside it moving files away.
+ */
+async function copyDisk(from: string, into: string) {
+  const copy = (wanted: (name: string) => boolean) => cpSync(from, into,
+    { recursive: true, filter: (path) => path === from || wanted(basename(path)) });
+  const loaded = openShares().map(({ share }) => share);
+  const of = (share: string) => (name: string) => name.startsWith(share + ".");
+  for (const share of loaded) {
+    let copied = false;
+    await transact(share, () => {
+      copy(of(share));
+      copied = true;
+    }).catch((error: unknown) => {
+      // The turn also saves what is unsaved, which a broken disk refuses; the copy is taken by then.
+      if (!copied) throw error;
+    });
+  }
+  // Nothing writes what belongs to no share in use.
+  copy((name) => !loaded.some((share) => of(share)(name)));
 }
 
 const saved = (share: string) => join(home, "team", share + ".json");
@@ -1004,6 +1028,27 @@ describe("a write that fails part way", () => {
       // At the first sync nothing at all reached the disk, and nothing can be promised.
       expect(!!(await actorFor(owner.share, "device-a"))).toBe(nth === 1);
     });
+  });
+
+  it("takes the disk of a dying daemon between writes, never in the middle of one", async () => {
+    const owner = await shared();
+    const { invite } = await invited(owner);
+    let release = () => {};
+    const paused = new Promise<void>((resolve) => (release = resolve));
+    let seen = 0;
+    // The third sync of this write is of the new record, before it is in place.
+    await onSync("any", async (real) => {
+      if (++seen === 3) await paused;
+      await real();
+    });
+    const approving = approveInvite(owner, invite, "device-a").catch(() => {});
+    await vi.waitFor(() => expect(seen).toBe(3));
+    const dying = crash();
+    // Long enough for a copy that does not wait to have been taken.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    release();
+    await Promise.all([approving, dying]);
+    expect(await actorFor(owner.share, "device-a")).toBeDefined();
   });
 
   it("saves an unwritten removal by itself once the disk works again", async () => {
