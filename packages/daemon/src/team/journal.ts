@@ -11,9 +11,9 @@
  * so no later step matters and removing it is only tidying.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readdir, readFile, rename, rm, stat, unlink, type FileHandle } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, unlink, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { TeamIdSchema, type Actor, type Invite, type TeamResponse } from "@gomsoon/protocol";
 
 export type TeamErrorCode = Extract<TeamResponse, { type: "error" }>["body"]["code"];
@@ -32,8 +32,8 @@ export class TeamError extends Error {
 export class TeamSaveError extends TeamError {
   /**
    * @param outcome "failed": a restart will find nothing this change granted.
-   *   "indeterminate": the disk would not say whether the write counts, and a
-   *   restart may find the whole change.
+   *   "indeterminate": the disk would not say whether this write, or an earlier
+   *   one that it may repeat, counts, and a restart may find that change.
    * @param survivesRestart Whether a restart now is sure to keep out everyone
    *   who is kept out now.
    */
@@ -107,10 +107,11 @@ let journal: Journal | undefined;
 /** Set while the last one finishes its writes. */
 let closing: Promise<void> | undefined;
 /**
- * Records that a close could not save, by file. Reopening starts from them, less
- * whatever the disk has taken away since, so no grant of the disk's comes back.
+ * What a close could not save, by file. Every later close tries it again.
+ * Reopening starts from it, less whatever the disk has taken away since, so no
+ * grant of the disk's comes back.
  */
-const unwritten = new Map<string, TeamState>();
+const unwritten = new Map<string, Entry>();
 
 /**
  * Sets where the records are: the daemon's home folder, else GOMSOON_HOME, else
@@ -126,34 +127,38 @@ export function openTeam(homeDir?: string): void {
 
 /**
  * Refuses everything from the call on, then waits for the writes already
- * accepted and tries once more to save what was not. Rejects if some stays
- * unsaved.
+ * accepted and tries once more to save what was not. Rejects while anything
+ * stays unsaved, however often it is called.
  */
 export function closeJournal(): Promise<void> {
+  if (closing) return closing;
   const open = journal;
-  if (!open) return closing ?? Promise.resolve();
+  if (!open && !unwritten.size) return Promise.resolve();
   journal = undefined;
-  for (const timer of open.retries.values()) clearTimeout(timer);
+  for (const timer of open?.retries.values() ?? []) clearTimeout(timer);
   closing = (async () => {
-    await Promise.all(open.queues.values());
-    let failed: Entry[] = [];
-    for (const [share, entry] of open.entries) {
-      if (!entry.unsaved) continue;
-      const file = recordOf(open, share);
+    if (open) {
+      await Promise.all(open.queues.values());
+      for (const [share, entry] of open.entries) {
+        if (entry.unsaved) unwritten.set(recordOf(open, share), entry);
+      }
+    }
+    for (const [file, entry] of unwritten) {
       const text = JSON.stringify(entry.state);
-      const replaced = () => { entry.doubt = false; };
-      await commit(file, text, text, replaced).then(() => unwritten.delete(file), () => {
-        unwritten.set(file, entry.state);
-        failed.push(entry);
-      });
+      await commit(file, text, text, covering(entry)).then(() => unwritten.delete(file), () => {});
     }
-    if (failed.length) {
-      const doubt = failed.some((entry) => entry.doubt);
-      const exposed = failed.some((entry) => entry.exposed);
-      throw new TeamSaveError(doubt ? "indeterminate" : "failed", !doubt && !exposed);
-    }
+    if (unwritten.size) throw stillUnsaved([...unwritten.values()]);
   })().finally(() => { closing = undefined; });
   return closing;
+}
+
+/** For a save of what `entry` holds: once on disk, a restart takes nothing back. */
+const covering = (entry: Entry) => () => { entry.exposed = entry.doubt = false; };
+
+function stillUnsaved(entries: Entry[], cause?: unknown) {
+  const doubt = entries.some((entry) => entry.doubt);
+  const exposed = entries.some((entry) => entry.exposed);
+  return new TeamSaveError(doubt ? "indeterminate" : "failed", !doubt && !exposed, { cause });
 }
 
 /** What one share's access stands at right now, for checks that must not wait. */
@@ -312,11 +317,12 @@ async function load(current: Journal, share: string, file: string): Promise<Entr
   if (!found || found.state.share !== share) throw new TeamError("not_found");
   let { state } = found;
   const lost = unwritten.get(file);
-  if (lost) state = withRevocations(lost, state);
+  if (lost) state = withRevocations(lost.state, state);
   if (pending || lost) {
     const text = JSON.stringify(state);
-    await commit(file, text, text).catch((error) => {
-      throw new TeamError("failed", { cause: error });
+    await commit(file, text, text, lost && covering(lost)).catch((error) => {
+      // What a close left in doubt stays so until this write gets through.
+      throw lost ? stillUnsaved([lost], error) : new TeamError("failed", { cause: error });
     });
     unwritten.delete(file);
   }
@@ -343,13 +349,10 @@ export function createState(state: TeamState): Promise<void> {
     try {
       await mkdir(current.folder, { recursive: true, mode: 0o700 });
       await syncFolder(dirname(current.folder));
-      for (const path of [file, pendingOf(file)]) {
-        const taken = await stat(path).then(() => true, (error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-          return false;
-        });
-        if (taken) throw new TeamError("not_allowed");
-      }
+      // Compared here, as a disk that tells cases apart would keep both spellings.
+      const own = [file, pendingOf(file)].map((path) => basename(path).toLowerCase());
+      const names = await readdir(current.folder);
+      if (names.some((name) => own.includes(name.toLowerCase()))) throw new TeamError("not_allowed");
       const text = JSON.stringify(state);
       let begun = false;
       try {
@@ -404,7 +407,8 @@ export function transact<T>(share: string, update: (state: TeamState) => T): Pro
       entry.unsaved = await commit(file, safe, safe, settling).then(() => false, () => true);
       entry.exposed = !covered && (entry.exposed || safe !== before);
       if (entry.unsaved) retry(current, share);
-      const outcome = uncertain && !replaced ? "indeterminate" : "failed";
+      // While an earlier grant is in doubt, this may be a repeat of it: not "failed".
+      const outcome = entry.doubt || (uncertain && !replaced) ? "indeterminate" : "failed";
       throw new TeamSaveError(outcome, !entry.exposed && !entry.doubt, { cause: error });
     }
     entry.state = JSON.parse(after) as TeamState;

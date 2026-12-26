@@ -5,7 +5,7 @@
 import { cp, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { TeamResponseSchema, type Actor } from "@gomsoon/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Egress } from "./egress.js";
@@ -25,10 +25,18 @@ const host = vi.hoisted(() => ({
   openGuest: undefined as unknown as () => Promise<unknown>,
   /** Sees each removal of a file; a promise it returns replaces the removal. */
   unlink: undefined as undefined | ((path: string) => Promise<void> | undefined),
+  /** While set, asking about a file finds only its exact spelling, as a case-sensitive disk would. */
+  caseSensitive: false,
 }));
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
-  return { ...real, unlink: (path: string) => host.unlink?.(path) ?? real.unlink(path) };
+  const stat = async (path: string) => {
+    if (host.caseSensitive && !(await real.readdir(dirname(path))).includes(basename(path))) {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    }
+    return real.stat(path);
+  };
+  return { ...real, stat, unlink: (path: string) => host.unlink?.(path) ?? real.unlink(path) };
 });
 vi.mock("./guest.js", () => ({
   openGuest: () => host.openGuest(),
@@ -107,6 +115,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   host.unlink = undefined;
+  host.caseSensitive = false;
   for (const open of gates.splice(0)) open();
   jammed = false;
   for (const vm of vms) vm.stuck = false;
@@ -147,6 +156,9 @@ async function crash() {
   const found = await mkdtemp(join(tmpdir(), "gomsoon-team-"));
   await cp(join(home, "team"), join(found, "team"), { recursive: true });
   await closeTeam().catch(() => {});
+  // Whatever the dead daemon still holds can only land in an emptied folder.
+  await rm(join(home, "team"), { recursive: true, force: true });
+  await mkdir(join(home, "team"));
   homes.push(found);
   home = found;
   openTeam(home);
@@ -894,16 +906,42 @@ describe("a write that fails part way", () => {
     const cut = await truncateFails();
     host.unlink = fail;
     const unsync = await syncFails(5, true);
-    await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({
-      code: "failed", outcome: "indeterminate", survivesRestart: false,
-    });
+    // The same approval twice, the second queued before the first has run.
+    const results = await Promise.allSettled([
+      approveInvite(owner, invite, "device-a"), approveInvite(owner, invite, "device-a"),
+    ]);
+    const doubt = { code: "failed", outcome: "indeterminate", survivesRestart: false };
+    const refused = { status: "rejected", reason: doubt };
+    expect(results).toMatchObject([refused, refused]);
     const mend = () => {
       cut.mockRestore();
       unsync();
       host.unlink = undefined;
     };
-    return { owner, mend };
+    return { owner, invite, doubt, mend };
   }
+
+  it("may admit an indeterminate approval in a daemon that starts before the disk recovers", async () => {
+    const { owner, mend } = await uncertainApproval();
+    // The disk is copied as it was left, before anything could tidy it.
+    await crash();
+    mend();
+    // So neither caller could have been told that it failed.
+    expect(await actorFor(owner.share, "device-a")).toBeDefined();
+  });
+
+  it("calls a repeat failed once what was in doubt is replaced on disk", async () => {
+    const { owner, invite, mend } = await uncertainApproval();
+    mend();
+    // The restrictive copy is saved, then the disk breaks again.
+    await syncFails(3, true);
+    await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject({
+      outcome: "failed", survivesRestart: true,
+    });
+    await crash();
+    vi.restoreAllMocks();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+  });
 
   it("withdraws an indeterminate approval for good once the disk works again", async () => {
     const { owner, mend } = await uncertainApproval();
@@ -914,10 +952,13 @@ describe("a write that fails part way", () => {
   });
 
   it("keeps an indeterminate approval out through a close and reopen", async () => {
-    const { owner, mend } = await uncertainApproval();
-    await expect(closeTeam()).rejects.toMatchObject({ outcome: "indeterminate", survivesRestart: false });
-    mend();
+    const { owner, invite, doubt, mend } = await uncertainApproval();
+    await expect(closeTeam()).rejects.toMatchObject(doubt);
+    await expect(closeTeam()).rejects.toMatchObject(doubt);
     openTeam(home);
+    // Still in doubt: the share cannot be loaded to say otherwise.
+    await expect(approveInvite(owner, invite, "device-a")).rejects.toMatchObject(doubt);
+    mend();
     expect(await actorFor(owner.share, "device-a")).toBeUndefined();
     await crash();
     expect(await actorFor(owner.share, "device-a")).toBeUndefined();
@@ -991,6 +1032,20 @@ describe("a write that fails part way", () => {
     mend();
     openTeam(home);
     expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    await crash();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+  });
+
+  it("keeps failing to close until an unwritten removal is saved", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const mend = await syncFails(1, true);
+    await expect(removeMember(owner, member.member)).rejects.toThrow();
+    const unsaved = { code: "failed", outcome: "failed", survivesRestart: false };
+    await expect(closeTeam()).rejects.toMatchObject(unsaved);
+    await expect(closeTeam()).rejects.toMatchObject(unsaved);
+    mend();
+    await closeTeam();
     await crash();
     expect(await actorFor(owner.share, "device-a")).toBeUndefined();
   });
@@ -1196,14 +1251,25 @@ describe("journal", () => {
     expect((await readdir(join(home, "team"))).length).toBe(1);
   });
 
-  it("refuses a share ID that exists, however it is capitalised", async () => {
-    const results = await Promise.allSettled([shared("Same"), shared("same"), shared("Same")]);
-    expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected", "rejected"]);
-    expect(await actorFor("same", "owner-device")).toBeUndefined();
-    await restart();
-    expect(await actorFor("same", "owner-device")).toBeUndefined();
-    await expect(shared("SAME")).rejects.toMatchObject({ code: "not_allowed" });
-    expect(await actorFor("Same", "owner-device")).toBeDefined();
+  it.each([["ignores", false], ["tells apart", true]])(
+    "refuses a share ID that exists, however it is capitalised, on a disk that %s case",
+    async (_, caseSensitive) => {
+      host.caseSensitive = caseSensitive;
+      const results = await Promise.allSettled([shared("Same"), shared("same"), shared("Same")]);
+      expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected", "rejected"]);
+      expect(await actorFor("same", "owner-device")).toBeUndefined();
+      await restart();
+      expect(await actorFor("same", "owner-device")).toBeUndefined();
+      await expect(shared("SAME")).rejects.toMatchObject({ code: "not_allowed" });
+      expect(await actorFor("Same", "owner-device")).toBeDefined();
+    },
+  );
+
+  it.each([".json", ".pending"])("takes a share ID as used when only its %s file is there", async (ending) => {
+    host.caseSensitive = true;
+    await shared("first");
+    await writeFile(join(home, "team", "Same" + ending), "{}");
+    await expect(shared("sAME")).rejects.toMatchObject({ code: "not_allowed" });
   });
 
   it.each([
