@@ -231,8 +231,18 @@ export class ChatWorkspaceNotFoundError extends Error {
   }
 }
 
+/** A shared project's work runs isolated, which nothing here does: it uses the host's own access. */
+export class ChatSharedError extends Error {
+  constructor() {
+    super("This folder is part of a shared project, so personal chats cannot run in it.");
+    this.name = "ChatSharedError";
+  }
+}
+
 export interface ChatRuntimeOptions {
   homeDir: string;
+  /** Which folders are shared (`shared`), and which also are about to be (`blocks`). */
+  sharing?: { shared(folder: string): boolean; blocks(folder: string): boolean };
   getConfig: () => DaemonConfig;
   baseEnv?: NodeJS.ProcessEnv;
   accountManager?: AccountManager;
@@ -1005,6 +1015,7 @@ export class ChatRuntimeManager {
     if (this.disposed) throw new Error("Chat runtime is shutting down");
     if (!state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
+    this.refuseShared(state.cwd);
     const line = note.text.replace(/\s+/g, " ").trim();
     const text = line.length > PLUGIN_NOTE_CHARS ? `${line.slice(0, PLUGIN_NOTE_CHARS - 1)}…` : line;
     if (!text) throw new Error("A note needs text");
@@ -1046,6 +1057,7 @@ export class ChatRuntimeManager {
     if (this.disposed) throw new Error("Chat runtime is shutting down");
     if (!state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
+    this.refuseShared(state.cwd);
     if (state.status === "waiting_for_quota") {
       throw new ChatSettingsHeldError(
         "A reply is waiting for quota and keeps its settings. Cancel the wait to change them.",
@@ -1118,6 +1130,21 @@ export class ChatRuntimeManager {
     return this.activeTurns.has(sessionId);
   }
 
+  /** Where every loaded chat works, archived ones too. */
+  allSessions(): { sessionId: string; cwd: string }[] {
+    return [...this.sessions.values()].map(({ sessionId, cwd }) => ({ sessionId, cwd }));
+  }
+
+  /** A chat as recorded. An imported one that is not open is read without opening it. */
+  async readSession(sessionId: string): Promise<ChatSessionState | null> {
+    const state = this.sessions.get(sessionId);
+    return state ? cloneState(state) : this.buildImportedTranscriptState(sessionId);
+  }
+
+  private refuseShared(folder: string): void {
+    if (this.options.sharing?.blocks(folder)) throw new ChatSharedError();
+  }
+
   async archiveSession(sessionId: string): Promise<void> {
     const state = this.sessions.get(sessionId);
     if (!state) throw new ChatSessionNotFoundError(sessionId);
@@ -1161,7 +1188,7 @@ export class ChatRuntimeManager {
   ): Promise<PermissionDecision> {
     const state = this.sessions.get(sessionId);
     const run = this.activeTurns.get(sessionId);
-    if (!state || !run || run.cancelled) return Promise.resolve("deny");
+    if (!state || !run || run.cancelled || this.options.sharing?.shared(state.cwd)) return Promise.resolve("deny");
     return this.requestPermissionFromUser(state, run.turnId, "ask", info);
   }
 
@@ -1249,6 +1276,7 @@ export class ChatRuntimeManager {
     if (!workspace || workspace.archivedAt || this.options.isRemoving?.(workspace.cwd)) {
       throw new ChatWorkspaceNotFoundError(request.workspaceId);
     }
+    this.refuseShared(workspace.cwd);
 
     const now = new Date().toISOString();
     const sessionId = `chat-${randomUUID()}`;
@@ -1313,6 +1341,7 @@ export class ChatRuntimeManager {
     if (this.options.isRemoving?.(state.cwd) || (folder && this.options.isRemoving?.(folder))) {
       throw new ChatFolderRemovingError(sessionId);
     }
+    this.refuseShared(state.cwd);
     const chat = state;
     const refuseWiderAccess = (): void => {
       if (!options.noWiderAccess) return;
@@ -1370,6 +1399,8 @@ export class ChatRuntimeManager {
       }
       // The mode may have changed while this message waited.
       refuseWiderAccess();
+      // So may the project's sharing. Nothing is awaited between here and the turn being taken.
+      this.refuseShared(chat.cwd);
     } catch (err) {
       hold?.release();
       throw err;
@@ -1564,6 +1595,9 @@ export class ChatRuntimeManager {
     if (!entry || entry.request.sessionId !== sessionId) {
       throw new PermissionNotFoundError(permissionId);
     }
+    // A run that is being waited for may still be answered; a shared project's may only be refused.
+    const asking = this.sessions.get(sessionId);
+    if (decision !== "deny" && asking && this.options.sharing?.shared(asking.cwd)) throw new ChatSharedError();
     this.pendingPermissions.delete(permissionId);
 
     if (decision === "allow_session") {

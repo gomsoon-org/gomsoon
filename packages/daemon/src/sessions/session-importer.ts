@@ -84,6 +84,8 @@ export interface SessionImportServiceOptions {
   scannerRoots?: ScannerRoots;
   /** Whether a folder is being removed, so that it cannot be opened meanwhile. */
   isRemoving?: (folder: string) => boolean;
+  /** Whether a folder is shared, so that no personal chat is brought into it. */
+  isShared?: (folder: string) => boolean;
   onStateChanged?: (snapshot: {
     workspaces: WorkspaceRecord[];
     importedSessions: ImportedSessionRecord[];
@@ -152,6 +154,7 @@ export class SessionImportService {
   private readonly scannerRoots: ScannerRoots;
   private readonly onStateChanged?: SessionImportServiceOptions["onStateChanged"];
   private readonly isRemoving?: SessionImportServiceOptions["isRemoving"];
+  private readonly isShared?: SessionImportServiceOptions["isShared"];
 
   private workspaces: WorkspaceRecord[];
   private importedSessions: ImportedSessionRecord[];
@@ -169,6 +172,7 @@ export class SessionImportService {
     this.scannerRoots = options.scannerRoots ?? {};
     this.onStateChanged = options.onStateChanged;
     this.isRemoving = options.isRemoving;
+    this.isShared = options.isShared;
     this.workspaces = workspaces;
     this.importedSessions = importedSessions;
   }
@@ -212,6 +216,16 @@ export class SessionImportService {
     return this.workspaces
       .filter((w) => !w.archivedAt)
       .map((w) => ({ ...w, git: describeGit(w.cwd) }));
+  }
+
+  /** Every workspace, archived ones too. */
+  allWorkspaces(): WorkspaceRecord[] {
+    return this.workspaces.map((w) => ({ ...w }));
+  }
+
+  /** Ends once no change that was under way still is. */
+  settled(): Promise<void> {
+    return this.mutationQueue;
   }
 
   /** Whether any workspace, archived or not, already stands for this folder. */
@@ -508,6 +522,9 @@ export class SessionImportService {
       const folder = await canonicalizePath(cwd);
       if (this.isRemoving?.(folder)) {
         throw new WorkspaceMismatchError(`This folder is being removed: ${folder}`);
+      }
+      if (this.isShared?.(folder)) {
+        throw new WorkspaceMismatchError("This folder is part of a shared project, so chats cannot be imported into it");
       }
     };
     await assertStays();

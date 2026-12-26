@@ -166,8 +166,10 @@ const responses: [type: string, body: Json][] = [
   ["accepted", { seq: 7, run: "run-1" }],
   ["error", { code: "stale" }],
   ["preview", {
-    preview: "preview-1", policy: 1, runs: 1, automations: 0, omitted: 0,
-    files: [{ path: "src/app.ts", excluded: null }, { path: ".env", excluded: "protected" }],
+    preview: "preview-1", policy: 1, runs: 1, automations: 0, omitted: 0, unplaced: 0,
+    trees: [{ tree: "tree-1", name: "Example", chats: 3, archived: 1 }],
+    notices: ["history", "command_output", "linux_only", "future_worktrees"],
+    files: [{ tree: "tree-1", path: "src/app.ts", excluded: null }, { tree: "tree-1", path: ".env", excluded: "protected" }],
   }],
   ["invite", { invite: "invite-1", secret, expiresAt: at }],
   ["claim", { state: "pending", code: "042137" }],
@@ -393,6 +395,14 @@ describe("team messages", () => {
       cwd: "/Users/dev/app", activeAccountId: "account-1", messages: [], updatedAt: at,
     })).toBe(false);
     expect(event("state", { id: "tree-1", name: "app", cwd: "/Users/dev/app", createdAt: at, updatedAt: at })).toBe(false);
+  });
+
+  it("keeps a history page to the one chat it names", () => {
+    const item = { of: "message", ...place, ...message };
+    const page = (other: Json) => response("history", { ...place, next: null, items: [item, other] });
+    expect(page(item)).toBe(true);
+    expect(page({ ...item, tree: "tree-2" })).toBe(false);
+    expect(page({ ...item, chat: "chat-2" })).toBe(false);
   });
 
   it("does not link a sign-in to anything but a plain https page", () => {

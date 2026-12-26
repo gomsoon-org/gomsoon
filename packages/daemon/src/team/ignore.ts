@@ -4,12 +4,14 @@
  * all go by this. Git's own answer says what it ignores; `.gomsoonignore` files
  * take away more; no file in the project can add anything back past these.
  */
-import { lstat, mkdir, mkdtemp, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
-import { dirname, join, posix, relative } from "node:path";
+import { lstat, mkdir, mkdtemp, readdir, readlink, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, posix, relative } from "node:path";
 import { TeamPathSchema, type Actor } from "@gomsoon/protocol";
 import { runGit } from "../git/run-git.js";
 import { readRepositoryFile } from "../worktrees/repository-file.js";
-import { fileScope, guarded, isProtected, stillCurrent, treeView, within, type Stamp, type TreeView } from "./files.js";
+import {
+  fileScope, guarded, isProtected, privateStorage, stillCurrent, treeView, within, type Stamp, type TreeView,
+} from "./files.js";
 import { TeamError, transact } from "./journal.js";
 import { requireOwner } from "./roster.js";
 
@@ -54,6 +56,34 @@ const exists = (path: string) => lstat(path).then(() => true, () => false);
 async function inRepository(folder: string): Promise<boolean> {
   for (let at = folder; ; at = dirname(at)) {
     if (await exists(join(at, ".git"))) return true;
+    if (at === dirname(at)) return false;
+  }
+}
+
+/**
+ * Whether a folder is one git keeps its records in, whatever it is called: a
+ * bare repository, or the folder behind a `.git` file. Ordinary files that only
+ * carry the same names are not.
+ */
+export async function isGitFolder(folder: string): Promise<boolean> {
+  const head = join(folder, "HEAD");
+  const info = await lstat(head).catch(() => undefined);
+  if (!info || info.isDirectory()) return false;
+  const kind = (name: string) => stat(join(folder, name)).catch(() => undefined);
+  if (!(await kind("commondir"))?.isFile()) {
+    if (!(await kind("objects"))?.isDirectory() || !(await kind("refs"))?.isDirectory()) return false;
+  }
+  // What cannot be read is taken to be git's.
+  const points = info.isSymbolicLink()
+    ? await readlink(head).catch(() => "refs/")
+    : await readRepositoryFile(folder, "HEAD").catch(() => "ref:");
+  return /^(ref:|refs\/|[0-9a-f]{40}([0-9a-f]{24})?\s*$)/.test(points ?? "");
+}
+
+/** Whether a folder is, or lies inside, git's records. */
+export async function insideGit(folder: string): Promise<boolean> {
+  for (let at = folder; ; at = dirname(at)) {
+    if (basename(at).toLowerCase() === ".git" || (await isGitFolder(at))) return true;
     if (at === dirname(at)) return false;
   }
 }
@@ -166,7 +196,7 @@ export async function survey({ root, storage, grants }: TreeView): Promise<Surve
       const raw = await namesIn(full);
       const names = raw.map((name) => name.toString("utf8"));
       // A repository without a work tree holds history, which is not shared.
-      if (["HEAD", "objects", "refs"].every((name) => names.includes(name))) {
+      if (names.includes("HEAD") && (await isGitFolder(full))) {
         if (!folder.path) throw new TeamError("unsupported");
         excluded.set(folder.path, "protected");
         continue;
@@ -291,6 +321,14 @@ export function listAllowed(actor: Actor, tree: string): Promise<string[]> {
 // What one preview response can carry.
 const previewLimit = 10_000;
 
+/** Every file of a surveyed tree, shared or not. */
+function listing(found: Survey): { path: string; excluded: Exclusion | null }[] {
+  return [
+    ...shared(found).map((path) => ({ path, excluded: null })),
+    ...[...found.excluded].map(([path, excluded]) => ({ path, excluded })),
+  ].sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
 /** For the owner alone: what is shared, what is not and why. */
 export function previewFiles(owner: Actor, tree: string): Promise<{
   policy: number;
@@ -301,15 +339,34 @@ export function previewFiles(owner: Actor, tree: string): Promise<{
     await transact(owner.share, (state) => requireOwner(state, owner));
     const view = await treeView(owner, tree);
     const found = await survey(view);
-    const files = [
-      ...shared(found).map((path) => ({ path, excluded: null })),
-      ...[...found.excluded].map(([path, excluded]) => ({ path, excluded })),
-    ].sort((a, b) => (a.path < b.path ? -1 : 1));
+    const files = listing(found);
     stillCurrent(owner, view);
     return {
       policy: view.policy,
       files: files.slice(0, previewLimit),
       omitted: found.omitted + Math.max(0, files.length - previewLimit),
     };
+  });
+}
+
+/**
+ * The same list before a project is shared, when there is no record to ask and
+ * nothing has been let through. Only the host itself calls this, with a folder
+ * from its own records.
+ */
+export function surveyFolder(project: string, tree: string, folder: string, storage: string): Promise<{
+  dev: string;
+  ino: string;
+  files: { path: string; excluded: Exclusion | null }[];
+  omitted: number;
+}> {
+  return guarded(async () => {
+    const root = await realpath(folder);
+    const info = await lstat(root, { bigint: true });
+    const [dev, ino] = [String(info.dev), String(info.ino)];
+    const found = await survey({
+      project, tree, root, storage: await privateStorage(root, storage), dev, ino, grants: new Set(), policy: 0,
+    });
+    return { dev, ino, files: listing(found), omitted: found.omitted };
   });
 }

@@ -58,6 +58,8 @@ export interface WorktreeServiceDeps {
   terminals: Pick<PtyTerminalManager, "list" | "create" | "kill">;
   /** Where the folders being removed are written down, for whatever could start work in one. */
   removing: RemovingFolders;
+  /** Whether a folder is shared, so that its commands do not run with the host's own access. */
+  isShared?: (folder: string) => boolean;
 }
 
 export interface CreatedWorkspace {
@@ -182,7 +184,7 @@ export class WorktreeService {
       let state: WorktreeSetup = setup ? { status: "needs_approval", ...setup } : { status: "none" };
       if (setup) {
         try {
-          if (await this.approvals.has(made.commonDir, setup.hash)) {
+          if (!this.deps.isShared?.(made.path) && (await this.approvals.has(made.commonDir, setup.hash))) {
             ({ workspace, state } = await this.runSetup(workspace));
           }
         } catch (error) {
@@ -261,6 +263,9 @@ export class WorktreeService {
         const { pendingSetup: _done, ...worktree } = record.worktree!;
         await this.deps.workspaces.setWorktree(workspaceId, worktree);
         return { status: "none" };
+      }
+      if (this.deps.isShared?.(record.cwd)) {
+        throw new WorktreeRequestError(409, "Setup commands cannot run in a shared project yet");
       }
       try {
         await this.approvals.allow(record.worktree!.commonDir, pending!.hash);

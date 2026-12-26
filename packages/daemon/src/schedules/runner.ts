@@ -18,6 +18,8 @@ export interface ChatRunnerOptions {
   chat: ChatRuntimeManager;
   workspaces: SessionImportService;
   getConfig: () => DaemonConfig;
+  /** Whether a folder is shared, so that no run of the host's own may start in it. */
+  isShared?: (folder: string) => boolean;
   /** Whether the chat still waits to hear from agents it started. */
   isAwaiting: (sessionId: string) => boolean;
   /** Drops what the chat still waits to hear from agents it started. */
@@ -54,6 +56,9 @@ export class ChatScheduleRunner implements ScheduleRunner {
     if (!isAbsolute(schedule.cwd)) throw new ScheduleError("The folder path must be absolute");
     const folder = await stat(schedule.cwd).catch(() => null);
     if (!folder?.isDirectory()) throw new ScheduleError(`Folder not found: ${schedule.cwd}`);
+    if (this.options.isShared?.(schedule.cwd)) {
+      throw new ScheduleError("This folder is part of a shared project, where schedules cannot run yet");
+    }
     const { provider } = schedule;
     if (this.options.getConfig().providers?.[provider]?.enabled === false) {
       throw new ScheduleError(`${provider} is turned off in Gomsoon`);

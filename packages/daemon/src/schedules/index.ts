@@ -15,6 +15,7 @@ export interface SchedulesOptions {
   chat: ChatRuntimeManager;
   workspaces: SessionImportService;
   getConfig: () => DaemonConfig;
+  isShared?: (folder: string) => boolean;
   agentTools: AgentToolsService;
   onChange: () => void;
   /** Every run's result goes through here; notifications attach to it. */
@@ -39,6 +40,7 @@ export function createSchedules(options: SchedulesOptions) {
     chat,
     workspaces,
     getConfig: options.getConfig,
+    isShared: options.isShared,
     isAwaiting: (sessionId) => agentTools.isAwaiting(sessionId),
     stopWaiting: (sessionId) => agentTools.stopWaiting(sessionId),
     archive: (sessionId) => agentTools.archiveChat(sessionId),
@@ -65,6 +67,11 @@ export function createSchedules(options: SchedulesOptions) {
       return handleScheduleApi(service, method, pathname, readBody);
     },
     onChatEvent: (event: ChatRuntimeEvent) => runner.onChatEvent(event),
+    /** The folders of the schedules that would still run, or are running. */
+    async folders(): Promise<string[]> {
+      await read;
+      return service.list().filter((s) => s.status === "active" || s.running).map((s) => s.cwd);
+    },
     /**
      * Call once this daemon serves requests, and before agent reports are restored, so that no
      * report wakes the chat of a run the last daemon did not finish.

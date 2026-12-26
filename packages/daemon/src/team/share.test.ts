@@ -1,0 +1,828 @@
+/**
+ * Sharing one project from a real daemon, with a fake Claude CLI. `HOLD <file>` waits for the file,
+ * `USE TOOLS` reports the tool calls listed in the file named by FAKE_TOOLS, `TOOL {json}` calls an
+ * agent tool, and anything else is echoed.
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocket } from "ws";
+import {
+  parsePairingUri,
+  ProviderConfigSchema,
+  TeamEventSchema,
+  TeamResponseSchema,
+  type ChatSessionState,
+  type TeamEvent,
+} from "@gomsoon/protocol";
+import {
+  openClientSecureChannel,
+  startRelay,
+  type RunningRelay,
+  type SecureChannel,
+  type Transport,
+  type TransportMessage,
+} from "@gomsoon/relay";
+import { startDaemon, type RunningDaemon } from "../index.js";
+import { listAllowed } from "./ignore.js";
+import { chatPage, history, visibleIds } from "./history.js";
+import { actorFor } from "./roster.js";
+import { callTeamTool, teamTools } from "./tools.js";
+
+const FAKE_CLAUDE = `#!/usr/bin/env node
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import readline from "node:readline";
+const argv = process.argv.slice(2);
+const at = argv.indexOf("--mcp-config");
+const server = at >= 0 ? JSON.parse(argv[at + 1]).mcpServers.gomsoon : null;
+const out = (m) => console.log(JSON.stringify(m));
+const reply = (text) => {
+  out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+  out({ type: "result", subtype: "success", is_error: false });
+};
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type !== "user") return;
+  const content = msg.message.content;
+  const prompt = typeof content === "string" ? content : JSON.stringify(content);
+  appendFileSync(process.env.FAKE_LOG, JSON.stringify({ prompt }) + "\\n");
+  if (prompt.startsWith("HOLD ")) {
+    const timer = setInterval(() => {
+      if (existsSync(prompt.slice(5))) { clearInterval(timer); reply("released"); }
+    }, 20);
+  } else if (prompt === "USE TOOLS") {
+    const calls = JSON.parse(readFileSync(process.env.FAKE_TOOLS, "utf8"));
+    calls.forEach((call, i) => {
+      out({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_native_" + i, name: call.name, input: call.input }] } });
+      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_native_" + i, content: call.result }] } });
+    });
+    reply("done with tools");
+  } else if (prompt.startsWith("TOOL ")) {
+    const { name, args } = JSON.parse(prompt.slice(5));
+    const authorization = server.headers.Authorization.replace("\${GOMSOON_MCP_TOKEN}", process.env.GOMSOON_MCP_TOKEN);
+    const res = await fetch(server.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const body = await res.text();
+    const data = body.startsWith("{") ? body : body.split("\\n").find((l) => l.startsWith("data: ")).slice(6);
+    reply(JSON.stringify(JSON.parse(data).result ?? JSON.parse(data).error));
+  } else if (prompt.includes("PRIVATE-NAME")) {
+    // Told where an attached file was staged; a real answer need not repeat that.
+    reply("read the file");
+  } else {
+    reply("claude says: " + prompt);
+  }
+});
+`;
+
+const roots: string[] = [];
+const daemons: RunningDaemon[] = [];
+const relays: RunningRelay[] = [];
+
+afterEach(async () => {
+  while (daemons.length) await daemons.pop()!.close();
+  while (relays.length) await relays.pop()!.close();
+  while (roots.length) await rm(roots.pop()!, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+});
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=Dev", "-c", "user.email=dev@example.com", ...args], {
+    cwd,
+    stdio: "pipe",
+  });
+
+async function put(path: string, text: string): Promise<void> {
+  await mkdir(join(path, ".."), { recursive: true });
+  await writeFile(path, text);
+}
+
+/** A repository to share and an unrelated folder that stays private. */
+async function sandbox() {
+  vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  const root = await realpath(await mkdtemp(join(tmpdir(), "gomsoon-share-")));
+  roots.push(root);
+  const repo = join(root, "repo");
+  const other = join(root, "other");
+  await put(join(root, "bin", "fake-claude.mjs"), FAKE_CLAUDE);
+  execFileSync("chmod", ["755", join(root, "bin", "fake-claude.mjs")]);
+  await put(join(repo, "README.md"), "# Example\n");
+  await put(join(repo, "src", "app.ts"), "export const a = 1;\n");
+  await put(join(repo, ".gitignore"), "ignored.txt\n.env\n");
+  await put(join(repo, "gomsoon.json"), JSON.stringify({ worktree: { setup: "touch ready" } }));
+  git(repo, "init", "-b", "main");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-m", "start");
+  await put(join(repo, ".env"), "SECRET=1\n");
+  await put(join(repo, "ignored.txt"), "later\n");
+  await put(join(other, "secret.txt"), "PRIVATE-FILE\n");
+  return { root, repo, other };
+}
+
+type Sandbox = Awaited<ReturnType<typeof sandbox>>;
+
+async function start(box?: Sandbox, config: Record<string, unknown> = {}) {
+  const b = box ?? (await sandbox());
+  const logPath = join(b.root, "cli.log");
+  const toolsPath = join(b.root, "tools.json");
+  const home = join(b.root, "home");
+  const boot = async () => {
+    const daemon = await startDaemon({
+      homeDir: home,
+      autoDiscoverDefaultAccounts: false,
+      notificationSender: { send: async () => ({ sent: true }) },
+      accountRoots: { homeDir: join(b.root, "userhome") },
+      baseEnv: { ...process.env, FAKE_LOG: logPath, FAKE_TOOLS: toolsPath },
+      scannerRoots: {
+        claudeDir: join(b.root, "claude"),
+        codexDir: join(b.root, "codex"),
+        geminiDir: join(b.root, "gemini"),
+      },
+      config: {
+        port: 0,
+        catalogRefreshTimeoutMs: 1_000,
+        providers: {
+          claude: ProviderConfigSchema.parse({ command: join(b.root, "bin", "fake-claude.mjs") }),
+        },
+        ...config,
+      },
+    });
+    daemons.push(daemon);
+    return daemon;
+  };
+  const h = {
+    ...b,
+    home,
+    toolsPath,
+    daemon: await boot(),
+    workspaceId: "",
+    otherId: "",
+    async api<T = any>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> {
+      const res = await fetch(`http://127.0.0.1:${h.daemon.port}${path}`, {
+        method,
+        headers: body ? { "content-type": "application/json" } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, body: (await res.json()) as T };
+    },
+    async restart(): Promise<void> {
+      await h.daemon.close();
+      h.daemon = await boot();
+    },
+    async addWorkspace(cwd: string): Promise<string> {
+      return (await h.api("POST", "/api/workspaces", { cwd })).body.workspace.id;
+    },
+    async chat(workspaceId: string, mode = "auto"): Promise<string> {
+      const res = await h.api("POST", "/api/chat/sessions", { workspaceId, provider: "claude", mode });
+      expect(res.status).toBe(201);
+      return res.body.session.sessionId;
+    },
+    async state(id: string): Promise<ChatSessionState> {
+      return (await h.api("GET", `/api/chat/sessions/${id}`)).body.session;
+    },
+    send(id: string, prompt: string): Promise<{ status: number; body: any }> {
+      return h.api("POST", `/api/chat/sessions/${id}/turns`, { prompt });
+    },
+    async turn(id: string, prompt: string): Promise<ChatSessionState> {
+      expect((await h.send(id, prompt)).status).toBe(202);
+      return idle(id);
+    },
+    /** Every prompt that reached a CLI. */
+    async ran(): Promise<string[]> {
+      return (await readFile(logPath, "utf8").catch(() => ""))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line).prompt);
+    },
+    async share(project?: string): Promise<string> {
+      const chosen = project ?? h.workspaceId;
+      const preview = await h.daemon.previewShare(chosen);
+      return h.daemon.startShare(chosen, preview.preview);
+    },
+  };
+  const idle = (id: string) =>
+    eventually(async () => {
+      const state = await h.state(id);
+      return !state.activeTurnId && state.status !== "running" && state;
+    });
+  h.workspaceId = await h.addWorkspace(b.repo);
+  h.otherId = await h.addWorkspace(b.other);
+  return h;
+}
+
+type Harness = Awaited<ReturnType<typeof start>>;
+
+async function eventually<T>(probe: () => Promise<T | undefined | false>): Promise<T> {
+  const deadline = Date.now() + 8_000;
+  for (;;) {
+    const value = await probe();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error("Timed out");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+/** One agent tool call made by a chat in the private folder. */
+async function callTool(h: Harness, caller: string, name: string, args: unknown = {}) {
+  const prompt = `TOOL ${JSON.stringify({ name, args })}`;
+  const state = await h.turn(caller, prompt);
+  const at = state.messages.findLastIndex((m) => m.text === prompt);
+  const parsed = JSON.parse(state.messages[at + 1]!.text) as {
+    isError?: boolean;
+    content: Array<{ text: string }>;
+  };
+  return { isError: parsed.isError === true, text: parsed.content[0]!.text };
+}
+
+/** Puts a Claude transcript where the importer finds it, and imports it. */
+async function importChat(h: Harness, nativeId: string, cwd: string, texts: string[]): Promise<string> {
+  const lines = texts.map((content, i) =>
+    JSON.stringify({
+      type: i % 2 ? "assistant" : "user",
+      sessionId: nativeId,
+      uuid: `${nativeId}-${i}`,
+      cwd,
+      timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+      message: { role: i % 2 ? "assistant" : "user", content },
+    }),
+  );
+  await put(join(h.root, "claude", "projects", "-repo", `${nativeId}.jsonl`), `${lines.join("\n")}\n`);
+  const res = await h.api("POST", "/api/sessions/import", { provider: "claude", nativeId });
+  expect(res.status).toBe(201);
+  const imported = (await h.api("GET", "/api/sessions/imported?includeArchived=1")).body.sessions;
+  return imported.find((s: { nativeId: string }) => s.nativeId === nativeId).id;
+}
+
+const owner = async (share: string) => (await actorFor(share, "host"))!;
+const messages = (events: TeamEvent[]) =>
+  events.flatMap((e) => (e.type === "chat" && e.body.of === "message" ? [e.body] : []));
+const chats = (events: TeamEvent[]) =>
+  events.flatMap((e) => (e.type === "chat" && e.body.of === "chat" ? [e.body] : []));
+const tools = (events: TeamEvent[]) =>
+  events.flatMap((e) => (e.type === "chat" && e.body.of === "tool" ? [e.body] : []));
+
+describe("shared history scope", () => {
+  it("omits private metadata from every view", () => {
+    expect(visibleIds(["w"], [{ id: "a", tree: "w" }, { id: "b", tree: "private" }])).toEqual(["a"]);
+  });
+});
+
+describe("before sharing starts", () => {
+  it("shows the chats, files and warnings, and records nothing", async () => {
+    const h = await start();
+    const live = await h.chat(h.workspaceId);
+    await h.turn(live, "hello");
+    const old = await importChat(h, "s-old", h.repo, ["earlier question", "earlier answer"]);
+    expect((await h.api("POST", `/api/sessions/${old}/archive`)).status).toBe(200);
+    await h.turn(await h.chat(h.otherId), "private");
+
+    const preview = await h.daemon.previewShare(h.workspaceId);
+    expect(preview.trees).toEqual([{ tree: h.workspaceId, name: "repo", chats: 2, archived: 1 }]);
+    const listed = new Map(preview.files.map((f) => [f.path, f.excluded]));
+    expect(listed.get("src/app.ts")).toBeNull();
+    expect(listed.get(".env")).toBe("protected");
+    expect(listed.get("ignored.txt")).toBe("ignored");
+    expect(listed.has("secret.txt")).toBe(false);
+    expect(preview).toMatchObject({ runs: 0, automations: 0, unplaced: 0 });
+    expect(preview.notices).toEqual(["history", "command_output", "linux_only", "future_worktrees"]);
+    expect(JSON.stringify(preview)).not.toContain(h.root);
+    const wire = { version: 1, share: "share-1", request: "request-1", type: "preview", body: preview };
+    expect(TeamResponseSchema.safeParse(wire).success).toBe(true);
+
+    expect(existsSync(join(h.home, "team"))).toBe(false);
+    expect(existsSync(join(h.home, "team-shares.json"))).toBe(false);
+    await h.turn(live, "still mine");
+  }, 30_000);
+
+  it("counts linked worktrees as part of the project", async () => {
+    const h = await start();
+    const linked = join(h.root, "linked");
+    git(h.repo, "worktree", "add", "-b", "side", linked);
+    const side = await h.addWorkspace(linked);
+    await h.chat(side);
+
+    const preview = await h.daemon.previewShare(h.workspaceId);
+    expect(preview.trees.map((t) => [t.tree, t.chats])).toEqual(
+      expect.arrayContaining([[h.workspaceId, 0], [side, 1]]),
+    );
+    expect(preview.trees).toHaveLength(2);
+    expect(preview.files.filter((f) => f.path === "src/app.ts").map((f) => f.tree).sort()).toEqual(
+      [h.workspaceId, side].sort(),
+    );
+  }, 30_000);
+
+  it("refuses consent for a scope that changed after it was shown", async () => {
+    const h = await start();
+    const shown = await h.daemon.previewShare(h.workspaceId);
+    await put(join(h.repo, "notes.txt"), "added after review\n");
+
+    await expect(h.daemon.startShare(h.workspaceId, shown.preview)).rejects.toMatchObject({ code: "stale" });
+    expect(existsSync(join(h.home, "team-shares.json"))).toBe(false);
+
+    const again = await h.daemon.previewShare(h.workspaceId);
+    await h.chat(h.workspaceId);
+    await expect(h.daemon.startShare(h.workspaceId, again.preview)).rejects.toMatchObject({ code: "stale" });
+  }, 30_000);
+
+  it("refuses a folder inside git's own records", async () => {
+    const h = await start();
+    const inside = await h.addWorkspace(join(h.repo, ".git", "hooks"));
+    await expect(h.daemon.previewShare(inside)).rejects.toMatchObject({ code: "unsupported" });
+
+    const bare = join(h.root, "bare.git");
+    git(h.root, "init", "--bare", bare);
+    const below = await h.addWorkspace(join(bare, "hooks"));
+    await expect(h.daemon.previewShare(below)).rejects.toMatchObject({ code: "unsupported" });
+    await expect(h.daemon.previewShare("no-such-project")).rejects.toMatchObject({ code: "not_found" });
+  }, 30_000);
+});
+
+describe("starting to share", () => {
+  it("waits for a running turn to end and starts no new one meanwhile", async () => {
+    const h = await start();
+    const busy = await h.chat(h.workspaceId);
+    const second = await h.chat(h.workspaceId);
+    const release = join(h.root, "release");
+    expect((await h.send(busy, `HOLD ${release}`)).status).toBe(202);
+    await eventually(async () => (await h.ran()).length === 1);
+
+    const preview = await h.daemon.previewShare(h.workspaceId);
+    expect(preview.runs).toBe(1);
+    let shared: string | undefined;
+    const sharing = h.daemon.startShare(h.workspaceId, preview.preview).then((id) => (shared = id));
+    // Saving the mode the chat already has changes nothing, and is refused once the start is under way.
+    await eventually(async () => (await h.api("PATCH", `/api/chat/sessions/${second}`, { mode: "auto" })).status === 409);
+    expect(await h.send(second, "too late")).toMatchObject({ status: 409, body: { error: "shared_project" } });
+    expect(shared).toBeUndefined();
+
+    await writeFile(release, "");
+    await sharing;
+    const events = await history(await owner(shared!), 0);
+    expect(messages(events).map((m) => m.text)).toContain("released");
+    expect(await h.ran()).not.toContain("too late");
+  }, 30_000);
+
+  it("holds the share while a schedule would still run on the project", async () => {
+    const h = await start();
+    const made = await h.api("POST", "/api/schedules", {
+      prompt: "nightly",
+      cwd: h.repo,
+      provider: "claude",
+      cron: "0 0 1 1 *",
+      timeZone: "UTC",
+    });
+    expect(made.status).toBe(201);
+    const id = made.body.schedule.id;
+
+    const preview = await h.daemon.previewShare(h.workspaceId);
+    expect(preview.automations).toBe(1);
+    await expect(h.daemon.startShare(h.workspaceId, preview.preview)).rejects.toMatchObject({
+      code: "unsupported",
+    });
+    await h.turn(await h.chat(h.workspaceId), "not shared yet");
+
+    await h.api("POST", `/api/schedules/${id}/pause`);
+    await h.share();
+    const run = await h.api("POST", `/api/schedules/${id}/run`);
+    expect(run.status).toBeGreaterThanOrEqual(400);
+    const again = await h.api("POST", "/api/schedules", {
+      prompt: "again",
+      cwd: h.repo,
+      provider: "claude",
+      cron: "0 0 1 1 *",
+      timeZone: "UTC",
+    });
+    expect(again.status).toBeGreaterThanOrEqual(400);
+    expect(await h.ran()).toEqual(["not shared yet"]);
+  }, 30_000);
+
+  it("does not share a project twice or a folder that overlaps a shared one", async () => {
+    const h = await start();
+    const below = await h.addWorkspace(join(h.repo, "src"));
+    await h.share();
+    await expect(h.daemon.previewShare(h.workspaceId)).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(h.daemon.previewShare(below)).rejects.toMatchObject({ code: "not_allowed" });
+    await h.share(h.otherId);
+  }, 30_000);
+});
+
+describe("a start that does not finish", () => {
+  it("is given up when the daemon closes, leaving the project private", async () => {
+    const h = await start();
+    const busy = await h.chat(h.workspaceId);
+    expect((await h.send(busy, `HOLD ${join(h.root, "never")}`)).status).toBe(202);
+    await eventually(async () => (await h.ran()).length === 1);
+    const preview = await h.daemon.previewShare(h.workspaceId);
+    const sharing = expect(h.daemon.startShare(h.workspaceId, preview.preview)).rejects.toMatchObject({
+      code: "interrupted",
+    });
+    await eventually(async () => (await h.api("PATCH", `/api/chat/sessions/${busy}`, { mode: "auto" })).status === 409);
+
+    await h.restart();
+    await sharing;
+    await h.turn(await h.chat(h.workspaceId), "private again");
+  }, 30_000);
+
+  /** The list of shared folders as a daemon stopped at that moment would have left it. */
+  const leftOver = (h: Harness, unconfirmed: boolean) =>
+    put(
+      join(h.home, "team-shares.json"),
+      JSON.stringify([
+        { share: "share-cut", project: h.workspaceId, root: h.repo, repository: null, rel: "", trees: [], unconfirmed },
+      ]),
+    );
+
+  it("opens a project again when no share was made", async () => {
+    const h = await start();
+    await leftOver(h, true);
+    await h.restart();
+    await h.turn(await h.chat(h.workspaceId), "mine");
+  }, 30_000);
+
+  it("keeps a shared project closed when its record has gone or the list is damaged", async () => {
+    const h = await start();
+    const refused = async (workspaceId: string) =>
+      (await h.api("POST", "/api/chat/sessions", { workspaceId, provider: "claude" })).status;
+
+    await leftOver(h, false);
+    await h.restart();
+    expect(await refused(h.workspaceId)).toBe(409);
+    expect(await refused(h.otherId)).toBe(201);
+
+    await put(join(h.home, "team-shares.json"), "{ not a list");
+    await h.restart();
+    expect(await refused(h.otherId)).toBe(409);
+    await expect(h.daemon.previewShare(h.otherId)).rejects.toMatchObject({ code: "not_allowed" });
+  }, 30_000);
+});
+
+describe("after sharing starts", () => {
+  it("runs no shared prompt with personal access, and leaves other work alone", async () => {
+    const h = await start();
+    const shared = await h.chat(h.workspaceId);
+    await h.turn(shared, "before");
+    const caller = await h.chat(h.otherId, "full");
+    await h.share();
+
+    const turn = await h.send(shared, "after");
+    expect(turn).toMatchObject({ status: 409, body: { error: "shared_project" } });
+    const settings = await h.api("PATCH", `/api/chat/sessions/${shared}`, { mode: "full" });
+    expect(settings).toMatchObject({ status: 409, body: { error: "shared_project" } });
+    const created = await h.api("POST", "/api/chat/sessions", { workspaceId: h.workspaceId, provider: "claude" });
+    expect(created).toMatchObject({ status: 409, body: { error: "shared_project" } });
+    expect((await h.state(shared)).messages.map((m) => m.text)).toContain("before");
+
+    // A folder below the project, another spelling of it, and a worktree made afterwards.
+    const below = await h.api("POST", "/api/chat/sessions", {
+      workspaceId: await h.addWorkspace(join(h.repo, "src")),
+      provider: "claude",
+    });
+    expect(below.status).toBe(409);
+    await symlink(h.repo, join(h.root, "alias"));
+    const alias = await h.api("POST", "/api/chat/sessions", {
+      workspaceId: await h.addWorkspace(join(h.root, "alias")),
+      provider: "claude",
+    });
+    expect(alias.status).toBe(409);
+    const later = join(h.root, "later");
+    git(h.repo, "worktree", "add", "-b", "later", later);
+    const linked = await h.api("POST", "/api/chat/sessions", {
+      workspaceId: await h.addWorkspace(later),
+      provider: "claude",
+    });
+    expect(linked.status).toBe(409);
+
+    await put(
+      join(h.root, "claude", "projects", "-repo", "s-late.jsonl"),
+      `${JSON.stringify({ type: "user", sessionId: "s-late", cwd: h.repo, message: { role: "user", content: "late" } })}\n`,
+    );
+    const late = await h.api("POST", "/api/sessions/import", { provider: "claude", nativeId: "s-late" });
+    expect(late.status).toBe(400);
+
+    for (const [name, args] of [
+      ["send_agent_message", { agentId: shared, prompt: "from a private chat" }],
+      ["get_agent_activity", { agentId: shared }],
+      ["get_agent_status", { agentId: shared }],
+      ["create_agent", { provider: "claude", workspaceId: h.workspaceId, prompt: "from a private chat" }],
+      ["create_terminal", { workspaceId: h.workspaceId }],
+      ["archive_workspace", { workspaceId: h.workspaceId }],
+      ["create_workspace", { path: h.repo, worktree: true }],
+    ] as const) {
+      const answer = await callTool(h, caller, name, args);
+      expect(answer.isError, `${name}: ${answer.text}`).toBe(true);
+      expect(answer.text, name).toMatch(/shared/i);
+    }
+    const listed = await callTool(h, caller, "list_agents");
+    expect(listed.isError).toBe(false);
+    expect(listed.text).not.toContain(shared);
+    expect(listed.text).toContain(caller);
+
+    const prompts = await h.ran();
+    expect(prompts).not.toContain("after");
+    expect(prompts).not.toContain("from a private chat");
+    await h.turn(await h.chat(h.otherId), "unrelated");
+    expect(await h.ran()).toContain("unrelated");
+  }, 60_000);
+
+  it("stays closed after a restart and keeps the same history", async () => {
+    const h = await start();
+    const shared = await h.chat(h.workspaceId);
+    await h.turn(shared, "before");
+    const share = await h.share();
+    const before = await history(await owner(share), 0);
+
+    await h.restart();
+    expect((await h.send(shared, "after restart")).status).toBe(409);
+    expect((await h.api("POST", "/api/chat/sessions", { workspaceId: h.workspaceId, provider: "claude" })).status).toBe(409);
+    expect(await history(await owner(share), 0)).toEqual(before);
+    await h.turn(await h.chat(h.otherId), "unrelated");
+  }, 30_000);
+
+  it("refuses a plugin that starts an agent in the shared project", async () => {
+    const h = await start();
+    const dir = join(h.root, "plugin-src", "starter");
+    await put(join(dir, "gomsoon-plugin.json"), JSON.stringify({ id: "starter", requirements: { gomsoon: ">=0.1.0" } }));
+    await put(
+      join(dir, "daemon.ts"),
+      `export default (gomsoon) => {
+        gomsoon.requests.handle("start", async (directory) => {
+          try {
+            await gomsoon.agents.start({ directory, prompt: "from a plugin" });
+            return "started";
+          } catch (error) {
+            return "refused";
+          }
+        });
+      };`,
+    );
+    expect((await h.api("POST", "/api/plugins", { source: dir, turnOn: true })).status).toBeLessThan(300);
+    await h.share();
+
+    const asked = await h.api("POST", "/api/plugins/starter/requests/start", { input: h.repo });
+    expect(asked.body).toEqual({ output: "refused" });
+    expect(await h.ran()).not.toContain("from a plugin");
+  }, 30_000);
+
+  it("runs no setup command by itself in a shared project", async () => {
+    const h = await start();
+    const first = await h.api("POST", `/api/workspaces/${h.workspaceId}/worktrees`, { branch: { kind: "new" } });
+    expect(first.body.setup.status).toBe("needs_approval");
+    const hash = first.body.setup.hash;
+    const allowed = await h.api("POST", `/api/workspaces/${first.body.workspace.id}/setup`, { hash, run: true });
+    expect(allowed.body.setup.status).toBe("running");
+    await eventually(async () => existsSync(join(first.body.workspace.cwd, "ready")));
+    await h.share();
+
+    const second = await h.api("POST", `/api/workspaces/${h.workspaceId}/worktrees`, { branch: { kind: "new" } });
+    expect(second.status).toBe(201);
+    expect(second.body.setup.status).toBe("needs_approval");
+    const run = await h.api("POST", `/api/workspaces/${second.body.workspace.id}/setup`, { hash, run: true });
+    expect(run.status).toBe(409);
+    expect(existsSync(join(second.body.workspace.cwd, "ready"))).toBe(false);
+  }, 30_000);
+
+  it("keeps a paired phone out of the shared project", async () => {
+    const box = await sandbox();
+    const relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    relays.push(relay);
+    const h = await start(box, { host: "127.0.0.1", relayUrl: `ws://${relay.host}:${relay.port}/relay` });
+    const shared = await h.chat(h.workspaceId);
+    const mine = await h.chat(h.otherId);
+    await h.share();
+
+    const offer = parsePairingUri(h.daemon.createPairingOffer().uri);
+    await eventually(async () => h.daemon.getRelayStatus().status === "connected");
+    const phone = await connectPhone(offer);
+    await phone.send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+    await phone.next((m) => m.type === "auth_ok");
+    let seq = 0;
+    const rpc = async (method: string, path: string, body?: unknown) => {
+      const id = `rpc-${(seq += 1)}`;
+      await phone.send({ type: "rpc_request", id, method, path, body });
+      return phone.next((m) => m.type === "rpc_response" && m.id === id);
+    };
+
+    expect(await rpc("POST", `/api/chat/sessions/${shared}/turns`, { prompt: "phone" })).toMatchObject({
+      status: 409,
+      body: { error: "shared_project" },
+    });
+    expect(await rpc("POST", "/api/chat/sessions", { workspaceId: h.workspaceId, provider: "claude" })).toMatchObject({
+      status: 409,
+    });
+    expect(await rpc("POST", `/api/chat/sessions/${mine}/turns`, { prompt: "phone private" })).toMatchObject({
+      status: 202,
+    });
+    await eventually(async () => (await h.ran()).includes("phone private"));
+    expect(await h.ran()).not.toContain("phone");
+  }, 30_000);
+});
+
+describe("shared history", () => {
+  it("carries the shared chats only, without host paths, native ids or management results", async () => {
+    const h = await start();
+    await h.turn(await h.chat(h.otherId), "PRIVATE-PAYLOAD");
+    await importChat(h, "s-private", h.other, ["PRIVATE-IMPORT", "private answer"]);
+    const old = await importChat(h, "s-old", h.repo, ["earlier question", "earlier answer"]);
+    await h.api("POST", `/api/sessions/${old}/archive`);
+    const shared = await h.chat(h.workspaceId);
+    await put(
+      h.toolsPath,
+      JSON.stringify([
+        { name: "Read", input: { file_path: join(h.repo, "src", "app.ts") }, result: "export const a = 1;" },
+        { name: "Read", input: { file_path: join(h.other, "secret.txt") }, result: "PRIVATE-FILE" },
+        { name: "Read", input: { file_path: join(h.repo, ".env") }, result: "SECRET=1" },
+        { name: "Edit", input: { file_path: join(h.repo, "src", "..", "..", "other", "secret.txt") }, result: "PRIVATE-FILE" },
+        { name: "Bash", input: { command: "ls src" }, result: "app.ts" },
+        { name: "mcp__gomsoon__list_workspaces", input: {}, result: `[{"cwd":"${h.other}","name":"PRIVATE-WORKSPACE"}]` },
+        { name: "Grep", input: { pattern: "x", path: h.other }, result: "PRIVATE-FILE" },
+      ]),
+    );
+    await h.turn(shared, "USE TOOLS");
+    for (const [n, prompt] of [["1", "with a file"], ["2", ""]] as const) {
+      const uploadId = n.repeat(32);
+      const base = `/api/chat/sessions/${shared}/attachments`;
+      const bytes = Buffer.from("PRIVATE-BYTES");
+      const made = await h.api("POST", base, {
+        uploadId, name: "PRIVATE-NAME.pdf", mimeType: "application/pdf", size: bytes.length,
+      });
+      expect(made.status).toBe(201);
+      await h.api("PUT", `${base}/${uploadId}/chunk`, { offset: 0, data: bytes.toString("base64") });
+      const sent = await h.api("POST", `/api/chat/sessions/${shared}/turns`, { prompt, attachmentIds: [uploadId] });
+      expect(sent.status).toBe(202);
+      await eventually(async () => !(await h.state(shared)).activeTurnId);
+    }
+    const share = await h.share();
+
+    const events = await history(await owner(share), 0);
+    for (const event of events) expect(TeamEventSchema.safeParse(event).success).toBe(true);
+    expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
+    const wire = JSON.stringify(events);
+    for (const secret of [h.root, "PRIVATE", "SECRET=1", "s-old", "s-private", "toolu_native", "mcp__", h.otherId]) {
+      expect(wire).not.toContain(secret);
+    }
+    expect(chats(events).map((c) => [c.chat, c.archived, c.truncated]).sort()).toEqual(
+      [[old, true, false], [shared, false, false]].sort(),
+    );
+    expect(messages(events).map((m) => [m.role, m.text])).toEqual(
+      expect.arrayContaining([
+        ["user", "earlier question"],
+        ["assistant", "earlier answer"],
+        ["user", "USE TOOLS"],
+        ["assistant", "done with tools"],
+        ["user", "with a file"],
+        // A message that was only a file still shows that something was said.
+        ["user", ""],
+      ]),
+    );
+    expect(tools(events).map((t) => [t.name, t.detail])).toEqual([
+      ["Read", "src/app.ts\nexport const a = 1;"],
+      ["Read", null],
+      ["Read", null],
+      ["Edit", null],
+      ["Bash", "ls src\napp.ts"],
+      ["External tool", null],
+      ["Grep", null],
+    ]);
+    expect(await history(await owner(share), events.at(-1)!.seq)).toEqual([]);
+    await expect(history({ ...(await owner(share)), epoch: 99 }, 0)).rejects.toMatchObject({ code: "not_allowed" });
+  }, 40_000);
+
+  it("marks a chat whose start the host no longer has", async () => {
+    const h = await start();
+    const long = await importChat(h, "s-long", h.repo, Array.from({ length: 205 }, (_, i) => `line ${i}`));
+    const share = await h.share();
+
+    const events = await history(await owner(share), 0);
+    expect(chats(events)).toMatchObject([{ chat: long, truncated: true }]);
+    const rest = await history(await owner(share), events.at(-1)!.seq);
+    const all = messages([...events, ...rest]);
+    expect(all).toHaveLength(200);
+    expect(all[0]!.text).toBe("line 5");
+  }, 30_000);
+
+  it("pages one chat and never mixes another into it", async () => {
+    const h = await start();
+    const one = await importChat(h, "s-one", h.repo, ["one a", "one b", "one c"]);
+    const two = await importChat(h, "s-two", h.repo, ["two a", "two b"]);
+    const actor = await owner(await h.share());
+
+    const newest = await chatPage(actor, h.workspaceId, one, null, 2);
+    expect(newest.items.map((i) => i.of === "message" && i.text)).toEqual(["one b", "one c"]);
+    const older = await chatPage(actor, h.workspaceId, one, newest.next, 500);
+    expect(older.items.map((i) => (i.of === "message" ? i.text : i.of))).toEqual(["chat", "one a"]);
+    expect(older.next).toBeNull();
+    for (const page of [newest, older]) {
+      expect(page).toMatchObject({ tree: h.workspaceId, chat: one });
+      for (const item of page.items) expect(item).toMatchObject({ tree: h.workspaceId, chat: one });
+    }
+    await expect(chatPage(actor, h.otherId, two, null, 10)).rejects.toMatchObject({ code: "not_found" });
+    await expect(chatPage(actor, h.workspaceId, "no-such-chat", null, 10)).rejects.toMatchObject({
+      code: "not_found",
+    });
+  }, 30_000);
+});
+
+describe("the host's record of a shared project", () => {
+  it("gives the file rules the project's own folders, and worktrees made later", async () => {
+    const h = await start();
+    const actor = await owner(await h.share());
+    expect(await listAllowed(actor, h.workspaceId)).toContain("src/app.ts");
+    await expect(listAllowed(actor, h.otherId)).rejects.toMatchObject({ code: "not_found" });
+
+    const later = join(h.root, "later");
+    git(h.repo, "worktree", "add", "-b", "later", later);
+    expect(await listAllowed(actor, await h.addWorkspace(later))).toContain("src/app.ts");
+  }, 30_000);
+
+  it("adds to the history a chat put away and a folder that has gone", async () => {
+    const h = await start();
+    const linked = join(h.root, "linked");
+    git(h.repo, "worktree", "add", "-b", "side", linked);
+    const side = await h.addWorkspace(linked);
+    const old = await importChat(h, "s-old", h.repo, ["question", "answer"]);
+    const actor = await owner(await h.share());
+    const first = await history(actor, 0);
+
+    await h.api("POST", `/api/sessions/${old}/archive`);
+    await rm(linked, { recursive: true, force: true });
+    const added = await history(actor, first.at(-1)!.seq);
+    expect(added.map((e) => e.body)).toEqual([
+      { of: "tree", tree: side, name: "linked", revision: 0, state: "removed" },
+      expect.objectContaining({ of: "chat", chat: old, archived: true }),
+    ]);
+    expect(await history(actor, added.at(-1)!.seq)).toEqual([]);
+  }, 30_000);
+});
+
+describe("shared tools", () => {
+  it("list and read only the shared chats", async () => {
+    const h = await start();
+    const mine = await h.chat(h.otherId);
+    await h.turn(mine, "PRIVATE-PAYLOAD");
+    const shared = await h.chat(h.workspaceId);
+    await h.turn(shared, "team question");
+    const actor = await owner(await h.share());
+
+    expect(teamTools(actor)).toEqual(["list_chats", "read_chat"]);
+    const list = await callTeamTool(actor, "list_chats", {});
+    expect(JSON.stringify(list)).toContain(shared);
+    expect(JSON.stringify(list)).not.toContain(mine);
+    expect(JSON.stringify(await callTeamTool(actor, "read_chat", { chat: shared }))).toContain("team question");
+    await expect(callTeamTool(actor, "read_chat", { chat: mine })).rejects.toMatchObject({ code: "not_found" });
+    for (const name of ["create_terminal", "list_workspaces", "send_agent_message"]) {
+      await expect(callTeamTool(actor, name, {})).rejects.toMatchObject({ code: "not_allowed" });
+    }
+    const gone = { ...actor, epoch: actor.epoch + 1 };
+    expect(teamTools(gone)).toEqual([]);
+    await expect(callTeamTool(gone, "list_chats", {})).rejects.toMatchObject({ code: "not_allowed" });
+  }, 30_000);
+});
+
+/** A phone on the other end of the relay: sends frames and waits for the ones it asks about. */
+async function connectPhone(offer: { relayUrl: string; routeId: string; daemonPublicKey: string }) {
+  const url = new URL(offer.relayUrl);
+  url.searchParams.set("route", offer.routeId);
+  url.searchParams.set("role", "client");
+  const ws = new WebSocket(url.toString());
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => resolve());
+    ws.once("error", reject);
+  });
+  const transport: Transport = {
+    send: (data) => ws.send(typeof data === "string" ? data : Buffer.from(data as ArrayBuffer)),
+    close: (code, reason) => ws.close(code, reason),
+    onmessage: null,
+    onclose: null,
+    onerror: null,
+  };
+  ws.on("message", (raw, isBinary) => {
+    const bytes = Buffer.from(raw as Buffer);
+    transport.onmessage?.(
+      isBinary ? (new Uint8Array(bytes).buffer as TransportMessage) : bytes.toString("utf8"),
+    );
+  });
+  ws.on("close", (code, reason) => transport.onclose?.(code, reason.toString("utf8")));
+  const received: Array<Record<string, unknown>> = [];
+  const channel: SecureChannel = await openClientSecureChannel(transport, {
+    daemonPublicKeyB64: offer.daemonPublicKey,
+    handshakeRetryMs: 50,
+    events: {
+      onmessage: (data) => {
+        if (typeof data === "string") received.push(JSON.parse(data));
+      },
+    },
+  });
+  await eventually(async () => channel.isOpen());
+  return {
+    send: (frame: unknown) => channel.send(JSON.stringify(frame)),
+    next: (match: (frame: Record<string, unknown>) => boolean) =>
+      eventually(async () => received.find(match)),
+  };
+}

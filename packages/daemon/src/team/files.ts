@@ -49,9 +49,9 @@ export const guarded = <T>(work: () => Promise<T>): Promise<T> => work().catch((
 });
 
 /** The private folder for copies, made if need be. It may not touch `root`. */
-export async function privateStorage(root?: string): Promise<string> {
-  if (!host) throw new TeamError("unavailable");
-  const wanted = resolve(host.storage);
+export async function privateStorage(root?: string, configured = host?.storage): Promise<string> {
+  if (!configured) throw new TeamError("unavailable");
+  const wanted = resolve(configured);
   // Checked before making it, so that nothing is ever created in a project.
   if (root && within(root, wanted)) throw new TeamError("failed");
   await mkdir(wanted, { recursive: true, mode: 0o700 });

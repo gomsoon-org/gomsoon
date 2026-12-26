@@ -478,10 +478,19 @@ export const TeamResponseSchema = z.discriminatedUnion("type", [
       .object({
         preview: TeamIdSchema,
         policy: CounterSchema,
+        /** The project's folders now. A worktree added later is shared too. */
+        trees: z
+          .array(
+            z
+              .object({ tree: TeamIdSchema, name: TitleSchema, chats: CounterSchema, archived: CounterSchema })
+              .strict(),
+          )
+          .max(1_000),
         files: z
           .array(
             z
               .object({
+                tree: TeamIdSchema,
                 path: TeamPathSchema,
                 excluded: z.enum(["protected", "ignored", "outside", "owner"]).nullable(),
               })
@@ -490,9 +499,13 @@ export const TeamResponseSchema = z.discriminatedUnion("type", [
           .max(10_000),
         /** How many files are not in the list. */
         omitted: CounterSchema,
+        /** Workspaces whose folder is gone, so that nothing says whether they are part of the project. */
+        unplaced: CounterSchema,
         /** Private runs and automations that have to end first. */
         runs: CounterSchema,
         automations: CounterSchema,
+        /** What the owner has to be told before agreeing. */
+        notices: z.array(z.enum(["history", "command_output", "linux_only", "future_worktrees"])).max(4),
       })
       .strict(),
   ),
@@ -593,7 +606,11 @@ export const TeamResponseSchema = z.discriminatedUnion("type", [
     "history",
     z
       .object({ ...place, items: z.array(ChatEventBodySchema).max(500), next: TeamIdSchema.nullable() })
-      .strict(),
+      .strict()
+      .refine(
+        (page) => page.items.every((item) => item.tree === page.tree && item.chat === page.chat),
+        "A history page holds one chat",
+      ),
   ),
   /** The file's bytes follow separately, under the transfer's ID. */
   response(

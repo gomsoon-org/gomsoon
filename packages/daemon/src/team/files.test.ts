@@ -210,6 +210,16 @@ describe("a folder without git", () => {
     expect(await readdir(storage)).toEqual([]);
   });
 
+  it("shares ordinary files that only happen to be named like git's own", async () => {
+    await tree({
+      "HEAD": "title of a page\n", "objects": "a list\n", "refs": "more\n",
+      "docs/HEAD": "heading\n", "docs/objects/a.txt": "a", "docs/refs/b.txt": "b",
+    });
+    expect(await listAllowed(owner, "main")).toEqual(
+      ["HEAD", "docs/HEAD", "docs/objects/a.txt", "docs/refs/b.txt", "objects", "refs"],
+    );
+  });
+
   it("goes past a folder it cannot read", async () => {
     const root = await tree({ "a.txt": "a", "locked/b.txt": "b", "listed/c.txt": "c" });
     await chmod(join(root, "locked"), 0o000);
