@@ -11,7 +11,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, unlink, writeFile,
+  appendFile, chmod, cp, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, unlink, writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -33,24 +33,53 @@ import { createSharing, type Sharing, type SharingHost } from "./share.js";
 import { relatedVersion, snapshot, releaseSnapshot } from "./snapshot.js";
 import { accept } from "./turns.js";
 
-/** What happens around each rename and unlink of the daemon's. */
+/**
+ * Faults and hooks in the daemon's use of the file system. `rename` also stands
+ * for a link or a symlink, which put a name in place just the same.
+ */
 const disk = vi.hoisted(() => ({
   before: undefined as undefined | ((op: "rename" | "unlink", from: string, to: string) => Promise<void>),
   after: undefined as undefined | ((op: "rename" | "unlink", from: string, to: string) => Promise<void>),
+  /** May change what a look at a path found, or refuse it. */
+  looked: undefined as undefined | ((path: string, found: { nlink: number | bigint }) => void),
+  /** May refuse the sync of a file or folder. */
+  syncing: undefined as undefined | ((path: string) => void),
+  /** As on a volume that has no hard links. */
+  unlinkable: false,
 }));
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
+  const placing = async (from: string, to: string, work: () => Promise<void>) => {
+    await disk.before?.("rename", from, to);
+    await work();
+    await disk.after?.("rename", from, to);
+  };
   return {
     ...real,
-    rename: async (from: string, to: string) => {
-      await disk.before?.("rename", from, to);
-      await real.rename(from, to);
-      await disk.after?.("rename", from, to);
+    rename: (from: string, to: string) => placing(from, to, () => real.rename(from, to)),
+    link: async (from: string, to: string) => {
+      if (disk.unlinkable) throw Object.assign(new Error("no hard links"), { code: "ENOTSUP" });
+      await placing(from, to, () => real.link(from, to));
     },
+    symlink: (from: string, to: string) => placing(from, to, () => real.symlink(from, to)),
     unlink: async (path: string) => {
       await disk.before?.("unlink", path, path);
       await real.unlink(path);
       await disk.after?.("unlink", path, path);
+    },
+    lstat: async (path: string, options?: { bigint?: boolean }) => {
+      const found = await real.lstat(path, options);
+      disk.looked?.(String(path), found);
+      return found;
+    },
+    open: async (...args: Parameters<typeof real.open>) => {
+      const handle = await real.open(...args);
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        disk.syncing?.(String(args[0]));
+        await sync();
+      };
+      return handle;
     },
   };
 });
@@ -71,6 +100,8 @@ let other: Actor;
 let requests = 0;
 /** Lets every job still going end, so that a failed test cannot hold up the next. */
 const unfinished = new Set<() => void>();
+/** Worktrees a test has added to the project since it was shared. */
+const added: { id: string; name: string; cwd: string; createdAt: string; updatedAt: string }[] = [];
 
 async function folder(label: string) {
   const path = await realpath(await mkdtemp(join(tmpdir(), "team-publish-" + label + "-")));
@@ -119,6 +150,7 @@ async function open({ deaf = false } = {}) {
       allWorkspaces: () => [
         { id: "ws-1", name: "repo", cwd: repo, createdAt: NOW, updatedAt: NOW },
         { id: "ws-2", name: "second", cwd: second, createdAt: NOW, updatedAt: NOW },
+        ...added,
       ],
       settled: async () => {},
     },
@@ -171,16 +203,23 @@ beforeEach(async () => {
   git(repo, "add", "--", "src", "notes.txt");
   git(repo, "commit", "-q", "-m", "start");
   git(repo, "worktree", "add", "-q", "-b", "second", second);
+  await shareProject();
+});
+
+/** Shares the project as it now is, with its two members. */
+async function shareProject() {
   await open();
   const preview = await sharing!.preview("ws-1");
   share = await sharing!.startShare("ws-1", preview.preview);
   owner = (await actorFor(share, "host"))!;
   member = await admit("device-b", "Sam");
   other = await admit("device-c", "Kim");
-});
+}
 
 afterEach(async () => {
-  disk.before = disk.after = undefined;
+  disk.before = disk.after = disk.looked = disk.syncing = undefined;
+  disk.unlinkable = false;
+  added.length = 0;
   for (const finish of unfinished) finish();
   unfinished.clear();
   await close();
@@ -561,16 +600,23 @@ describe("a daemon that dies during a publication", () => {
   it("leaves nothing of its own in a project on another volume", async () => {
     const elsewhere = () => Object.assign(new Error("cross-device"), { code: "EXDEV" });
     let frozen: string | undefined;
+    let near = "";
+    const kept = join(await folder("kept"), "near");
     disk.before = async (op, from, to) => {
       if (op !== "rename" || !writes(repo, to)) return;
       if (!from.startsWith(repo + "/")) throw elsewhere();
-      frozen ??= await freeze();
+      if (frozen !== undefined) return;
+      frozen = await freeze();
+      near = from;
+      await link(from, kept);
     };
     const run = await done(member, change);
     await appliedOnce(run);
     disk.before = undefined;
     await close();
     await thaw(frozen!);
+    // A death leaves the very file behind, which a copy of the disk does not.
+    await rename(kept, near);
     expect(Object.keys(await files(repo)).some((path) => path.includes(".gomsoon-apply-"))).toBe(true);
     await open();
     await appliedOnce(run);
@@ -578,8 +624,6 @@ describe("a daemon that dies during a publication", () => {
 });
 
 describe("a publication that cannot go on", () => {
-  const failing = (code: string) => Object.assign(new Error(code), { code });
-
   it("takes everything back when the disk refuses a write, and tries again", async () => {
     let refuse = true;
     let refused = 0;
@@ -799,6 +843,229 @@ describe("a spelling the project already has", () => {
     await working.finish();
     await applied(working.run);
     expect(await files(repo)).toEqual({ "Notes.txt": "notes\n", "src/app.ts": five("changed"), ".env": "SECRET=1\n" });
+  });
+});
+
+const failing = (code: string) => Object.assign(new Error(code), { code });
+const asked = (run: string, tree = "ws-1") => ({ runId: run, tree, paths: [], status: "apply" as const });
+
+describe("a tree that is not as it was compared each time it is to be written", () => {
+  /** Met only by the look right before writing: comparing goes by the survey. */
+  function onlyWhenWriting(fault: (found: { nlink: number | bigint }) => void) {
+    let looks = 0;
+    disk.looked = (path, found) => {
+      if (path !== join(repo, "src/app.ts") || typeof found.nlink !== "number") return;
+      looks++;
+      fault(found);
+    };
+    return () => looks;
+  }
+
+  it("holds the run whole after a few comparisons, for good and in sight", async () => {
+    const looks = onlyWhenWriting((found) => void (found.nlink = 2));
+    const run = await done(member, change);
+    await held(run);
+    expect(looks()).toBe(3);
+    expect(await runOf(run)).toMatchObject({ held: "unsupported" });
+    expect((await runOf(run)).snapshot).toBeDefined();
+    expect((await fileEvents(run)).map((event) => event.state)).toEqual(["held"]);
+    expect(publicationQueue(await record())).toEqual([]);
+    expect(await files(repo)).toEqual(before);
+
+    await reopen();
+    expect(await publish(member, asked(run))).toBe("held");
+    expect(looks()).toBe(3);
+    const next = await done(other, edit({ "other.txt": "other\n" }));
+    await applied(next);
+
+    disk.looked = undefined;
+    await accept(member, {
+      version: 1, share, request: "req-" + ++requests, action: "resolve",
+      body: { tree: "ws-1", change: run, revision: 1, resolution: "retry" },
+    });
+    await applied(run);
+    expect(await files(repo)).toEqual({ ...after, "other.txt": "other\n" });
+  });
+
+  it("keeps the run queued, unheld, while that look itself fails", async () => {
+    const looks = onlyWhenWriting(() => { throw failing("EIO"); });
+    const run = await done(member, change);
+    await vi.waitUntil(() => looks(), patience);
+    for (let attempt = 0; attempt < 4; attempt++) expect(await publish(member, asked(run))).toBe("held");
+    expect(looks()).toBeGreaterThan(3);
+    expect(await runOf(run)).toMatchObject({ held: null });
+    expect(await entryOf(run)).toBeUndefined();
+    disk.looked = undefined;
+    expect(await publish(member, asked(run))).toBe("applied");
+    await appliedOnce(run);
+  });
+
+  it("does not close a folder that was being written because looking at it fails", async () => {
+    const run = await dieAt(afterWrite(1));
+    disk.looked = (path) => { if (path === repo) throw failing("EIO"); };
+    await open();
+    expect(await recover("ws-1")).toBe("blocked");
+    expect((await record()).applications).toMatchObject([{ run, phase: "writing" }]);
+    disk.looked = undefined;
+    expect(await recover("ws-1")).toBe("ready");
+    await reopen();
+    await appliedOnce(run);
+  });
+});
+
+describe("a disk that will not sync what writing goes by", () => {
+  it.each(["/apply/steps.json", "/apply/progress"])("leaves the project as it was: %s", async (name) => {
+    let refuse = true;
+    let refused = 0;
+    let written = 0;
+    disk.syncing = (path) => {
+      if (!refuse || !path.includes(name)) return;
+      refused++;
+      throw failing("EIO");
+    };
+    disk.before = async (_op, _from, to) => void (writes(repo, to) && written++);
+    const run = await done(member, change);
+    await vi.waitUntil(async () => refused && !(await record()).applications?.length, patience);
+    expect(written).toBe(0);
+    expect(await files(repo)).toEqual(before);
+    expect(publicationQueue(await record())).toEqual([run]);
+    refuse = false;
+    // A pass that was already failing may still answer the first of these.
+    await vi.waitUntil(async () => (await publish(member, asked(run))) === "applied", patience);
+    await appliedOnce(run);
+  });
+});
+
+describe("a tree with part of a change in a tree inside or around it", () => {
+  /** The project shared anew, with a worktree inside its folder as a tree of its own. */
+  async function nest() {
+    await close();
+    home = await folder("home");
+    const inner = join(repo, "inner");
+    git(repo, "worktree", "add", "-q", "-b", "inner", inner);
+    added.push({ id: "ws-3", name: "inner", cwd: inner, createdAt: NOW, updatedAt: NOW });
+    await shareProject();
+    return inner;
+  }
+
+  it.each([
+    ["inside it", "ws-3", "ws-1"],
+    ["around it", "ws-1", "ws-3"],
+  ])("writes nothing while the tree %s is torn, and lets that one be finished", async (_where, torn, waiting) => {
+    const roots: Record<string, string> = { "ws-3": await nest(), "ws-1": repo };
+    const root = roots[torn]!;
+    const later = await begin(other, edit({ "later.txt": "later\n" }), waiting);
+    const both = { "notes.txt": "run\n", "src/app.ts": five("run") };
+    let edited = false;
+    disk.after = async (_op, _from, to) => {
+      if (edited || to !== join(root, "notes.txt")) return;
+      edited = true;
+      await write(root, { "notes.txt": "mine\n", "src/app.ts": five("mine") });
+    };
+    await done(member, edit(both), torn);
+    await vi.waitUntil(async () => (await record()).applications?.[0]?.phase === "blocked", patience);
+    disk.after = undefined;
+    const run = await later.finish();
+
+    expect(await publish(other, asked(run, waiting))).toBe("held");
+    expect(await isThere(join(roots[waiting]!, "later.txt"))).toBe(false);
+    expect(await runOf(run)).toMatchObject({ held: null });
+    expect(publicationQueue(await record())).toContain(run);
+
+    await write(root, both);
+    expect(await recover(torn)).toBe("ready");
+    expect(await publish(other, asked(run, waiting))).toBe("applied");
+    expect(await isThere(join(roots[waiting]!, "later.txt"))).toBe(true);
+  });
+});
+
+describe("what the owner makes while a change is being written", () => {
+  /** Once, right after or before the daemon puts something at `path`. */
+  function meanwhile(when: "before" | "after", path: () => string, make: () => Promise<unknown>) {
+    let made = false;
+    disk[when] = async (_op, _from, to) => {
+      if (made || to !== path()) return;
+      made = true;
+      await make();
+    };
+    return () => made;
+  }
+
+  it("is not written over where a new file was to go", async () => {
+    const file = () => join(repo, "src/new/added.ts");
+    meanwhile("before", file, () => writeFile(file(), "mine\n"));
+    const run = await done(member, change);
+    await held(run);
+    expect(await files(repo)).toEqual({ ...before, "src/new/added.ts": "mine\n" });
+  });
+
+  it("is kept under another spelling of a folder on the way", async () => {
+    meanwhile("after", () => join(repo, "src/app.ts"), () => write(repo, { "src/New/added.ts": "mine\n" }));
+    const run = await done(member, change);
+    await vi.waitUntil(async () => {
+      const state = await record();
+      return state.publications.some((entry) => entry.run === run) && !state.applications?.length;
+    }, patience);
+    expect((await files(repo))["src/New/added.ts"]).toBe("mine\n");
+  });
+
+  it("is left where it was an empty folder, when the change is taken back", async () => {
+    const made = meanwhile("after", () => join(repo, "notes.txt"), () => mkdir(join(repo, "src/new")));
+    disk.before = async (_op, _from, to) => {
+      if (to === join(repo, "src/new/added.ts")) throw failing("ENOSPC");
+    };
+    await done(member, change);
+    await vi.waitUntil(async () => made() && !(await record()).applications?.length, patience);
+    expect(await files(repo)).toEqual(before);
+    expect(await isThere(join(repo, "src/new"))).toBe(true);
+  });
+
+  it.each(["applied", "taken back"])(
+    "is not removed where it has a name such as is used beside a file on another volume: %s",
+    async (end) => {
+      disk.before = async (op, from, to) => {
+        if (op !== "rename" || !writes(repo, to)) return;
+        if (!from.startsWith(repo + "/")) throw failing("EXDEV");
+        if (end === "taken back" && to === join(repo, "src/new/added.ts")) throw failing("ENOSPC");
+      };
+      const working = await begin(member, change);
+      const theirs = {
+        [`.gomsoon-apply-${working.run}-0`]: "mine 0\n",
+        [`src/.gomsoon-apply-${working.run}-1`]: "mine 1\n",
+      };
+      await write(repo, theirs);
+      await working.finish();
+      if (end === "applied") await applied(working.run);
+      else {
+        await vi.waitUntil(async () => (await runOf(working.run)).reported &&
+          !(await record()).applications?.length, patience);
+        await publish(member, asked(working.run));
+      }
+      expect(await files(repo)).toEqual({ ...(end === "applied" ? after : before), ...theirs });
+    });
+
+  it("puts new files in place on a volume without hard links too", async () => {
+    disk.unlinkable = true;
+    await appliedOnce(await done(member, change));
+  });
+
+  it("reads past a note that was cut short", async () => {
+    const run = await dieAt(afterWrite(2));
+    const [kept] = await readdir(join(home, "team-files"));
+    await appendFile(join(home, "team-files", kept!, "apply", "progress"), '\n@{"at":"sr');
+    await appendFile(join(home, "team-files", kept!, "apply", "progress"), "\n+2\n\n-2\n");
+    await open();
+    await appliedOnce(run);
+  });
+
+  it("ends once though a new file still had its other name when the daemon died", async () => {
+    const run = await dieAt(afterWrite(3));
+    const [kept] = await readdir(join(home, "team-files"));
+    const staged = join(home, "team-files", kept!, "apply", "next-2");
+    await rm(staged, { force: true });
+    await link(join(repo, "src/new/added.ts"), staged);
+    await open();
+    await appliedOnce(run);
   });
 });
 

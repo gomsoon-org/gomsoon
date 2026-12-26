@@ -198,6 +198,18 @@ export async function heldChange(actor: Actor, runId: string): Promise<HeldChang
 }
 
 /**
+ * For whatever publishes: holds a queued run, whole, whose tree did not hold what
+ * had just been compared each time it was about to be written. None of it is in.
+ */
+export function holdUnwritable(share: string, id: string, authority: PreparedPlan["authority"]): Promise<void> {
+  return transact(share, (state) => {
+    if (!publicationQueue(state).includes(id) || state.applications?.some((found) => found.run === id)) return;
+    const run = state.runs!.find((found) => found.id === id)!;
+    hold(state, run, lapsed(state, authority) ? "requester_removed" : "unsupported");
+  });
+}
+
+/**
  * For whatever publishes, in the queue's order and one tree at a time: compares
  * a queued run right before it is applied. Returns the plan to apply, or
  * nothing when the run is not queued or has just been held. `taken` says that

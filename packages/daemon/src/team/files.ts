@@ -82,6 +82,13 @@ async function using<T>(uses: Set<Use>, root: string, work: () => Promise<T>): P
 }
 
 /**
+ * Whether the folder at `root`, or one inside or around it, holds a change in
+ * part. It also does after a restart, until that change is brought to rest.
+ */
+export const partial = (root: string): boolean => openShares().some((state) => state.applications?.some((found) =>
+  !readable(found.phase) && (within(found.root, root) || within(root, found.root)) && stillThere(found)));
+
+/**
  * Looks at the files of a tree, whose real folder is `root`, while nothing is
  * being written there. Refused when a change is in it in part, which also holds
  * after a restart. `work` must not ask for this again: a writer that is waiting
@@ -90,9 +97,7 @@ async function using<T>(uses: Set<Use>, root: string, work: () => Promise<T>): P
 export async function reading<T>(root: string, work: () => Promise<T>): Promise<T> {
   for (let busy; (busy = meeting(writers, root)).length;) await Promise.all(busy);
   // Nothing is awaited from here until the folder is taken.
-  const partial = openShares().some((state) => state.applications?.some((found) =>
-    !readable(found.phase) && (within(found.root, root) || within(root, found.root)) && stillThere(found)));
-  if (partial) throw new TeamError("unavailable");
+  if (partial(root)) throw new TeamError("unavailable");
   return using(readers, root, work);
 }
 

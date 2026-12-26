@@ -209,10 +209,14 @@ async function using<T>(source: Source, work: (handle: FileHandle) => Promise<T>
 
 export const own = (path: string): Source => () => open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
 
-/** Copies content into a new file, refusing any bytes but those of this hash. */
-export async function copyTo(file: string, sha256: string, content: Source) {
+/**
+ * Copies content into a new file, refusing any bytes but those of this hash.
+ * `made` is told as soon as the file is there.
+ */
+export async function copyTo(file: string, sha256: string, content: Source, made?: () => Promise<void>) {
   const to = await open(file, "wx", 0o600);
   try {
+    await made?.();
     const hash = createHash("sha256");
     await using(content, (from) => pieces(from, async (piece) => {
       hash.update(piece);

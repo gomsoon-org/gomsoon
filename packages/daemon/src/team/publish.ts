@@ -7,8 +7,8 @@
  * and deciding to write are saved in the same order, and the first one counts.
  */
 import type { Actor } from "@gomsoon/protocol";
-import { preparePublication, publicationQueue } from "./conflicts.js";
-import { treeView, writing } from "./files.js";
+import { holdUnwritable, preparePublication, publicationQueue, type PreparedPlan } from "./conflicts.js";
+import { partial, treeView, writing } from "./files.js";
 import { TeamError, transact, type TeamState } from "./journal.js";
 import type { ChangeSet } from "./merge.js";
 import { advance, prepareApplication } from "./recovery.js";
@@ -26,7 +26,7 @@ interface Lane {
   done: Promise<void>;
 }
 
-/** How often one run is taken up in a pass before the pass is left for later. */
+/** How often one run is taken up, or compared again, before that is given up. */
 const tries = 3;
 
 const applicationIn = (state: Readonly<TeamState>, tree: string) =>
@@ -56,8 +56,17 @@ export function createPublisher(host: PublisherHost) {
     if (!view) return void (await preparePublication(share, run));
 
     await writing(view.root, async () => {
-      const plan = await preparePublication(share, run, true);
-      if (!plan || !(await prepareApplication(plan, seen.copies, view.root))) return;
+      // Nothing is written in, inside or around a tree that holds part of a change.
+      if (partial(view.root)) throw new TeamError("unavailable");
+      let plan: PreparedPlan;
+      for (let attempt = 1; ; attempt++) {
+        const compared = await preparePublication(share, run, true);
+        if (!compared) return;
+        plan = compared;
+        if (await prepareApplication(plan, seen.copies, view.root)) break;
+        // The tree did not hold what was just compared. A failure to look throws instead.
+        if (attempt === tries) return holdUnwritable(share, run, plan.authority);
+      }
       const revision = await transact(share, (state) => {
         const folder = `${plan.dev}:${plan.ino}`;
         (state.applications ??= []).push({ run, tree: seen.tree, root: view.root, folder, phase: "prepared" });
