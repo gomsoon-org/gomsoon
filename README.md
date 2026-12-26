@@ -46,10 +46,10 @@
     <td width="45%" valign="middle">
       <h3>Accounts and quota limits</h3>
       <p>
-        Set the account order for each provider. You can override that order for a repository or workspace. If an account hits its limit or its login expires, Gomsoon tries the next one. If all usable accounts are out of quota, the chat resumes at the earliest reset.
+        Set the account order for each provider. You can override that order for a repository or workspace. If an account hits its limit or its login expires, Gomsoon tries the next one. If all usable accounts are out of quota, Gomsoon waits for the earliest reset and resumes the chat.
       </p>
       <p>
-        You can disable switching or waiting for each provider. In Antigravity, switching between personal Google accounts starts a new session with your recent messages and work in progress. If the next account lacks your chosen model, Gomsoon stops the turn and tells you why without changing models.
+        You can disable switching or waiting for each provider. For Antigravity, you can add personal Google accounts alongside your default <code>agy</code> login. Switching accounts in Antigravity starts a new session with your recent messages and work in progress. If the next account lacks your chosen model, Gomsoon stops the turn and tells you why without changing models.
       </p>
     </td>
     <td width="55%" align="center">
@@ -77,7 +77,7 @@
         Scan the QR code on your Mac to pair your Android phone. Read a diff before approving a command. You can also reply to chats, use terminals, and manage schedules and worktrees.
       </p>
       <p>
-        Your Mac and phone encrypt traffic end to end. The relay cannot read your messages. Your Mac encrypts push notifications separately before sending them through Firebase Cloud Messaging. Manage accounts, API keys, profiles, and pairing on your Mac.
+        Your Mac and phone encrypt traffic end to end. The relay cannot read your messages. Your Mac encrypts push notifications separately. The hosted relay forwards them to Firebase Cloud Messaging. Account details, API keys, profiles, and pairing settings stay on your Mac.
       </p>
     </td>
     <td width="55%" align="center">
@@ -88,7 +88,7 @@
     <td width="45%" valign="middle">
       <h3>Scheduled runs</h3>
       <p>
-        Choose a folder and save a prompt with a cron schedule and time zone. Set the provider, model, effort, and access mode for the job. Each run has its own chat history and uses your provider settings for account switching and quota resets.
+        Choose a folder and save a prompt with a cron schedule and time zone. Set the provider, model, effort, and access mode for the job. Each run has its own chat history and follows the same rules as a manual run for switching accounts and waiting for quota to reset.
       </p>
       <p>
         You can set the Mac app to open at login so schedules run even when no window is open.
@@ -103,7 +103,7 @@
 ### Also included
 
 - Read uncommitted or full-branch diffs and use a PTY terminal in the same view as the chat. Terminals keep running when you move between Mac and Android.
-- Attach files and images in the composer. Choose a model and access mode, and set the effort for Claude Code or Codex. Codex supports Ask, Plan, Auto, and Full access. In Auto, tools usually run without approval. Codex runs commands in a sandbox by default, and Gomsoon asks before its built-in agent tools make changes outside it.
+- Attach files and images in the composer. Pick a model and an access mode (Ask, Plan, Auto, or Full access for Codex only). Claude Code and Codex also let you set the effort. In Codex Auto, Codex uses a sandbox by default and Gomsoon asks before agent tools make changes outside it. With other providers, Auto runs tools without asking.
 - Get notifications on macOS and paired Android phones when an agent fails, waits for permission, finishes (optional), or calls `notify_user`.
 - Import open sessions from Claude Code, Codex, and Antigravity in one step and continue them under their project folders.
 - Press `Command+K` to find chats, actions, and settings. Pinned chats and project order stay synced between Mac and Android.
@@ -121,7 +121,7 @@ On your Mac, install and sign in to at least one of these command line tools:
 - Antigravity (`agy`)
 - Gemini CLI (`gemini`)
 
-Gomsoon uses your existing accounts without separate API keys. Check your provider's terms before adding multiple accounts.
+You do not need new accounts or separate API keys. Check your provider's terms before adding multiple accounts.
 
 ### Install on Mac
 
