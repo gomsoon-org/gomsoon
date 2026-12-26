@@ -544,9 +544,9 @@ describe("@gomsoon/protocol sidebar ordering helpers", () => {
     );
 
     expect(updatedView.pinnedWorkspaces.map((w) => w.id)).toEqual(["w-pinned-only"]);
-    // p-all-pinned kept because totalVisibleCount === 1 (in Pinned); p-empty hidden because totalVisibleCount === 0
+    // p-all-pinned stays visible with its pinned chat still listed; p-empty is hidden
     expect(updatedView.projectGroups.map((g) => g.project.id)).toEqual(["p-all-pinned", "p-main"]);
-    expect(updatedView.projectGroups[0]?.workspaces).toEqual([]);
+    expect(updatedView.projectGroups[0]?.workspaces.map((w) => w.id)).toEqual(["w-pinned-only"]);
     expect(updatedView.projectGroups[0]?.totalCount).toBe(1);
     expect(updatedView.projectGroups[1]?.workspaces.map((w) => w.id)).toEqual([
       "w-new-updated",

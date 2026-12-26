@@ -24,6 +24,8 @@
 
 Drag a chat by its handle to see projects and Recents, or choose **Move to…** in the chat menu. In manual order, drag within a list to reorder it or past the top or bottom of the list to show destinations. Empty projects and empty Recents accept chats. **New project** opens the folder dialog. Cancelling leaves the chat in place.
 
+Pinned chats stay visible in their original project or Recents list with a pin badge, and show their project or Recents label inside Pinned. Dragging an unpinned chat shows a drop zone in Pinned to pin it without changing its project or folder. Dragging a pinned chat outside Pinned—or using **Move to…**—moves it to the chosen project or Recents (or back into its own project) and unpins it.
+
 Moving keeps the same conversation and leaves existing files in place. Future turns use the destination project folder. Moving back to Recents keeps the last working folder.
 
 ## Chats and terminals that go on elsewhere
