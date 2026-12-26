@@ -221,7 +221,7 @@ export class SessionImportService {
 
   /** Records a worktree just made, under the id written into its ownership note. */
   addWorktreeWorkspace(
-    input: Pick<WorkspaceRecord, "id" | "name" | "cwd" | "worktree">,
+    input: Pick<WorkspaceRecord, "id" | "name" | "cwd" | "worktree" | "pendingBranch">,
   ): Promise<WorkspaceRecord> {
     return this.enqueueMutation(async () => {
       const nowIso = new Date().toISOString();
@@ -231,6 +231,16 @@ export class SessionImportService {
       this.workspaces = next;
       this.notifyChanged();
       return { ...workspace, git: describeGit(workspace.cwd) };
+    });
+  }
+
+  /** Consume before starting generation, even if the provider fails or the daemon restarts. */
+  claimNamingAttempt(workspaceId: string): Promise<WorkspaceRecord | null> {
+    return this.enqueueMutation(async () => {
+      const record = this.getWorkspace(workspaceId);
+      if (!record?.pendingBranch || !record.worktree || record.archivedAt) return null;
+      await this.updateWorkspace(workspaceId, { pendingBranch: undefined });
+      return record;
     });
   }
 
@@ -295,7 +305,7 @@ export class SessionImportService {
 
   private async updateWorkspace(
     workspaceId: string,
-    patch: Partial<Pick<WorkspaceRecord, "name" | "archivedAt" | "worktree">>,
+    patch: Partial<Pick<WorkspaceRecord, "name" | "archivedAt" | "worktree" | "pendingBranch">>,
   ): Promise<WorkspaceRecord | null> {
     const idx = this.workspaces.findIndex((w) => w.id === workspaceId);
     if (idx === -1) return null;
@@ -307,8 +317,14 @@ export class SessionImportService {
     return { ...next[idx]! };
   }
 
-  renameWorkspace(workspaceId: string, name: string): Promise<WorkspaceRecord | null> {
-    return this.enqueueMutation(() => this.updateWorkspace(workspaceId, { name }));
+  renameWorkspace(workspaceId: string, name: string, expectedName?: string): Promise<WorkspaceRecord | null> {
+    return this.enqueueMutation(async () => {
+      if (expectedName !== undefined) {
+        const current = this.getWorkspace(workspaceId);
+        if (!current || current.archivedAt || current.name !== expectedName) return null;
+      }
+      return this.updateWorkspace(workspaceId, { name });
+    });
   }
 
   /** Hides the workspace from the lists. Its folder and chats stay as they are. */

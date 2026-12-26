@@ -23,6 +23,7 @@ import { describeGit } from "./describe.js";
 import { BranchExistsError, BranchInUseError, NotConfirmedError, WorktreeError } from "./errors.js";
 import { copyIncluded, INCLUDE_FILE } from "./include.js";
 import { holdsWork, repositoriesAtRisk, type Inspection } from "./inspect.js";
+import { renamePlaceholder } from "./auto-name.js";
 import { randomBranchName } from "./names.js";
 import type { RemovingFolders } from "./removing.js";
 import { examineWorktree, removeWorktree, type OwnedWorktree } from "./remove.js";
@@ -77,6 +78,8 @@ export class WorktreeService {
   private readonly archiving = new Set<string>();
   /** Workspaces still being made, or whose setup question is being answered. */
   private readonly deciding = new Set<string>();
+  private closed = false;
+  private readonly naming = new Map<string, AbortController>();
   private readonly watcher: NodeJS.Timeout;
   private branches: string;
 
@@ -94,7 +97,9 @@ export class WorktreeService {
   }
 
   close(): void {
+    this.closed = true;
     clearInterval(this.watcher);
+    for (const job of this.naming.values()) job.abort();
   }
 
   private readBranches(): string {
@@ -158,6 +163,7 @@ export class WorktreeService {
         workspace = await this.deps.workspaces.addWorktreeWorkspace({
           id,
           name: made.branch,
+          ...(request.branch.kind === "new" && !request.branch.name ? { pendingBranch: made.branch } : {}),
           cwd: made.path,
           worktree: setup ? { ...worktree, pendingSetup: setup } : worktree,
         });
@@ -204,6 +210,9 @@ export class WorktreeService {
     if (branch.kind === "existing" || branch.name) {
       return createWorktree(input(branch as CreateWorktreeInput["branch"]));
     }
+    if (branch.suggestedName) {
+      return createWorktree(input({ ...branch, name: branch.suggestedName }));
+    }
     for (let attempt = 1; ; attempt++) {
       try {
         return await createWorktree(input({ ...branch, name: randomBranchName() }));
@@ -211,6 +220,31 @@ export class WorktreeService {
         if (!(error instanceof BranchExistsError) || attempt === 20) throw error;
       }
     }
+  }
+
+  async prepareBranchNaming(workspaceId: string) {
+    const record = await this.deps.workspaces.claimNamingAttempt(workspaceId);
+    if (!record?.pendingBranch) return null;
+    const tree = ownedWorktree(record);
+    if (!tree) return null;
+    const original = record.pendingBranch;
+    return (generate: (signal: AbortSignal) => Promise<string>) => {
+      if (this.closed || this.deps.removing.has(tree.path)) return;
+      const current = this.deps.workspaces.getWorkspace(workspaceId);
+      if (!current || current.archivedAt) return;
+      const job = new AbortController();
+      this.naming.set(workspaceId, job);
+      void renamePlaceholder(tree, original, () => generate(job.signal), job.signal)
+        .then(async (name) => {
+          if (!name || job.signal.aborted) return;
+          // A workspace the user has already renamed keeps that label.
+          if (!(await this.deps.workspaces.renameWorkspace(workspaceId, name, original))) {
+            this.deps.workspaces.announce();
+          }
+        })
+        .catch(() => console.warn("Could not update the workspace label after a branch rename"))
+        .finally(() => this.naming.delete(workspaceId));
+    };
   }
 
   async decideSetup(workspaceId: string, decision: WorkspaceSetupDecision): Promise<WorktreeSetup> {
@@ -388,6 +422,7 @@ export class WorktreeService {
       const remove = removal.removesFolder && !confirm?.startsWith("keep.");
       const gone = remove ? affected : [record];
       await this.stop(gone, remove ? record.cwd : undefined);
+      for (const { id } of gone) this.naming.get(id)?.abort();
       if (remove) {
         try {
           await removeWorktree(ownedWorktree(record)!, {

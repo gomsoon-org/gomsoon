@@ -25,12 +25,16 @@ export const WorkspaceGitSchema = z.object({
 });
 export type WorkspaceGit = z.infer<typeof WorkspaceGitSchema>;
 
+export const PlaceholderBranchSchema = z.string().max(200).regex(/^[a-z]+-[a-z]+$/);
+
 export const CreateWorktreeRequestSchema = z.object({
   branch: z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("new"),
       /** Two random words when left out. */
       name: z.string().trim().min(1).max(200).optional(),
+      /** Only for an untouched suggestion. An explicit name always wins. */
+      suggestedName: PlaceholderBranchSchema.optional(),
       base: z.string().trim().min(1).max(200).optional(),
     }),
     z.object({ kind: z.literal("existing"), name: z.string().trim().min(1).max(200) }),

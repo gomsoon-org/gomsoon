@@ -1,19 +1,19 @@
 /** Branch names for worktrees created without one. */
 import { randomInt } from "node:crypto";
 
-const FIRST = [
+const ADJECTIVES = [
   "amber", "brave", "bright", "calm", "clever", "cosmic", "crisp", "dapper", "eager", "fair",
   "fleet", "gentle", "glad", "golden", "hidden", "keen", "kind", "lively", "lucky", "mellow",
   "misty", "nimble", "noble", "quiet", "rapid", "rustic", "silver", "steady", "sunny", "tidy",
   "vivid", "warm",
 ];
-const SECOND = [
-  "badger", "bay", "brook", "canyon", "cedar", "cloud", "comet", "cove", "crane", "delta",
-  "dune", "falcon", "fern", "field", "finch", "forest", "fox", "harbor", "heron", "lake",
-  "maple", "meadow", "moon", "otter", "owl", "peak", "pine", "reef", "river", "sparrow",
-  "stone", "willow",
+const CAPITALS = [
+  "accra", "amman", "bangkok", "beijing", "berlin", "bogota", "brasilia", "cairo",
+  "canberra", "dakar", "hanoi", "havana", "kathmandu", "kingston", "lima", "lisbon",
+  "london", "madrid", "manila", "nairobi", "ottawa", "paris", "quito", "rabat",
+  "rome", "santiago", "seoul", "suva", "tokyo", "tunis", "vienna", "wellington",
 ];
 
 export function randomBranchName(): string {
-  return `${FIRST[randomInt(FIRST.length)]}-${SECOND[randomInt(SECOND.length)]}`;
+  return `${ADJECTIVES[randomInt(ADJECTIVES.length)]}-${CAPITALS[randomInt(CAPITALS.length)]}`;
 }

@@ -18,8 +18,9 @@ export function newWorktreeRequest(
     return form.existing ? { branch: { kind: "existing", name: form.existing } } : null;
   }
   const base = form.base || options.defaultBase || options.remote[0] || options.local[0];
-  const name = form.name.trim() || options.suggestedName;
-  return { branch: { kind: "new", name, base } };
+  const name = form.name.trim();
+  const choice = name ? { name } : { suggestedName: options.suggestedName };
+  return { branch: { kind: "new", ...choice, base } };
 }
 
 export function existingBranches({ local, remote }: WorktreeOptions): string[] {

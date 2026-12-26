@@ -122,7 +122,7 @@ export async function removeWorktree(
  * The folder must still be the very worktree made for this workspace: of the same repository,
  * with the note left in git's folder for it. A worktree made again by hand has no note.
  */
-async function assertOwned({ path, commonDir, ownerId }: OwnedWorktree): Promise<void> {
+export async function assertOwned({ path, commonDir, ownerId }: OwnedWorktree): Promise<void> {
   let gitDir: string;
   let repository: string;
   try {

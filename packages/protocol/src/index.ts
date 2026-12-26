@@ -4,7 +4,7 @@ import {
   ChatAttachmentSchema,
   MAX_ATTACHMENTS_PER_MESSAGE,
 } from "./attachments.js";
-import { WorkspaceGitSchema, WorkspaceWorktreeSchema } from "./worktrees.js";
+import { PlaceholderBranchSchema, WorkspaceGitSchema, WorkspaceWorktreeSchema } from "./worktrees.js";
 
 export * from "./attachments.js";
 export * from "./updates.js";
@@ -269,6 +269,8 @@ export const WorkspaceRecordSchema = z.object({
   updatedAt: z.string().datetime(),
   archivedAt: z.string().datetime().optional(),
   worktree: WorkspaceWorktreeSchema.optional(),
+  /** The original app-generated branch, until the first message claims it. */
+  pendingBranch: PlaceholderBranchSchema.optional(),
   git: WorkspaceGitSchema.optional(),
 });
 export type WorkspaceRecord = z.infer<typeof WorkspaceRecordSchema>;
