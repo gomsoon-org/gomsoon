@@ -174,7 +174,7 @@ describe("built-in tools", () => {
     for (const text of ["cart.ts", "notes [0x202e] .md", "my work", "1 running agent"]) {
       expect(card).toContain(text);
     }
-    expect(asked).toEqual({ confirm: "seen.1" });
+    expect(asked).toEqual({ confirm: "seen.1", byAgent: true });
   });
 
   it("keeps every part of a forced archive's card on lines of its own", async () => {

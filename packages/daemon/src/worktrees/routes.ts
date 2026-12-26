@@ -54,8 +54,8 @@ export async function handleWorktreeApi(
       return ok({ setup: await service.decideSetup(id, await parse(WorkspaceSetupDecisionSchema)) });
     }
     if (route === "archive") {
-      const { confirm } = await parse(ArchiveWorkspaceRequestSchema, true);
-      const result = await service.archive(id, { confirm });
+      const { confirm, teardown } = await parse(ArchiveWorkspaceRequestSchema, true);
+      const result = await service.archive(id, { confirm, teardown });
       if (result.status === "archived") return ok(result);
       return {
         status: 409,

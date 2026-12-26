@@ -767,7 +767,10 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
           // A card that was shown allows what it listed, not whatever is there by now.
           const result = await worktrees.archive(
             workspace(args["workspaceId"]).id,
-            context.seen === undefined ? { force: args["force"] === true } : { confirm: context.seen },
+            {
+              byAgent: true,
+              ...(context.seen === undefined ? { force: args["force"] === true } : { confirm: context.seen }),
+            },
           );
           if (result.status === "blocked") throw new AgentToolError(blockedMessage(result.removal));
           const { status: _status, ...done } = result;

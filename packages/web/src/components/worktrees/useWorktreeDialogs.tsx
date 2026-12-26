@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   WORKSPACE_NOT_FOUND,
   type CreateWorktreeRequest,
+  type TeardownDecision,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import {
@@ -112,7 +113,7 @@ export function useWorktreeDialogs({
   );
 
   const confirm = useCallback(
-    async (shown: PendingRemoval) => {
+    async (shown: PendingRemoval, teardown?: TeardownDecision) => {
       setRemoving(true);
       setFailure(null);
       // Only the dialog that was answered changes, not one opened since.
@@ -124,7 +125,7 @@ export function useWorktreeDialogs({
         else notify({ kind: "error", text: `Could not archive: ${text}` });
       };
       try {
-        await archiveWorkspace(shown.workspaceId, shown.removal.confirmation);
+        await archiveWorkspace(shown.workspaceId, shown.removal.confirmation, teardown);
         replace(null);
         await reload();
       } catch (error) {
@@ -157,6 +158,7 @@ export function useWorktreeDialogs({
         onOpenFolder={openFolder}
       />
       <RemoveWorktreeDialog
+        key={pending && JSON.stringify([pending.workspaceId, pending.removal.confirmation])}
         pending={pending}
         busy={removing}
         error={failure && failure.of === pending ? failure.text : null}
@@ -164,7 +166,7 @@ export function useWorktreeDialogs({
           setPending(null);
           setFailure(null);
         }}
-        onConfirm={(shown) => void confirm(shown)}
+        onConfirm={(shown, choice) => void confirm(shown, choice)}
       />
     </>
   );

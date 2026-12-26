@@ -44,7 +44,7 @@ A worktree counts as Gomsoon's only while the workspace record and a `gomsoon-wo
 
 When Gomsoon chooses a new branch name, the workspace records it in `pendingBranch`. The first saved message consumes that field through the workspace write queue before a separate naming request uses the first launch’s provider and account. The daemon checks ownership, the starting commit and the branch’s creation record again after checking configured remotes. The workspace label follows the branch if it still matches the placeholder. The worktree path stays intact.
 
-The branch of each workspace is read from git's own files whenever workspaces are listed, and a three second watcher announces changes. `gomsoon.json` is read from the new worktree, or from the source checkout when the new branch has none. It and `.worktreeinclude` are read only when they are regular files of at most 64 KB. The user's answers to it are kept in `worktree-setup.json`.
+The branch of each workspace is read from git's own files whenever workspaces are listed, and a three second watcher announces changes. `gomsoon.json` is read from the new worktree, or from the source checkout when the new branch has none. It and `.worktreeinclude` are read only when they are regular files of at most 64 KB. Setup and teardown approvals are stored separately in `worktree-setup.json` and `worktree-teardown.json`, keyed by repository and command list. The removal confirmation includes the teardown plan. The workspace records a cleanup attempt before the first command starts so a restart cannot retry it unattended.
 
 #### Schedules
 
