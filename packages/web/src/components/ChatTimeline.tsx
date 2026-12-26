@@ -415,10 +415,14 @@ export function ChatTimeline({
           ) : session.messages.length === 0 ? (
             <div className="ws-pane-empty">
               <h2>Start chatting with {providerLabel}</h2>
-              <p>
-                Send a prompt below to run live turns in{" "}
-                <code className="ws-inline-code gm-mono">{session.cwd}</code>.
-              </p>
+              {session.cwd ? (
+                <p>
+                  Send a prompt below to run live turns in{" "}
+                  <code className="ws-inline-code gm-mono">{session.cwd}</code>.
+                </p>
+              ) : (
+                <p>Gomsoon creates a folder when you send your first message.</p>
+              )}
             </div>
           ) : (
             session.messages.map((msg, index) => {

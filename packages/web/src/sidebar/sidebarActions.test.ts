@@ -160,3 +160,30 @@ describe("@gomsoon/web sidebar actions", () => {
     });
   });
 });
+
+it("syncs Recents independently of projects, including manual order, pins and archives", () => {
+  const first = "2026-12-01T00:00:00Z";
+  const last = "2026-12-02T00:00:00Z";
+  const row = { name: "Chat", projectId: null, createdAt: first, updatedAt: last };
+  const catalog = SidebarCatalogSchema.parse({
+    projects: [{ id: "repo", name: "Repo" }],
+    workspaces: [
+      { ...row, id: "a" }, { ...row, id: "b", createdAt: last, updatedAt: first },
+      { ...row, id: "c", archived: true }, { ...row, id: "p", projectId: "repo" },
+    ],
+  });
+  const state = SidebarStateSchema.parse({});
+  const desktop = projectSidebarView(catalog, state);
+  expect(desktop.recents.workspaces.map(w => w.id)).toEqual(["a", "b"]);
+  expect(desktop.projectGroups[0]?.workspaces.map(w => w.id)).toEqual(["p"]);
+  const created = projectSidebarView(catalog, { ...state, workspaceSort: "created" });
+  expect(created.recents.workspaces.map(w => w.id)).toEqual(["b", "a"]);
+  const manual = buildSortChangePatch(state, "manual", created);
+  const phone = SidebarStateSchema.parse(JSON.parse(JSON.stringify({ ...state, ...manual })));
+  expect(projectSidebarView(catalog, phone).recents.workspaces.map(w => w.id)).toEqual(["b", "a"]);
+  const shown = projectSidebarView({ ...catalog, projects: [] }, {
+    ...phone, pinnedWorkspaceIds: ["a"], visibility: { ...phone.visibility, showArchived: true },
+  });
+  expect(shown.pinnedWorkspaces.map(w => w.id)).toEqual(["a"]);
+  expect(shown.recents.workspaces.map(w => w.id)).toEqual(["b", "c"]);
+});

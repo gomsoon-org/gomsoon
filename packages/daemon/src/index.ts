@@ -56,6 +56,7 @@ import {
   RespondPermissionRequestSchema,
   RevealEnvRequestSchema,
   SendTurnRequestSchema,
+  MoveChatSessionRequestSchema,
   UpdateChatSettingsRequestSchema,
   SidebarCatalogSchema,
   SidebarStatePatchSchema,
@@ -136,6 +137,7 @@ import {
   ChatDirectoryError,
   ChatSessionArchivedError,
   ChatSettingsHeldError,
+  ChatRevisionConflictError,
   ChatTurnConflictError,
   ChatWorkspaceNotFoundError,
   PermissionNotFoundError,
@@ -1019,7 +1021,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     }
 
     if (method === "GET" && pathname === "/api/chat/sessions") {
-      return { status: 200, body: { sessions: chatRuntime.listSessions().map(viewSession) } };
+      const sessions = url.searchParams.get("sidebar") === "1"
+        ? chatRuntime.listSidebarSummaries()
+        : chatRuntime.listSessions();
+      return { status: 200, body: { sessions: sessions.map(viewSession) } };
     }
 
     if (method === "POST" && pathname === "/api/chat/sessions") {
@@ -1040,6 +1045,33 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       } catch (err) {
         if (err instanceof ChatWorkspaceNotFoundError) {
           return { status: 404, body: { error: "workspace_not_found", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
+    const moveMatch = /^\/api\/chat\/sessions\/([^/]+)\/move$/.exec(pathname);
+    if (method === "POST" && moveMatch) {
+      const parsed = MoveChatSessionRequestSchema.safeParse(await readBody());
+      if (!parsed.success) return { status: 400, body: { error: "invalid_chat_move" } };
+      try {
+        const session = await chatRuntime.moveSession(safeDecodePathParam(moveMatch[1]!), parsed.data);
+        return { status: 200, body: { session: viewSession(session) } };
+      } catch (err) {
+        if (err instanceof ChatSessionNotFoundError) {
+          return { status: 404, body: { error: "chat_session_not_found", message: err.message } };
+        }
+        if (err instanceof ChatWorkspaceNotFoundError) {
+          return { status: 404, body: { error: "workspace_not_found", message: err.message } };
+        }
+        if (err instanceof ChatRevisionConflictError) {
+          return { status: 409, body: { error: "chat_revision_conflict", message: err.message } };
+        }
+        if (err instanceof ChatTurnConflictError) {
+          return { status: 409, body: { error: "turn_already_running", message: err.message } };
+        }
+        if (err instanceof ChatSessionArchivedError) {
+          return { status: 409, body: { error: "chat_session_archived", message: err.message } };
         }
         throw err;
       }
@@ -1082,6 +1114,19 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         }
         throw err;
       }
+    }
+
+    const archiveRecent = /^\/api\/chat\/sessions\/([^/]+)\/archive$/.exec(pathname);
+    if (method === "POST" && archiveRecent) {
+      const id = safeDecodePathParam(archiveRecent[1]!);
+      const session = chatRuntime.peekSession(id);
+      if (!session) return { status: 404, body: { error: "chat_session_not_found" } };
+      // Project chats have their own import and workspace archive flows.
+      if (session.projectId !== null) {
+        return { status: 409, body: { error: "chat_assigned_to_project" } };
+      }
+      if (!session.archivedAt) await agentTools.archiveChat(id);
+      return { status: 200, body: { session: viewSession(chatRuntime.peekSession(id)!) } };
     }
 
     // An archived chat, such as a finished schedule run, that the user opens and continues.
@@ -1528,7 +1573,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
   const remoteSessionPageFrom = (from?: RemoteSessionCursor) =>
     remoteSessionPage(
-      chatRuntime.listSessionSummaries(),
+      chatRuntime.listSidebarSummaries(),
       sessionImportService.listImportedSessions({ includeArchived: true }),
       from,
     );
@@ -1541,7 +1586,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       : {
           next: undefined,
           importedSessions: toRemoteImportedSessions(importedSessions),
-          chatSessions: toRemoteChatSummaries(chatRuntime.listSessionSummaries(), importedSessions),
+          chatSessions: toRemoteChatSummaries(chatRuntime.listSidebarSummaries(), importedSessions),
         };
     return {
       type: "hello" as const,
@@ -2339,7 +2384,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     onboardingSessions: accountManager.listOnboardingSessions(),
     workspaces: sessionImportService.listWorkspaces(),
     importedSessions: sessionImportService.listImportedSessions({ includeArchived: true }),
-    chatSessions: chatRuntime.listSessionSummaries(),
+    chatSessions: chatRuntime.listSidebarSummaries(),
     terminals: ptyManager.list(),
     pairedDevices: pairingStore.listDevices(),
   });
