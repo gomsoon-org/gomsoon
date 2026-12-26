@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, realpath, rmdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolveFilterNeutralizationEnv, runGit } from "../git/run-git.js";
 import {
@@ -143,16 +143,45 @@ export async function createWorktree(input: CreateWorktreeInput): Promise<Create
   return created;
 }
 
+/** What the ownership note of a worktree says, when it has one. */
+export async function ownerNote(path: string): Promise<{ id?: unknown; path?: unknown } | undefined> {
+  const gitDir = (await mustGit(path, ["rev-parse", "--absolute-git-dir"])).replace(/\n$/, "");
+  return readFile(join(gitDir, OWNER_FILE), "utf8")
+    .then((text) => JSON.parse(text) as { id?: unknown; path?: unknown })
+    .catch(() => undefined);
+}
+
+/**
+ * Whether an isolated checkout never finished and left nothing of its own: no
+ * file that differs from the commit it was made at, and none besides.
+ */
+async function neverFilled(path: string): Promise<boolean> {
+  const env = await isolatedEnv(path);
+  const ask = (args: string[]) =>
+    runGit(path, [...NO_OWN_ATTRIBUTES, ...args], Infinity, env, { timeoutMs: CHECKOUT_TIMEOUT_MS });
+  // A finished checkout has an index, and what it says of that one is left alone.
+  const index = await ask(["ls-files", "--stage", "-z"]);
+  if (index.exitCode !== 0 || index.stdout || (await ask(["read-tree", "HEAD"])).exitCode !== 0) return false;
+  const status = await ask(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames"]);
+  return status.exitCode === 0 && status.stdout.split("\0").filter(Boolean).every((line) => line.startsWith(" D "));
+}
+
 /** Takes back a worktree nothing has used yet. Git refuses if it holds anything to lose. */
-export async function discardWorktree(cwd: string, made: CreatedWorktree): Promise<void> {
+export async function discardWorktree(
+  cwd: string,
+  made: Pick<CreatedWorktree, "path" | "branch" | "madeBranchAt" | "isolated">,
+): Promise<void> {
   const env = await checkoutEnv(cwd, made.isolated);
-  const removed = await runGit(
+  const remove = (force: string[]) => runGit(
     cwd,
-    ["-c", "status.showUntrackedFiles=all", "worktree", "remove", "--", made.path],
+    ["-c", "status.showUntrackedFiles=all", "worktree", "remove", ...force, "--", made.path],
     undefined,
     env,
     { timeoutMs: CHECKOUT_TIMEOUT_MS },
   );
+  let removed = await remove([]);
+  // To git, every file that a failed checkout did not write is a change.
+  if (removed.exitCode !== 0 && made.isolated && (await neverFilled(made.path))) removed = await remove(["--force"]);
   if (removed.exitCode !== 0) {
     throw new WorktreeError(`The new worktree is left at ${made.path}: ${removed.stderr.trim()}`);
   }

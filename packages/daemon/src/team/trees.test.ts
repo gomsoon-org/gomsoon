@@ -538,6 +538,32 @@ describe("which folders stay open", () => {
   });
 });
 
+/** A commit that git can record but that cannot be checked out. */
+function commitThatCannotBeCheckedOut() {
+  const blob = git(repo, "rev-parse", "HEAD:README.md").trim();
+  const entries = git(repo, "ls-tree", "HEAD") + `100644 blob ${blob}\t${"x".repeat(300)}\n`;
+  const tree = execFileSync("git", ["mktree"], { cwd: repo, input: entries, encoding: "utf8" }).trim();
+  git(repo, "update-ref", "refs/heads/main", git(repo, "commit-tree", tree, "-p", "HEAD", "-m", "long").trim());
+}
+
+describe("a creation that was cut short", () => {
+  const request = (): Extract<TeamRequest, { action: "createTree" }> =>
+    ({ version: 1, share, request: "req-tree", action: "createTree", body: { name: "Fix", from: project } });
+
+  it("takes back a checkout that could not be filled", async () => {
+    await shareFolder();
+    const good = git(repo, "rev-parse", "main").trim();
+    commitThatCannotBeCheckedOut();
+    const before = now();
+
+    await expect(createTree(member, project, request())).rejects.toMatchObject({ code: "failed" });
+    await expectNothingMade(before);
+    git(repo, "update-ref", "refs/heads/main", good);
+    const tree = await createTree(member, project, request());
+    expect(await listAllowed(member, tree)).toContain("src/app.ts");
+  });
+});
+
 describe("removing a tree of a shared project", () => {
   it("waits for running and held work, and keeps the commits and the chats", async () => {
     await shareFolder();
