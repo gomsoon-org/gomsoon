@@ -499,6 +499,8 @@ export const TeamResponseSchema = z.discriminatedUnion("type", [
               .strict(),
           )
           .max(1_000),
+        /** The files sent with those chats' messages. */
+        attachments: z.array(TeamAttachmentSchema.extend(place).strict()).max(10_000),
         files: z
           .array(
             z

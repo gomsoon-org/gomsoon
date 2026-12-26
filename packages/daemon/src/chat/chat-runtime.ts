@@ -1944,6 +1944,7 @@ export class ChatRuntimeManager {
       state.error = safeMessage;
       if (!assistantMessage.text.trim()) {
         assistantMessage.text = `Error: ${safeMessage}`;
+        assistantMessage.hostError = true;
       }
       const rev = this.bumpRevision(state);
       this.emit({

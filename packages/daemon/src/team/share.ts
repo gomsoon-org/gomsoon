@@ -8,7 +8,7 @@
  * closed.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import {
@@ -19,7 +19,8 @@ import { AttachmentError, AttachmentStore, safeFileName } from "../attachments/s
 import { describeGit } from "../worktrees/describe.js";
 import { configureTeamFiles, guarded } from "./files.js";
 import {
-  attachmentRef, configureTeamHistory, follow, startingHistory, type HistoryChat, type HistoryTree,
+  attachmentRef, configureTeamHistory, follow, sentFiles, startingHistory, teamFile,
+  type HistoryChat, type HistoryTree,
 } from "./history.js";
 import { insideGit, surveyFolder } from "./ignore.js";
 import { committed, openTeam, recordedShares, TeamError, transact } from "./journal.js";
@@ -31,6 +32,8 @@ export type SharePreview = Extract<TeamResponse, { type: "preview" }>["body"];
 /** What no one who may only read the folder names can be left to guess. */
 const NOTICES: SharePreview["notices"] = ["history", "command_output", "linux_only", "future_worktrees"];
 const FILE_LIMIT = 10_000;
+/** The owner is shown every attachment, so a project with more cannot be shared. */
+const ATTACHMENT_LIMIT = 10_000;
 
 export interface SharingHost {
   /** An absolute path that stays the same for as long as the daemon runs. */
@@ -65,8 +68,11 @@ interface Scope {
   root: string;
   /** git's shared folder, and where the project is inside each checkout of it. */
   repository: string | null;
+  /** Which folder git's was when the owner agreed. */
+  repositoryId?: string;
   rel: string;
-  trees: { tree: string; folder: string; spelled: string }[];
+  /** `id` is which folder each was. A tree that had gone by then has none and stays closed. */
+  trees: { tree: string; folder: string; spelled: string; id?: string }[];
   /** Written before the share's record was, and not yet seen to have one. */
   unconfirmed?: boolean;
 }
@@ -264,14 +270,24 @@ export function createSharing(host: SharingHost) {
     return !!checkout && same(checkout.commonDir, repository!) && same(folder, join(checkout.top, rel));
   }
 
-  async function treeRoot(project: string, tree: string): Promise<string | undefined> {
+  /**
+   * The folders the owner agreed to, and worktrees made since. Another folder put
+   * where an approved one or its repository was is neither: it stays closed until
+   * the owner agrees to it.
+   */
+  async function treeRoot(project: string, tree: string) {
     const scope = active().find((found) => found.project === project);
     const workspace = host.workspaces.allWorkspaces().find((found) => found.id === tree && !found.archivedAt);
     if (!scope || !workspace) return undefined;
     const folder = real(workspace.cwd);
-    // A worktree made after sharing is part of the project; no other folder is.
-    const listed = scope.trees.some((found) => found.tree === tree && same(found.folder, folder));
-    return listed || isWorktreeOf(folder, scope) ? folder : undefined;
+    const id = identity(folder);
+    if (!id || (scope.repository !== null && identity(scope.repository) !== scope.repositoryId)) return undefined;
+    const approved = scope.trees.find((found) => found.tree === tree);
+    // An approved tree never passes as a new worktree.
+    if (approved && approved.id !== id) return undefined;
+    if (scope.repository === null ? !approved : !isWorktreeOf(folder, scope)) return undefined;
+    const [dev = "", ino = ""] = id.split(":");
+    return { path: folder, dev, ino };
   }
 
   /** What sharing `project` would take in, looked up fresh from the host's own records. */
@@ -299,27 +315,35 @@ export function createSharing(host: SharingHost) {
     const rel = checkout ? relative(checkout.top, root) : "";
 
     const trees: Tree[] = [];
+    /** Worktrees of the project that have gone, and other folders that no one can place any more. */
+    const gone: string[] = [];
+    const unknown = new Set<string>();
     let unplaced = 0;
     const chats = host.chats.list();
     // The shared workspace first, then those in use, so that one folder is one tree.
     const ordered = [anchor, ...workspaces.filter((w) => !w.archivedAt), ...workspaces.filter((w) => w.archivedAt)];
     for (const workspace of new Set(ordered)) {
       const present = identity(workspace.cwd) !== undefined;
-      const folder = real(workspace.cwd);
-      if (trees.some((tree) => same(tree.folder, folder))) continue;
-      const worktree = present && isWorktreeOf(folder, { repository, rel });
+      const at = real(workspace.cwd);
       const removed =
         !present && !!repository && !!workspace.worktree && same(real(workspace.worktree.commonDir), repository);
+      if (removed) gone.push(at);
+      // Of a worktree that has gone, too, only the project's own folder is taken.
+      const folder = removed ? join(at, rel) : at;
+      if (trees.some((tree) => same(tree.folder, folder))) continue;
+      const worktree = present && isWorktreeOf(folder, { repository, rel });
       if (workspace === anchor || worktree || removed) {
-        trees.push({ tree: workspace.id, name: workspace.name, folder, spelled: workspace.cwd, removed });
-      } else if (!present && repository && !workspace.worktree && chats.some((chat) => chat.cwd === workspace.cwd)) {
+        const spelled = removed ? join(workspace.cwd, rel) : workspace.cwd;
+        trees.push({ tree: workspace.id, name: workspace.name, folder, spelled, removed });
+      } else if (!present && repository && !workspace.worktree) {
         // Nothing says any more whether this folder belonged to the project.
-        unplaced += 1;
+        unknown.add(workspace.cwd);
       }
     }
 
     const scope: Scope = {
       share: "", project, root, repository, rel,
+      repositoryId: repository === null ? undefined : identity(repository),
       trees: trees.map(({ tree, folder, spelled }) => ({ tree, folder, spelled })),
     };
     /** The deepest tree that holds a folder. */
@@ -334,7 +358,9 @@ export function createSharing(host: SharingHost) {
     for (const chat of chats) {
       const tree = treeOf(chat.cwd);
       if (tree) taken.push({ id: chat.id, tree: tree.tree, archived: chat.archived });
-      else if (matches(scope, chat.cwd)) unplaced += 1;
+      else if (matches(scope, chat.cwd) || unknown.has(chat.cwd) || gone.some((at) => inside(at, chat.cwd))) {
+        unplaced += 1;
+      }
     }
     taken.sort((a, b) => (a.id < b.id ? -1 : 1));
 
@@ -343,12 +369,36 @@ export function createSharing(host: SharingHost) {
       if (!tree.removed) surveys.push({ tree: tree.tree, ...(await surveyFolder(project, tree.tree, tree.folder, copies)) });
     }
     const files = surveys.flatMap(({ tree, files }) => files.map((file) => ({ tree, ...file })));
+    // The folders that were looked through are the ones that will stay open.
+    for (const tree of scope.trees) {
+      const seen = surveys.find((survey) => survey.tree === tree.tree);
+      if (seen) tree.id = `${seen.dev}:${seen.ino}`;
+    }
+    // Read once: what the owner is shown of these records is what is shared from them.
+    const records: (HistoryChat & { sent: string })[] = [];
+    const attachments: SharePreview["attachments"] = [];
+    for (const chat of taken) {
+      const recorded = await host.chats.read(chat.id);
+      // Sharing some of the chats and not others would not be what was agreed to.
+      if (!recorded) throw new TeamError("failed");
+      const sent = sentFiles(recorded.state);
+      const stored = new Map<string, ChatAttachment>();
+      for (const id of new Set(sent)) {
+        const file = await storedFile(chat.id, id);
+        if (!file) continue;
+        stored.set(id, file);
+        attachments.push({ tree: chat.tree, chat: chat.id, ...teamFile(chat.id, id, file) });
+      }
+      records.push({ ...recorded, tree: chat.tree, archived: chat.archived, files: stored, sent: sent.join() });
+    }
+    if (attachments.length > ATTACHMENT_LIMIT) throw new TeamError("unsupported");
     const automations = (await host.automations()).filter((folder) => matches(scope, folder)).length;
 
     const preview: SharePreview = {
       // Everything shown that sharing would take in: the folders, their files and the chats.
       preview: `p-${digest({
-        project, surveys, taken, unplaced, trees: trees.map((tree) => [tree.tree, tree.removed]),
+        project, surveys, taken, unplaced, attachments, repository: scope.repositoryId,
+        trees: trees.map((tree) => [tree.tree, tree.removed]),
       }).slice(0, 48)}`,
       policy: 0,
       trees: trees.map(({ tree, name }) => ({
@@ -357,6 +407,7 @@ export function createSharing(host: SharingHost) {
         chats: taken.filter((chat) => chat.tree === tree).length,
         archived: taken.filter((chat) => chat.tree === tree && chat.archived).length,
       })),
+      attachments,
       files: files.slice(0, FILE_LIMIT),
       omitted: surveys.reduce((sum, found) => sum + found.omitted, Math.max(0, files.length - FILE_LIMIT)),
       unplaced,
@@ -365,7 +416,7 @@ export function createSharing(host: SharingHost) {
       automations,
       notices: NOTICES,
     };
-    return { anchor, scope, trees, chats: taken, surveys, preview };
+    return { anchor, scope, trees, records, surveys, preview };
   }
 
   async function change(project: string, consentRevision: string): Promise<string> {
@@ -408,25 +459,15 @@ export function createSharing(host: SharingHost) {
             .flatMap((file) => (file.excluded === null ? [file.path] : [])) ?? [],
         ),
       }));
-      const chats: HistoryChat[] = [];
-      for (const chat of found.chats) {
-        const recorded = await host.chats.read(chat.id);
-        // Sharing some of the chats and not others would not be what was agreed to.
-        if (!recorded) throw new TeamError("failed");
-        const files = new Map<string, ChatAttachment>();
-        for (const { id } of recorded.state.messages.flatMap((message) => message.attachments ?? [])) {
-          const stored = await storedFile(chat.id, id);
-          if (stored) files.set(id, stored);
-        }
-        chats.push({ tree: chat.tree, archived: chat.archived, files, ...recorded });
-      }
-      stopped();
+      // A record can be the chat itself, so look once more that no file has joined it.
+      if (found.records.some(({ state, sent }) => sentFiles(state).join() !== sent)) throw new TeamError("stale");
 
       const share = `share-${randomUUID()}`;
       const scope: Scope = { ...found.scope, share };
+      const history = startingHistory(share, found.anchor.name, trees, found.records);
       await mkdir(dirname(historyFile(share)), { recursive: true, mode: 0o700 });
       await chmod(dirname(historyFile(share)), 0o700);
-      await save(historyFile(share), startingHistory(share, found.anchor.name, trees, chats));
+      await save(historyFile(share), history);
       await save(scopesFile, [...scopes, { ...scope, unconfirmed: true }]);
       try {
         await createShare(share, { project, device: "host", name: "Owner" });
@@ -474,18 +515,30 @@ export function createSharing(host: SharingHost) {
         lost = true;
         console.error("Cannot tell which projects are shared, so no chat can run:", error);
       }
-      if (!existsSync(join(home, "team")) && !scopes.some((scope) => scope.unconfirmed)) return;
+      // A link that leads nowhere is still something in the team folder's place.
+      const team = lstatSync(join(home, "team"), { throwIfNoEntry: false });
+      if (!team && !scopes.some((scope) => scope.unconfirmed)) return;
       try {
         openJournal();
         const recorded = new Set(await recordedShares());
         // A start that was cut short before the share was made shared nothing.
         scopes = scopes.filter((scope) => !scope.unconfirmed || recorded.has(scope.share));
-        for (const scope of scopes) {
-          if (recorded.has(scope.share)) await transact(scope.share, () => undefined);
+        // Every share still in force has to be on the list, or what it covers cannot be told.
+        for (const share of recorded) {
+          const record = await transact(share, ({ ended, project }) => ({ ended, project }));
+          if (!record.ended && !scopes.some((scope) => scope.share === share && scope.project === record.project)) {
+            throw new Error("A shared project is missing from the list");
+          }
         }
-        await finishCleanup();
       } catch (error) {
-        console.error("Shared projects stay closed; the team folder is not ready:", error);
+        lost = true;
+        console.error("Cannot check which projects are shared, so no chat can run:", error);
+      }
+      // Clearing up only takes away, so it is tried even then.
+      if (teamOpen) {
+        await finishCleanup().catch((error: unknown) => {
+          console.error("Some of what a closed share left is not cleared yet:", error);
+        });
       }
     },
 

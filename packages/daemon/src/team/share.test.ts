@@ -5,7 +5,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,8 +28,9 @@ import {
 } from "@gomsoon/relay";
 import { startDaemon, type RunningDaemon } from "../index.js";
 import { listAllowed } from "./ignore.js";
-import { attachmentFile, chatPage, history, visibleIds } from "./history.js";
-import { actorFor } from "./roster.js";
+import { treeView } from "./files.js";
+import { attachmentFile, chatPage, history, startingHistory, visibleIds } from "./history.js";
+import { actorFor, endShare } from "./roster.js";
 import { createSharing } from "./share.js";
 import { callTeamTool, teamTools } from "./tools.js";
 
@@ -52,8 +53,10 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   const prompt = typeof content === "string" ? content : JSON.stringify(content);
   appendFileSync(process.env.FAKE_LOG, JSON.stringify({ prompt }) + "\\n");
   if (prompt.startsWith("HOLD ")) {
+    // Attached files are named on further lines.
+    const release = prompt.slice(5).split("\\n")[0];
     const timer = setInterval(() => {
-      if (existsSync(prompt.slice(5))) { clearInterval(timer); reply("released"); }
+      if (existsSync(release)) { clearInterval(timer); reply("released"); }
     }, 20);
   } else if (prompt === "USE TOOLS") {
     const calls = JSON.parse(readFileSync(process.env.FAKE_TOOLS, "utf8"));
@@ -73,6 +76,10 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     const body = await res.text();
     const data = body.startsWith("{") ? body : body.split("\\n").find((l) => l.startsWith("data: ")).slice(6);
     reply(JSON.stringify(JSON.parse(data).result ?? JSON.parse(data).error));
+  } else if (prompt === "FAIL AFTER TOOL") {
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_fail", name: "Bash", input: { command: "ls" } }] } });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_fail", content: "src" }] } });
+    out({ type: "result", subtype: "error_during_execution", is_error: true, result: "refused\\nPRIVATE-ACCOUNT dev@example.com" });
   } else if (prompt.includes("notes.pdf")) {
     // Told where an attached file was staged; a real answer need not repeat that.
     reply("read the file");
@@ -516,6 +523,157 @@ describe("starting to share", () => {
     }
   }, 30_000);
 
+  it("counts each file sent with a message in what the owner agrees to", async () => {
+    const h = await start();
+    const chat = await h.chat(h.workspaceId);
+    await h.turn(chat, "hello");
+    const before = await h.daemon.previewShare(h.workspaceId);
+    expect(before.attachments).toEqual([]);
+
+    await upload(h, chat, ID("1"), "notes.pdf", "PRIVATE-BYTES");
+    await sendFiles(h, chat, "with a file", [ID("1")]);
+    await expect(h.daemon.startShare(h.workspaceId, before.preview)).rejects.toMatchObject({ code: "stale" });
+    expect(existsSync(join(h.home, "team-shares.json"))).toBe(false);
+
+    const busy = await h.chat(h.workspaceId);
+    const release = join(h.root, "release");
+    await upload(h, busy, ID("2"), "held.pdf", "x");
+    const sent = await h.api("POST", `/api/chat/sessions/${busy}/turns`, {
+      prompt: `HOLD ${release}`, attachmentIds: [ID("2")],
+    });
+    expect(sent.status).toBe(202);
+    const after = await h.daemon.previewShare(h.workspaceId);
+    expect(after.attachments).toHaveLength(2);
+    expect(after.attachments).toEqual(expect.arrayContaining([{
+      tree: h.workspaceId, chat, attachment: expect.stringMatching(/^a-[0-9a-f]{32}$/), name: "notes.pdf",
+      mimeType: "application/pdf", size: 13,
+    }]));
+    expect(JSON.stringify(after)).not.toContain(ID("1"));
+    const wire = { version: 1, share: "share-1", request: "request-1", type: "preview", body: after };
+    expect(TeamResponseSchema.safeParse(wire).success).toBe(true);
+
+    // A reply that only finishes meanwhile changes nothing that was agreed to.
+    const sharing = h.daemon.startShare(h.workspaceId, after.preview);
+    await writeFile(release, "");
+    const share = await sharing;
+    const named = messages(await history(await owner(share), 0)).flatMap((m) => m.attachments ?? []);
+    expect(named.map((file) => file.attachment).sort()).toEqual(after.attachments.map((f) => f.attachment).sort());
+  }, 40_000);
+
+  it("refuses consent when a file is sent while the history is being put together", async () => {
+    const box = await sandbox();
+    const at = new Date().toISOString();
+    const state = {
+      sessionId: "chat-1", cwd: box.repo, title: "Chat", transcriptTruncated: false,
+      messages: [{ id: "m1", role: "user", text: "hi", timestamp: at, streaming: false, toolCalls: [] }],
+    } as unknown as ChatSessionState;
+    let asked = 0;
+    const sharing = createSharing({
+      homeDir: join(box.root, "home"),
+      workspaces: {
+        allWorkspaces: () => [{ id: "ws-1", name: "repo", cwd: box.repo, createdAt: at, updatedAt: at }],
+        settled: async () => {},
+      },
+      chats: {
+        list: () => [{ id: "chat-1", cwd: box.repo, archived: false }],
+        read: async () => ({ state, truncated: false }),
+        isBusy: () => false, isArchived: () => false, waitForIdle: async () => {},
+      },
+      // Asked last: after the chats were read for the last time, on the third go.
+      automations: async () => {
+        if (++asked === 3) {
+          state.messages.push({
+            id: "m2", role: "user", text: "", timestamp: at, streaming: false, toolCalls: [],
+            attachments: [{ id: ID("9"), name: "late.pdf", mimeType: "application/pdf", size: 1 }],
+          });
+        }
+        return [];
+      },
+      setups: () => [],
+    });
+    try {
+      const preview = await sharing.preview("ws-1");
+      await expect(sharing.startShare("ws-1", preview.preview)).rejects.toMatchObject({ code: "stale" });
+      expect(sharing.blocks(box.repo)).toBe(false);
+    } finally {
+      await sharing.close();
+    }
+  }, 30_000);
+
+  it("takes only what was in the shared folder from a worktree that has gone", async () => {
+    const h = await start();
+    await put(join(h.repo, "docs", "note.md"), "note\n");
+    git(h.repo, "add", "docs");
+    git(h.repo, "commit", "-m", "docs");
+    const made = await h.api("POST", `/api/workspaces/${h.workspaceId}/worktrees`, { branch: { kind: "new" } });
+    const gone = made.body.workspace as { id: string; cwd: string };
+    const below = await h.addWorkspace(join(h.repo, "src"));
+    const said = async (workspaceId: string, prompt: string) => {
+      const chat = await h.chat(workspaceId);
+      await h.turn(chat, prompt);
+      return chat;
+    };
+    await said(gone.id, "AT-ROOT");
+    const inside = await said(await h.addWorkspace(join(gone.cwd, "src")), "in the target");
+    await said(await h.addWorkspace(join(gone.cwd, "docs")), "IN-SIBLING");
+    await rm(gone.cwd, { recursive: true, force: true });
+
+    const preview = await h.daemon.previewShare(below);
+    expect(preview.trees).toContainEqual(expect.objectContaining({ tree: gone.id, chats: 1 }));
+    expect(preview.unplaced).toBe(2);
+    const events = await history(await owner(await h.share(below)), 0);
+    expect(chats(events).map((c) => c.chat)).toEqual([inside]);
+    for (const secret of ["AT-ROOT", "IN-SIBLING"]) expect(JSON.stringify(events)).not.toContain(secret);
+  }, 40_000);
+
+  it("refuses consent when the repository was replaced since the preview", async () => {
+    const h = await start();
+    const shown = await h.daemon.previewShare(h.workspaceId);
+    await rename(join(h.repo, ".git"), join(h.root, "old-git"));
+    git(h.repo, "init", "-b", "main");
+    git(h.repo, "add", "-A");
+    git(h.repo, "commit", "-m", "another");
+    await expect(h.daemon.startShare(h.workspaceId, shown.preview)).rejects.toMatchObject({ code: "stale" });
+  }, 30_000);
+
+  it("closes a tree whose folder or repository is no longer the one approved", async () => {
+    const h = await start();
+    const side = join(h.root, "side");
+    git(h.repo, "worktree", "add", "-b", "side", side);
+    const sideId = await h.addWorkspace(side);
+    const share = await h.share();
+    const plain = await h.share(h.otherId);
+    const seen = async (of: string, tree: string) =>
+      treeView(await owner(of), tree).then((view) => view.root, (error) => error.code as string);
+    expect([await seen(share, h.workspaceId), await seen(share, sideId), await seen(plain, h.otherId)])
+      .toEqual([h.repo, side, h.other]);
+
+    // The approved worktree is removed and another made at the same path.
+    git(h.repo, "worktree", "remove", "--force", side);
+    git(h.repo, "worktree", "add", side, "side");
+    expect(await seen(share, sideId)).toBe("not_found");
+
+    await rename(h.other, `${h.other}-moved`);
+    await put(join(h.other, "private.txt"), "PRIVATE");
+    expect(await seen(plain, h.otherId)).toBe("not_found");
+    await h.restart();
+    expect([await seen(share, h.workspaceId), await seen(share, sideId), await seen(plain, h.otherId)])
+      .toEqual([h.repo, "not_found", "not_found"]);
+
+    await rename(h.repo, `${h.repo}-moved`);
+    await put(join(h.repo, "private.txt"), "PRIVATE");
+    git(h.repo, "init", "-b", "main");
+    git(h.repo, "add", "-A");
+    git(h.repo, "commit", "-m", "another project");
+    expect(await seen(share, h.workspaceId)).toBe("not_found");
+    const linked = join(h.root, "linked");
+    git(h.repo, "worktree", "add", "-b", "linked", linked);
+    expect(await seen(share, await h.addWorkspace(linked))).toBe("not_found");
+    // Still nothing of the host's own runs where the shared project was.
+    expect((await h.api("POST", "/api/chat/sessions", { workspaceId: h.workspaceId, provider: "claude" })).status)
+      .toBe(409);
+  }, 40_000);
+
   it("does not share a project twice or a folder that overlaps a shared one", async () => {
     const h = await start();
     const below = await h.addWorkspace(join(h.repo, "src"));
@@ -558,6 +716,38 @@ describe("a start that does not finish", () => {
     await h.restart();
     await h.turn(await h.chat(h.workspaceId), "mine");
   }, 30_000);
+
+  it("keeps everything closed while a share's record is not on the list or cannot be checked", async () => {
+    const h = await start();
+    const share = await h.share();
+    const list = join(h.home, "team-shares.json");
+    const saved = await readFile(list, "utf8");
+    const status = async (workspaceId: string) =>
+      (await h.api("POST", "/api/chat/sessions", { workspaceId, provider: "claude" })).status;
+    const after = async (content: string | null) => {
+      if (content === null) await rm(list);
+      else await writeFile(list, content);
+      await h.restart();
+      return [await status(h.workspaceId), await status(h.otherId)];
+    };
+
+    expect(await after(null)).toEqual([409, 409]);
+    await expect(h.daemon.previewShare(h.otherId)).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await after("[]")).toEqual([409, 409]);
+    expect(await after(saved.replace(h.workspaceId, "another-project"))).toEqual([409, 409]);
+    expect(await after(saved)).toEqual([409, 201]);
+
+    const record = join(h.home, "team", `${share}.json`);
+    const good = await readFile(record);
+    await writeFile(record, "{ broken");
+    expect(await after(saved)).toEqual([409, 409]);
+    await writeFile(record, good);
+    expect(await after(saved)).toEqual([409, 201]);
+
+    // Once ended, a share needs no entry.
+    await endShare(await owner(share));
+    expect(await after("[]")).toEqual([201, 201]);
+  }, 40_000);
 
   it("keeps a shared project closed when its record has gone or the list is damaged", async () => {
     const h = await start();
@@ -863,6 +1053,46 @@ describe("shared history", () => {
     const said = messages(await history(await owner(share), 0)).filter((m) => m.role === "user");
     expect(said.map((m) => [m.text, m.attachments])).toEqual([["", undefined], ["", undefined]]);
   }, 40_000);
+
+  it("keeps the host's own error text out of history, whatever the turn did first", async () => {
+    const h = await start();
+    const chat = await h.chat(h.workspaceId);
+    const failed = await h.turn(chat, "FAIL AFTER TOOL");
+    expect(failed.messages.at(-1)).toMatchObject({ role: "assistant", hostError: true });
+    expect(failed.messages.at(-1)!.text).toContain("PRIVATE-ACCOUNT");
+    await h.restart();
+    expect((await h.state(chat)).messages.at(-1)).toMatchObject({ hostError: true });
+
+    const events = await history(await owner(await h.share()), 0);
+    expect(JSON.stringify(events)).not.toContain("PRIVATE-ACCOUNT");
+    expect(messages(events).map((m) => m.text)).toContain("Error: the reply failed");
+  }, 30_000);
+
+  it("replaces the host's error text in records made before it was marked", () => {
+    const at = new Date().toISOString();
+    const message = (id: string, role: "user" | "assistant", text: string, more: object = {}) =>
+      ({ id, role, text, timestamp: at, streaming: false, toolCalls: [], ...more });
+    const call = { id: "c", name: "Bash", summary: "ls", status: "done", input: "{}", output: "" };
+    const state = {
+      sessionId: "chat-1", cwd: "/Users/dev/app", title: "Chat",
+      messages: [
+        message("1", "assistant", "Error: PRIVATE one line", { toolCalls: [call] }),
+        message("2", "assistant", "Error: first\nPRIVATE second line"),
+        message("3", "assistant", "PRIVATE, worded otherwise", { hostError: true }),
+        message("4", "user", "Error: typed by a person"),
+        message("5", "assistant", "No error: all is well"),
+      ],
+    } as unknown as ChatSessionState;
+    const tree = { tree: "ws-1", name: "app", state: "active" as const, folders: [], files: new Set<string>() };
+    const events = startingHistory("share-1", "app", [tree], [
+      { tree: "ws-1", state, archived: false, truncated: false, files: new Map() },
+    ]);
+    expect(messages(events).map((m) => m.text)).toEqual([
+      "Error: the reply failed", "Error: the reply failed", "Error: the reply failed",
+      "Error: typed by a person", "No error: all is well",
+    ]);
+    expect(JSON.stringify(events)).not.toContain("PRIVATE");
+  });
 
   it("marks a chat whose start the host no longer has", async () => {
     const h = await start();

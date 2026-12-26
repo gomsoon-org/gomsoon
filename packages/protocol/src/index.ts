@@ -605,6 +605,8 @@ export const ChatMessageSchema = z.object({
   attachments: z.array(ChatAttachmentSchema).optional(),
   /** The daemon stopped before this reply was finished. */
   interrupted: z.boolean().optional(),
+  /** The text is the daemon's own account of a failed turn, not a reply. */
+  hostError: z.boolean().optional(),
   /** What a paired device was not sent of the start of a long message. */
   omitted: z
     .object({

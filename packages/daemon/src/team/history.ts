@@ -118,12 +118,28 @@ function hostNote(message: ChatMessage): boolean {
     (message.role === "user" && message.text.startsWith("[Gomsoon] "));
 }
 
+/**
+ * A failed turn's text is the host's own reason, which can name an account or a
+ * folder of its. Records made before the mark are told by how the reason starts.
+ */
 function textOf(message: ChatMessage): string {
-  // A failed turn's reason can name the account that was used.
-  const failed = message.role === "assistant" && !message.toolCalls.length && /^Error: [^\n]*$/.test(message.text);
+  const failed = message.role === "assistant" && (message.hostError || message.text.startsWith("Error: "));
   return failed ? "Error: the reply failed" : message.text;
 }
 
+/** The uploads sent with the messages that a share would take in. */
+export const sentFiles = (state: ChatSessionState): string[] =>
+  state.messages.flatMap((message) => (hostNote(message) ? [] : (message.attachments ?? []).map((file) => file.id)));
+
+/** What a share says of a chat's uploaded file. */
+export function teamFile(chat: string, id: string, { name, mimeType, size }: ChatAttachment) {
+  return {
+    attachment: attachmentRef(chat, id),
+    name: label(name, "file"),
+    mimeType: MIME_TYPE.test(mimeType) ? mimeType : "application/octet-stream",
+    size,
+  };
+}
 
 function itemsOf({ tree: id, state, archived, truncated, files }: HistoryChat, tree: HistoryTree): ChatItem[] {
   const chat = state.sessionId;
@@ -135,14 +151,7 @@ function itemsOf({ tree: id, state, archived, truncated, files }: HistoryChat, t
     const text = textOf(message);
     const attachments = (message.attachments ?? []).flatMap(({ id: file }) => {
       const stored = files.get(file);
-      if (!stored) return [];
-      const { name, mimeType, size } = stored;
-      return [{
-        attachment: attachmentRef(chat, file),
-        name: label(name, "file"),
-        mimeType: MIME_TYPE.test(mimeType) ? mimeType : "application/octet-stream",
-        size,
-      }];
+      return stored ? [teamFile(chat, file, stored)] : [];
     });
     // A message that was only a file is one, even when the file can no longer be named.
     const length = text.length || (message.attachments?.length ? 1 : 0);

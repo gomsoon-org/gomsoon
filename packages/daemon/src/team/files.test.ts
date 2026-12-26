@@ -5,7 +5,7 @@
  */
 import { execFileSync } from "node:child_process";
 import {
-  chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, truncate,
+  chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, truncate,
   unlink, writeFile,
 } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
@@ -74,6 +74,13 @@ const member: Actor = { share: "share-1", member: "member-1", role: "member", ep
 /** The host's own record of which folder each tree of the project is. */
 const trees = new Map<string, string>();
 
+/** What a host answers for a tree: where it is, and which folder that has to be. */
+async function named(path: string | undefined) {
+  if (path === undefined) return undefined;
+  const { dev, ino } = await stat(path, { bigint: true }).catch(() => ({ dev: 0n, ino: 0n }));
+  return { path, dev: String(dev), ino: String(ino) };
+}
+
 beforeEach(async () => {
   // The fixtures answer to no one's git settings.
   vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -84,7 +91,7 @@ beforeEach(async () => {
   trees.clear();
   configureTeamFiles({
     storage,
-    treeRoot: async (project, tree) => (project === "project-1" ? trees.get(tree) : undefined),
+    treeRoot: async (project, tree) => (project === "project-1" ? named(trees.get(tree)) : undefined),
   });
   openTeam(home);
   owner = await createShare("share-1", { project: "project-1", device: "device-1", name: "Owner" });
@@ -507,9 +514,16 @@ describe("a snapshot", () => {
     expect(await readdir(storage)).toEqual([]);
   });
 
+  it("refuses a folder other than the one the host answers for", async () => {
+    const root = await tree({ "a.txt": "a" });
+    const approved = await named(await folder("approved"));
+    configureTeamFiles({ storage, treeRoot: async () => ({ ...approved!, path: root }) });
+    await expect(listAllowed(owner, "main")).rejects.toMatchObject({ code: "not_found" });
+  });
+
   it("is never kept inside the project or in a folder others can read", async () => {
     const root = await tree({ "a.txt": "a" });
-    const treeRoot = async () => root;
+    const treeRoot = async () => named(root);
     configureTeamFiles({ storage: join(root, "snapshots"), treeRoot });
     await expect(snapshot(owner, "main")).rejects.toMatchObject({ code: "failed" });
     expect(await readdir(root)).toEqual(["a.txt"]);

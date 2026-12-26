@@ -169,6 +169,7 @@ const responses: [type: string, body: Json][] = [
   ["preview", {
     preview: "preview-1", policy: 1, runs: 1, automations: 0, omitted: 0, unplaced: 0,
     trees: [{ tree: "tree-1", name: "Example", chats: 3, archived: 1 }],
+    attachments: [{ ...place, attachment: "a-1", name: "plan.pdf", mimeType: "application/pdf", size: 12 }],
     notices: ["history", "command_output", "linux_only", "future_worktrees"],
     files: [{ tree: "tree-1", path: "src/app.ts", excluded: null }, { tree: "tree-1", path: ".env", excluded: "protected" }],
   }],
@@ -405,6 +406,18 @@ describe("team messages", () => {
     expect(page(item)).toBe(true);
     expect(page({ ...item, tree: "tree-2" })).toBe(false);
     expect(page({ ...item, chat: "chat-2" })).toBe(false);
+  });
+
+  it("shows the owner a file to be shared without its upload ID or place on the host", () => {
+    const file = { ...place, attachment: "a-1", name: "plan.pdf", mimeType: "application/pdf", size: 12 };
+    const preview = responses.find(([type]) => type === "preview")![1];
+    const shown = (attachment: object) => response("preview", { ...preview, attachments: [attachment] });
+    expect(shown(file)).toBe(true);
+    for (const extra of [{ id: "u".repeat(32) }, { path: "/Users/dev/a" }]) {
+      expect(shown({ ...file, ...extra })).toBe(false);
+    }
+    expect(shown({ ...file, name: "../a" })).toBe(false);
+    expect(shown({ attachment: "a-1", name: "plan.pdf", mimeType: "application/pdf", size: 12 })).toBe(false);
   });
 
   it("names a message's file only by reference, name, type and size", () => {

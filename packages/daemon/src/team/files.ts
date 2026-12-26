@@ -26,10 +26,10 @@ export function fileScope(path: string, ignored: boolean, ownerAllowed: boolean)
 
 export interface TeamFilesHost {
   /**
-   * The folder of one tree of a shared project, from the host's own records, or
-   * nothing when the project has no such tree.
+   * The folder of one tree of a shared project, from the host's own records, and
+   * which folder that has to be; nothing when the project has no such tree.
    */
-  treeRoot(project: string, tree: string): Promise<string | undefined>;
+  treeRoot(project: string, tree: string): Promise<{ path: string; dev: string; ino: string } | undefined>;
   /** A folder of the host's own, outside every project, for copies of shared files. */
   storage: string;
 }
@@ -86,11 +86,13 @@ export async function treeView(actor: Actor, tree: string): Promise<TreeView> {
     return { project: state.project, policy, grants: grants.filter((g) => g.tree === tree).map((g) => g.path) };
   });
   if (!host) throw new TeamError("unavailable");
-  const path = TeamIdSchema.safeParse(tree).success ? await host.treeRoot(seen.project, tree) : undefined;
-  if (!path) throw new TeamError("not_found");
-  const root = await realpath(path);
+  const named = TeamIdSchema.safeParse(tree).success ? await host.treeRoot(seen.project, tree) : undefined;
+  if (!named) throw new TeamError("not_found");
+  const root = await realpath(named.path);
   const info = await lstat(root, { bigint: true });
   if (!info.isDirectory()) throw new TeamError("failed");
+  // Another folder put there since the host looked is not the one it answered for.
+  if (String(info.dev) !== named.dev || String(info.ino) !== named.ino) throw new TeamError("not_found");
   return {
     project: seen.project, tree, root, storage: await privateStorage(root), dev: String(info.dev), ino: String(info.ino),
     grants: new Set(seen.grants), policy: seen.policy,
