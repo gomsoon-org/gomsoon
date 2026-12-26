@@ -893,6 +893,14 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       isBusy: (sessionId) => chatRuntime.isBusy(sessionId),
       isArchived: (sessionId) => chatRuntime.isArchived(sessionId),
       waitForIdle: (sessionId) => chatRuntime.waitForIdle(sessionId),
+      setArchived: async (sessionId, archived) => {
+        if (chatRuntime.peekSession(sessionId)) {
+          if (archived) await agentTools.archiveChat(sessionId);
+          else await chatRuntime.unarchiveSession(sessionId);
+        }
+        // An imported chat keeps its mark in the importer, whether or not it is open.
+        await agentTools.setImportedArchived(sessionId, archived);
+      },
     },
     automations: () => schedules!.folders(),
     setups: () => worktrees?.runningSetups() ?? [],

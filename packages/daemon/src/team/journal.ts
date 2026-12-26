@@ -15,7 +15,9 @@ import { statSync } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, unlink, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { TeamIdSchema, type Actor, type Invite, type TeamResponse } from "@gomsoon/protocol";
+import {
+  TeamIdSchema, type Actor, type ChatSessionProvider, type Invite, type TeamEvent, type TeamResponse,
+} from "@gomsoon/protocol";
 
 export type TeamErrorCode = Extract<TeamResponse, { type: "error" }>["body"]["code"];
 
@@ -71,6 +73,43 @@ export interface TeamInvite extends Invite {
   member?: string;
 }
 
+export type RunState = "queued" | "running" | "limited" | "completed" | "failed" | "cancelled" | "interrupted";
+export type HeldReason = Extract<Extract<TeamEvent, { type: "file" }>["body"], { state: "held" }>["reason"];
+
+/** One execution of one request, as far as it has to be known after a restart. */
+export interface TeamRun {
+  id: string;
+  /** The request that asked for it, which its history events name. */
+  request: string;
+  member: string;
+  epoch: number;
+  tree: string;
+  chat: string;
+  /** Set on the run that starts its chat. */
+  title?: string;
+  provider: ChatSessionProvider;
+  /** What was asked, kept so that only its author's explicit retry can ask it again. */
+  prompt: string;
+  attachments?: string[];
+  state: RunState;
+  /** Asked for before the run had ended. */
+  stop?: "cancel" | "archive";
+  retryOf?: string;
+  retriedAs?: string;
+  /** Why it did not complete. Only its author is to be told more than the history says. */
+  failure?: TeamErrorCode | "usage_limit";
+  /** The host's own copies for this run; its result folder is beside them. */
+  snapshot?: { id: string; root: string; tree: string };
+  /** Whether everything the VM held is in the result folder. */
+  collected?: boolean;
+  /** Why its changes must not be applied, or null when nothing rules that out yet. */
+  held?: HeldReason | null;
+  /** Whether there may be changes at all. */
+  changed?: boolean;
+  /** Whether the history has been told how it ended. */
+  reported?: boolean;
+}
+
 export interface TeamState {
   version: 1;
   share: string;
@@ -80,6 +119,7 @@ export interface TeamState {
   invites: TeamInvite[];
   /** What the host already answered, so that a repeated request is not run twice. */
   requests: { member: string; request: string; result: unknown }[];
+  runs?: TeamRun[];
   /** Runs in the order they finished. */
   completed: string[];
   /** What was decided about each finished run's changes. */

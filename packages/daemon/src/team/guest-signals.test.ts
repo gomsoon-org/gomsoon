@@ -24,6 +24,15 @@ const cooperative: Record<string, { forms: RegExp[]; imports?: string[] }> = {
     // "fs" and "path" belong to the file scripts it runs in the project VM.
     imports: ["./codex-rpc.js", "./guest.js", "./identity.js", "./login.js", "fs", "path"],
   },
+  // Each run has its own controller, handed only to the provider run.
+  "turns.ts": {
+    forms: [/\bnew AbortController\(\)/, /\babort: AbortController\b/, /\babort\.signal\b/],
+    imports: [
+      "node:crypto", "node:fs", "node:fs/promises", "node:path", "@gomsoon/protocol", "../attachments/store.js",
+      "./context.js", "./guest.js", "./history.js", "./ignore.js", "./journal.js", "./provider.js",
+      "./roster.js", "./snapshot.js", "./tools.js",
+    ],
+  },
   "identity.integration.test.ts": {
     forms: [
       /\bnew AbortController\(\)(?:\.signal\b)?/, /\bsignal = never\(\)/, /\bcontroller\.signal\b/,
@@ -82,6 +91,8 @@ it("allows only cooperative cancellation, and only where it is listed", () => {
     expect(signalLines("login.ts", line), line).toHaveLength(1);
   }
   expect(signalLines("provider.ts", 'import { spawn } from "node:child_process";')).toHaveLength(1);
+  expect(signalLines("turns.ts", 'import { spawn } from "node:child_process";')).toHaveLength(1);
+  expect(signalLines("turns.ts", "const run = spawn(command, { signal: live.abort.signal });")).toHaveLength(1);
   expect(signalLines("provider.ts", 'const run = await import("node:child_process");')).toHaveLength(1);
 });
 

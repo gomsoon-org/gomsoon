@@ -20,11 +20,13 @@ import { describeGit } from "../worktrees/describe.js";
 import { configureTeamFiles, guarded } from "./files.js";
 import {
   attachmentRef, configureTeamHistory, follow, sentFiles, startingHistory, teamFile,
-  type HistoryChat, type HistoryTree,
+  type Entry, type HistoryChat, type HistoryTree,
 } from "./history.js";
 import { insideGit, surveyFolder } from "./ignore.js";
 import { committed, openTeam, recordedShares, TeamError, transact } from "./journal.js";
 import { closeTeam, createShare, finishCleanup } from "./roster.js";
+import { deliver } from "./timeline.js";
+import { configureTeamTurns, createTurns, type TurnRuntime, type Turns } from "./turns.js";
 
 /** What the owner is shown before agreeing. `preview` names exactly this. */
 export type SharePreview = Extract<TeamResponse, { type: "preview" }>["body"];
@@ -52,11 +54,20 @@ export interface SharingHost {
     isBusy(id: string): boolean;
     isArchived(id: string): boolean;
     waitForIdle(id: string): Promise<void>;
+    /** Puts one of the host's own chats away, or brings it back, for a member who did. */
+    setArchived(id: string, archived: boolean): Promise<void>;
   };
   /** The folders of the automations that would still run. */
   automations(): Promise<string[]>;
   /** The setup commands of new worktrees that have not ended. */
   setups(): { folder: string; repository: string; ended: Promise<void> }[];
+  /**
+   * Told when a run completed with nothing holding its changes, after that was
+   * saved. Nothing is applied to a project unless this does it.
+   */
+  publish?(share: string, run: string): Promise<void>;
+  /** What runs a request; the real VM and provider when unset. */
+  runtime?: Partial<TurnRuntime>;
 }
 
 /** One shared project, as the host keeps it. Never leaves the host. */
@@ -177,7 +188,8 @@ export function createSharing(host: SharingHost) {
   let closing = false;
   let giveUp = () => {};
   const abandoned = new Promise<void>((resolve) => (giveUp = resolve));
-  const reading = new Map<string, Promise<TeamEvent[]>>();
+  const reading = new Map<string, Promise<unknown>>();
+  let turns: Turns | undefined;
 
   const ended = (scope: Scope) => committed(scope.share)?.ended === true;
   const active = () => scopes.filter((scope) => !ended(scope));
@@ -201,6 +213,18 @@ export function createSharing(host: SharingHost) {
     // Only the daemon that holds the team folder answers for what is in it.
     configureTeamFiles({ treeRoot, storage: copies });
     configureTeamHistory({ read: readInTurn, file: referredFile });
+    turns = createTurns({
+      read: readInTurn,
+      append,
+      upload: storedFile,
+      hold: (chat, ids) => uploads.reserve(chat, ids),
+      knows: (chat) => host.chats.list().some((found) => found.id === chat),
+      busy: (chat) => host.chats.isBusy(chat),
+      setArchived: (chat, archived) => host.chats.setArchived(chat, archived),
+      publish: host.publish?.bind(host),
+      runtime: host.runtime,
+    });
+    configureTeamTurns(turns);
   }
 
   /**
@@ -247,21 +271,38 @@ export function createSharing(host: SharingHost) {
       const gone = !!folder && !(await lstat(folder).catch(() => null));
       if (gone && tree.state === "active") changes.push({ type: "state", body: { ...tree, state: "removed" } });
     }
+    // A chat made for the team is not one of the host's, so only the history knows about it.
+    const own = new Set(chats.size ? host.chats.list().map((chat) => chat.id) : []);
     for (const chat of chats.values()) {
+      if (!own.has(chat.chat)) continue;
       const archived = host.chats.isArchived(chat.chat);
       if (archived !== chat.archived) changes.push({ type: "chat", body: { ...chat, archived } });
     }
     if (!changes.length) return saved;
     const events = follow(share, saved, changes);
     await save(historyFile(share), events);
+    deliver(share, events.slice(saved.length));
     return events;
   }
 
-  /** One read at a time for a share, so that no two add the same change. */
-  function readInTurn(share: string): Promise<TeamEvent[]> {
-    const next = (reading.get(share) ?? Promise.resolve([])).catch(() => []).then(() => guarded(() => read(share)));
+  /** One read or write of a share's history at a time, so that no two add to the same end. */
+  function inTurn<T>(share: string, job: () => Promise<T>): Promise<T> {
+    const next = (reading.get(share) ?? Promise.resolve()).catch(() => {}).then(() => guarded(job));
     reading.set(share, next);
     return next;
+  }
+
+  const readInTurn = (share: string): Promise<TeamEvent[]> => inTurn(share, () => read(share));
+
+  /** `allow` is asked right before the events are added; when it says no, none are. */
+  function append(share: string, request: string, entries: Entry[], allow?: () => boolean): Promise<void> {
+    return inTurn(share, async () => {
+      const saved = await read(share);
+      if (allow && !allow()) return;
+      const events = follow(share, saved, entries, request);
+      await save(historyFile(share), events);
+      deliver(share, events.slice(saved.length));
+    });
   }
 
   /** Whether a folder is the project's place in one of its repository's checkouts. */
@@ -539,6 +580,12 @@ export function createSharing(host: SharingHost) {
         await finishCleanup().catch((error: unknown) => {
           console.error("Some of what a closed share left is not cleared yet:", error);
         });
+        // Runs that the last daemon did not see end are told as interrupted, never run again.
+        for (const scope of lost ? [] : scopes) {
+          await turns?.recover(scope.share).catch((error: unknown) => {
+            console.error("Could not record how earlier shared runs ended:", error);
+          });
+        }
       }
     },
 
@@ -571,6 +618,9 @@ export function createSharing(host: SharingHost) {
       giveUp();
       await transition?.catch(() => undefined);
       if (!teamOpen) return;
+      // Before the record closes: what runs have done is collected and saved first.
+      await turns?.close();
+      configureTeamTurns(undefined);
       configureTeamHistory(undefined);
       await closeTeam();
     },

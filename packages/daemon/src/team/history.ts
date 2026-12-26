@@ -123,7 +123,7 @@ function hostNote(message: ChatMessage): boolean {
  * folder of its. Records made before the mark are told by how the reason starts.
  */
 function textOf(message: ChatMessage): string {
-  const failed = message.role === "assistant" && (message.hostError || message.text.startsWith("Error: "));
+  const failed = message.role === "assistant" && (message.hostError ?? message.text.startsWith("Error: "));
   return failed ? "Error: the reply failed" : message.text;
 }
 
@@ -175,15 +175,19 @@ function itemsOf({ tree: id, state, archived, truncated, files }: HistoryChat, t
   return items;
 }
 
-type Said = { type: "state"; body: EventOf<"state">["body"] } | { type: "chat"; body: ChatItem };
+/** An event before the host has given it its place. */
+export type Entry = TeamEvent extends infer Event
+  ? Event extends TeamEvent ? Pick<Event, "type" | "body"> : never
+  : never;
 
-/** Puts `bodies` after the last event of a share. */
-export function follow(share: string, events: TeamEvent[], bodies: Said[]): TeamEvent[] {
-  const request = `host-${randomUUID()}`;
+/** Puts `bodies` after the last event of a share, as caused by `request` or by the host itself. */
+export function follow(
+  share: string, events: TeamEvent[], bodies: Entry[], request = `host-${randomUUID()}`,
+): TeamEvent[] {
   let seq = events.at(-1)?.seq ?? 0;
   return [
     ...events,
-    ...bodies.map((event) => ({ version: 1 as const, share, request, seq: ++seq, ...event })),
+    ...bodies.map((event) => ({ version: 1 as const, share, request, seq: ++seq, ...event }) as TeamEvent),
   ];
 }
 

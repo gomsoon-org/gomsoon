@@ -58,6 +58,8 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     const timer = setInterval(() => {
       if (existsSync(release)) { clearInterval(timer); reply("released"); }
     }, 20);
+  } else if (prompt.startsWith("SAY ")) {
+    reply(prompt.slice(4));
   } else if (prompt === "USE TOOLS") {
     const calls = JSON.parse(readFileSync(process.env.FAKE_TOOLS, "utf8"));
     calls.forEach((call, i) => {
@@ -502,7 +504,7 @@ describe("starting to share", () => {
       },
       chats: {
         list: () => [], read: async () => null, isBusy: () => false, isArchived: () => false,
-        waitForIdle: async () => {},
+        waitForIdle: async () => {}, setArchived: async () => {},
       },
       automations: async () => [],
       // The second runs in a project that has nothing to do with the shared one.
@@ -577,7 +579,7 @@ describe("starting to share", () => {
       chats: {
         list: () => [{ id: "chat-1", cwd: box.repo, archived: false }],
         read: async () => ({ state, truncated: false }),
-        isBusy: () => false, isArchived: () => false, waitForIdle: async () => {},
+        isBusy: () => false, isArchived: () => false, waitForIdle: async () => {}, setArchived: async () => {},
       },
       // Asked last: after the chats were read for the last time, on the third go.
       automations: async () => {
@@ -1066,6 +1068,16 @@ describe("shared history", () => {
     const events = await history(await owner(await h.share()), 0);
     expect(JSON.stringify(events)).not.toContain("PRIVATE-ACCOUNT");
     expect(messages(events).map((m) => m.text)).toContain("Error: the reply failed");
+  }, 30_000);
+
+  it("keeps a reply that only happens to start like an error", async () => {
+    const h = await start();
+    const chat = await h.chat(h.workspaceId);
+    await h.turn(chat, "SAY Error: handling is what we should fix");
+
+    const events = await history(await owner(await h.share()), 0);
+    expect(messages(events).filter((m) => m.role === "assistant").map((m) => m.text))
+      .toEqual(["Error: handling is what we should fix"]);
   }, 30_000);
 
   it("replaces the host's error text in records made before it was marked", () => {

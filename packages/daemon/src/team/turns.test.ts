@@ -1,0 +1,893 @@
+/**
+ * Requests in a shared project, from the request to the kept result. The journal,
+ * membership, snapshot, history, sign-in and provider modules are the real ones.
+ * Only the Linux VM and the provider CLI inside it are stand-ins: no VM, account,
+ * network or provider is used.
+ */
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  TeamEventSchema, type Actor, type ChatSessionState, type TeamEvent, type TeamRequest, type TeamTyping,
+} from "@gomsoon/protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AttachmentStore } from "../attachments/store.js";
+import { handoff } from "./context.js";
+import { Egress } from "./egress.js";
+import { approveInvite, createInvite, enroll } from "./enrollment.js";
+import { resultWriter, sourceFrames } from "./guest-files.js";
+import type { CliEvents, CommandIo } from "./guest.js";
+import { attachmentRef, history } from "./history.js";
+import { closeTeam, actorFor, memberLogin, removeMember } from "./roster.js";
+import { openTeam, transact } from "./journal.js";
+import { createSharing, type Sharing, type SharingHost } from "./share.js";
+import { replay, watch } from "./timeline.js";
+import { accept, archive, canStop, collected, createTurns, restore } from "./turns.js";
+
+const host = vi.hoisted(() => ({
+  openGuest: undefined as unknown as (run: string, image: string) => Promise<unknown>,
+}));
+vi.mock("./guest.js", () => ({
+  openGuest: (run: string, image: string) => host.openGuest(run, image),
+  startCli: async (guest: { attach(events: CliEvents): unknown }, events: CliEvents) => guest.attach(events),
+  guestEgress: (guest: { egress: Egress }) => guest.egress,
+}));
+
+type Message = { id?: number | string; method?: string; params?: any; result?: any; error?: any };
+
+/** One turn the CLI was asked for; the test decides what happens in it. */
+interface Turn {
+  member: string;
+  prompt: string;
+  tools: string[];
+  interrupted: boolean;
+  say(text: string): void;
+  tool(name: string, args: unknown): Promise<any>;
+  finish(status?: string, errorInfo?: unknown): void;
+}
+
+let turns: Turn[] = [];
+let vms: FakeVm[] = [];
+/** Set on every project VM made from here on. */
+let broken = { collect: false, unsupported: false, sealed: false };
+
+class FakeVm {
+  readonly egress = new Egress(async () => {});
+  readonly log: string[] = [];
+  closed = false;
+  member = "";
+  failCollect = broken.collect;
+  private events?: CliEvents;
+  private sources: string[] = [];
+  private threads = 0;
+  private asked = 0;
+  private readonly tools = new Map<string, string[]>();
+  private readonly answers = new Map<string, (message: Message) => void>();
+
+  constructor(readonly run: string, readonly image: string, readonly work: string) {}
+
+  async stage(root: string) {
+    this.log.push("stage");
+    this.sources.push(root);
+    await cp(root, this.work, { recursive: true, verbatimSymlinks: true });
+  }
+
+  /** Only what the file tools of a run ask for; any other command does nothing. */
+  async exec(argv: string[], io?: CommandIo) {
+    this.log.push("exec");
+    if (argv[0] !== "node") {
+      io?.output?.(Buffer.from("ran " + argv.join(" ")));
+      return 0;
+    }
+    const path = join(this.work, argv[3]!);
+    if (io?.input) {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, io.input);
+    } else {
+      io?.output?.(await readFile(path));
+    }
+    return 0;
+  }
+
+  async collect(into: string) {
+    this.log.push("collect");
+    if (this.failCollect) throw new Error("Guest refused: the results could not be read");
+    const writer = await resultWriter(into, ...this.sources);
+    for await (const frame of await sourceFrames(this.work)) await writer.add(frame);
+    if (broken.unsupported) await writer.add({ t: "unsupported", path: "pipe" });
+    await writer.finish();
+    // The real writer gives a folder its mode last, whatever that allows.
+    if (broken.sealed) await chmod(join(into, "src"), 0o000);
+    return writer.links;
+  }
+
+  async close() {
+    this.log.push("close");
+    this.closed = true;
+    this.egress.close();
+    this.events?.end();
+  }
+
+  attach(events: CliEvents) {
+    this.events = events;
+    return { write: async (text: string) => { for (const row of text.trim().split("\n")) this.accept(JSON.parse(row)); } };
+  }
+
+  private emit(message: object) {
+    if (!this.closed) this.events!.data(JSON.stringify(message) + "\n");
+  }
+
+  private accept(message: Message) {
+    if (message.method === undefined) return this.answers.get(String(message.id))?.(message);
+    if (message.id === undefined) return;
+    const reply = (result: unknown) => queueMicrotask(() => this.emit({ id: message.id, result }));
+    switch (message.method) {
+      case "account/login/start":
+        reply({
+          type: "chatgptDeviceCode", loginId: "login-1", userCode: "ABCD-12345",
+          verificationUrl: "https://auth.openai.com/codex/device",
+        });
+        queueMicrotask(() => queueMicrotask(() =>
+          this.emit({ method: "account/login/completed", params: { loginId: "login-1", success: true } })));
+        return;
+      case "account/read": return reply({ account: { type: "chatgpt" } });
+      case "thread/start": {
+        const id = "thread-" + this.run + "-" + ++this.threads;
+        this.tools.set(id, message.params.dynamicTools.map((tool: { name: string }) => tool.name));
+        return reply({ isolatedDynamicTools: true, instructionSources: [], thread: { id } });
+      }
+      case "turn/start": {
+        const threadId: string = message.params.threadId;
+        const notify = (method: string, params: object) => this.emit({ method, params: { threadId, ...params } });
+        const turn: Turn = {
+          member: this.member,
+          prompt: message.params.input[0].text,
+          tools: this.tools.get(threadId)!,
+          interrupted: false,
+          say: (delta) => notify("item/agentMessage/delta", { delta }),
+          tool: (tool, args) => new Promise((resolve) => {
+            const id = "s" + this.run + ++this.asked;
+            this.answers.set(id, (answer) => resolve(answer.result));
+            this.emit({ id, method: "item/tool/call", params: { threadId, tool, arguments: args } });
+          }),
+          finish: (status = "completed", codexErrorInfo?) => notify("turn/completed", {
+            turn: { status, error: codexErrorInfo ? { codexErrorInfo } : null },
+          }),
+        };
+        turns.push(turn);
+        this.turnsById.set(threadId, turn);
+        return reply({ turn: { id: "turn-" + threadId } });
+      }
+      case "turn/interrupt":
+        this.turnsById.get(message.params.threadId)!.interrupted = true;
+        return reply({});
+      default: return reply({});
+    }
+  }
+  private readonly turnsById = new Map<string, Turn>();
+}
+
+const temporary: string[] = [];
+let works = "";
+host.openGuest = async (run, image) => {
+  const work = join(works, "vm-" + vms.length);
+  await mkdir(work);
+  const vm = new FakeVm(run, image, work);
+  vms.push(vm);
+  return vm;
+};
+const projectVms = () => vms.filter((vm) => vm.image === "default");
+
+async function folder() {
+  const path = await realpath(await mkdtemp(join(tmpdir(), "team-turns-")));
+  temporary.push(path);
+  return path;
+}
+
+async function until<T>(probe: () => T | Promise<T>): Promise<NonNullable<T>> {
+  const deadline = Date.now() + 8_000;
+  for (;;) {
+    const value = await probe();
+    if (value) return value as NonNullable<T>;
+    if (Date.now() > deadline) throw new Error("Timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+let sharing: Sharing | undefined;
+afterEach(async () => {
+  broken = { collect: false, unsupported: false, sealed: false };
+  for (const vm of vms) vm.failCollect = false;
+  await sharing?.close();
+  sharing = undefined;
+  turns = [];
+  vms = [];
+  while (temporary.length) await rm(temporary.pop()!, { recursive: true, force: true });
+});
+
+const NOW = "2026-01-01T00:00:00.000Z";
+
+/** A shared project with its owner and one member, both signed in to their own accounts. */
+async function shared(imported: Record<string, Partial<ChatSessionState>> = {}) {
+  works = await folder();
+  const home = await folder();
+  const repo = await folder();
+  await mkdir(join(repo, "src"));
+  await writeFile(join(repo, "src/app.ts"), "one\n");
+  await writeFile(join(repo, ".env"), "SECRET=1\n");
+
+  const archived = new Set<string>();
+  const published: { share: string; run: string; completed: string[] }[] = [];
+  /** Chats in which the owner has a turn of their own going. */
+  const busy = new Set<string>();
+  const hostChats = new Map(Object.entries(imported).map(([id, state]) => [id, {
+    sessionId: id, workspaceId: "ws-1", provider: "claude", title: "Before sharing", cwd: repo, mode: "full",
+    status: "idle", activeTurnId: null, quotaWait: null, pendingPermissions: [], messages: [],
+    transcriptTruncated: false, error: null, updatedAt: NOW, revision: 1, ...state,
+  } as ChatSessionState]));
+  const sharingHost: SharingHost = {
+    homeDir: home,
+    workspaces: {
+      allWorkspaces: () => [{ id: "ws-1", name: "repo", cwd: repo, createdAt: NOW, updatedAt: NOW }],
+      settled: async () => {},
+    },
+    chats: {
+      list: () => [...hostChats].map(([id, state]) => ({ id, cwd: state.cwd, archived: archived.has(id) })),
+      read: async (id) => ({ state: hostChats.get(id)!, truncated: false }),
+      isBusy: (id) => busy.has(id),
+      isArchived: (id) => archived.has(id),
+      waitForIdle: async () => {},
+      setArchived: async (id, on) => void (on ? archived.add(id) : archived.delete(id)),
+    },
+    automations: async () => [],
+    setups: () => [],
+    publish: async (share, run) => {
+      published.push({ share, run, completed: await transact(share, (state) => [...state.completed]) });
+    },
+  };
+  sharing = createSharing(sharingHost);
+  await sharing.open();
+  const preview = await sharing.preview("ws-1");
+  const share = await sharing.startShare("ws-1", preview.preview);
+  const owner = (await actorFor(share, "host"))!;
+  const link = await createInvite(owner);
+  await enroll(share, link.invite, "device-b", "Sam", link.secret);
+  await approveInvite(owner, link.invite, "device-b");
+  const member = (await actorFor(share, "device-b"))!;
+  for (const actor of [owner, member]) {
+    expect(await memberLogin(actor, "codex")).toBe("ready");
+    vms.at(-1)!.member = actor.member;
+  }
+  return { home, repo, share, owner, member, archived, busy, published, host: sharingHost };
+}
+
+let requests = 0;
+type Send = Extract<TeamRequest, { action: "send" }>;
+const send = (actor: Actor, text: string, body: Partial<Send["body"]> = {}): Send => ({
+  version: 1, share: actor.share, request: "req-" + ++requests, action: "send",
+  body: { tree: "ws-1", chat: null, provider: "codex", text, ...body },
+});
+const cancel = (actor: Actor, run: string): TeamRequest =>
+  ({ version: 1, share: actor.share, request: "req-" + ++requests, action: "cancel", body: { run } });
+const retry = (actor: Actor, run: string): TeamRequest =>
+  ({ version: 1, share: actor.share, request: "req-" + ++requests, action: "retry", body: { run } });
+const archiving = (actor: Actor, chat: string, confirmation?: string) => ({
+  version: 1 as const, share: actor.share, request: "req-" + ++requests, action: "archive" as const,
+  body: { tree: "ws-1", chat, ...(confirmation ? { confirmation } : {}) },
+});
+const restoring = (actor: Actor, chat: string) => ({
+  version: 1 as const, share: actor.share, request: "req-" + ++requests, action: "restore" as const,
+  body: { tree: "ws-1", chat },
+});
+
+const record = (share: string) => transact(share, (state) => structuredClone(state));
+const runOf = async (share: string, id: string) => (await record(share)).runs!.find((run) => run.id === id)!;
+/** The run has ended and its end is in the history. */
+const ended = (share: string, id: string) => until(async () => {
+  const run = await runOf(share, id);
+  return run.reported && run;
+});
+const statesOf = (events: TeamEvent[], run: string) => events.flatMap((event) =>
+  event.type === "state" && event.body.of === "run" && event.body.run === run ? [event.body.state] : []);
+const texts = (events: TeamEvent[], run: string) => {
+  const messages = new Map<string, string>();
+  for (const event of events) {
+    if (event.type !== "chat" || (event.body.of !== "message" && event.body.of !== "delta")) continue;
+    if (event.body.run !== run || (event.body.of === "message" && event.body.role !== "assistant")) continue;
+    messages.set(event.body.message, (messages.get(event.body.message) ?? "") + event.body.text);
+  }
+  return [...messages.values()].join("");
+};
+const chatOf = async (actor: Actor, run: string) => (await runOf(actor.share, run)).chat;
+const turn = (at: number) => until(() => turns[at]);
+const eventTypes = (events: TeamEvent[], type: TeamEvent["type"]) => events.filter((event) => event.type === type);
+
+describe("who may stop a run", () => {
+  it("does not transfer approval to a different member", () => {
+    const b: Actor = { share: "s", member: "b", role: "member", epoch: 2 };
+    expect(canStop(b, "a")).toBe(false);
+    expect(canStop(b, "b")).toBe(true);
+    expect(canStop({ share: "s", member: "o", role: "owner", epoch: 1 }, "a")).toBe(false);
+  });
+});
+
+/** Events of one chat, as the history holds them. */
+function said(bodies: { type: TeamEvent["type"]; body: unknown }[]): TeamEvent[] {
+  return bodies.map((event, at) =>
+    ({ version: 1, share: "s", request: "r", seq: at + 1, ...event }) as TeamEvent);
+}
+const place = { tree: "t", chat: "c" };
+const asked = (run: string, member: string, text: string) => [
+  { type: "chat" as const, body: {
+    of: "message", ...place, message: "u-" + run, member, run, role: "user", text, createdAt: NOW,
+  } },
+  { type: "state" as const, body: { of: "run", ...place, run, member, provider: "codex", state: "running" } },
+];
+const answered = (run: string, text: string) => [
+  { type: "chat" as const, body: {
+    of: "message", ...place, message: "a-" + run, member: "m1", run, role: "assistant", text, createdAt: NOW,
+  } },
+];
+const state = (run: string, member: string, to: string) =>
+  ({ type: "state" as const, body: { of: "run", ...place, run, member, provider: "codex", state: to } });
+
+describe("handing a conversation on", () => {
+  it("tells each result, what became of its changes and what is still running", () => {
+    const text = handoff(said([
+      ...asked("run-secret-1", "member-secret-a", "make it red"),
+      ...answered("run-secret-1", "Made it "),
+      { type: "chat", body: { of: "delta", ...place, message: "a-run-secret-1", run: "run-secret-1", text: "red." } },
+      state("run-secret-1", "member-secret-a", "completed"),
+      ...asked("run-secret-2", "member-secret-b", "make it blue"),
+      state("run-secret-2", "member-secret-b", "cancelled"),
+      { type: "file", body: {
+        of: "change", tree: "t", change: "run-secret-2", run: "run-secret-2", revision: 0, state: "held",
+        reason: "interrupted",
+      } },
+      ...asked("run-secret-3", "member-secret-b", "add tests"),
+    ]));
+    expect(text).toContain("make it red");
+    expect(text).toContain("Made it red.");
+    expect(text).toContain("not applied to the project");
+    expect(text).toContain("held (interrupted)");
+    expect(text).toContain("still running");
+    expect(text).not.toMatch(/secret/);
+  });
+
+  it("shortens a long conversation and says where the originals are", () => {
+    const events = said(Array.from({ length: 60 }, (_, at) => [
+      ...asked("run-" + at, "m1", "request number " + at + " " + "x".repeat(2_000)),
+      ...answered("run-" + at, "answer number " + at + " " + "y".repeat(2_000)),
+      state("run-" + at, "m1", "completed"),
+    ]).flat());
+    const text = handoff(events);
+    expect(text.length).toBeLessThan(48_000);
+    expect(text).toContain("answer number 59");
+    expect(text).toContain("request number 40 ");
+    expect(text).toContain("read_chat");
+    expect(text).toContain("chat c");
+  });
+});
+
+describe("a request in a shared chat", () => {
+  it("runs in its own VM and keeps the result apart from the project", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Change the app"));
+    const first = await turn(0);
+    const vm = projectVms()[0]!;
+    expect(vm.run).toBe(run);
+    expect(vm.log).toEqual(["stage"]);
+    expect(await readFile(join(vm.work, "src/app.ts"), "utf8")).toBe("one\n");
+    await expect(stat(join(vm.work, ".env"))).rejects.toThrow();
+    expect(first.prompt).toBe("Change the app");
+    expect(first.member).toBe(h.member.member);
+    expect(first.tools).toEqual(["run_command", "read_file", "write_file", "list_chats", "read_chat"]);
+
+    await first.tool("write_file", { path: "src/app.ts", content: "two\n" });
+    first.say("Do");
+    first.say("ne");
+    first.finish();
+    const done = await ended(h.share, run);
+
+    expect(done).toMatchObject({ state: "completed", held: null, member: h.member.member });
+    expect(vm.log).toEqual(["stage", "exec", "collect", "close"]);
+    expect(await readFile(join(h.repo, "src/app.ts"), "utf8")).toBe("one\n");
+    const kept = (await collected(h.share, run))!;
+    expect(await readFile(join(kept.result, "src/app.ts"), "utf8")).toBe("two\n");
+    expect(await readFile(join(dirname(kept.snapshot.root), "base/src/app.ts"), "utf8")).toBe("one\n");
+    expect(kept.links).toEqual([]);
+    const state = await record(h.share);
+    expect(state.completed).toEqual([run]);
+    expect(state.publications).toEqual([]);
+    expect(h.published).toEqual([{ share: h.share, run, completed: [run] }]);
+
+    const events = await history(h.owner, 0);
+    for (const event of events) expect(TeamEventSchema.safeParse(event).success).toBe(true);
+    expect(events.map((event) => event.seq)).toEqual(events.map((_, at) => at + 1));
+    expect(statesOf(events, run)).toEqual(["queued", "running", "completed"]);
+    expect(texts(events, run)).toBe("Done");
+    expect(eventTypes(events, "file")).toEqual([]);
+    const tools = events.flatMap((event) => (event.type === "chat" && event.body.of === "tool" ? [event.body] : []));
+    expect(tools.map((tool) => [tool.name, tool.status, tool.detail])).toEqual([
+      ["Write", "running", "src/app.ts"], ["Write", "done", "src/app.ts"],
+    ]);
+    expect(JSON.stringify(events)).not.toContain(h.home);
+    expect(JSON.stringify(events)).not.toContain("thread-");
+  });
+
+  it("is one run however often it is sent", async () => {
+    const h = await shared();
+    const request = send(h.member, "Only once");
+    const [a, b] = await Promise.all([accept(h.member, request), accept(h.member, request)]);
+    expect(a).toBe(b);
+    (await turn(0)).finish();
+    await ended(h.share, a);
+    expect(await accept(h.member, request)).toBe(a);
+    await expect(accept(h.member, { ...request, body: { ...request.body, text: "Something else" } }))
+      .rejects.toMatchObject({ code: "invalid" });
+    // The same ID from another member is that member's own request.
+    const other = await accept(h.owner, { ...request });
+    expect(other).not.toBe(a);
+    await turn(1);
+    await settle();
+    expect(turns).toHaveLength(2);
+    expect(projectVms()).toHaveLength(2);
+  });
+
+  it("runs beside another in the same chat and then hands both results on", async () => {
+    const h = await shared();
+    const one = await accept(h.member, send(h.member, "First job"));
+    const first = await turn(0);
+    const chat = await chatOf(h.member, one);
+    const two = await accept(h.owner, send(h.owner, "Second job", { chat }));
+    const second = await turn(1);
+    expect(projectVms()).toHaveLength(2);
+    expect(second.prompt).toContain("First job");
+    expect(second.prompt).toContain("still running");
+    expect(second.member).toBe(h.owner.member);
+
+    second.say("Error: is what the log says, and I fixed it");
+    second.finish();
+    await ended(h.share, two);
+    first.say("First done");
+    first.finish();
+    await ended(h.share, one);
+    expect((await record(h.share)).completed).toEqual([two, one]);
+
+    const three = await accept(h.member, send(h.member, "Third job", { chat }));
+    const third = await turn(2);
+    expect(third.prompt).toContain("First done");
+    expect(third.prompt).toContain("Error: is what the log says, and I fixed it");
+    expect(third.prompt).toContain("not applied to the project");
+    expect(third.prompt).not.toContain("still running");
+    expect(third.prompt.endsWith("Third job")).toBe(true);
+    third.finish();
+    await ended(h.share, three);
+  });
+
+  it("starts nothing for a provider, model or mode that was not proven here", async () => {
+    const h = await shared();
+    for (const body of [
+      { provider: "claude" as const }, { model: "some-model" }, { reasoningEffort: "high" },
+      { mode: "full" as const }, { mode: "ask" as const }, { mode: "plan" as const },
+    ]) {
+      await expect(accept(h.member, send(h.member, "No", body))).rejects.toMatchObject({ code: "unsupported" });
+    }
+    await expect(accept(h.member, send(h.member, "No", { tree: "elsewhere" })))
+      .rejects.toMatchObject({ code: "not_found" });
+    await expect(accept(h.member, send(h.member, "No", { chat: "chat-unknown" })))
+      .rejects.toMatchObject({ code: "not_found" });
+    await expect(accept(h.member, { ...send(h.member, "No"), share: "share-other" }))
+      .rejects.toMatchObject({ code: "not_allowed" });
+    await expect(accept({ ...h.member, epoch: 7 }, send(h.member, "No"))).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(accept(h.member, { ...send(h.member, "No"), extra: 1 } as TeamRequest))
+      .rejects.toMatchObject({ code: "invalid" });
+    expect(projectVms()).toEqual([]);
+    expect((await record(h.share)).runs ?? []).toEqual([]);
+  });
+
+  it("offers the run the shared chats only, through its author's own access", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Look around"));
+    const only = await turn(0);
+    const chat = await chatOf(h.member, run);
+    const listed = await only.tool("list_chats", {});
+    expect(listed.contentItems[0].text).toContain(chat);
+    const page = await only.tool("read_chat", { chat });
+    expect(page.contentItems[0].text).toContain("Look around");
+    expect((await only.tool("read_chat", { chat: "chat-of-someone-else" })).success).toBe(false);
+    only.finish();
+    await ended(h.share, run);
+  });
+
+  it("goes on with a chat from before sharing as text, whatever provider it had", async () => {
+    const h = await shared({
+      "chat-old": {
+        nativeId: "NATIVE-SESSION-1",
+        messages: [
+          { id: "1", role: "user", text: "Why does it fail?", timestamp: NOW, streaming: false, toolCalls: [] },
+          {
+            id: "2", role: "assistant", text: "Error: ENOENT is in the log.", hostError: false, timestamp: NOW,
+            streaming: false, toolCalls: [],
+          },
+        ],
+      },
+    });
+    const run = await accept(h.member, send(h.member, "Continue", { chat: "chat-old" }));
+    const only = await turn(0);
+    expect(only.prompt).toContain("Why does it fail?");
+    expect(only.prompt).toContain("Error: ENOENT is in the log.");
+    expect(only.prompt).not.toContain("NATIVE-SESSION-1");
+    expect(only.prompt).not.toContain(h.repo);
+    only.finish();
+    await ended(h.share, run);
+  });
+
+  it("names an attached file by reference and gives its text to the run", async () => {
+    const h = await shared();
+    const first = await accept(h.member, send(h.member, "Start"));
+    (await turn(0)).finish();
+    await ended(h.share, first);
+    const chat = await chatOf(h.member, first);
+    const uploads = new AttachmentStore(h.home);
+    const upload = async (id: string, name: string, mimeType: string, bytes: Buffer) => {
+      await uploads.create(chat, { uploadId: id, name, mimeType, size: bytes.length });
+      await uploads.append(chat, id, 0, bytes.toString("base64"));
+      return id;
+    };
+    const notes = await upload("a".repeat(32), "notes.txt", "text/plain", Buffer.from("remember the milk"));
+    const image = await upload("b".repeat(32), "shot.png", "image/png", Buffer.from([0x89, 0x50, 0, 0xff]));
+
+    await expect(accept(h.member, send(h.member, "See", { chat, attachments: [image] })))
+      .rejects.toMatchObject({ code: "unsupported" });
+    await expect(accept(h.member, send(h.member, "See", { chat, attachments: ["c".repeat(32)] })))
+      .rejects.toMatchObject({ code: "not_found" });
+    expect((await record(h.share)).runs).toHaveLength(1);
+
+    const run = await accept(h.member, send(h.member, "Read it", { chat, attachments: [notes] }));
+    const second = await turn(1);
+    expect(second.prompt).toContain("remember the milk");
+    const events = await history(h.owner, 0);
+    const message = events.flatMap((event) =>
+      event.type === "chat" && event.body.of === "message" && event.body.run === run ? [event.body] : [])[0]!;
+    expect(message.attachments).toEqual([
+      { attachment: attachmentRef(chat, notes), name: "notes.txt", mimeType: "text/plain", size: 17 },
+    ]);
+    expect(JSON.stringify(events)).not.toContain(notes);
+    second.finish();
+    await ended(h.share, run);
+  });
+
+  it("holds a result with something the host cannot take, and keeps the rest of it", async () => {
+    const h = await shared();
+    broken.unsupported = true;
+    const run = await accept(h.member, send(h.member, "Make a pipe"));
+    const only = await turn(0);
+    await only.tool("write_file", { path: "src/new.ts", content: "kept\n" });
+    only.finish();
+    expect(await ended(h.share, run)).toMatchObject({ state: "completed", held: "unsupported" });
+    const kept = (await collected(h.share, run))!;
+    expect(await readFile(join(kept.result, "src/new.ts"), "utf8")).toBe("kept\n");
+    expect(kept.links).toEqual([{ path: "pipe", unsupported: true }]);
+    expect(h.published).toEqual([]);
+    expect(eventTypes(await history(h.owner, 0), "file")).toMatchObject([
+      { body: { of: "change", change: run, run, state: "held", reason: "unsupported" } },
+    ]);
+  });
+});
+
+describe("stopping a run", () => {
+  it("is for its author alone, and keeps what it had done", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Long job"));
+    const only = await turn(0);
+    await only.tool("write_file", { path: "src/half.ts", content: "half\n" });
+    await expect(accept(h.owner, cancel(h.owner, run))).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(accept(h.member, cancel(h.member, "run-unknown"))).rejects.toMatchObject({ code: "not_found" });
+
+    expect(await accept(h.member, cancel(h.member, run))).toBe(run);
+    expect(await ended(h.share, run)).toMatchObject({ state: "cancelled", held: "interrupted" });
+    await until(() => only.interrupted);
+    expect(projectVms()[0]!.log).toEqual(["stage", "exec", "collect", "close"]);
+    expect(await readFile(join((await collected(h.share, run))!.result, "src/half.ts"), "utf8")).toBe("half\n");
+    expect((await record(h.share)).completed).toEqual([]);
+    expect(h.published).toEqual([]);
+    const events = await history(h.owner, 0);
+    expect(statesOf(events, run)).toEqual(["queued", "running", "cancelled"]);
+    expect(eventTypes(events, "file")).toMatchObject([{ body: { state: "held", reason: "interrupted" } }]);
+  });
+
+  it("cannot be asked again while it is still going, and holds up nothing else", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Long job"));
+    const only = await turn(0);
+    await expect(accept(h.member, retry(h.member, run))).rejects.toMatchObject({ code: "stale" });
+    const other = await accept(h.owner, send(h.owner, "Meanwhile"));
+    (await turn(1)).finish();
+    await ended(h.share, other);
+    only.finish();
+    await ended(h.share, run);
+    await expect(accept(h.member, retry(h.member, run))).rejects.toMatchObject({ code: "stale" });
+    expect(turns).toHaveLength(2);
+  });
+
+  it("happens when its author is removed, without losing the partial work", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Long job"));
+    const only = await turn(0);
+    await only.tool("write_file", { path: "src/half.ts", content: "half\n" });
+    only.say("before");
+    await until(async () => texts(await history(h.owner, 0), run) === "before");
+
+    await removeMember(h.owner, h.member.member);
+    // The removal is answered only once the work is safe and the VM gone.
+    expect(projectVms()[0]!.log).toEqual(["stage", "exec", "collect", "close"]);
+    only.say("after");
+    expect(await ended(h.share, run)).toMatchObject({ state: "cancelled", held: "requester_removed" });
+    await settle();
+    expect(texts(await history(h.owner, 0), run)).toBe("before");
+    expect(await readFile(join((await collected(h.share, run))!.result, "src/half.ts"), "utf8")).toBe("half\n");
+    expect((await record(h.share)).completed).toEqual([]);
+    expect(h.published).toEqual([]);
+    await expect(accept(h.member, send(h.member, "Again"))).rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it("waits for the author's limit without retrying by itself, while others go on", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Costly job"));
+    (await turn(0)).finish("failed", "usageLimitExceeded");
+    expect(await ended(h.share, run)).toMatchObject({ state: "limited", held: "interrupted" });
+    let events = await history(h.owner, 0);
+    expect(eventTypes(events, "limit")).toMatchObject([{ body: { run, state: "waiting" } }]);
+    expect(eventTypes(events, "error")).toEqual([]);
+    expect(statesOf(events, run)).toEqual(["queued", "running", "queued"]);
+
+    const other = await accept(h.owner, send(h.owner, "Unrelated", { chat: await chatOf(h.member, run) }));
+    const second = await turn(1);
+    expect(second.prompt).toContain("usage limit");
+    second.finish();
+    await ended(h.share, other);
+    await settle();
+    expect(turns).toHaveLength(2);
+
+    await expect(accept(h.owner, retry(h.owner, run))).rejects.toMatchObject({ code: "not_allowed" });
+    const again = retry(h.member, run);
+    const next = await accept(h.member, again);
+    expect(next).not.toBe(run);
+    expect(await accept(h.member, again)).toBe(next);
+    await expect(accept(h.member, retry(h.member, run))).rejects.toMatchObject({ code: "stale" });
+    const third = await turn(2);
+    expect(third.prompt.endsWith("Costly job")).toBe(true);
+    third.finish();
+    await ended(h.share, next);
+    events = await history(h.owner, 0);
+    expect(eventTypes(events, "limit")).toMatchObject([
+      { body: { run, state: "waiting" } }, { body: { run, state: "cleared" } },
+    ]);
+    expect(statesOf(events, run).at(-1)).toBe("cancelled");
+    expect(turns).toHaveLength(3);
+  });
+
+  it("can be given up while it waits for a limit", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Costly job"));
+    (await turn(0)).finish("failed", "usageLimitExceeded");
+    await ended(h.share, run);
+    await accept(h.member, cancel(h.member, run));
+    expect(await ended(h.share, run)).toMatchObject({ state: "cancelled" });
+    expect(eventTypes(await history(h.owner, 0), "limit")).toMatchObject([
+      { body: { state: "waiting" } }, { body: { state: "cleared" } },
+    ]);
+    expect(turns).toHaveLength(1);
+  });
+
+  it("tells an expired sign-in apart from a used-up limit", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Job"));
+    (await turn(0)).finish("failed", "unauthorized");
+    expect(await ended(h.share, run)).toMatchObject({ state: "failed", failure: "sign_in_required" });
+    const events = await history(h.owner, 0);
+    expect(eventTypes(events, "limit")).toEqual([]);
+    expect(eventTypes(events, "error")).toMatchObject([{ body: { code: "sign_in_required", run } }]);
+    expect((await record(h.share)).completed).toEqual([]);
+  });
+
+  it("counts work as collected when the run left a folder unreadable", async () => {
+    const h = await shared();
+    broken.sealed = true;
+    const run = await accept(h.member, send(h.member, "Seal it"));
+    (await turn(0)).finish();
+    expect(await ended(h.share, run)).toMatchObject({ collected: true, held: "unsupported" });
+    expect(projectVms()[0]!.closed).toBe(true);
+    const kept = (await collected(h.share, run))!;
+    await chmod(join(kept.result, "src"), 0o700);
+    expect(await readFile(join(kept.result, "src/app.ts"), "utf8")).toBe("one\n");
+  });
+
+  it("keeps the VM open while its work cannot be collected", async () => {
+    const h = await shared();
+    broken.collect = true;
+    const run = await accept(h.member, send(h.member, "Job"));
+    const only = await turn(0);
+    await only.tool("write_file", { path: "src/new.ts", content: "kept\n" });
+    only.finish();
+    expect(await ended(h.share, run)).toMatchObject({ state: "failed", held: "unsupported" });
+    const vm = projectVms()[0]!;
+    expect(vm.closed).toBe(false);
+    expect(await collected(h.share, run)).toBeUndefined();
+    expect((await record(h.share)).completed).toEqual([]);
+
+    vm.failCollect = false;
+    await sharing!.close();
+    expect(vm.closed).toBe(true);
+    openTeam(h.home);
+    expect(await readFile(join((await collected(h.share, run))!.result, "src/new.ts"), "utf8")).toBe("kept\n");
+    await closeTeam();
+  });
+});
+
+describe("putting a chat away", () => {
+  it("shows what would stop and lets only the owner stop another's work", async () => {
+    const h = await shared();
+    const mine = await accept(h.member, send(h.member, "Member job"));
+    await turn(0);
+    const chat = await chatOf(h.member, mine);
+    const theirs = await accept(h.owner, send(h.owner, "Owner job", { chat }));
+    await turn(1);
+
+    const asked = await archive(h.member, archiving(h.member, chat));
+    expect(asked).toMatchObject({ confirmation: expect.any(String) });
+    expect("runs" in asked && asked.runs.map((run) => run.run).sort()).toEqual([mine, theirs].sort());
+    await expect(archive(h.member, archiving(h.member, chat, (asked as { confirmation: string }).confirmation)))
+      .rejects.toMatchObject({ code: "not_allowed" });
+    expect((await runOf(h.share, mine)).state).toBe("running");
+
+    const owners = await archive(h.owner, archiving(h.owner, chat)) as { confirmation: string };
+    const late = await accept(h.member, send(h.member, "One more", { chat }));
+    await turn(2);
+    await expect(archive(h.owner, archiving(h.owner, chat, owners.confirmation)))
+      .rejects.toMatchObject({ code: "stale" });
+    const again = await archive(h.owner, archiving(h.owner, chat)) as { confirmation: string };
+    expect(await archive(h.owner, archiving(h.owner, chat, again.confirmation))).toEqual({ archived: true });
+    for (const run of [mine, theirs, late]) {
+      expect(await ended(h.share, run)).toMatchObject({ state: "cancelled", held: "interrupted" });
+    }
+    await expect(accept(h.member, send(h.member, "No", { chat }))).rejects.toMatchObject({ code: "not_allowed" });
+    await expect(accept(h.member, retry(h.member, mine))).rejects.toMatchObject({ code: "not_allowed" });
+    // Reading again must not bring it back.
+    const chats = async () => (await history(h.member, 0))
+      .flatMap((event) => (event.type === "chat" && event.body.of === "chat" && event.body.chat === chat
+        ? [event.body.archived] : []));
+    expect((await chats()).at(-1)).toBe(true);
+    expect((await chats()).at(-1)).toBe(true);
+
+    await restore(h.member, restoring(h.member, chat));
+    expect((await chats()).at(-1)).toBe(false);
+    const after = await accept(h.member, send(h.member, "Back", { chat }));
+    (await turn(3)).finish();
+    await ended(h.share, after);
+  });
+
+  it("counts the owner's own turn in a host chat as running work", async () => {
+    const h = await shared({ "chat-old": {} });
+    h.busy.add("chat-old");
+    const asked = await archive(h.member, archiving(h.member, "chat-old"));
+    expect(asked).toMatchObject({ runs: [{ run: expect.any(String), member: h.owner.member }] });
+    await expect(archive(h.member, archiving(h.member, "chat-old", (asked as { confirmation: string }).confirmation)))
+      .rejects.toMatchObject({ code: "not_allowed" });
+    expect([...h.archived]).toEqual([]);
+    const owners = await archive(h.owner, archiving(h.owner, "chat-old")) as { confirmation: string };
+    expect(await archive(h.owner, archiving(h.owner, "chat-old", owners.confirmation))).toEqual({ archived: true });
+    expect([...h.archived]).toEqual(["chat-old"]);
+  });
+
+  it("needs no confirmation when nothing would stop, and reaches the host's own chat", async () => {
+    const h = await shared({ "chat-old": {} });
+    expect(await archive(h.member, archiving(h.member, "chat-old"))).toEqual({ archived: true });
+    expect([...h.archived]).toEqual(["chat-old"]);
+    await restore(h.member, restoring(h.member, "chat-old"));
+    expect([...h.archived]).toEqual([]);
+  });
+});
+
+describe("following a shared chat", () => {
+  it("sends each member what they may still see, and only what they missed", async () => {
+    const h = await shared();
+    const seen: (TeamEvent | TeamTyping)[] = [];
+    const mine: (TeamEvent | TeamTyping)[] = [];
+    const before = (await history(h.member, 0)).at(-1)!.seq;
+    const link = watch(h.member, (message) => mine.push(message));
+    const other = watch(h.owner, (message) => seen.push(message));
+
+    const run = await accept(h.member, send(h.member, "Job"));
+    const only = await turn(0);
+    const chat = await chatOf(h.member, run);
+    link.typing("ws-1", chat, true);
+    expect(seen.at(-1)).toMatchObject({ type: "typing", body: { member: h.member.member, active: true } });
+    expect(mine.filter((message) => message.type === "typing")).toEqual([]);
+    link.close();
+    expect(seen.at(-1)).toMatchObject({ type: "typing", body: { active: false } });
+    // A closed connection ends the typing, not the run.
+    only.finish();
+    await ended(h.share, run);
+
+    const missed = await replay(h.member, before);
+    expect(missed[0]!.seq).toBe(before + 1);
+    expect(statesOf(missed, run)).toEqual(["queued", "running", "completed"]);
+    expect(seen.filter((message) => message.type !== "typing")).toEqual(missed);
+    expect(JSON.stringify(missed)).not.toContain('"typing"');
+    expect(await replay(h.member, missed.at(-1)!.seq)).toEqual([]);
+
+    const after: (TeamEvent | TeamTyping)[] = [];
+    watch(h.member, (message) => after.push(message));
+    await removeMember(h.owner, h.member.member);
+    const next = await accept(h.owner, send(h.owner, "Private now"));
+    (await turn(1)).finish();
+    await ended(h.share, next);
+    expect(after).toEqual([]);
+    await expect(replay(h.member, 0)).rejects.toMatchObject({ code: "not_allowed" });
+    expect(() => watch(h.member, () => {})).toThrow("not_allowed");
+    other.close();
+  });
+});
+
+describe("the host stopping", () => {
+  it("does not take a run that is just starting for one left behind", async () => {
+    const h = await shared();
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    let appends = 0;
+    // A coordinator of its own, whose first write of history takes its time.
+    const own = createTurns({
+      read: async () => [],
+      append: async () => { if (++appends === 1) await slow; },
+      upload: async () => undefined,
+      hold: async () => { throw new Error("no files here"); },
+      knows: () => false,
+      busy: () => false,
+      setArchived: async () => {},
+    });
+    const starting = own.accept(h.member, send(h.member, "Job"));
+    await until(() => appends);
+    const recovering = own.recover(h.share);
+    await settle();
+    expect((await record(h.share)).runs).toMatchObject([{ state: "queued" }]);
+    release();
+    const run = await starting;
+    await recovering;
+    (await turn(0)).finish();
+    expect(await ended(h.share, run)).toMatchObject({ state: "completed" });
+    await own.close();
+  });
+
+  it("stops its runs as interrupted and never runs one again by itself", async () => {
+    const h = await shared();
+    const request = send(h.member, "Long job");
+    const run = await accept(h.member, request);
+    const only = await turn(0);
+    await only.tool("write_file", { path: "src/half.ts", content: "half\n" });
+    await sharing!.close();
+    expect(projectVms()[0]!.log).toEqual(["stage", "exec", "collect", "close"]);
+    await expect(accept(h.member, send(h.member, "Late"))).rejects.toMatchObject({ code: "unavailable" });
+
+    openTeam(h.home);
+    expect(await runOf(h.share, run)).toMatchObject({ state: "interrupted", held: "interrupted" });
+    // As if the daemon had died after collecting, before it could record that.
+    await transact(h.share, (state) =>
+      Object.assign(state.runs![0]!, { state: "running", reported: false, collected: false }));
+    await closeTeam();
+    const vmsBefore = vms.length;
+    sharing = createSharing(h.host);
+    await sharing.open();
+    expect(await ended(h.share, run)).toMatchObject({ state: "interrupted" });
+    const events = await history((await actorFor(h.share, "host"))!, 0);
+    expect(statesOf(events, run).at(-1)).toBe("interrupted");
+    expect(await readFile(join((await collected(h.share, run))!.result, "src/half.ts"), "utf8")).toBe("half\n");
+    // The client that never heard back asks again, and is told of the same run.
+    expect(await accept((await actorFor(h.share, "device-b"))!, request)).toBe(run);
+    await settle();
+    expect(turns).toHaveLength(1);
+    expect(vms).toHaveLength(vmsBefore);
+  });
+});

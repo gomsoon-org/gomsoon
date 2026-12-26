@@ -1435,6 +1435,8 @@ export class ChatRuntimeManager {
       timestamp: now,
       streaming: true,
       toolCalls: [],
+      // Says that the text is the reply's own, whatever it starts with.
+      hostError: false,
     };
 
     this.applySettings(state, { mode, model, reasoningEffort });
