@@ -10,7 +10,8 @@ import { TeamPathSchema, type Actor } from "@gomsoon/protocol";
 import { runGit } from "../git/run-git.js";
 import { readRepositoryFile } from "../worktrees/repository-file.js";
 import {
-  fileScope, guarded, isProtected, privateStorage, reading, stillCurrent, treeView, within, type Stamp, type TreeView,
+  fileScope, guarded, isProtected, privateStorage, reading, stillCurrent, tornFolders, treeView, within,
+  type Stamp, type TreeView,
 } from "./files.js";
 import { TeamError, transact } from "./journal.js";
 import { requireOwner } from "./roster.js";
@@ -186,6 +187,7 @@ export async function survey({ root, storage, grants }: TreeView): Promise<Surve
   const links: { path: string; ignored: boolean }[] = [];
   const grantedBelow = (folder: string) => [...grants].some((path) => path.startsWith(folder + "/"));
   const atTop = await inRepository(root);
+  const torn = tornFolders();
 
   let level: Folder[] = [{ path: "", ignored: false }];
   // One level at a time, so that the rules files above a name are all known.
@@ -193,6 +195,11 @@ export async function survey({ root, storage, grants }: TreeView): Promise<Surve
     const found: { path: string; folder: Folder; info: Awaited<ReturnType<typeof stampOf>> }[] = [];
     for (const folder of level) {
       const full = join(root, folder.path);
+      // A folder with part of a change can have been moved to where this goes.
+      if (torn.size) {
+        const found = await lstat(full, { bigint: true });
+        if (torn.has(`${found.dev}:${found.ino}`)) throw new TeamError("unavailable");
+      }
       const raw = await namesIn(full);
       const names = raw.map((name) => name.toString("utf8"));
       // A repository without a work tree holds history, which is not shared.

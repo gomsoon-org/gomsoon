@@ -3,21 +3,26 @@
  * was cut short. Beside the run's copies are kept what each path had and what it
  * is to have, and a note of each path before it is touched.
  *
- * A path is written only while it holds what it had. It is put back only when it
- * was noted and holds what was written. A change made elsewhere at a noted path
- * closes the folder; anywhere else it makes what was written come out again. Of
- * what else is in the tree, only the very files and folders noted as made here
- * are removed.
+ * A file that is to be replaced or removed is first moved out of the tree, in one
+ * step, and then looked at: an edit saved since the last look is put back. The
+ * new file then goes only where nothing is. What was moved out is kept until the
+ * whole change is in, and taking back returns that very file. Every path, also one
+ * with nothing to write, is looked at again before the change is called done, and
+ * the tree's folder before each step. A change made elsewhere is never written
+ * over: where it stands on a noted path the folder is closed, anywhere else what
+ * was written comes out again.
  *
- * A new file or link is put in place so that it cannot write over one that has
- * appeared. The system has no such guard for replacing or removing a file: an
- * edit made between the last look and that one call is lost, as is one a program
- * goes on to write into a file that has been replaced. On a volume without hard
- * links a new file is renamed into place, which has the same gap.
+ * What this does not give. A step is several calls, so a path can be seen without
+ * its file between them, and a folder exchanged between the last look and the
+ * call after it gets that one call. A program that holds a file open and writes
+ * into it after the change is done writes into a copy that is no longer there. A
+ * volume without hard links cannot put a file only where nothing is, and gets
+ * nothing written.
  */
 import {
   chmod, link, lstat, mkdir, open, readdir, readFile, readlink, rename, rm, rmdir, symlink, unlink,
 } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import { decide } from "./conflicts.js";
 import { writing } from "./files.js";
@@ -27,10 +32,13 @@ import { folded, parents, releaseSnapshot, type FileChange, type Snapshot } from
 
 export { readable } from "./files.js";
 
+/** What a step can leave at a path: a run changes files or deletes. */
+type Written = Extract<LiveState, { type: "file" | "missing" }>;
+
 interface Step {
   path: string;
   before: LiveState;
-  after: LiveState;
+  after: Written;
 }
 
 /** Everything needed to finish or to take back, without looking at the plan again. */
@@ -42,6 +50,8 @@ interface Manifest {
   files: FileChange[];
   /** Deletions first. */
   steps: Step[];
+  /** The paths with nothing to write, and what each has to hold until the change is in. */
+  kept: { path: string; state: LiveState }[];
   /** The folders above the steps that were there, each by which one it was. */
   folders: Record<string, string>;
 }
@@ -51,6 +61,9 @@ type Found = LiveState | { type: "alias" | "other" };
 
 /** A change made elsewhere stands where a step would write. */
 class Elsewhere extends Error {}
+
+/** The folder at the tree's path is not the one being written. */
+class Moved extends Elsewhere {}
 
 /** What one `applied` event can carry. */
 const shownLimit = 10_000;
@@ -84,6 +97,25 @@ const same = (a: Found, b: LiveState) =>
     : a.type === "link" && b.type === "link" ? a.original === b.original
       : a.type === "missing" && b.type === "missing";
 
+/** `same` for a path that nothing is written at, where another spelling is no file. */
+const unchanged = (found: Found, state: LiveState) =>
+  same(found, state) || (found.type === "alias" && state.type === "missing");
+
+/** The file, link or nothing that is at `full`. */
+async function stateOf(full: string): Promise<Found> {
+  const found = await lstat(full).catch(absent);
+  if (!found) return { type: "missing" };
+  if (found.isSymbolicLink()) return { type: "link", original: await readlink(full) };
+  // A file with another name elsewhere is not only the tree's.
+  if (!found.isFile() || found.nlink > 1) return { type: "other" };
+  const handle = await own(full)();
+  try {
+    return { type: "file", mode: found.mode & 0o777, sha256: (await read(handle)).sha256 };
+  } finally {
+    await handle.close();
+  }
+}
+
 /** The file, link or nothing at a path, by that exact name and through real folders only. */
 async function stateAt(root: string, folders: Manifest["folders"], path: string): Promise<Found> {
   const names = parents(path);
@@ -100,16 +132,7 @@ async function stateAt(root: string, folders: Manifest["folders"], path: string)
     const found = await identity(above);
     if (!found.directory || (folders[name] && folders[name] !== found.id)) return { type: "other" };
   }
-  const found = await lstat(above);
-  if (found.isSymbolicLink()) return { type: "link", original: await readlink(above) };
-  // A file with another name elsewhere is not only the tree's.
-  if (!found.isFile() || found.nlink > 1) return { type: "other" };
-  const handle = await own(above)();
-  try {
-    return { type: "file", mode: found.mode & 0o777, sha256: (await read(handle)).sha256 };
-  } finally {
-    await handle.close();
-  }
+  return stateOf(above);
 }
 
 /** Whether the tree is still the folder the application was prepared for. */
@@ -118,16 +141,55 @@ async function sameTree(root: string, manifest: Manifest): Promise<boolean> {
   return !!found?.directory && found.id === `${manifest.dev}:${manifest.ino}`;
 }
 
+/** What a volume that has no hard links answers. */
+const unlinkable = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
+const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code ?? "";
+
+/**
+ * Whether each folder that a step goes in, or would be made in, can have a file
+ * put only where nothing is. Tried with empty files of ours, removed at once.
+ */
+async function linkable(root: string, steps: Step[], run: string): Promise<boolean> {
+  const folders = new Set<string>();
+  for (const { path } of steps) {
+    let folder = root;
+    for (const name of parents(path).slice(0, -1)) {
+      if (!(await identity(join(root, name)).catch(absent))?.directory) break;
+      folder = join(root, name);
+    }
+    folders.add(folder);
+  }
+  for (const folder of folders) {
+    const at = join(folder, `.gomsoon-apply-${run}-${randomUUID()}`);
+    await (await open(at, "wx", 0o600)).close();
+    try {
+      await link(at, at + "-link");
+      await rm(at + "-link");
+    } catch (error) {
+      if (!unlinkable.has(codeOf(error))) throw error;
+      return false;
+    } finally {
+      await rm(at, { force: true });
+    }
+  }
+  return true;
+}
+
 /**
  * Keeps what will be written and what is there now, before anything is written.
- * False when the tree is no longer as the plan expects it.
+ * `changed`: the tree is no longer as the plan expects it. `unsupported`: its
+ * volume cannot be written without risk to what appears meanwhile.
  */
-export async function prepareApplication(plan: ReadyPlan, taken: Snapshot, root: string): Promise<boolean> {
+export async function prepareApplication(
+  plan: ReadyPlan, taken: Snapshot, root: string,
+): Promise<"ready" | "changed" | "unsupported"> {
   const folder = applyFolder(taken);
   await rm(folder, { recursive: true, force: true });
   await mkdir(folder, { mode: 0o700 });
-  const manifest: Manifest = { version: 1, dev: plan.dev, ino: plan.ino, files: plan.files, steps: [], folders: {} };
-  if (!(await sameTree(root, manifest))) return false;
+  const manifest: Manifest = {
+    version: 1, dev: plan.dev, ino: plan.ino, files: plan.files, steps: [], kept: [], folders: {},
+  };
+  if (!(await sameTree(root, manifest))) return "changed";
 
   /** Keeps content under its hash, once. */
   const keep = async (sha256: string, from: string) => {
@@ -141,19 +203,21 @@ export async function prepareApplication(plan: ReadyPlan, taken: Snapshot, root:
       if (found?.directory) manifest.folders[name] = found.id;
     }
     const found = await stateAt(root, manifest.folders, path);
-    // Where nothing is to be there or be written, the name may be there in another spelling.
-    if (!same(found, expect) && !(found.type === "alias" && expect.type === "missing" && !write)) return false;
-    if (!write) continue;
+    if (!(write ? same : unchanged)(found, expect)) return "changed";
+    if (!write) {
+      manifest.kept.push({ path, state: expect });
+      continue;
+    }
     if (expect.type === "file") await keep(expect.sha256, join(root, path));
     if (write.type === "file") await keep(write.sha256, contentPath(taken, write.sha256));
-    const after: LiveState = write.type === "delete"
+    const after: Written = write.type === "delete"
       ? { type: "missing" } : { type: "file", mode: write.mode, sha256: write.sha256 };
     manifest.steps.push({ path, before: expect, after });
   }
   manifest.steps.sort((a, b) => Number(b.after.type === "missing") - Number(a.after.type === "missing"));
   await save(join(folder, "steps.json"), JSON.stringify(manifest));
   await sync(dirname(folder));
-  return true;
+  return (await linkable(root, manifest.steps, plan.run)) ? "ready" : "unsupported";
 }
 
 /** The whole lines of what was noted. One without its end was never acted on. */
@@ -162,12 +226,17 @@ async function notes(folder: string): Promise<string[]> {
   return text?.split("\n").slice(0, -1) ?? [];
 }
 
-/** The steps that were about to be taken, and so may have been. */
-async function noted(folder: string): Promise<Set<number>> {
-  const found = new Set<number>();
+/**
+ * The steps that were about to be taken, and so may have been, each with its last
+ * mark: `+` begun, `=` written, `~` being taken back. `-` gives one up.
+ */
+async function marks(folder: string): Promise<Map<number, string>> {
+  const found = new Map<number, string>();
   for (const line of await notes(folder)) {
-    const entry = /^([+-])(\d+)$/.exec(line);
-    if (entry) found[entry[1] === "+" ? "add" : "delete"](Number(entry[2]));
+    const entry = /^([-+=~])(\d+)$/.exec(line);
+    if (!entry) continue;
+    if (entry[1] === "-") found.delete(Number(entry[2]));
+    else found.set(Number(entry[2]), entry[1]!);
   }
   return found;
 }
@@ -185,10 +254,7 @@ interface Writing {
   run: string;
   folder: string;
   manifest: Manifest;
-  /**
-   * The folders that have to be the very ones they were. None once the tree has
-   * been closed: whoever sorts it out may have made them anew.
-   */
+  /** The folders that have to be the very ones they were, or that were made here. */
   folders: Manifest["folders"];
 }
 
@@ -205,126 +271,209 @@ async function addNote(folder: string, line: string): Promise<void> {
   await sync(folder);
 }
 
-const note = (folder: string, step: number, taken: boolean) => addNote(folder, `${taken ? "+" : "-"}${step}`);
+const note = (folder: string, step: number, mark: "+" | "-" | "=" | "~") => addNote(folder, mark + step);
 
-async function noteMade({ root, folder }: Writing, path: string): Promise<void> {
+async function noteMade({ root, folder }: Writing, path: string): Promise<Made> {
   const made: Made = { at: relative(root, path), ...(await identity(path)) };
   await addNote(folder, "@" + JSON.stringify(made));
+  return made;
 }
 
-/** Everything noted as made. A note that was cut short names nothing that was relied on. */
-const made = async (folder: string): Promise<Made[]> => (await notes(folder)).flatMap((line) => {
-  if (!line.startsWith("@")) return [];
-  try {
-    return [JSON.parse(line.slice(1)) as Made];
-  } catch {
-    return [];
-  }
-});
+/** The notes of one kind. One that was cut short names nothing that was relied on. */
+const noted = async <T>(folder: string, kind: "@" | "&"): Promise<T[]> =>
+  (await notes(folder)).flatMap((line) => {
+    if (!line.startsWith(kind)) return [];
+    try {
+      return [JSON.parse(line.slice(1)) as T];
+    } catch {
+      return [];
+    }
+  });
 
-/** A new file or link with this content, ready to be moved into place. */
-async function make(at: string, folder: string, state: LiveState & { type: "file" | "link" }) {
+const made = (folder: string) => noted<Made>(folder, "@");
+
+/** Where a step's own earlier file (`old`), or one of ours taken back (`gone`), is kept. */
+type Slot = "old" | "gone";
+
+const targetOf = ({ root, manifest }: Writing, index: number) => join(root, manifest.steps[index]!.path);
+
+/** The file a step moved out of the tree, if it is there. */
+async function aside(job: Writing, index: number, slot: Slot): Promise<string | undefined> {
+  const near = (await noted<{ step: number; slot: Slot; at: string }>(job.folder, "&"))
+    .filter((found) => found.step === index && found.slot === slot).map((found) => join(job.root, found.at));
+  for (const at of [join(job.folder, `${slot}-${index}`), ...near]) {
+    if (await lstat(at).catch(absent)) return at;
+  }
+  return undefined;
+}
+
+/**
+ * Puts what was moved aside back, only where nothing has taken its place since.
+ * Where it cannot be, both stay.
+ */
+async function restore(at: string, target: string): Promise<void> {
+  const found = await lstat(at);
+  try {
+    if (found.isDirectory()) await rename(at, target);
+    else {
+      // A link is made anew, as a hard link to one would be a link to its target.
+      if (found.isSymbolicLink()) await symlink(await readlink(at), target);
+      else await link(at, target);
+      await rm(at);
+    }
+  } catch (error) {
+    if (codeOf(error) === "EEXIST" || unlinkable.has(codeOf(error))) throw new Elsewhere();
+    throw error;
+  }
+  await sync(dirname(target)).catch(absent);
+}
+
+/**
+ * Moves the step's path out of the tree, so that what is there at that moment is
+ * what is looked at, and keeps it if it is what was to go. Otherwise it is put
+ * back. It goes into the host's own folder, or beside the path under a name made
+ * for this once, when the project is on another volume.
+ */
+async function moveAside(job: Writing, index: number, slot: Slot, expected: LiveState): Promise<string> {
+  const target = targetOf(job, index);
+  const earlier = await aside(job, index, slot);
+  if (earlier) {
+    if (!same(await stateOf(earlier), expected)) throw new Elsewhere();
+    await rm(earlier);
+  }
+  let at = join(job.folder, `${slot}-${index}`);
+  await rename(target, at).catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EXDEV") throw error;
+    at = `${beside(target, job.run, index)}-${slot}-${randomUUID()}`;
+    await addNote(job.folder, "&" + JSON.stringify({ step: index, slot, at: relative(job.root, at) }));
+    await rename(target, at);
+  });
+  await sync(dirname(at));
+  await sync(dirname(target)).catch(absent);
+  if (same(await stateOf(at), expected)) return at;
+  await restore(at, target);
+  throw new Elsewhere();
+}
+
+type NewFile = Extract<Written, { type: "file" }>;
+
+/** A new file with this content, ready to be put in place. */
+async function make(at: string, folder: string, state: NewFile) {
   await rm(at, { force: true });
-  if (state.type === "link") return symlink(state.original, at);
   await copyTo(at, state.sha256, own(join(folder, state.sha256)));
   await chmod(at, state.mode);
   await sync(at);
 }
 
 /**
- * Makes such a file or link beside the step's path, for a project on another
- * volume, under a name that nothing there has.
+ * Makes such a file beside the step's path, for a project on another volume,
+ * under a name that nothing there has.
  */
-async function makeBeside(job: Writing, index: number, state: LiveState & { type: "file" | "link" }) {
-  const target = join(job.root, job.manifest.steps[index]!.path);
+async function makeBeside(job: Writing, index: number, state: NewFile) {
+  const target = targetOf(job, index);
   for (let other = 0; ; other++) {
     const at = beside(target, job.run, index) + (other ? `.${other}` : "");
     try {
-      if (state.type === "link") {
-        await symlink(state.original, at);
-        await noteMade(job, at);
-      } else {
-        await copyTo(at, state.sha256, own(join(job.folder, state.sha256)), () => noteMade(job, at));
-        await chmod(at, state.mode);
-        await sync(at);
-      }
+      await copyTo(at, state.sha256, own(join(job.folder, state.sha256)), async () => void (await noteMade(job, at)));
+      await chmod(at, state.mode);
+      await sync(at);
       return at;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (codeOf(error) !== "EEXIST") throw error;
     }
   }
 }
 
-/** What a volume that has no hard links answers. */
-const unlinkable = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
-
 /**
- * Puts `at` at `target`. Where `target` holds nothing this is refused, with
- * `EEXIST`, if something has appeared there, which a rename would write over.
+ * Puts the new file at the step's path by a hard link, which is refused with
+ * `EEXIST` if anything has appeared there.
  */
-async function place(at: string, target: string, from: LiveState, to: LiveState & { type: "file" | "link" }) {
-  if (from.type !== "missing") return rename(at, target);
-  if (to.type === "link") return symlink(to.original, target);
-  try {
-    await link(at, target);
-  } catch (error) {
-    if (!unlinkable.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
-    return rename(at, target);
-  }
-  await unlink(at);
+async function putNew(job: Writing, index: number, staged: string, state: NewFile) {
+  const target = targetOf(job, index);
+  let used = staged;
+  await link(staged, target).catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EXDEV") throw error;
+    used = await makeBeside(job, index, state);
+    await link(used, target);
+  });
+  await unlink(used);
 }
 
-/**
- * Makes one path go from one state to the other, only while it holds the first.
- * `forward` notes the step before the tree is touched.
- */
-async function replace(job: Writing, index: number, from: LiveState, to: LiveState, forward: boolean): Promise<void> {
-  const { root, folder, manifest, folders } = job;
-  const { path } = manifest.steps[index]!;
-  const target = join(root, path);
+async function inPlace({ root, manifest }: Writing): Promise<void> {
+  if (!(await sameTree(root, manifest))) throw new Moved();
+}
+
+/** Writes one step, only while its path holds what it had. */
+async function write(job: Writing, index: number): Promise<void> {
+  const { root, folder } = job;
+  const { path, before, after } = job.manifest.steps[index]!;
   const check = async () => {
-    if (!same(await stateAt(root, folders, path), from)) throw new Elsewhere();
+    await inPlace(job);
+    if (!same(await stateAt(root, job.folders, path), before)) throw new Elsewhere();
   };
   await check();
   const staged = join(folder, `next-${index}`);
-  if (to.type !== "missing") {
-    await make(staged, folder, to);
+  if (after.type === "file") {
+    await make(staged, folder, after);
     for (const name of parents(path).slice(0, -1)) {
       const at = join(root, name);
       if (await identity(at).catch(absent)) continue;
       // One that was there and is gone was removed by someone else.
-      if (manifest.folders[name]) throw new Elsewhere();
+      if (job.folders[name]) throw new Elsewhere();
       await mkdir(at, { mode: 0o755 });
       await sync(dirname(at));
-      await noteMade(job, at);
+      job.folders[name] = (await noteMade(job, at)).id;
     }
   }
-  if (forward) await note(folder, index, true);
+  await note(folder, index, "+");
   try {
     await check();
-    if (to.type === "missing") await unlink(target);
-    else {
-      await place(staged, target, from, to).catch(async (error: NodeJS.ErrnoException) => {
-        if (error.code !== "EXDEV") throw error;
-        // The host's own folder is on another volume than the project.
-        const near = await makeBeside(job, index, to);
-        await check();
-        await place(near, target, from, to);
-      });
-    }
+    if (before.type !== "missing") await moveAside(job, index, "old", before);
+    if (after.type === "file") await putNew(job, index, staged, after);
   } catch (error) {
-    // Either way nothing of ours went to the path.
-    const appeared = (error as NodeJS.ErrnoException).code === "EEXIST";
-    if (forward && (appeared || error instanceof Elsewhere)) await note(folder, index, false);
+    // Either way nothing of ours is at the path.
+    const appeared = codeOf(error) === "EEXIST";
+    if (appeared || error instanceof Elsewhere) await note(folder, index, "-");
     throw appeared ? new Elsewhere() : error;
   }
-  await sync(dirname(target));
+  await note(folder, index, "=");
+}
+
+/** Takes one noted step back, returning the very file it moved aside. */
+async function unwrite(job: Writing, index: number): Promise<void> {
+  const { path, before, after } = job.manifest.steps[index]!;
+  const target = targetOf(job, index);
+  await inPlace(job);
+  const now = await stateAt(job.root, job.folders, path);
+  const old = await aside(job, index, "old");
+  /** Removes what was written, which is looked at first like what it replaced. */
+  const withdraw = () => moveAside(job, index, "gone", after);
+  if (old && now.type === "missing") {
+    await note(job.folder, index, "~");
+    await restore(old, target);
+  } else if (old && after.type !== "missing" && same(now, after)) {
+    await note(job.folder, index, "~");
+    const gone = await withdraw();
+    await restore(old, target);
+    await rm(gone);
+  } else if (old) {
+    if (!same(now, before) || !same(await stateOf(old), before)) throw new Elsewhere();
+    await rm(old);
+  } else if (same(now, before)) {
+    return;
+  } else if (!same(now, after)) {
+    throw new Elsewhere();
+  } else if (before.type === "missing") {
+    await note(job.folder, index, "~");
+    await rm(await withdraw());
+  }
+  // Else nothing was moved from there, so what it holds is not ours to remove.
 }
 
 /**
  * Removes what a write left on the way: only a file that is the very one noted,
  * and the copies in the host's own folder, one of which may still be a second
- * name of a file that was put in place.
+ * name of a file that was put in place. What was moved aside stays.
  */
 async function clear({ root, folder, manifest }: Writing): Promise<void> {
   for (const index of manifest.steps.keys()) await rm(join(folder, `next-${index}`), { force: true });
@@ -335,17 +484,98 @@ async function clear({ root, folder, manifest }: Writing): Promise<void> {
   }
 }
 
-/** Takes the noted steps back, the last first. Throws `Elsewhere` where one cannot be. */
-async function takeBack(job: Writing, taken: Set<number>): Promise<void> {
-  const { root, folder, manifest } = job;
-  await clear(job);
-  for (const index of [...taken].sort((a, b) => b - a)) {
-    const { path, before, after } = manifest.steps[index]!;
-    const now = await stateAt(root, job.folders, path);
-    if (same(now, before)) continue;
-    await replace(job, index, after, before, false);
+/**
+ * Removes the files moved aside, each only while it holds what was moved. False,
+ * leaving it, where one has been written into since.
+ */
+async function discard(job: Writing): Promise<boolean> {
+  let all = true;
+  for (const [index, { before, after }] of job.manifest.steps.entries()) {
+    for (const [slot, state] of [["old", before], ["gone", after]] as const) {
+      const at = await aside(job, index, slot);
+      if (!at) continue;
+      if (same(await stateOf(at), state)) await rm(at);
+      else all = false;
+    }
   }
+  return all;
+}
+
+/**
+ * Puts right a step that was cut short between two calls: a second name left by
+ * putting a file back, and a path left without the file that belongs there.
+ */
+async function settle(job: Writing): Promise<void> {
+  await inPlace(job);
+  const taken = await marks(job.folder);
+  for (const [index, { path, before, after }] of job.manifest.steps.entries()) {
+    const target = targetOf(job, index);
+    const old = await aside(job, index, "old");
+    const gone = await aside(job, index, "gone");
+    const there = await identity(target).catch(absent);
+    if (there) {
+      for (const at of [old, gone]) if (at && (await identity(at)).id === there.id) await rm(at);
+    } else if ((await stateAt(job.root, job.folders, path)).type === "missing") {
+      // An edit saved just before the move is where it came from again.
+      if (gone && !same(await stateOf(gone), after)) await restore(gone, target);
+      else if (old && (!same(await stateOf(old), before) ||
+          (after.type !== "missing" && ["+", "~"].includes(taken.get(index) ?? "")))) {
+        await restore(old, target);
+      }
+    }
+  }
+}
+
+/** Whether the paths with nothing to write, and the files moved aside, are as they were compared. */
+async function undisturbed(job: Writing): Promise<boolean> {
+  for (const { path, state } of job.manifest.kept) {
+    if (!unchanged(await stateAt(job.root, job.folders, path), state)) return false;
+  }
+  for (const [index, { before }] of job.manifest.steps.entries()) {
+    const old = await aside(job, index, "old");
+    if (old && !same(await stateOf(old), before)) return false;
+  }
+  return true;
+}
+
+/**
+ * How the whole change stands. `closed`: the folder or a noted path holds what is
+ * neither here nor there. `resumable`: every path can still be taken to its end.
+ */
+async function survey(job: Writing): Promise<"in" | "resumable" | "disturbed" | "closed"> {
+  if (!(await sameTree(job.root, job.manifest))) return "closed";
+  const taken = await marks(job.folder);
+  let whole = true;
+  let known = true;
+  for (const [index, { path, before, after }] of job.manifest.steps.entries()) {
+    const now = await stateAt(job.root, job.folders, path);
+    if (same(now, after)) continue;
+    whole = false;
+    if (same(now, before)) continue;
+    if (taken.has(index)) return "closed";
+    known = false;
+  }
+  if (!(await undisturbed(job))) return "disturbed";
+  return whole ? "in" : known ? "resumable" : "disturbed";
+}
+
+/** Takes the noted steps back, the last first. Throws `Elsewhere` where one cannot be. */
+async function takeBack(job: Writing): Promise<void> {
+  const { root, folder } = job;
+  await inPlace(job);
   await clear(job);
+  const taken = await marks(folder);
+  for (const index of [...taken.keys()].sort((a, b) => b - a)) await unwrite(job, index);
+  await clear(job);
+  // A step given up may still hold the file it moved, with nothing left in its place.
+  for (const [index, { path }] of job.manifest.steps.entries()) {
+    const old = taken.has(index) ? undefined : await aside(job, index, "old");
+    if (!old) continue;
+    const now = await stateAt(root, job.folders, path);
+    // Another folder, or no file, is where it was: it cannot be told to be superseded.
+    if (now.type === "other") throw new Elsewhere();
+    if (now.type === "missing") await restore(old, targetOf(job, index));
+  }
   // Folders that were made here, deepest first, if nothing else is in them.
   for (const { at, id, directory } of (await made(folder)).sort((a, b) => b.at.length - a.at.length)) {
     if (!directory) continue;
@@ -357,6 +587,21 @@ async function takeBack(job: Writing, taken: Set<number>): Promise<void> {
   }
 }
 
+/** What was kept for writing a run, or nothing when it is gone or damaged, not merely unreadable just now. */
+async function writingOf(root: string, run: string, taken: Snapshot): Promise<Writing | undefined> {
+  const folder = applyFolder(taken);
+  let manifest: Manifest;
+  try {
+    manifest = JSON.parse(await readFile(join(folder, "steps.json"), "utf8")) as Manifest;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) absent(error as NodeJS.ErrnoException);
+    return undefined;
+  }
+  const folders = Object.fromEntries((await made(folder))
+    .filter((found) => found.directory).map(({ at, id }) => [at, id]));
+  return { root, run, folder, manifest, folders: { ...manifest.folders, ...folders } };
+}
+
 const applying = (state: Readonly<TeamState>, run: string) => state.applications?.find((found) => found.run === run);
 
 const change = (share: string, run: string, to: Partial<Application>) =>
@@ -366,13 +611,22 @@ const forget = (state: TeamState, run: string) => {
   state.applications = state.applications?.filter((found) => found.run !== run);
 };
 
-/** Removes the copies of a run whose changes are all in the project. */
+/**
+ * Removes the copies of a run whose changes are all in the project. They stay
+ * when a file among them has been written into since it was moved aside.
+ */
 async function release(share: string, run: string): Promise<void> {
-  const taken = await transact(share, (state) => structuredClone(state.runs?.find((r) => r.id === run)?.snapshot));
-  if (taken) await releaseSnapshot(taken);
+  const { taken, root } = await transact(share, (state) => ({
+    taken: structuredClone(state.runs?.find((r) => r.id === run)?.snapshot),
+    root: applying(state, run)?.root,
+  }));
+  const job = taken && root ? await writingOf(root, run, taken) : undefined;
+  const spare = !!job && !(await discard(job));
+  if (spare) console.error("A replaced file was written into afterwards, so this run's copies are kept.");
+  if (taken && !spare) await releaseSnapshot(taken);
   await transact(share, (state) => {
     const found = state.runs?.find((r) => r.id === run);
-    if (found) {
+    if (found && !spare) {
       delete found.snapshot;
       found.collected = false;
     }
@@ -429,78 +683,80 @@ export async function advance(share: string, run: string): Promise<Advanced> {
     return "blocked" as const;
   };
 
-  const folder = applyFolder(snapshot!);
-  let manifest: Manifest | undefined;
+  const job = await writingOf(root, run, snapshot!);
+  if (!job) return block();
+  const { steps, files } = job.manifest;
+  const done = async () => {
+    await finish(share, run, files);
+    return "done" as const;
+  };
   try {
-    manifest = JSON.parse(await readFile(join(folder, "steps.json"), "utf8")) as Manifest;
-  } catch (error) {
-    // Gone or damaged, not merely unreadable just now.
-    if (!(error instanceof SyntaxError)) absent(error as NodeJS.ErrnoException);
-  }
-  if (!manifest || !(await sameTree(root, manifest))) return block();
-  const job: Writing = { root, run, folder, manifest, folders: phase === "blocked" ? {} : manifest.folders };
-  await clear(job);
-
-  const now: Found[] = [];
-  for (const { path } of manifest.steps) now.push(await stateAt(root, job.folders, path));
-  if (manifest.steps.every(({ after }, at) => same(now[at]!, after))) {
-    await finish(share, run, manifest.files);
-    return "done";
-  }
-  const taken = await noted(folder);
-  const known = manifest.steps.map(({ before, after }, at) => same(now[at]!, before) || same(now[at]!, after));
-  // What was written and then changed can be neither finished over nor taken back.
-  if ([...taken].some((index) => !known[index])) return block();
-
-  let refused: unknown;
-  if (!undo && known.every(Boolean)) {
-    let written = false;
-    try {
-      for (const [index, { path, before, after }] of manifest.steps.entries()) {
-        if (!same(await stateAt(root, job.folders, path), after)) await replace(job, index, before, after, true);
-      }
-      written = true;
-    } catch (error) {
-      if (!(error instanceof Elsewhere)) refused = error;
-    }
-    // Outside of what is taken back: a save that fails here says nothing about the tree.
-    if (written) {
-      await finish(share, run, manifest.files);
-      return "done";
-    }
-  }
-  // Said before anything is taken back, so that a restart goes on taking it back.
-  await change(share, run, { phase: "writing", undo: true });
-  try {
-    await takeBack(job, await noted(folder));
+    if (!(await sameTree(root, job.manifest))) return block();
+    await clear(job);
+    await settle(job);
   } catch (error) {
     if (error instanceof Elsewhere) return block();
     throw error;
   }
+
+  let refused: unknown;
+  let stands = await survey(job);
+  if (stands === "resumable" && !undo) {
+    try {
+      for (const [index, { path, after }] of steps.entries()) {
+        if (!same(await stateAt(root, job.folders, path), after)) await write(job, index);
+      }
+      // Outside of what is taken back: a save that fails says nothing about the tree.
+      stands = await survey(job);
+    } catch (error) {
+      if (error instanceof Moved) return block();
+      if (!(error instanceof Elsewhere)) refused = error;
+      stands = "disturbed";
+    }
+  }
+  if (stands === "in") return done();
+  // A written path holds something else, or the folder is another one.
+  if (stands === "closed") return block();
+  // Said before anything is taken back, so that a restart goes on taking it back.
+  await change(share, run, { phase: "writing", undo: true });
+  try {
+    await takeBack(job);
+  } catch (error) {
+    if (error instanceof Elsewhere) return block();
+    throw error;
+  }
+  if (!(await discard(job))) return block();
   await drop();
   if (refused) throw refused;
   return "dropped";
 }
 
-/** Every share that has something going into `tree`. */
+/** Every share that has something going into `tree`, and whether all of them could be asked. */
 async function applicationsOf(tree: string) {
   const found: { share: string; application: Application }[] = [];
+  let asked = true;
   for (const share of await recordedShares()) {
-    const own = await transact(share, (state) => structuredClone(state.applications?.filter((a) => a.tree === tree)))
-      .catch(() => undefined);
-    for (const application of own ?? []) found.push({ share, application });
+    try {
+      const own = await transact(share, (state) => structuredClone(state.applications?.filter((a) => a.tree === tree)));
+      for (const application of own ?? []) found.push({ share, application });
+    } catch (error) {
+      console.error("A shared project's record could not be read:", error);
+      asked = false;
+    }
   }
-  return found;
+  return { found, asked };
 }
 
 /**
  * Finishes or takes back whatever was going into a tree. `blocked` while the
  * tree still cannot be read, which lasts until the files that were changed
- * elsewhere again hold what they had or what was to be written.
+ * elsewhere again hold what they had or what was to be written, and while it
+ * cannot be told whether anything is.
  */
 export async function recover(tree: string): Promise<"ready" | "blocked"> {
-  let result: "ready" | "blocked" = "ready";
-  for (const { share, application } of await applicationsOf(tree)) {
+  const { found, asked } = await applicationsOf(tree);
+  let result: "ready" | "blocked" = asked ? "ready" : "blocked";
+  for (const { share, application } of found) {
     const rest = await writing(application.root, () => advance(share, application.run)).catch((error: unknown) => {
       console.error("A shared project's files could not be brought to rest:", error);
       return "blocked" as const;

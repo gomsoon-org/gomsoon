@@ -5,7 +5,7 @@
  */
 import { constants, statSync, type BigIntStats } from "node:fs";
 import { lstat, mkdir, open, readlink, realpath, type FileHandle } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { TeamIdSchema, TeamPathSchema, type Actor } from "@gomsoon/protocol";
 import { committed, openShares, TeamError, transact, type ApplicationPhase, type TeamState } from "./journal.js";
 import { authorized, permits, requireOwner } from "./roster.js";
@@ -55,13 +55,13 @@ interface Use {
 const readers = new Set<Use>();
 const writers = new Set<Use>();
 
-/** Whether the folder that was written to is still the one at its path. */
-function stillThere({ root, folder }: { root: string; folder: string }): boolean {
+/** Which folder is at a path now. */
+function folderAt(path: string): string | undefined {
   try {
-    const found = statSync(root, { bigint: true, throwIfNoEntry: false });
-    return !!found && `${found.dev}:${found.ino}` === folder;
+    const found = statSync(path, { bigint: true, throwIfNoEntry: false });
+    return found && `${found.dev}:${found.ino}`;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -81,12 +81,29 @@ async function using<T>(uses: Set<Use>, root: string, work: () => Promise<T>): P
   }
 }
 
+/** What has a change in part, here or after a restart, until it is brought to rest. */
+const unfinished = () => openShares()
+  .flatMap((state) => state.applications?.filter((found) => !readable(found.phase)) ?? []);
+
+/** The folders that hold a change in part, each by which one it is, wherever it now is. */
+export const tornFolders = (): Set<string> => new Set(unfinished().map((found) => found.folder));
+
 /**
  * Whether the folder at `root`, or one inside or around it, holds a change in
- * part. It also does after a restart, until that change is brought to rest.
+ * part: one still at the path it was written at, or one that is `root` or above
+ * it under another path.
  */
-export const partial = (root: string): boolean => openShares().some((state) => state.applications?.some((found) =>
-  !readable(found.phase) && (within(found.root, root) || within(root, found.root)) && stillThere(found)));
+export function partial(root: string): boolean {
+  const open = unfinished();
+  if (!open.length) return false;
+  const around = new Set<string | undefined>();
+  for (let at = root; ; at = dirname(at)) {
+    around.add(folderAt(at));
+    if (dirname(at) === at) break;
+  }
+  return open.some((found) => around.has(found.folder) ||
+    ((within(found.root, root) || within(root, found.root)) && folderAt(found.root) === found.folder));
+}
 
 /**
  * Looks at the files of a tree, whose real folder is `root`, while nothing is

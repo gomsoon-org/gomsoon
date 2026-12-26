@@ -10,8 +10,10 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { rmSync } from "node:fs";
 import {
-  appendFile, chmod, cp, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, unlink, writeFile,
+  appendFile, chmod, cp, link, lstat, mkdir, mkdtemp, open as openFile, readdir, readFile, readlink, realpath, rename,
+  rm, symlink, unlink, writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -44,6 +46,8 @@ const disk = vi.hoisted(() => ({
   looked: undefined as undefined | ((path: string, found: { nlink: number | bigint }) => void),
   /** May refuse the sync of a file or folder. */
   syncing: undefined as undefined | ((path: string) => void),
+  /** May refuse the reading of a file. */
+  reading: undefined as undefined | ((path: string) => void),
   /** As on a volume that has no hard links. */
   unlinkable: false,
 }));
@@ -71,6 +75,10 @@ vi.mock("node:fs/promises", async (original) => {
       const found = await real.lstat(path, options);
       disk.looked?.(String(path), found);
       return found;
+    },
+    readFile: async (...args: Parameters<typeof real.readFile>) => {
+      disk.reading?.(String(args[0]));
+      return real.readFile(...args);
     },
     open: async (...args: Parameters<typeof real.open>) => {
       const handle = await real.open(...args);
@@ -217,7 +225,7 @@ async function shareProject() {
 }
 
 afterEach(async () => {
-  disk.before = disk.after = disk.looked = disk.syncing = undefined;
+  disk.before = disk.after = disk.looked = disk.syncing = disk.reading = undefined;
   disk.unlinkable = false;
   added.length = 0;
   for (const finish of unfinished) finish();
@@ -297,6 +305,10 @@ const isThere = (path: string) => lstat(path).then(() => true, () => false);
 
 /** Whether this step puts something in the project, or takes it out. */
 const writes = (root: string, to: string) => to.startsWith(root + "/") && !basename(to).startsWith(".gomsoon-apply-");
+/** The same for the change most tests make, whose one deletion may be a move out of the project. */
+const changes = (from: string, to: string) => writes(repo, to) || from === join(repo, "notes.txt");
+/** A step between the project's volume and another one. */
+const crosses = (from: string, to: string) => from.startsWith(repo + "/") !== to.startsWith(repo + "/");
 
 /** The phase the share's record on disk names, after a step that completed a save of it. */
 async function phaseSaved(op: string, path: string): Promise<string | undefined> {
@@ -339,19 +351,19 @@ type Point = (op: "rename" | "unlink", from: string, to: string) => Promise<bool
 const afterPhase = (phase: string): Point => async (op, from) => (await phaseSaved(op, from)) === phase;
 const afterWrite = (count: number): Point => {
   let seen = 0;
-  return async (_op, _from, to) => writes(repo, to) && ++seen === count;
+  return async (_op, from, to) => changes(from, to) && ++seen === count;
 };
 
 /**
  * Runs `change` to the end, and then leaves the disk as it was right after the
  * step `point` names, with the daemon closed.
  */
-async function dieAt(point: Point, when: "before" | "after" = "after") {
+async function dieAt(point: Point, when: "before" | "after" = "after", start = () => done(member, change)) {
   let frozen: string | undefined;
   disk[when] = async (op, from, to) => {
     if (frozen === undefined && (await point(op, from, to))) frozen = await freeze();
   };
-  const run = await done(member, change);
+  const run = await start();
   await applied(run);
   disk.before = disk.after = undefined;
   expect(frozen).toBeDefined();
@@ -458,7 +470,7 @@ describe("publishing a completed run", () => {
     await expect(publish(other, batch)).rejects.toMatchObject({ code: "not_allowed" });
     await expect(publish(member, { ...batch, tree: "ws-2" })).rejects.toMatchObject({ code: "not_found" });
     let written = 0;
-    disk.after = async (_op, _from, to) => void (writes(repo, to) && written++);
+    disk.after = async (_op, from, to) => void (changes(from, to) && written++);
     expect(await Promise.all([publish(member, batch), publish(owner, batch), publish(member, batch)]))
       .toEqual(["applied", "applied", "applied"]);
     expect(await publish(member, batch)).toBe("applied");
@@ -603,19 +615,20 @@ describe("a daemon that dies during a publication", () => {
     let near = "";
     const kept = join(await folder("kept"), "near");
     disk.before = async (op, from, to) => {
-      if (op !== "rename" || !writes(repo, to)) return;
-      if (!from.startsWith(repo + "/")) throw elsewhere();
-      if (frozen !== undefined) return;
+      if (op !== "rename") return;
+      if (crosses(from, to)) throw elsewhere();
+      if (!writes(repo, to) || frozen !== undefined) return;
       frozen = await freeze();
       near = from;
-      await link(from, kept);
     };
     const run = await done(member, change);
     await appliedOnce(run);
     disk.before = undefined;
     await close();
+    // A death leaves the very file behind, which a copy of the disk does not. It
+    // became the changed one, so that is it until the disk is put back.
+    await rename(join(repo, "src/app.ts"), kept);
     await thaw(frozen!);
-    // A death leaves the very file behind, which a copy of the disk does not.
     await rename(kept, near);
     expect(Object.keys(await files(repo)).some((path) => path.includes(".gomsoon-apply-"))).toBe(true);
     await open();
@@ -639,14 +652,16 @@ describe("a publication that cannot go on", () => {
     expect(await isThere(join(repo, "src/new"))).toBe(false);
     expect(publicationQueue(await record())).toEqual([run]);
     refuse = false;
-    expect(await publish(member, { runId: run, tree: "ws-1", paths: [], status: "apply" })).toBe("applied");
+    // The pass that was refused may not be over, and a call that joins it answers `held`.
+    await vi.waitUntil(async () =>
+      (await publish(member, { runId: run, tree: "ws-1", paths: [], status: "apply" })) === "applied", patience);
     await appliedOnce(run);
   });
 
   it.each(["prepared", "writing", "done"])("goes by the record when saving that it is %s fails", async (phase) => {
     let failed = false;
     let written = 0;
-    disk.after = async (_op, _from, to) => void (writes(repo, to) && written++);
+    disk.after = async (_op, from, to) => void (changes(from, to) && written++);
     disk.before = async (op, from, to) => {
       if (failed || op !== "rename" || to !== join(home, "team", share + ".json")) return;
       if (JSON.parse(await readFile(from, "utf8")).applications?.[0]?.phase !== phase) return;
@@ -679,7 +694,7 @@ describe("a publication that cannot go on", () => {
   it("keeps an edit made between two of its writes", async () => {
     let edited = false;
     disk.after = async (_op, _from, to) => {
-      if (edited || !writes(repo, to)) return;
+      if (edited || !changes(_from, to)) return;
       edited = true;
       await write(repo, { "src/app.ts": five("mine") });
     };
@@ -699,17 +714,28 @@ describe("a folder that was closed", () => {
     return run;
   }
 
-  it("is opened once its files are right again, also in a folder made anew", async () => {
-    const run = await closed();
-    await rm(join(repo, "src"), { recursive: true });
-    await writeFile(join(repo, "src"), "a file for now\n");
-    expect(await recover("ws-1")).toBe("blocked");
-    await rm(join(repo, "src"));
-    await write(repo, { "src/app.ts": five("changed") });
-    expect(await recover("ws-1")).toBe("ready");
-    await reopen();
-    await appliedOnce(run);
-  });
+  it.each([
+    ["a folder that was there", "src", () => closed(), { "app.ts": five() }],
+    ["a folder it made", "src/new", () => dieAt(afterWrite(3)), { "added.ts": "added\n" }],
+  ])("writes nothing into %s that another has taken the place of, however often it tries",
+    async (_what, path, die, inside) => {
+      const run = await die();
+      const aside = join(await folder("aside"), "kept");
+      await rename(join(repo, path), aside);
+      await write(join(repo, path), inside);
+      await reopen();
+      for (let attempt = 0; attempt < 2; attempt++) expect(await recover("ws-1")).toBe("blocked");
+      await reopen();
+      expect(await recover("ws-1")).toBe("blocked");
+      expect(await files(join(repo, path))).toEqual(inside);
+
+      await rm(join(repo, path), { recursive: true });
+      await rename(aside, join(repo, path));
+      if (path === "src") await write(repo, { "src/app.ts": five("changed") });
+      expect(await recover("ws-1")).toBe("ready");
+      await reopen();
+      await appliedOnce(run);
+    });
 
   it("does not close another folder put in its place, and stays closed itself", async () => {
     await closed();
@@ -977,6 +1003,22 @@ describe("a tree with part of a change in a tree inside or around it", () => {
     expect(await publish(other, asked(run, waiting))).toBe("applied");
     expect(await isThere(join(roots[waiting]!, "later.txt"))).toBe(true);
   });
+
+  it("is not read through the tree around it once it has been moved inside that one", async () => {
+    const inner = await nest();
+    let edited = false;
+    disk.after = async (_op, _from, to) => {
+      if (edited || to !== join(inner, "notes.txt")) return;
+      edited = true;
+      await write(inner, { "notes.txt": "mine\n", "src/app.ts": five("mine") });
+    };
+    await done(member, edit({ "notes.txt": "run\n", "src/app.ts": five("run") }), "ws-3");
+    await vi.waitUntil(async () => (await record()).applications?.[0]?.phase === "blocked", patience);
+    disk.after = undefined;
+    await rename(inner, join(repo, "moved"));
+    await expect(listAllowed(member, "ws-1")).rejects.toMatchObject({ code: "unavailable" });
+    await expect(snapshot(member, "ws-1")).rejects.toMatchObject({ code: "unavailable" });
+  });
 });
 
 describe("what the owner makes while a change is being written", () => {
@@ -984,7 +1026,7 @@ describe("what the owner makes while a change is being written", () => {
   function meanwhile(when: "before" | "after", path: () => string, make: () => Promise<unknown>) {
     let made = false;
     disk[when] = async (_op, _from, to) => {
-      if (made || to !== path()) return;
+      if (made || (to !== path() && _from !== path())) return;
       made = true;
       await make();
     };
@@ -1024,8 +1066,8 @@ describe("what the owner makes while a change is being written", () => {
     "is not removed where it has a name such as is used beside a file on another volume: %s",
     async (end) => {
       disk.before = async (op, from, to) => {
-        if (op !== "rename" || !writes(repo, to)) return;
-        if (!from.startsWith(repo + "/")) throw failing("EXDEV");
+        if (op !== "rename") return;
+        if (crosses(from, to)) throw failing("EXDEV");
         if (end === "taken back" && to === join(repo, "src/new/added.ts")) throw failing("ENOSPC");
       };
       const working = await begin(member, change);
@@ -1044,11 +1086,6 @@ describe("what the owner makes while a change is being written", () => {
       expect(await files(repo)).toEqual({ ...(end === "applied" ? after : before), ...theirs });
     });
 
-  it("puts new files in place on a volume without hard links too", async () => {
-    disk.unlinkable = true;
-    await appliedOnce(await done(member, change));
-  });
-
   it("reads past a note that was cut short", async () => {
     const run = await dieAt(afterWrite(2));
     const [kept] = await readdir(join(home, "team-files"));
@@ -1066,6 +1103,269 @@ describe("what the owner makes while a change is being written", () => {
     await link(join(repo, "src/new/added.ts"), staged);
     await open();
     await appliedOnce(run);
+  });
+});
+
+/** A change to two files, one of which the project already has as the run leaves it. */
+const both = edit({ "notes.txt": "run\n", "src/app.ts": five("run") });
+async function oneAlreadyThere() {
+  const working = await begin(member, both);
+  await write(repo, { "notes.txt": "run\n" });
+  return working.finish();
+}
+/** What is kept of the one run for writing it. */
+async function applyCopies() {
+  const [kept] = await readdir(join(home, "team-files"));
+  return readdir(join(home, "team-files", kept!, "apply"));
+}
+const torn = () => vi.waitUntil(async () => (await record()).applications?.[0]?.phase === "blocked", patience);
+
+describe("a project folder that is moved while it is being written", () => {
+  it.each(["after the first write", "before anything is taken back", "after the last write"])(
+    "has nothing written where it was, and is not called done: %s", async (when) => {
+      const aside = join(await folder("aside"), "repo");
+      const there = { "src/app.ts": five(), "notes.txt": "notes\n" };
+      let moved = false;
+      const move = async () => {
+        moved = true;
+        await rename(repo, aside);
+        await mkdir(repo);
+        await write(repo, there);
+      };
+      const added = join(repo, "src/new/added.ts");
+      disk.before = async (_op, _from, to) => {
+        if (moved || when !== "before anything is taken back" || to !== added) return;
+        await move();
+        throw failing("ENOSPC");
+      };
+      disk.after = async (_op, from, to) => {
+        if (moved) return;
+        if (when === "after the first write" && from === join(repo, "notes.txt")) await move();
+        if (when === "after the last write" && to === added) await move();
+      };
+      const run = await done(member, change);
+      await torn();
+      expect(await files(repo)).toEqual(there);
+      expect((await entryOf(run))?.state).not.toBe("applied");
+      expect((await runOf(run)).snapshot).toBeDefined();
+      expect((await applyCopies()).length).toBeGreaterThan(1);
+      // The folder that holds part of the change is not read by another path to it either.
+      for (const path of [aside, join(aside, "src")]) {
+        await expect(reading(path, async () => "read")).rejects.toMatchObject({ code: "unavailable" });
+      }
+
+      disk.before = disk.after = undefined;
+      await rm(repo, { recursive: true });
+      await rename(aside, repo);
+      expect(await recover("ws-1")).toBe("ready");
+      await vi.waitUntil(async () => (await publish(member, asked(run))) === "applied", patience);
+      await reopen();
+      await appliedOnce(run);
+    });
+});
+
+describe("a path there was nothing to write at", () => {
+  it.each(["once the writing is decided", "after the other is written"])(
+    "is looked at again after a restart: %s", async (when) => {
+      const point = when === "once the writing is decided" ? afterPhase("writing") : afterWrite(1);
+      const run = await dieAt(point, "after", oneAlreadyThere);
+      await write(repo, { "notes.txt": "mine\n" });
+      await open();
+      await held(run);
+      expect(await files(repo)).toEqual({ ...before, "notes.txt": "mine\n" });
+      expect(await runOf(run)).toMatchObject({ held: "conflict" });
+    });
+
+  it("is looked at again before the change is called done", async () => {
+    let edited = false;
+    disk.after = async (_op, _from, to) => {
+      if (edited || to !== join(repo, "src/app.ts")) return;
+      edited = true;
+      await write(repo, { "notes.txt": "mine\n" });
+    };
+    const run = await oneAlreadyThere();
+    await held(run);
+    expect(await files(repo)).toEqual({ ...before, "notes.txt": "mine\n" });
+  });
+});
+
+describe("a volume that cannot put a file in place without writing over one", () => {
+  it("has nothing written to it, and the run is held", async () => {
+    disk.unlinkable = true;
+    let placed = 0;
+    disk.before = async (_op, from, to) => {
+      if (changes(from, to)) placed++;
+      if (to === join(repo, "src/new/added.ts")) await writeFile(to, "mine\n");
+    };
+    const run = await done(member, change);
+    await held(run);
+    expect(placed).toBe(0);
+    expect(await files(repo)).toEqual(before);
+    expect(await runOf(run)).toMatchObject({ held: "unsupported" });
+  });
+
+  it("gets no deleted file back over one made meanwhile, and stays closed", async () => {
+    const run = await dieAt(afterWrite(1));
+    await write(repo, { "src/app.ts": five("mine") });
+    disk.unlinkable = true;
+    disk.before = async (_op, _from, to) => {
+      if (to === join(repo, "notes.txt")) await writeFile(to, "mine\n");
+    };
+    await open();
+    expect(await recover("ws-1")).toBe("blocked");
+    expect(await isThere(join(repo, "notes.txt"))).toBe(false);
+    disk.before = undefined;
+    disk.unlinkable = false;
+    expect(await recover("ws-1")).toBe("ready");
+    await held(run);
+    expect(await files(repo)).toEqual({ ...before, "src/app.ts": five("mine") });
+  });
+});
+
+describe("an editor that saves while a file is being replaced or removed", () => {
+  /** As editors do: a new file put in the old one's place, or written into it. */
+  async function save(how: string, path: string) {
+    if (how === "into it") return writeFile(path, "theirs\n");
+    await writeFile(path + ".swp", "theirs\n");
+    await rename(path + ".swp", path);
+  }
+
+  it.each([
+    ["replaced", "by renaming over it", "src/app.ts"], ["replaced", "into it", "src/app.ts"],
+    ["removed", "by renaming over it", "notes.txt"], ["removed", "into it", "notes.txt"],
+  ])("keeps the save of a file that is about to be %s, saved %s", async (_what, how, path) => {
+    let made = false;
+    disk.before = async (_op, from, to) => {
+      if (made || (from !== join(repo, path) && to !== join(repo, path))) return;
+      made = true;
+      await save(how, join(repo, path));
+    };
+    const run = await done(member, change);
+    await held(run);
+    expect(await files(repo)).toEqual({ ...before, [path]: "theirs\n" });
+  });
+
+  it("keeps a file saved where the old one had just been moved from", async () => {
+    const path = () => join(repo, "src/app.ts");
+    let made = false;
+    disk.before = async (_op, from, to) => {
+      if (made || to !== path() || from === path()) return;
+      made = true;
+      await save("into it", path());
+    };
+    const run = await done(member, change);
+    await held(run);
+    expect(await files(repo)).toEqual({ ...before, "src/app.ts": "theirs\n" });
+  });
+
+  it("keeps what is written, through a file held open, into the one it moved aside", async () => {
+    const path = () => join(repo, "src/app.ts");
+    let kept: Awaited<ReturnType<typeof openFile>> | undefined;
+    let written = false;
+    disk.before = async (_op, from, to) => {
+      if (!kept && (from === path() || to === path())) kept = await openFile(path(), "r+");
+    };
+    disk.after = async (_op, _from, to) => {
+      if (written || to !== join(repo, "src/new/added.ts")) return;
+      written = true;
+      await kept!.write("ONE", 0);
+      await kept!.close();
+    };
+    const run = await done(member, change);
+    await held(run);
+    expect((await files(repo))["src/app.ts"]).toBe("ONE" + five().slice(3));
+    expect(await isThere(join(repo, "src/new"))).toBe(false);
+  });
+});
+
+describe("what was moved aside", () => {
+  const path = () => join(repo, "src/app.ts");
+
+  it("goes back where a save that stood in the new file's way is gone again", async () => {
+    let made = false;
+    let gone = false;
+    disk.before = async (_op, from, to) => {
+      if (made || to !== path() || from === path()) return;
+      made = true;
+      await writeFile(path(), "theirs\n");
+    };
+    // The next thing noted is that the step is given up.
+    disk.syncing = (file) => {
+      if (!made || gone || !file.endsWith("/apply/progress")) return;
+      gone = true;
+      rmSync(path());
+    };
+    const run = await done(member, change);
+    await appliedOnce(run);
+    expect(gone).toBe(true);
+  });
+
+  it("is kept when its folder is exchanged before the new file is in place", async () => {
+    let made = false;
+    disk.before = async (_op, from, to) => {
+      if (made || to !== path() || from === path()) return;
+      made = true;
+      await rename(join(repo, "src"), join(repo, "src-before"));
+      await write(repo, { "src/app.ts": "theirs\n" });
+    };
+    await done(member, change);
+    await vi.waitUntil(async () => (await record()).applications?.[0]?.phase === "blocked", patience);
+    const [copies] = await readdir(join(home, "team-files"));
+    expect(await readFile(join(home, "team-files", copies!, "apply", "old-1"), "utf8")).toBe(five());
+    expect((await files(repo))["src/app.ts"]).toBe("theirs\n");
+  });
+
+  it("goes back also when it is a folder that had just taken the file's place", async () => {
+    let made = false;
+    disk.before = async (_op, from) => {
+      if (made || from !== path()) return;
+      made = true;
+      await rm(path());
+      await write(repo, { "src/app.ts/theirs.ts": "theirs\n" });
+    };
+    const run = await done(member, change);
+    await held(run);
+    expect(await files(repo)).toEqual({ "notes.txt": "notes\n", ".env": "SECRET=1\n", "src/app.ts/theirs.ts": "theirs\n" });
+  });
+
+  it("is kept when it is written into after the change is called done", async () => {
+    let kept: Awaited<ReturnType<typeof openFile>> | undefined;
+    disk.before = async (_op, from) => {
+      if (!kept && from === path()) kept = await openFile(path(), "r+");
+    };
+    let written = false;
+    disk.after = async (op, from) => {
+      if (written || (await phaseSaved(op, from)) !== "done") return;
+      written = true;
+      await kept!.write("ONE", 0);
+      await kept!.close();
+    };
+    const run = await done(member, change);
+    await vi.waitUntil(async () => written && !(await record()).applications?.length, patience);
+    expect((await entryOf(run))?.state).toBe("applied");
+    expect(await files(repo)).toEqual(after);
+    expect((await runOf(run)).snapshot).toBeDefined();
+    const [copies] = await readdir(join(home, "team-files"));
+    expect(await readFile(join(home, "team-files", copies!, "apply", "old-1"), "utf8")).toBe("ONE" + five().slice(3));
+  });
+});
+
+describe("a record that cannot be read just now", () => {
+  it("does not let a tree be called ready", async () => {
+    const unread = "share-unread";
+    const file = join(home, "team", unread + ".json");
+    const state = JSON.parse((await readFile(join(home, "team", share + ".json"), "utf8")).split("\n")[0]!);
+    await writeFile(file, JSON.stringify({ ...state, share: unread }));
+    let refused = 0;
+    disk.reading = (path) => {
+      if (path !== file) return;
+      refused++;
+      throw failing("EIO");
+    };
+    expect(await recover("ws-1")).toBe("blocked");
+    expect(refused).toBeGreaterThan(0);
+    disk.reading = undefined;
+    expect(await recover("ws-1")).toBe("ready");
   });
 });
 

@@ -63,9 +63,10 @@ export function createPublisher(host: PublisherHost) {
         const compared = await preparePublication(share, run, true);
         if (!compared) return;
         plan = compared;
-        if (await prepareApplication(plan, seen.copies, view.root)) break;
-        // The tree did not hold what was just compared. A failure to look throws instead.
-        if (attempt === tries) return holdUnwritable(share, run, plan.authority);
+        const ready = await prepareApplication(plan, seen.copies, view.root);
+        if (ready === "ready") break;
+        // `changed`: the tree did not hold what was just compared. A failure to look throws instead.
+        if (ready === "unsupported" || attempt === tries) return holdUnwritable(share, run, plan.authority);
       }
       const revision = await transact(share, (state) => {
         const folder = `${plan.dev}:${plan.ino}`;
