@@ -1,0 +1,15 @@
+# Stack-test override: runs relay and caddy on a private Docker network and publishes Caddy's
+# HTTPS port on an ephemeral loopback port, so the test never depends on runner ports 80/443/8787.
+services:
+  relay:
+    network_mode: !reset null
+    environment:
+      GOMSOON_RELAY_HOST: 0.0.0.0
+
+  caddy:
+    network_mode: !reset null
+    restart: "no"
+    ports:
+      - "127.0.0.1::443"
+    environment:
+      GOMSOON_RELAY_UPSTREAM: relay:8787
