@@ -2,7 +2,7 @@
  * Membership against the real journal on disk, the real sign-in module and the
  * real VM gateway. Only the VM and the provider CLI inside it are stand-ins.
  */
-import { cp, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, symlink, writeFile, type FileHandle } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -1047,6 +1047,58 @@ describe("a write that fails part way", () => {
     mend();
     await closeTeam();
     await crash();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+  });
+
+  /** A's removal is left unsaved by a failed close, then the disk works again. */
+  async function unsavedRemoval() {
+    const owner = await shared();
+    const a = await joined(owner);
+    const b = await joined(owner, "device-b", "Kim");
+    const mend = await syncFails(1, true);
+    await expect(removeMember(owner, a.member)).rejects.toThrow();
+    await expect(closeTeam()).rejects.toThrow();
+    mend();
+    return { owner, b };
+  }
+
+  it.each([
+    ["a symbolic link to the home", (alias: string) => symlink(home, alias)],
+    ["a home whose team folder links to this one", async (alias: string) => {
+      await mkdir(alias);
+      await symlink(join(home, "team"), join(alias, "team"));
+    }],
+  ])("keeps both removals when reopening is tried through %s", async (_, link) => {
+    const { owner, b } = await unsavedRemoval();
+    const alias = home + "-alias";
+    await link(alias);
+    homes.push(alias);
+    let refused = false;
+    try {
+      openTeam(alias);
+    } catch {
+      refused = true;
+      openTeam(home);
+    }
+    await removeMember(owner, b.member);
+    // Whatever was still unsaved is written here.
+    await closeTeam();
+    await crash();
+    expect(await actorFor(owner.share, "device-a")).toBeUndefined();
+    expect(await actorFor(owner.share, "device-b")).toBeUndefined();
+    expect(refused).toBe(true);
+  });
+
+  it("opens no other path while the home with unsaved records cannot be found", async () => {
+    const { owner } = await unsavedRemoval();
+    const moved = home + "-moved";
+    await rename(home, moved);
+    try {
+      expect(() => openTeam(moved)).toThrow();
+    } finally {
+      await rename(moved, home);
+    }
+    openTeam(home);
     expect(await actorFor(owner.share, "device-a")).toBeUndefined();
   });
 

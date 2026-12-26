@@ -11,6 +11,7 @@
  * so no later step matters and removing it is only tidying.
  */
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, unlink, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -122,7 +123,28 @@ export function openTeam(homeDir?: string): void {
   const folder = join(home, "team");
   if (closing) throw new Error("The team folder is still closing");
   if (journal && journal.folder !== folder) throw new Error("Another team folder is already open");
+  if (!journal) refuseAliases(folder);
   journal ??= { folder, entries: new Map(), queues: new Map(), retries: new Map() };
+}
+
+/**
+ * Unsaved records are kept and written back by path. Through another path to
+ * their folder they would be missed, and would later undo what was saved since.
+ * Another folder is safe only while theirs is still there to tell them apart.
+ */
+function refuseAliases(folder: string) {
+  for (const file of unwritten.keys()) {
+    const held = dirname(file);
+    if (held === folder) continue;
+    const kept = identity(held);
+    if (!kept || kept === identity(folder)) throw new Error("Unsaved team records belong to another path");
+  }
+}
+
+/** Which folder this really is, by whatever path, or nothing when there is none. */
+function identity(path: string) {
+  const found = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return found && `${found.dev}:${found.ino}`;
 }
 
 /**
