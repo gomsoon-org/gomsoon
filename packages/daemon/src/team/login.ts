@@ -49,14 +49,21 @@ const sessions = new Map<string, Session>();
 /** VMs that may still hold a sign-in, by identity, until their removal is confirmed. */
 const closing = new Map<string, Set<Guest>>();
 const retries = new Map<string, NodeJS.Timeout>();
+/** Removals under way, by identity: revoking again or signing in again waits for the same one. */
+const removals = new Map<string, Promise<boolean>>();
 const states = new Map<string, LoginEvent>();
 const watchers = new Map<string, Set<(event: LoginEvent) => void>>();
 /** How often each identity was revoked, so that no earlier request survives one. */
 const revocations = new Map<string, number>();
 
+// A watcher's failure stays its own: it must not stop the others, a sign-in or a removal.
+async function tell(watcher: (event: LoginEvent) => void, event: LoginEvent) {
+  await watcher(event);
+}
+
 function publish(key: string, event: LoginEvent) {
   states.set(key, event);
-  for (const watcher of watchers.get(key) ?? []) watcher(event);
+  for (const watcher of watchers.get(key) ?? []) void tell(watcher, event).catch(() => {});
 }
 
 /** Sign-in progress of one identity, starting with where it stands now. */
@@ -65,7 +72,7 @@ export function watchLogin(who: Identity, listener: (event: LoginEvent) => void)
   const own = watchers.get(key) ?? new Set();
   watchers.set(key, own.add(listener));
   const state = states.get(key);
-  if (state) listener(state);
+  if (state) void tell(listener, state).catch(() => {});
   return () => own.delete(listener);
 }
 
@@ -90,14 +97,21 @@ function drop(session: Session, state: "unavailable" | "signed_out") {
   session.dropped = true;
   session.ready = false;
   sessions.delete(session.key);
+  // Held before anyone hears of it, so that no new VM opens while this one may still hold the sign-in.
+  if (session.guest) hold(session.key, session.guest);
   for (const cancel of [...session.runs]) cancel();
   session.abandon?.();
   publish(session.key, { state });
 }
 
-async function discard(key: string, guest: Guest): Promise<boolean> {
+function hold(key: string, guest: Guest): Set<Guest> {
   const held = closing.get(key) ?? new Set<Guest>();
   closing.set(key, held.add(guest));
+  return held;
+}
+
+async function discard(key: string, guest: Guest): Promise<boolean> {
+  const held = hold(key, guest);
   try {
     await guest.close();
   } catch {
@@ -105,7 +119,8 @@ async function discard(key: string, guest: Guest): Promise<boolean> {
     return false;
   }
   held.delete(guest);
-  if (!held.size) closing.delete(key);
+  // Another removal of the same VM may have finished first, and a newer set begun.
+  if (!held.size && closing.get(key) === held) closing.delete(key);
   return true;
 }
 
@@ -211,9 +226,9 @@ export async function login(who: Identity): Promise<"ready" | "unavailable"> {
   const current = sessions.get(key);
   if (current) return current.result;
   // Nothing is awaited when no VM is left over, so a revocation cannot slip past.
-  if (closing.has(key)) {
+  if (removals.has(key) || closing.has(key)) {
     const revoked = revocations.get(key);
-    const removed = await cleared(key);
+    const removed = await (removals.get(key) ?? cleared(key));
     if (revocations.get(key) !== revoked) return "unavailable";
     if (!removed) {
       publish(key, { state: "unavailable" });
@@ -230,6 +245,20 @@ export async function login(who: Identity): Promise<"ready" | "unavailable"> {
   return session.result;
 }
 
+/** Signs a dropped session out and reports whether every VM of the identity is gone. */
+async function remove(key: string, session: Session | undefined, signedIn: boolean): Promise<boolean> {
+  try {
+    // Lets the CLI withdraw its own token. The VM goes whether or not it can.
+    if (signedIn) await session!.rpc!.request("account/logout", undefined, 5_000).catch(() => {});
+    if (session?.guest) await discard(key, session.guest);
+    // Still opening its VM: that flow sees it was dropped and removes it.
+    else await session?.result;
+    return await cleared(key);
+  } finally {
+    removals.delete(key);
+  }
+}
+
 /**
  * Signs one identity out, for sign-out, leaving, removal and the end of sharing.
  * Reuse is blocked before anything is awaited. Rejects while a VM that may
@@ -238,15 +267,16 @@ export async function login(who: Identity): Promise<"ready" | "unavailable"> {
 export async function revokeLogin(who: Identity): Promise<void> {
   const key = identityKey(who);
   revocations.set(key, (revocations.get(key) ?? 0) + 1);
+  let removal = removals.get(key);
   const session = sessions.get(key);
-  if (session) {
-    const signedIn = session.ready;
-    drop(session, "signed_out");
-    // Lets the CLI withdraw its own token. The VM goes whether or not it can.
-    if (signedIn) await session.rpc!.request("account/logout", undefined, 5_000).catch(() => {});
-    if (session.guest) await discard(key, session.guest);
-    // Still opening its VM: that flow sees it was dropped and removes it.
-    else await session.result;
+  if (!removal && (session || closing.has(key))) {
+    let finish!: (gone: Promise<boolean>) => void;
+    removal = new Promise<boolean>((resolve) => { finish = resolve; });
+    // Registered before any watcher hears of it and before anything is awaited.
+    removals.set(key, removal);
+    const signedIn = session?.ready === true;
+    if (session) drop(session, "signed_out");
+    finish(remove(key, session, signedIn));
   }
-  if (!(await cleared(key))) throw new Error("Provider sign-in removal is pending");
+  if (removal && !(await removal)) throw new Error("Provider sign-in removal is pending");
 }

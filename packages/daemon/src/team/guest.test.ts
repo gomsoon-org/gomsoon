@@ -1,10 +1,12 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import {
   appendFile, chmod, copyFile, link, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resultWriter, sourceFrames, type FileFrame } from "./guest-files.js";
@@ -627,6 +629,44 @@ macTest("can close again after a helper that was slow to stop has exited", async
 }, 20_000);
 
 describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real Linux guest", () => {
+  // Speaks the guest's protocol itself, to fix which port the guest hears first.
+  it("starts nothing for a step whose stop arrived before it", async () => {
+    const resources = await testResources();
+    const helper = join(resources, "TeamGuest");
+    const arch = execFileSync(helper, ["--check"], { encoding: "utf8" }).trim() as "arm64" | "x64";
+    const { boot, cleanup } = await prepareImage({ resources, cache: await folder(), packaged: false }, arch);
+    const child = spawn(helper, [join(boot, "kernel"), join(boot, "initramfs")], {
+      stdio: ["pipe", "pipe", "ignore", "pipe", "pipe"],
+    });
+    const gone = once(child, "close");
+    const [control, lifetime, stops] = [child.stdin!, child.stdio[3]!, child.stdio[4] as NodeJS.WritableStream];
+    const lines = createInterface({ input: child.stdout! })[Symbol.asyncIterator]();
+    const next = async () => (await lines.next()).value as string;
+    const write = (to: NodeJS.WritableStream, message: object) => to.write(JSON.stringify(message) + "\n");
+    const exec = (step: number, script: string, capture = false) =>
+      write(control, { t: "exec", step, argv: ["sh", "-c", script], token: "none", capture });
+    try {
+      expect(await next()).toBe("READY");
+      for (let step = 1; step <= 20; step++) {
+        write(stops, { t: "stop", step });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        exec(step, "echo ran > marker-" + step);
+        expect(JSON.parse(await next())).toEqual({ t: "exit", code: 130 });
+      }
+      exec(21, "ls; echo end", true);
+      let printed = "";
+      for (let message; (message = JSON.parse(await next())).t === "out";) {
+        printed += Buffer.from(message.data, "base64").toString();
+      }
+      expect(printed).toBe("end\n");
+    } finally {
+      // The dedicated lifetime pipe is how this VM is powered off.
+      lifetime.destroy();
+      await gone;
+      await cleanup();
+    }
+  }, 300_000);
+
   it("checks both Mac slices and refuses a valid signature without the entitlement", async () => {
     const resources = await testResources();
     const root = await folder();

@@ -128,11 +128,25 @@ export async function* runProvider(
     outcome ??= result === "completed" ? result : new ProviderRunError(result);
     ended();
     wake();
+    // A turn that may still be running is stopped now: the reader may never ask again.
+    if (outcome !== "completed" && turn) release();
   };
+  /** Stops this run's own turn, once, and lets go of its thread only after that is answered. */
+  function release() {
+    released ??= (async () => {
+      // The answers that name the thread and the turn may still be on their way.
+      if (!threadId) await started?.catch(() => {});
+      if (turn && !finished) {
+        await turn.then((value) => rpc.request("turn/interrupt", { threadId, turnId: value.turn.id })).catch(() => {});
+      }
+      if (threadId) await rpc.request("thread/unsubscribe", { threadId }).catch(() => {});
+    })();
+  }
   /** Waits for the CLI, unless the run ends first. */
   async function ask(request: Promise<any>) {
     const answer = await Promise.race([request, over.then(() => undefined)]);
-    if (outcome) throw outcome;
+    // A turn can have completed by the time its start is answered: its reply is still to be read.
+    if (outcome && outcome !== "completed") throw outcome;
     return answer;
   }
 
@@ -144,13 +158,15 @@ export async function* runProvider(
     rpc.onEnd(() => end("signed_out")),
   ];
   let threadId: string | undefined;
+  let started: Promise<any> | undefined;
   let turn: Promise<any> | undefined;
   let finished = false;
+  let released: Promise<void> | undefined;
   // One command at a time: the project VM does not run two.
   let queue: Promise<unknown> = Promise.resolve();
 
   try {
-    const started = rpc.request("thread/start", {
+    started = rpc.request("thread/start", {
       isolatedDynamicTools: true, ephemeral: true, environments: [], sandbox: "read-only", approvalPolicy: "never",
       baseInstructions, developerInstructions, dynamicTools: tools,
     });
@@ -209,13 +225,7 @@ export async function* runProvider(
     // Ends the run here too, which stops a command that is still running.
     end("cancelled");
     for (const undo of cleanup) undo();
-    if (turn && !finished) {
-      // The answer names the turn, which may still be on its way.
-      const interrupted = turn.then((value) =>
-        rpc.request("turn/interrupt", { threadId, turnId: value.turn.id }));
-      interrupted.catch(() => {});
-    }
-    if (threadId) rpc.request("thread/unsubscribe", { threadId }).catch(() => {});
+    release();
     // The run is not over until that command's step has settled.
     await queue;
   }

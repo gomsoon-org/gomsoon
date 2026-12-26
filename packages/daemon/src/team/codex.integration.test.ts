@@ -12,6 +12,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CodexRpc } from "./codex-rpc.js";
@@ -43,6 +44,64 @@ const unreachable: Network = {
   connect: () => { throw new Error("No route"); },
   secure: () => { throw new Error("No route"); },
 };
+
+function useStandIn() {
+  const exits: Promise<number | null>[] = [];
+  const seen: string[] = [];
+  stand.guest = () => {
+    const egress = new Egress(async () => {});
+    let child: ReturnType<typeof spawn> | undefined;
+    return {
+      egress,
+      attach(events: CliEvents) {
+        child = spawn("docker", ["run", "--rm", "-i", "--network", "none",
+          "-v", binary + ":/opt/codex-app-server:ro",
+          "node:24-slim", "node", "--input-type=module", "-e", standInModel], { stdio: ["pipe", "pipe", "ignore"] });
+        exits.push(new Promise((resolve) => child!.on("exit", resolve)));
+        const asking = new Map<number, string>();
+        const lines = createInterface({ input: child.stdout! });
+        // Notes each answer by what it answers, in the order both sides spoke.
+        lines.on("line", (line) => {
+          const message = JSON.parse(line);
+          const method = message.method === undefined && asking.get(message.id);
+          if (method) seen.push((message.error ? "refused " : "answered ") + method);
+          events.data(line + "\n");
+        });
+        child.stdout!.on("close", () => events.end());
+        return {
+          write: async (text: string) => {
+            const message = JSON.parse(text);
+            if (message.id !== undefined && message.method) {
+              asking.set(message.id, message.method);
+              seen.push("asked " + message.method);
+            }
+            // No account exists here: these two answers are the only simulated ones.
+            const answer = (result: object) =>
+              queueMicrotask(() => events.data(JSON.stringify({ id: message.id, result }) + "\n"));
+            if (message.method === "account/login/start") {
+              answer({ type: "chatgptDeviceCode", loginId: "l", userCode: "ABCD-12345",
+                verificationUrl: "https://auth.openai.com/codex/device" });
+              setImmediate(() => events.data(JSON.stringify(
+                { method: "account/login/completed", params: { loginId: "l", success: true } }) + "\n"));
+            } else if (message.method === "account/read") {
+              answer({ account: { type: "chatgpt", email: null, planType: "free" }, requiresOpenaiAuth: true });
+            } else if (message.method !== "account/logout") {
+              child!.stdin!.write(text);
+            } else {
+              answer({});
+            }
+          },
+        };
+      },
+      // Ending its input is how the CLI, and then the container, ends.
+      async close() {
+        child?.stdin?.end();
+        egress.close();
+      },
+    };
+  };
+  return Object.assign(exits, { seen });
+}
 
 describe.runIf(enabled)("pinned provider CLI", () => {
   let root: string;
@@ -122,47 +181,7 @@ describe.runIf(enabled)("pinned provider CLI", () => {
     afterAll(() => { stand.guest = undefined; });
 
     it("runs each tool of an isolated turn in the project VM", async () => {
-      const exits: Promise<number | null>[] = [];
-      stand.guest = () => {
-        const egress = new Egress(async () => {});
-        let child: ReturnType<typeof spawn> | undefined;
-        return {
-          egress,
-          attach(events: CliEvents) {
-            child = spawn("docker", ["run", "--rm", "-i", "--network", "none",
-              "-v", binary + ":/opt/codex-app-server:ro",
-              "node:24-slim", "node", "--input-type=module", "-e", standInModel], { stdio: ["pipe", "pipe", "ignore"] });
-            exits.push(new Promise((resolve) => child!.on("exit", resolve)));
-            child.stdout!.setEncoding("utf8").on("data", (text: string) => events.data(text));
-            child.stdout!.on("close", () => events.end());
-            return {
-              write: async (text: string) => {
-                const message = JSON.parse(text);
-                // No account exists here: these two answers are the only simulated ones.
-                const answer = (result: object) =>
-                  queueMicrotask(() => events.data(JSON.stringify({ id: message.id, result }) + "\n"));
-                if (message.method === "account/login/start") {
-                  answer({ type: "chatgptDeviceCode", loginId: "l", userCode: "ABCD-12345",
-                    verificationUrl: "https://auth.openai.com/codex/device" });
-                  setImmediate(() => events.data(JSON.stringify(
-                    { method: "account/login/completed", params: { loginId: "l", success: true } }) + "\n"));
-                } else if (message.method === "account/read") {
-                  answer({ account: { type: "chatgpt", email: null, planType: "free" }, requiresOpenaiAuth: true });
-                } else if (message.method !== "account/logout") {
-                  child!.stdin!.write(text);
-                } else {
-                  answer({});
-                }
-              },
-            };
-          },
-          // Ending its input is how the CLI, and then the container, ends.
-          async close() {
-            child?.stdin?.end();
-            egress.close();
-          },
-        };
-      };
+      const exits = useStandIn();
       const who = { share: "tool-share", member: "a", provider: "codex" };
       const project = await openGuest("tool-run", "default");
       const result = await mkdtemp(join(root, "result-"));
@@ -185,6 +204,38 @@ describe.runIf(enabled)("pinned provider CLI", () => {
         });
         await project.collect(result);
         expect(await readFile(join(result, "notes/model.txt"), "utf8")).toBe("from the model\n");
+      } finally {
+        await revokeLogin(who);
+        await project.close();
+      }
+      expect(await Promise.all(exits)).toEqual([0]);
+    }, 600_000);
+
+    it("answers the interrupt of a turn whose tool is running, then lets it go", async () => {
+      const exits = useStandIn();
+      const who = { share: "stop-share", member: "a", provider: "codex" };
+      const project = await openGuest("stop-run", "default");
+      try {
+        await configureGuest(project, who.share);
+        expect(await login(who)).toBe("ready");
+        let started!: () => void;
+        const running = new Promise<void>((resolve) => { started = resolve; });
+        const exec = project.exec;
+        project.exec = (argv, io) => exec(argv, { ...io, output: (chunk) => { started(); io?.output?.(chunk); } });
+        // Taken from a request object, so nothing ever aborts it.
+        const run = runProvider(project, who, "wait for me", new Request("http://localhost").signal);
+        const reply = run[Symbol.asyncIterator]();
+        expect((await reply.next()).value).toBe("starting");
+        await running;
+        // The reader stops early while the command is still running.
+        await reply.return!();
+        project.exec = exec;
+        expect(await project.exec(["true"])).toBe(0);
+        await vi.waitFor(() => expect(exits.seen).toContain("answered thread/unsubscribe"));
+        const order = exits.seen.filter((entry) => /interrupt|unsubscribe/.test(entry));
+        expect(order).toEqual([
+          "asked turn/interrupt", "answered turn/interrupt", "asked thread/unsubscribe", "answered thread/unsubscribe",
+        ]);
       } finally {
         await revokeLogin(who);
         await project.close();
@@ -215,6 +266,19 @@ const server = createServer((request, response) => {
     if (!request.url.endsWith("/responses")) return response.writeHead(404).end();
     const { input, tools = [] } = JSON.parse(body);
     const events = [];
+    // A second scenario: say something, then start a command that stays.
+    if (JSON.stringify(input).includes("wait for me")) {
+      const message = { type: "message", role: "assistant", id: "m", content: [{ type: "output_text", text: "starting" }] };
+      events.push({ type: "response.output_item.added", item: { ...message, content: [{ type: "output_text", text: "" }] } },
+        { type: "response.output_text.delta", delta: "starting", item_id: "m", output_index: 0, content_index: 0 },
+        { type: "response.output_item.done", item: message },
+        { type: "response.output_item.done", item: { type: "function_call", call_id: "stay", name: "run_command",
+          arguments: JSON.stringify({ argv: ["sh", "-c", "echo going; sleep 600"] }) } },
+        { type: "response.completed", response: { id: "w", usage } });
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      for (const event of events) response.write("event: " + event.type + "\\ndata: " + JSON.stringify(event) + "\\n\\n");
+      return response.end();
+    }
     const call = calls[step++];
     if (call) {
       events.push({ type: "response.output_item.done",

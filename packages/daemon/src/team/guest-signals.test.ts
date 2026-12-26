@@ -42,7 +42,10 @@ const cooperative: Record<string, { forms: RegExp[]; imports?: string[] }> = {
   },
   // This one starts a container, so its one signal is made inside the call that takes it.
   "codex.integration.test.ts": {
-    forms: [/\brunProvider\(project, who, "write a file and check it", new Request\("http:\/\/localhost"\)\.signal\)/],
+    forms: [
+      /\brunProvider\(project, who, "write a file and check it", new Request\("http:\/\/localhost"\)\.signal\)/,
+      /\brunProvider\(project, who, "wait for me", new Request\("http:\/\/localhost"\)\.signal\)/,
+    ],
   },
 };
 const imported = /(?:\bfrom|^\s*import|\bimport\s*\(|\brequire\s*\()\s*["']([^"']+)["']/;

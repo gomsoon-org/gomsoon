@@ -90,6 +90,8 @@ function proxied(token) {
 }
 
 async function exec({ argv, token, input: given, capture, step: number }) {
+  // Stopped before it began: nothing of it runs.
+  if (number === stopped) return send({ t: "exit", code: 130 });
   const home = fs.mkdtempSync("/tmp/home-");
   fs.chownSync(home, user, user);
   const proxy = proxied(token);
@@ -115,7 +117,6 @@ async function exec({ argv, token, input: given, capture, step: number }) {
     const lifetime = step.stdio[3];
     lifetime.on("error", () => {});
     running = { number, lifetime };
-    if (number === stopped) lifetime.destroy();
     step.on("exit", () => lifetime.destroy());
     if (given !== undefined) {
       step.stdin.on("error", () => {});

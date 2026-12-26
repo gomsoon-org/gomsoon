@@ -42,6 +42,16 @@ class FakeCodex {
     this.events = events;
     return { write: async (text: string) => { for (const row of text.trim().split("\n")) this.accept(JSON.parse(row)); } };
   }
+  /** Methods whose replies are kept back until released. */
+  holding = new Set<string>();
+  private kept: [string, () => void][] = [];
+  /** What follows the answer to turn/start, in the same read. */
+  burst?: (threadId: string) => object[];
+  release(method: string) {
+    this.holding.delete(method);
+    for (const [held, answer] of this.kept) if (held === method) answer();
+    this.kept = this.kept.filter(([held]) => held !== method);
+  }
   methods() { return this.received.map((message) => message.method).filter(Boolean); }
   sent(method: string) { return this.received.filter((message) => message.method === method).map((message) => message.params); }
   emit(message: object) { this.events.data(JSON.stringify(message) + "\n"); }
@@ -64,7 +74,11 @@ class FakeCodex {
     this.received.push(message);
     if (message.method === undefined) return this.answers.get(String(message.id))?.(message);
     if (message.id === undefined) return;
-    const reply = (result: unknown) => queueMicrotask(() => this.emit({ id: message.id, result }));
+    const reply = (result: unknown) => {
+      const answer = () => queueMicrotask(() => this.emit({ id: message.id, result }));
+      if (this.holding.has(message.method!)) this.kept.push([message.method!, answer]);
+      else answer();
+    };
     switch (message.method) {
       case "initialize":
         if (this.holdStart) return void (this.held = () => reply({}));
@@ -79,7 +93,12 @@ class FakeCodex {
       case "account/read": return reply({ account: this.account, requiresOpenaiAuth: true });
       case "thread/start":
         return reply({ isolatedDynamicTools: this.isolates, instructionSources: [], thread: { id: "thread-" + ++this.threads } });
-      case "turn/start": return reply({ turn: { id: "turn-" + ++this.turns, status: "inProgress", items: [] } });
+      case "turn/start": {
+        const result = { turn: { id: "turn-" + ++this.turns, status: "inProgress", items: [] } };
+        if (!this.burst) return reply(result);
+        const lines = [{ id: message.id, result }, ...this.burst(message.params.threadId)];
+        return queueMicrotask(() => this.events.data(lines.map((line) => JSON.stringify(line) + "\n").join("")));
+      }
       default: return reply({});
     }
   }
@@ -258,6 +277,76 @@ describe("sign-in", () => {
     expect(vms[0].closed).toBe(true);
     expect(events.at(-1)).toEqual({ state: "unavailable" });
     expect(JSON.stringify(events)).not.toContain("example");
+  });
+
+  it.each(["free", "plus", "pro"])("signs in a member's own %s account and runs with it", async (planType) => {
+    const who = member();
+    prepare = (vm) => {
+      vm.codex.account = { type: "chatgpt", email: "member@example.com", planType };
+      vm.codex.burst = (threadId) => [
+        { method: "item/agentMessage/delta", params: { threadId, delta: "ready" } },
+        { method: "turn/completed", params: { threadId, turn: { id: "turn-1", status: "completed" } } },
+      ];
+    };
+    await signedIn(who);
+    const chunks: string[] = [];
+    for await (const chunk of runProvider(project(who.share).guest, who, "hello", never())) chunks.push(chunk);
+    expect(chunks).toEqual(["ready"]);
+  });
+
+  it.each([0, 100])("shares one removal while signing out is slow (%i failed closes)", async (failures) => {
+    const who = member();
+    const vm = await signedIn(who);
+    vm.codex.holding.add("account/logout");
+    const first = revokeLogin(who);
+    const second = revokeLogin(who);
+    const again = login(who);
+    first.catch(() => {});
+    second.catch(() => {});
+    expect(await settled(second)).toBe(false);
+    expect(await settled(again)).toBe(false);
+    expect(vms).toHaveLength(1);
+    vm.failures = failures;
+    vm.codex.release("account/logout");
+    if (failures) {
+      await expect(first).rejects.toThrow(/pending/i);
+      await expect(second).rejects.toThrow(/pending/i);
+      expect(await again).toBe("unavailable");
+      expect(vms).toHaveLength(1);
+      vm.failures = 0;
+      expect(await login(who)).toBe("ready");
+    } else {
+      await Promise.all([first, second]);
+      expect(await again).toBe("ready");
+    }
+    expect(vm.closed).toBe(true);
+    expect(vms).toHaveLength(2);
+  });
+
+  it.each(["revoked", "lost"])("opens no new VM for a watcher that signs in as the old one is %s", async (how) => {
+    const who = member();
+    const vm = await signedIn(who);
+    vm.failures = 100;
+    let again: Promise<string> | undefined;
+    watchLogin(who, (event) => {
+      if (event.state === "signed_out") again ??= login(who);
+    });
+    if (how === "revoked") await expect(revokeLogin(who)).rejects.toThrow(/pending/i);
+    else vm.codex.events.end();
+    expect(await again).toBe("unavailable");
+    expect(vms).toHaveLength(1);
+  });
+
+  it("keeps a watcher's own failure from the other watchers and from the removal", async () => {
+    const who = member();
+    watchLogin(who, () => { throw new Error("watcher failed"); });
+    watchLogin(who, async () => { throw new Error("watcher rejected"); });
+    const events = watch(who);
+    const vm = await signedIn(who);
+    await revokeLogin(who);
+    expect(events.map((event) => event.state)).toEqual(["pending", "ready", "signed_out"]);
+    expect(vm.codex.methods()).toContain("account/logout");
+    expect(vm.closed).toBe(true);
   });
 
   it("stays unavailable when the sign-in is refused", async () => {
@@ -535,6 +624,78 @@ describe("runs", () => {
     expect(await settled(stopped)).toBe(false);
     state.release();
     await stopped;
+  });
+
+  it("keep a reply whose turn ends in the same read as it starts", async () => {
+    const who = member();
+    const vm = await signedIn(who);
+    vm.codex.burst = (threadId) => [
+      { method: "item/agentMessage/delta", params: { threadId, delta: "all " } },
+      { method: "item/agentMessage/delta", params: { threadId, delta: "at once" } },
+      { method: "turn/completed", params: { threadId, turn: { id: "turn-1", status: "completed" } } },
+    ];
+    const chunks: string[] = [];
+    for await (const chunk of runProvider(project(who.share).guest, who, "hello", never())) chunks.push(chunk);
+    expect(chunks).toEqual(["all ", "at once"]);
+    expect(vm.codex.methods()).not.toContain("turn/interrupt");
+  });
+
+  it("stop only the turn of a cancelled run whose reader has stopped asking", async () => {
+    const who = member();
+    const vm = await signedIn(who);
+    vm.codex.holding.add("turn/interrupt");
+    const controller = new AbortController();
+    const stalled = runProvider(project(who.share).guest, who, "one", controller.signal)[Symbol.asyncIterator]();
+    const first = stalled.next();
+    await vi.waitFor(() => expect(vm.codex.methods()).toContain("turn/start"));
+    await new Promise((resolve) => setImmediate(resolve));
+    const other = await running(vm, project(who.share).guest, who);
+    vm.codex.say("thread-1", "partial");
+    expect((await first).value).toBe("partial");
+    controller.abort();
+    await vi.waitFor(() => expect(vm.codex.sent("turn/interrupt")).toEqual([{ threadId: "thread-1", turnId: "turn-1" }]));
+    // Still subscribed until the CLI has answered the interrupt.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(vm.codex.methods()).not.toContain("thread/unsubscribe");
+    vm.codex.release("turn/interrupt");
+    await vi.waitFor(() => expect(vm.codex.sent("thread/unsubscribe")).toEqual([{ threadId: "thread-1" }]));
+    vm.codex.say("thread-2", "still going");
+    vm.codex.finish("thread-2");
+    await other.done;
+    expect(other.chunks).toEqual(["still going"]);
+    await expect(stalled.next()).rejects.toEqual(code("cancelled"));
+    expect(vm.codex.sent("turn/interrupt")).toHaveLength(1);
+  });
+
+  it("interrupt before letting go of a turn that is still being started", async () => {
+    const who = member();
+    const vm = await signedIn(who);
+    vm.codex.holding.add("turn/start");
+    vm.codex.holding.add("turn/interrupt");
+    const controller = new AbortController();
+    const run = await running(vm, project(who.share).guest, who, controller.signal);
+    controller.abort();
+    await expect(run.done).rejects.toEqual(code("cancelled"));
+    expect(vm.codex.methods()).not.toContain("thread/unsubscribe");
+    vm.codex.release("turn/start");
+    await vi.waitFor(() => expect(vm.codex.methods()).toContain("turn/interrupt"));
+    expect(vm.codex.methods()).not.toContain("thread/unsubscribe");
+    vm.codex.release("turn/interrupt");
+    await vi.waitFor(() => expect(vm.codex.methods()).toContain("thread/unsubscribe"));
+  });
+
+  it("let go of a thread that arrives after the run was cancelled", async () => {
+    const who = member();
+    const vm = await signedIn(who);
+    vm.codex.holding.add("thread/start");
+    const controller = new AbortController();
+    const reading = runProvider(project(who.share).guest, who, "x", controller.signal)[Symbol.asyncIterator]().next();
+    await vi.waitFor(() => expect(vm.codex.methods()).toContain("thread/start"));
+    controller.abort();
+    await expect(reading).rejects.toEqual(code("cancelled"));
+    vm.codex.release("thread/start");
+    await vi.waitFor(() => expect(vm.codex.sent("thread/unsubscribe")).toEqual([{ threadId: "thread-1" }]));
+    expect(vm.codex.methods()).not.toContain("turn/start");
   });
 
   it("interrupt the turn when the reader stops early", async () => {
