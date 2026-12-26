@@ -56,19 +56,22 @@ private struct TeamGuest {
         let vm = VZVirtualMachine(configuration: config)
         let delegate = GuestDelegate()
         vm.delegate = delegate
+        // Monitor daemon lifetime independently of the VM queue. If start or
+        // stop stalls on that queue, this helper can still exit on its own.
+        let watchdog = DispatchQueue(label: "com.gomsoon.TeamGuest.lifetime")
+        let lifetime = DispatchSource.makeReadSource(fileDescriptor: 3, queue: watchdog)
+        lifetime.setEventHandler {
+            lifetime.cancel()
+            watchdog.asyncAfter(deadline: .now() + 3) { _exit(1) }
+            DispatchQueue.main.async {
+                guard vm.canStop else { exit(0) }
+                vm.stop { error in exit(error == nil ? 0 : 1) }
+            }
+        }
+        lifetime.resume()
         vm.start { result in
             if case .failure = result { fail("Could not start Linux guest") }
         }
-
-        // This descriptor is never attached to the guest. Closing it also stops a
-        // hung workload, including when the daemon exits without sending a command.
-        let lifetime = DispatchSource.makeReadSource(fileDescriptor: 3, queue: .main)
-        lifetime.setEventHandler {
-            lifetime.cancel()
-            guard vm.canStop else { exit(0) }
-            vm.stop { error in exit(error == nil ? 0 : 1) }
-        }
-        lifetime.resume()
         withExtendedLifetime((vm, delegate, lifetime)) { RunLoop.main.run() }
     }
 }

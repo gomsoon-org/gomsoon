@@ -190,6 +190,15 @@ jobs:
           fi
           for app_path in "${apps[@]}"; do
             codesign --verify --deep --strict --verbose=2 "$app_path"
+            # A custom signing hook can be skipped when no identity was found.
+            team=$(codesign --display --verbose=2 "$app_path" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+            if [[ ! "$team" =~ ^[A-Z0-9]{10}$ ]]; then
+              echo "::error::Expected an app signed by a distribution team."
+              exit 1
+            fi
+            requirement='identifier "com.gomsoon.TeamGuest" and entitlement["com.apple.security.virtualization"] exists'
+            requirement+=" and anchor apple generic and certificate leaf[subject.OU] = \"$team\""
+            codesign --verify --strict --all-architectures "-R=$requirement" "$app_path/Contents/Resources/team/TeamGuest"
             xcrun stapler validate "$app_path"
             spctl --assess --type execute --verbose=2 "$app_path"
           done

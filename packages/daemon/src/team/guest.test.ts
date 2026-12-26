@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
-import { prepareImage } from "./guest-image.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { prepareImage, verifyHelper } from "./guest-image.js";
 import { configureGuestRuntime, guestAction, openGuest } from "./guest.js";
 
 const roots: string[] = [];
@@ -44,7 +44,7 @@ it("never executes a host command when the helper is untrusted", async () => {
   expect(existsSync(join(root, "cache"))).toBe(false);
 });
 
-it("prepares one verified download for concurrent runs and keeps their boot files private", async () => {
+async function imageFixture() {
   const resources = await folder();
   const cache = await folder();
   const host = { resources, cache, packaged: false };
@@ -60,6 +60,12 @@ it("prepares one verified download for concurrent runs and keeps their boot file
     'printf abc > "$2/kernel"',
     'printf hello > "$2/initramfs"',
   ].join("\n"));
+  return host;
+}
+
+it("prepares one verified download for concurrent runs and keeps their boot files private", async () => {
+  const host = await imageFixture();
+  const { resources, cache } = host;
   const [first, second] = await Promise.all([prepareImage(host, "arm64"), prepareImage(host, "arm64")]);
   expect(await readFile(join(resources, "downloads"), "utf8")).toBe("x");
   expect(first.boot).not.toBe(second.boot);
@@ -72,6 +78,69 @@ it("prepares one verified download for concurrent runs and keeps their boot file
   await expect(prepareImage(host, "arm64")).rejects.toThrow(/integrity/i);
   expect(await readFile(join(resources, "downloads"), "utf8")).toBe("x");
 });
+
+const macTest = it.runIf(process.platform === "darwin");
+
+function signFixture(path: string) {
+  const plist = fileURLToPath(new URL("../../../desktop/build/entitlements.team.plist", import.meta.url));
+  execFileSync("/usr/bin/codesign", [
+    "--force", "--sign", "-", "--identifier", "com.gomsoon.TeamGuest", "--entitlements", plist, path,
+  ], { stdio: "pipe" });
+}
+
+macTest("rejects a valid ad hoc virtualization helper in a packaged app before preparing the cache", async () => {
+  const root = await folder();
+  const resources = join(root, "Test.app/Contents/Resources/team");
+  const helper = join(resources, "TeamGuest");
+  const cache = join(root, "cache");
+  await mkdir(resources, { recursive: true });
+  await copyFile("/usr/bin/true", helper);
+  signFixture(helper);
+  expect(await verifyHelper({ resources, cache, packaged: false }, helper)).toBe(true);
+  configureGuestRuntime({ resources, cache, packaged: true });
+  await expect(openGuest("run", "default")).rejects.toThrow(/signature|entitlement/i);
+  expect(existsSync(cache)).toBe(false);
+});
+
+// A real child process that answers the preflight and then ignores lifetime EOF
+// briefly before exiting on its own. No network, guest image or prebuilt helper.
+async function helperFixture() {
+  const host = await imageFixture();
+  const helper = join(host.resources, "TeamGuest");
+  execFileSync("/usr/bin/cc", ["-x", "c", "-", "-o", helper], {
+    input: [
+      "#include <stdio.h>",
+      "#include <unistd.h>",
+      "int main(int count, char **args) {",
+      '  if (count == 2) { puts("arm64"); return 0; }',
+      '  puts("READY"); fflush(stdout); sleep(2); return 0;',
+      "}",
+    ].join("\n"),
+  });
+  signFixture(helper);
+  configureGuestRuntime(host);
+  return host;
+}
+
+macTest("cleans private boot files if the helper disappears after preflight", async () => {
+  const { resources, cache } = await helperFixture();
+  await appendFile(join(resources, "build-image.sh"), '\nmv "$(dirname "$0")/TeamGuest" "$2/missing"\n');
+  await expect(openGuest("run", "default")).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readdir(cache)).toEqual(["arm64-" + "a".repeat(64)]);
+}, 20_000);
+
+macTest("reports a shutdown deadline when the helper does not respond to EOF", async () => {
+  await helperFixture();
+  const guest = await openGuest("run", "default");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const closing = expect(guest.close()).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(6_000);
+    await closing;
+  } finally {
+    vi.useRealTimers();
+  }
+}, 20_000);
 
 const resources = process.env.GOMSOON_TEST_GUEST_RESOURCES ??
   fileURLToPath(new URL("../../../desktop/dist/native/team/", import.meta.url));

@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import { guestEnv, prepareImage, verifyHelper, type GuestRuntime } from "./guest-image.js";
@@ -36,6 +37,8 @@ async function start(helper: string, boot: string): Promise<Guest> {
   const child = spawn(helper, [join(boot, "kernel"), join(boot, "initramfs")], {
     env: guestEnv, stdio: ["pipe", "pipe", "ignore", "pipe"],
   });
+  // Reject launch errors directly, even when no pipes or close event follow.
+  await once(child, "spawn");
   const input = child.stdin!;
   const output = child.stdout!;
   const lifetime = child.stdio[3]!;
@@ -43,19 +46,31 @@ async function start(helper: string, boot: string): Promise<Guest> {
   let buffer = "";
   let pending: { resolve: (line: string) => void; reject: (error: Error) => void } | undefined;
 
+  let finish!: (exited: boolean) => void;
+  const stopped = new Promise<boolean>((resolve) => { finish = resolve; });
+  let deadline: NodeJS.Timeout | undefined;
+
   function stop(error: Error) {
     if (closed) return;
     closed = true;
+    // The helper watches FD 3 off the VM queue and has its own shorter deadline.
+    deadline = setTimeout(() => {
+      child.unref();
+      output.destroy();
+      finish(false);
+    }, 5_000);
+    deadline.unref();
     lifetime.destroy();
     input.destroy();
     pending?.reject(error);
     pending = undefined;
   }
 
-  const stopped = new Promise<void>((resolve) => child.once("close", () => {
+  child.once("close", () => {
     stop(new Error("Linux guest stopped"));
-    resolve();
-  }));
+    clearTimeout(deadline);
+    finish(true);
+  });
   for (const stream of [child, input, output, lifetime]) stream.on("error", stop);
   output.setEncoding("utf8").on("data", (chunk) => {
     buffer += chunk;
@@ -97,7 +112,7 @@ async function start(helper: string, boot: string): Promise<Guest> {
     async exec(argv) { return exchange(commandFrame(argv)); },
     async close() {
       stop(new Error("Guest is closed"));
-      await stopped;
+      if (!(await stopped)) throw new Error("Guest shutdown timed out");
     },
   };
 }
