@@ -156,6 +156,14 @@ export function createAccountsStore(api: AccountsApi) {
       return () => listeners.delete(listener);
     },
     getSnapshot: (): AccountsStoreSnapshot => snapshot,
+    // Use confirmed changes only. Other providers and pending edits cannot affect agy discovery.
+    getAgyCatalogKey(): string {
+      const { accounts, policy } = authoritative.providers.antigravity;
+      return JSON.stringify([
+        policy.autoFallbackEnabled,
+        accounts.filter((a) => a.enabled).map((a) => [a.id, a.status, a.accountHint]),
+      ]);
+    },
 
     receiveHello(hello: AccountsSnapshotResponse): void {
       sessions = [...hello.onboardingSessions];

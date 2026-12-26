@@ -490,9 +490,9 @@ export function App() {
   }, [loadStateFromHttp, sessionList]);
 
   const hostKey = activeRemoteHost?.deviceId ?? null;
-  const hasCatalogs = providerCatalogs.length > 0;
+  const agyCatalogKey = useSyncExternalStore(accountsStore.subscribe, accountsStore.getAgyCatalogKey);
   useEffect(() => {
-    if (!connectionSettled || hasCatalogs) return;
+    if (!connectionSettled) return;
     let current = true;
     fetchProviderCatalogs().then(
       (catalogs) => {
@@ -503,7 +503,7 @@ export function App() {
     return () => {
       current = false;
     };
-  }, [hostKey, connectionSettled, hasCatalogs]);
+  }, [hostKey, connectionSettled, agyCatalogKey]);
 
   const syncedPluginsRef = useRef(0);
   useEffect(() => {

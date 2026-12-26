@@ -70,7 +70,7 @@ import {
   type TurnRouterOptions,
 } from "../accounts/index.js";
 import { AgyQuotaError, AgyQuotaGate, runAntigravityTurn } from "./antigravity-turn.js";
-import { agyModelId, isAgySignedOut } from "../providers/antigravity.js";
+import { agyAcpArgs, agyModelId } from "../providers/antigravity.js";
 import { stripUserRequestWrapper } from "../sessions/antigravity-scanner.js";
 import {
   acpAcceptsDirectories,
@@ -342,6 +342,11 @@ function resolveSettings(
     model,
     reasoningEffort,
   };
+}
+
+function isAgyAccountFailure(error: unknown): boolean {
+  const { kind } = classifyProviderError({ provider: "antigravity", message: String(error) });
+  return kind === "auth_expired" || kind === "quota_exhausted";
 }
 
 function classifyProviderFailureForFallback(
@@ -1825,12 +1830,11 @@ export class ChatRuntimeManager {
     });
     try {
       const useRoutedAccounts =
-        state.provider !== "antigravity" &&
         this.turnRouter !== undefined &&
         this.accountManager !== undefined &&
         this.accountManager.getState().providers[state.provider].accounts.length > 0;
 
-      if (useRoutedAccounts && state.provider !== "antigravity") {
+      if (useRoutedAccounts) {
         await this.executeRoutedTurn(state.provider, state, assistantMessage, run, input);
       } else {
         switch (state.provider) {
@@ -1844,6 +1848,10 @@ export class ChatRuntimeManager {
             await this.runAcpTurn("gemini", state, assistantMessage, run, input);
             break;
           case "antigravity":
+            if (this.accountManager?.getState().unlinkedDefaultProviders.includes("antigravity") ||
+                (state.nativeAccountId && state.nativeAccountId !== "default-antigravity")) {
+              throw new Error("Connect an Antigravity account in Settings to continue.");
+            }
             await this.executeAntigravityTurn(state, assistantMessage, run, input);
             break;
         }
@@ -1925,6 +1933,14 @@ export class ChatRuntimeManager {
     }
   }
 
+  private priorTurnMessages(state: ChatSessionState, assistantMessage: ChatMessage) {
+    // Count from this turn's own message: a plugin's note may have landed after it.
+    return withAttachmentPaths(
+      state.messages.slice(0, Math.max(0, state.messages.indexOf(assistantMessage) - 1)),
+      this.attachments.sessionDir(state.sessionId),
+    );
+  }
+
   private async executeRoutedTurn(
     provider: ProviderId,
     state: ChatSessionState,
@@ -1935,11 +1951,7 @@ export class ChatRuntimeManager {
     const accountManager = this.accountManager!;
     const turnRouter = this.turnRouter!;
     // Snapshot prior messages BEFORE the current turn's user+assistant messages.
-    const priorMessagesSnapshot = withAttachmentPaths(
-      // Counted from this turn's own message: a plugin's note may have landed after it.
-      state.messages.slice(0, Math.max(0, state.messages.indexOf(assistantMessage) - 1)),
-      this.attachments.sessionDir(state.sessionId),
-    );
+    const priorMessagesSnapshot = this.priorTurnMessages(state, assistantMessage);
 
     const workspace = this.options.resolveWorkspace(state.workspaceId);
     const git = workspace?.git ?? describeGit(workspace?.cwd ?? state.cwd);
@@ -2010,7 +2022,10 @@ export class ChatRuntimeManager {
               model: run.threadSettings?.model,
               reasoningEffort: input.reasoningEffort ?? run.threadSettings?.reasoningEffort,
             };
-        await this.requireModelOnAccount(provider, settings.model, account, accountOverride);
+        const selectedModel = provider === "antigravity"
+          ? agyModelId(settings.model, settings.reasoningEffort)
+          : settings.model;
+        await this.requireModelOnAccount(provider, selectedModel, account, accountOverride);
         if (run.cancelled) return;
         const { binaryPath, prefixArgs } = await this.resolveBinaryForProvider(
           provider,
@@ -2044,7 +2059,7 @@ export class ChatRuntimeManager {
           state,
           assistantMessage,
           run,
-          input: settings,
+          input: { ...settings, model: selectedModel },
           account,
           accountOverride,
           binaryPath,
@@ -2065,7 +2080,7 @@ export class ChatRuntimeManager {
           if (provider === "codex") {
             return await this.executeCodexRoutedAttempt(ctx);
           }
-          return await this.executeGeminiRoutedAttempt(ctx);
+          return await this.executeAcpRoutedAttempt(provider, ctx);
         } finally {
           // Always clear any orphaned pending permissions from a failed/interrupted attempt.
           this.clearSessionPendingPermissions(state.sessionId, state);
@@ -2134,8 +2149,7 @@ export class ChatRuntimeManager {
         run.waitingForQuota = false;
         state.quotaWait = null;
         state.status = "running";
-        // Antigravity has no accounts, so there is none to name as active.
-        if (provider !== "antigravity") state.activeAccountId = ev.account.id;
+        if (this.accountManager?.getAccount(provider, ev.account.id)) state.activeAccountId = ev.account.id;
         const rev = this.bumpRevision(state);
         void this.persistSession(state).catch(() => undefined);
         this.emit({
@@ -2160,6 +2174,7 @@ export class ChatRuntimeManager {
   ): Promise<void> {
     const model = agyModelId(input.model, input.reasoningEffort);
     return runAntigravityTurn({
+      waitEnabled: this.accountManager?.getState().providers.antigravity.policy.waitOnAllExhaustedEnabled,
       model,
       signal: run.abortController.signal,
       cancelReason: () => run.cancelReason,
@@ -2422,7 +2437,8 @@ export class ChatRuntimeManager {
     return { continuityModeUsed: "native_resume" };
   }
 
-  private async executeGeminiRoutedAttempt(ctx: {
+  private async executeAcpRoutedAttempt(provider: "gemini" | "antigravity", ctx: {
+    isMidTurnFailover: boolean;
     state: ChatSessionState;
     assistantMessage: ChatMessage;
     run: ActiveTurnRun;
@@ -2446,6 +2462,7 @@ export class ChatRuntimeManager {
       buildHandoffPrompt,
       onContinuitySelected,
     } = ctx;
+    const quotaGate = provider === "antigravity" ? new AgyQuotaGate() : undefined;
     const noOtherModelOn =
       account.kind === "isolated" || isCrossAccountSwitch
         ? { accountLabel: account.label }
@@ -2454,11 +2471,12 @@ export class ChatRuntimeManager {
     if (!isCrossAccountSwitch) {
       const hasPartialProgress =
         assistantMessage.text.trim().length > 0 || assistantMessage.toolCalls.length > 0;
-      await this.runAcpTurn("gemini", state, assistantMessage, run, input, {
+      await this.runAcpTurn(provider, state, assistantMessage, run, input, {
+        quotaGate,
         accountOverride,
         accountId: account.id,
         noOtherModelOn,
-        ...(resumedFromWait && hasPartialProgress
+        ...((resumedFromWait || (provider === "antigravity" && ctx.isMidTurnFailover)) && hasPartialProgress
           ? {
               promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
             }
@@ -2467,13 +2485,13 @@ export class ChatRuntimeManager {
       return { continuityModeUsed: "native_resume" };
     }
 
-    // Hand the conversation over in the prompt. `--session-file` does not work here: in ACP mode the
-    // CLI (checked on 0.74.1) saves the imported file but starts both session/new and session/load
-    // without its messages.
+    // Never load another login's native session. Gemini CLI 0.74.1 also ignores the messages
+    // in --session-file over ACP, so both CLIs receive the handoff in a fresh prompt.
     if (!run.cancelled) {
       onContinuitySelected("context_handoff");
     }
-    await this.runAcpTurn("gemini", state, assistantMessage, run, input, {
+    await this.runAcpTurn(provider, state, assistantMessage, run, input, {
+      quotaGate,
       accountOverride,
       accountId: account.id,
       noOtherModelOn,
@@ -3692,7 +3710,7 @@ export class ChatRuntimeManager {
 
     let args: string[];
     if (provider === "antigravity") {
-      args = [...prefixArgs, "acp", "--stdio"];
+      args = [...prefixArgs, ...agyAcpArgs(execOpts.accountOverride)];
       if (input.mode === "auto") {
         args.push("--dangerously-skip-permissions");
       }
@@ -3722,6 +3740,7 @@ export class ChatRuntimeManager {
     let nextId = 1;
     let closedError: Error | null = null;
     let loadingHistory = false;
+    let recoveredPrompt: string | undefined;
     let sawToolSinceLastText = false;
     const appendText = (text: string) => {
       const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
@@ -4097,10 +4116,20 @@ export class ChatRuntimeManager {
           if (
             run.cancelled ||
             closedError ||
-            (provider === "antigravity" && isAgySignedOut(loadErr)) ||
+            (provider === "antigravity" && isAgyAccountFailure(loadErr)) ||
             (provider === "gemini" && classifyProviderFailureForFallback("gemini", loadErr) !== "other")
           ) {
             throw loadErr;
+          }
+          if (provider === "antigravity") {
+            recoveredPrompt = buildStructuredContextHandoff({
+              priorMessages: this.priorTurnMessages(state, assistantMessage),
+              currentUserPrompt: input.prompt,
+              partialAssistantText: assistantMessage.text,
+              currentTurnToolCalls: assistantMessage.toolCalls,
+              reason: "session_unavailable",
+              secretValues: this.getSecretsForProvider(provider),
+            });
           }
           // Fall back cleanly to a fresh session and inform the user.
           this.appendDelta(
@@ -4139,6 +4168,7 @@ export class ChatRuntimeManager {
           modeConfirmed = true;
         } catch (err) {
           if (run.cancelled || closedError) throw err;
+          if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
         }
       }
       if (input.mode === "plan" && !modeConfirmed && !run.cancelled && !closedError) {
@@ -4157,6 +4187,7 @@ export class ChatRuntimeManager {
           modelId: input.model,
         }).catch((err) => {
           if (run.cancelled || closedError) throw err;
+          if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
           modelRefused = true;
         });
       }
@@ -4167,7 +4198,7 @@ export class ChatRuntimeManager {
       await sendRpc("session/prompt", {
         sessionId: acpSessionId,
         prompt: await acpPrompt(
-          execOpts.promptOverride ?? input.prompt,
+          recoveredPrompt ?? execOpts.promptOverride ?? input.prompt,
           run.attachments?.images ?? [],
           caps,
         ),

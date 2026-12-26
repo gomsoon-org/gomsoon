@@ -416,7 +416,7 @@ export function WorkspaceWorkbench({
                   onCancelTurn={onCancelTurn}
                   onRespondPermission={onRespondPermission}
                   onRetryAccount={(provider, id) =>
-                    provider === "antigravity"
+                    provider === "antigravity" && !accountsStore.getSnapshot().accounts.providers.antigravity.accounts.some((account) => account.id === id)
                       ? retryQuotaWait(session.sessionId).then(
                           () => null,
                           (err) => (err instanceof Error ? err.message : String(err)),

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ModelDescriptorSchema, type ModelDescriptor } from "@gomsoon/protocol";
 import { ProviderAdapterError } from "./errors.js";
@@ -11,6 +12,7 @@ import {
 import { createTimeoutSignal } from "./ndjson-rpc.js";
 import type {
   BuildProviderLaunchOptions,
+  ProviderAccountLaunchOverride,
   ProviderAdapter,
   ProviderDiscoveryOptions,
   ProviderDiscoveryResult,
@@ -20,6 +22,8 @@ import type {
 export const ANTIGRAVITY_SIGN_IN_MESSAGE =
   "Antigravity is not signed in. Run `agy` in a terminal to sign in, then try again.";
 
+// agy rounds down to whole seconds. Both managed and standalone turns need this margin.
+export const AGY_RESET_SLACK_MS = 2_000;
 const DEFAULT_DISCOVERY_TIMEOUT_MS = 15_000;
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
 const EFFORT_LABEL = new RegExp(`\\((${EFFORTS.join("|")})\\)$`, "i");
@@ -98,6 +102,21 @@ export function parseAgyQuotaNotice(chunk: string): AgyQuotaNotice | null {
   return notice && notice.resetsInMs !== null ? notice : null;
 }
 
+/** Keep the shell's HOME during a turn. Never attach a managed account to the shared CLI server. */
+export function agyAcpArgs(account?: ProviderAccountLaunchOverride, login = false): string[] {
+  if (account?.kind === "isolated" && !account.agyHome) {
+    throw new Error("Missing isolated Antigravity home");
+  }
+  return [
+    ...(account ? ["--no-server"] : []),
+    "acp",
+    login ? "--login" : "--stdio",
+    ...(account?.agyHome
+      ? ["--gemini-dir", join(account.agyHome, ".gemini"), "--app-data-dir", "antigravity-cli"]
+      : []),
+  ];
+}
+
 export class AntigravityProviderAdapter implements ProviderAdapter {
   readonly id = "antigravity" as const;
 
@@ -105,7 +124,11 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
     const command = resolveProviderCommand("antigravity", options.config);
     const env = createProviderEnv("antigravity", options.config, {
       baseEnv: options.baseEnv,
-      overlays: [{ NO_BROWSER: "true" }],
+      account: options.account,
+      overlays: [
+        { NO_BROWSER: "true" },
+        options.account?.agyHome ? { HOME: options.account.agyHome } : undefined,
+      ],
     });
     const binaryPath = await resolveExecutablePath(command.binary, env);
     if (!binaryPath) {
@@ -124,7 +147,7 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
       const stdout = await new Promise<string>((resolve, reject) => {
         const child = execFile(
           binaryPath,
-          [...command.prefixArgs, "models"],
+          [...command.prefixArgs, ...(options.account ? ["--no-server"] : []), "models"],
           { cwd: options.cwd ?? tmpdir(), env, signal },
           (error, out, stderr) => {
             if (!error) return resolve(out);
@@ -160,7 +183,7 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
 
   buildLaunchSpec(options: BuildProviderLaunchOptions): ProviderLaunchSpec {
     const command = resolveProviderCommand("antigravity", options.config);
-    const env = createProviderEnv("antigravity", options.config, { baseEnv: options.baseEnv });
+    const env = createProviderEnv("antigravity", options.config, { baseEnv: options.baseEnv, account: options.account });
     const reasoningEffort = options.reasoningEffort ?? options.profile?.reasoningEffort;
     const model = agyModelId(options.model ?? options.profile?.model, reasoningEffort);
     const modeId = options.modeId ?? options.profile?.modeId;
@@ -174,7 +197,8 @@ export class AntigravityProviderAdapter implements ProviderAdapter {
     return {
       provider: "antigravity",
       command: command.binary,
-      args: [...command.prefixArgs, "acp", "--stdio"],
+      accountId: options.account?.accountId,
+      args: [...command.prefixArgs, ...agyAcpArgs(options.account)],
       env,
       model,
       modeId,

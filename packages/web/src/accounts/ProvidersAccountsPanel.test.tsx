@@ -13,6 +13,7 @@ function buildSampleState(): AccountsState {
     ...base,
     version: 3,
     providers: {
+      ...base.providers,
       claude: {
         provider: "claude",
         policy: { autoFallbackEnabled: true, waitOnAllExhaustedEnabled: true },
@@ -156,7 +157,7 @@ describe("ProvidersAccountsPanel rendering", () => {
     ]);
   });
 
-  it("shows Antigravity as a tab with its CLI settings and no account list", () => {
+  it("shows Antigravity accounts before Gemini CLI and keeps CLI settings", () => {
     const html = renderPanel({
       activeProvider: "antigravity",
       cliSettingsNode: <p>agy settings</p>,
@@ -165,9 +166,11 @@ describe("ProvidersAccountsPanel rendering", () => {
       expect.stringContaining('id="pa-tab-antigravity"'),
     ]);
     expect(html).toContain("agy settings");
-    expect(html).toContain("signed in with <code");
-    expect(html).not.toContain("account</span>");
-    expect(html).not.toContain("Auto-fallback on quota limit");
+    expect(html).toContain("Add Antigravity account");
+    expect(html).toContain("Auto-fallback on quota limit");
+    expect(html).toContain("Wait &amp; auto-resume");
+    expect([...html.matchAll(/id="pa-tab-([a-z]+)"/g)].map((match) => match[1]))
+      .toEqual(["claude", "codex", "antigravity", "gemini"]);
   });
 
   it("renders Active, Cooldown with countdown and Retry, Re-login needed with Re-auth, and Disabled badges", () => {

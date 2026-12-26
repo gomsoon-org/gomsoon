@@ -60,7 +60,7 @@ export const GEMINI_AMBIENT_UNSET_ENV = [
   "GEMINI_CLI_SYSTEM_DEFAULTS_PATH",
 ] as const;
 
-const PROVIDER_HOME_ENV_KEYS: Readonly<Record<ProviderId, string>> = {
+const PROVIDER_HOME_ENV_KEYS: Readonly<Partial<Record<ProviderId, string>>> = {
   claude: "CLAUDE_CONFIG_DIR",
   codex: "CODEX_HOME",
   gemini: "GEMINI_CLI_HOME",
@@ -69,12 +69,14 @@ const PROVIDER_HOME_ENV_KEYS: Readonly<Record<ProviderId, string>> = {
 export const VENDOR_AMBIENT_UNSET_ENV: Readonly<Record<ProviderId, readonly string[]>> = {
   claude: CLAUDE_AMBIENT_UNSET_ENV,
   codex: CODEX_AMBIENT_UNSET_ENV,
+  antigravity: GEMINI_AMBIENT_UNSET_ENV,
   gemini: GEMINI_AMBIENT_UNSET_ENV,
 };
 
 export const VENDOR_AMBIENT_UNSET_PREFIXES: Readonly<Record<ProviderId, readonly string[]>> = {
   claude: CLAUDE_AMBIENT_UNSET_PREFIXES,
   codex: [],
+  antigravity: [],
   gemini: [],
 };
 
@@ -107,9 +109,8 @@ export function buildAccountLaunchOverride(
     for (const prefix of VENDOR_AMBIENT_UNSET_PREFIXES[vendor]) {
       prefixSet.add(prefix);
     }
-    if (vendor !== input.provider) {
-      unsetSet.add(PROVIDER_HOME_ENV_KEYS[vendor]);
-    }
+    const homeKey = PROVIDER_HOME_ENV_KEYS[vendor];
+    if (vendor !== input.provider && homeKey) unsetSet.add(homeKey);
   }
 
   const env: Record<string, string> = {};
@@ -154,7 +155,11 @@ export function buildAccountLaunchOverride(
     }
   }
 
+  const agyHome = input.kind === "isolated" ? input.isolatedDir : input.customDefaultDir;
+  // agy still consults HOME for OAuth even when ACP has an explicit --gemini-dir.
+  if (input.provider === "antigravity" && agyHome) env["HOME"] = agyHome;
   return {
+    ...(input.provider === "antigravity" && agyHome ? { agyHome } : {}),
     accountId: input.accountId,
     kind: input.kind,
     env,

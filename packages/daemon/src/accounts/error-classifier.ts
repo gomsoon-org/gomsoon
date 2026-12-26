@@ -1,4 +1,5 @@
 import type { ProviderId } from "@gomsoon/protocol";
+import { AGY_RESET_SLACK_MS, isAgySignedOut, readAgyQuota } from "../providers/antigravity.js";
 import { isRecord } from "../providers/launch-config.js";
 
 export const DEFAULT_COOLDOWN_MS = 60 * 60 * 1000; // Fixed 1-hour fallback when reset time is missing
@@ -558,6 +559,25 @@ export function classifyProviderError(signal: ProviderFailureSignal): Classified
   const combinedRaw = combineSignalText(signal, flattenedGemini?.texts ?? []);
   const combined = normalizeQuotes(combinedRaw);
   const defaultMessage = combinedRaw || `${signal.provider} turn failed`;
+
+  if (signal.provider === "antigravity") {
+    if (isAgySignedOut(combined) || AUTH_EXPIRED_RE.test(combined)) {
+      return { kind: "auth_expired", message: defaultMessage, source: "agy:auth" };
+    }
+    const quota = readAgyQuota(combined);
+    if (quota) {
+      const ms = quota.resetsInMs ?? DEFAULT_COOLDOWN_MS;
+      const delay = Number.isFinite(ms) && ms <= MAX_PARSED_COOLDOWN_MS ? ms : DEFAULT_COOLDOWN_MS;
+      return {
+        kind: "quota_exhausted",
+        resetAt: new Date(now.getTime() + delay + AGY_RESET_SLACK_MS).toISOString(),
+        message: defaultMessage,
+        source: "agy:quota",
+      };
+    }
+    // A context-window limit is not an account limit.
+    return { kind: "fatal_error", message: defaultMessage, source: "agy:other" };
+  }
 
   // --- Provider-specific structured signals first ---
   if (signal.provider === "claude" && signal.claude) {

@@ -161,6 +161,15 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     keywords: ["codex", "openai", "chatgpt", "login", "sign in", "oauth", "device code", "cooldown"],
   },
   {
+    id: "providers.accounts.antigravity",
+    section: "providers",
+    title: "Antigravity accounts",
+    description: "Manage personal Google accounts and their priority in Antigravity.",
+    controlId: "ctrl-providers-tab-antigravity",
+    providerId: "antigravity",
+    keywords: ["antigravity", "agy", "google", "login", "oauth", "subscription", "cooldown"],
+  },
+  {
     id: "providers.accounts.gemini",
     section: "providers",
     title: "Gemini CLI accounts",

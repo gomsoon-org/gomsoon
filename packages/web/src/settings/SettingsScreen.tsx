@@ -368,18 +368,6 @@ export function SettingsScreen({
     } finally {
       setLoading(false);
     }
-
-    if (nativeMobile && !isRemote) {
-      return;
-    }
-    // Load CLI provider discovery asynchronously so slow probes never block Settings controls
-    setLoadingProviders(true);
-    fetchProviders(false)
-      .then((catalogs) => setProvidersCatalog(catalogs))
-      .catch(() => {
-        // Non-fatal: catalog refresh button allows retrying discovery
-      })
-      .finally(() => setLoadingProviders(false));
   }, [
     applyConfigToForm,
     nativeMobile,
@@ -392,6 +380,29 @@ export function SettingsScreen({
   useEffect(() => {
     void loadAll();
   }, []); // initial hydrate on entering Settings
+
+  // A new login can make models available while the user is still in Settings.
+  // Refresh only discovery, leaving any unsaved form edits alone.
+  const agyCatalogKey = useSyncExternalStore(accountsStore.subscribe, accountsStore.getAgyCatalogKey);
+  const catalogHost = remoteHost?.deviceId ?? null;
+  useEffect(() => {
+    if (loading || (nativeMobile && !catalogHost)) return;
+    let current = true;
+    setLoadingProviders(true);
+    fetchProviders(false)
+      .then((catalogs) => {
+        if (current) setProvidersCatalog(catalogs);
+      })
+      .catch(() => {
+        // Non-fatal: catalog refresh button allows retrying discovery.
+      })
+      .finally(() => {
+        if (current) setLoadingProviders(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [loading, nativeMobile, catalogHost, agyCatalogKey]);
 
   // Clear local-only config/secret/profile form state immediately when switching to or between remote hosts (F9/P2-M8)
   useEffect(() => {
