@@ -50,7 +50,7 @@ const rulesFile = /(^|\/)\.(gitignore|gomsoonignore)$/i;
 const chunk = 64 * 1024;
 
 /** Copies one seen file into the given new files and returns the hash of what was copied. */
-async function copy(view: TreeView, entry: SharedEntry & { type: "file" }, into: string[]) {
+export async function copySeen(view: Pick<TreeView, "root">, entry: SharedEntry & { type: "file" }, into: string[]) {
   const source = await openSeen(view.root, entry.path, entry.stamp);
   try {
     const hash = createHash("sha256");
@@ -137,7 +137,7 @@ async function copyTree(actor: Actor, view: TreeView): Promise<Snapshot> {
         modes.push(() => chmod(now, entry.mode | 0o700));
       } else if (entry.type === "file") {
         const mode = Number(entry.stamp.mode) & 0o777;
-        const sha256 = await copy(view, entry, [before, now]);
+        const sha256 = await copySeen(view, entry, [before, now]);
         await chmod(before, mode & 0o555);
         await chmod(now, mode);
         kept.push({ path: entry.path, type: "file", mode, sha256 });
@@ -399,7 +399,7 @@ export function relatedVersion(actor: Actor, tree: string, paths: string[]): Pro
       for (const path of [...new Set(paths)].sort()) {
         const entry = shared.get(path);
         if (entry?.type === "file") {
-          states.push([path, "file", Number(entry.stamp.mode) & 0o111 ? 1 : 0, await copy(view, entry, [])]);
+          states.push([path, "file", Number(entry.stamp.mode) & 0o111 ? 1 : 0, await copySeen(view, entry, [])]);
         } else states.push([path, entry?.type === "link" ? entry.target : null]);
       }
       stillCurrent(actor, view);

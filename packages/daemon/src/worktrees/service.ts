@@ -22,7 +22,7 @@ import {
 } from "./create.js";
 import { describeGit } from "./describe.js";
 import { BranchExistsError, BranchInUseError, NotConfirmedError, WorktreeError } from "./errors.js";
-import { copyIncluded, INCLUDE_FILE } from "./include.js";
+import { copyIncluded, INCLUDE_FILE, type IncludedFiles } from "./include.js";
 import { holdsWork, repositoriesAtRisk, type Inspection } from "./inspect.js";
 import { renamePlaceholder } from "./auto-name.js";
 import { randomBranchName } from "./names.js";
@@ -73,11 +73,13 @@ export interface WorktreeServiceDeps {
 export interface SharedTrees {
   /**
    * Adds a new worktree to the shared projects of its repository, before its
-   * workspace is listed. `announce` tells their members once it is.
+   * workspace is listed. `files` are what it may take from `source`, to be
+   * confirmed once copied; `announce` then tells the members.
    */
-  adopt(workspaceId: string, path: string, repository: string): Promise<{
+  adopt(workspaceId: string, path: string, repository: string, from: { source: string }): Promise<{
     announce(): Promise<void>;
     warnings: string[];
+    files?: IncludedFiles & { confirm(): Promise<unknown> };
   }>;
   /** Whether team work keeps these workspaces, and `folder` when it goes, from being taken away. */
   held(workspaceIds: string[], folder?: string): Promise<boolean>;
@@ -252,7 +254,7 @@ export class WorktreeService {
       let workspace: WorkspaceRecord;
       let adopted: Awaited<ReturnType<SharedTrees["adopt"]>> | undefined;
       try {
-        if (shared) adopted = await this.deps.team?.adopt(id, made.path, made.commonDir);
+        if (shared) adopted = await this.deps.team?.adopt(id, made.path, made.commonDir, { source });
         workspace = await this.deps.workspaces.addWorktreeWorkspace({
           id,
           name: made.branch,
@@ -267,15 +269,16 @@ export class WorktreeService {
         });
         throw error;
       }
-      await adopted?.announce();
       warnings.push(...(adopted?.warnings ?? []));
       try {
-        // Nobody's own ignored files are put into a shared project.
-        const allowed = shared ? () => false : undefined;
-        warnings.push(...(await copyIncluded(source, made.path, allowed)).warnings);
+        // A shared project is given only what its team already reads.
+        const files = shared ? adopted?.files ?? { has: () => false, copy: async () => false } : undefined;
+        warnings.push(...(await copyIncluded(source, made.path, files)).warnings);
+        await adopted?.files?.confirm();
       } catch (error) {
         warnings.push(`Files listed in ${INCLUDE_FILE} were not copied: ${(error as Error).message}`);
       }
+      await adopted?.announce();
       let state: WorktreeSetup = setup ? { status: "needs_approval", ...setup } : { status: "none" };
       if (setup) {
         try {

@@ -936,6 +936,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     scannerRoots: options.scannerRoots,
     isRemoving: removing.has,
     isShared: sharing.blocks,
+    onWorkspaceOpened: (workspace) => sharing.trees.opened(workspace),
     onStateChanged: (snapshot) => {
       const message = { type: "sessions_updated", workspaces: snapshot.workspaces };
       broadcast({ ...message, importedSessions: snapshot.importedSessions });

@@ -26,7 +26,7 @@ import { insideGit, surveyFolder } from "./ignore.js";
 import { committed, openTeam, recordedShares, TeamError, transact } from "./journal.js";
 import { closeTeam, createShare, finishCleanup } from "./roster.js";
 import { ask, deliver } from "./timeline.js";
-import { configureTeamTrees, createTrees, type Trees, type TreesHost } from "./trees.js";
+import { configureTeamTrees, covers, createTrees, type Trees, type TreesHost } from "./trees.js";
 import { configureTeamTurns, createTurns, type TurnRuntime, type Turns } from "./turns.js";
 
 /** What the owner is shown before agreeing. `preview` names exactly this. */
@@ -205,6 +205,8 @@ export function createSharing(host: SharingHost) {
   const reading = new Map<string, Promise<unknown>>();
   let turns: Turns | undefined;
   let trees: Trees | undefined;
+  /** Some share's folders cannot be told: the list is unreadable or leaves it out. */
+  let unknown = false;
   /** One change of the list of shared projects at a time, so that none undoes another. */
   let listing: Promise<unknown> = Promise.resolve();
 
@@ -265,6 +267,7 @@ export function createSharing(host: SharingHost) {
     if (host.trees) {
       trees = createTrees({
         ...host.trees,
+        listed: (tree) => host.workspaces.allWorkspaces().some((workspace) => workspace.id === tree),
         root: join(home, "worktrees"),
         scopes: () => scopes,
         register,
@@ -366,10 +369,21 @@ export function createSharing(host: SharingHost) {
     return !!checkout && same(checkout.commonDir, repository!) && same(folder, join(checkout.top, rel));
   }
 
+  /** A folder opened in the app that is a worktree of a shared project joins it once checked. */
+  async function opened({ id, cwd }: { id: string; cwd: string }): Promise<void> {
+    if (!trees || !scopes.some((scope) => scope.repository !== null)) return;
+    const folder = real(cwd);
+    const checkout = checkoutsOf(folder)[0];
+    if (!checkout) return;
+    const adopted = await trees.adopt(id, checkout.top, checkout.commonDir, { opened: folder });
+    for (const warning of adopted.warnings) console.warn(warning);
+    await adopted.announce();
+  }
+
   /**
-   * The folders the owner agreed to, and worktrees made since. Another folder put
-   * where an approved one or its repository was is neither: it stays closed until
-   * the owner agrees to it.
+   * The folders the owner agreed to, and worktrees made or opened since that
+   * passed the check. Another folder put where one of them or its repository was
+   * is neither: it stays closed until the owner agrees to it.
    */
   async function treeRoot(project: string, tree: string) {
     const scope = active().find((found) => found.project === project);
@@ -384,9 +398,9 @@ export function createSharing(host: SharingHost) {
     if (host.trees?.removing(folder)) throw new TeamError("unavailable");
     const id = identity(folder);
     if (!id || (scope.repository !== null && identity(scope.repository) !== scope.repositoryId)) return undefined;
-    // An approved tree never passes as a new worktree.
-    if (approved && approved.id !== id) return undefined;
-    if (scope.repository === null ? !approved : !isWorktreeOf(folder, scope)) return undefined;
+    // Nothing but the very folder that was agreed to or checked.
+    if (approved?.id !== id) return undefined;
+    if (scope.repository !== null && !isWorktreeOf(folder, scope)) return undefined;
     const [dev = "", ino = ""] = id.split(":");
     return { path: folder, dev, ino };
   }
@@ -601,10 +615,18 @@ export function createSharing(host: SharingHost) {
     blocksSetup,
     /** What the worktree service asks. With nothing shared there is nothing to say. */
     trees: {
-      adopt: (workspace: string, path: string, repository: string) =>
-        trees ? trees.adopt(workspace, path, repository) : Promise.resolve({ warnings: [], announce: async () => {} }),
-      held: (workspaces: string[], folder?: string) =>
-        trees ? trees.held(workspaces, folder) : Promise.resolve(false),
+      opened,
+      adopt: (workspace: string, path: string, repository: string, from: { source: string }) =>
+        trees
+          ? trees.adopt(workspace, path, repository, from)
+          : Promise.resolve({ warnings: [], announce: async () => {} }),
+      async held(workspaces: string[], folder?: string): Promise<boolean> {
+        if (unknown) return true;
+        if (trees) return trees.held(workspaces, folder);
+        // With no records to ask, nothing a share covers is taken away.
+        const gone = new Set(workspaces);
+        return scopes.some((scope) => covers(scope, gone, folder));
+      },
     },
 
     /** Reads what is shared. Has to end before the daemon takes any work. */
@@ -622,26 +644,38 @@ export function createSharing(host: SharingHost) {
         }
         scopes = value as Scope[];
       } catch (error) {
-        lost = true;
+        lost = unknown = true;
         console.error("Cannot tell which projects are shared, so no chat can run:", error);
       }
       // A link that leads nowhere is still something in the team folder's place.
       const team = lstatSync(join(home, "team"), { throwIfNoEntry: false });
       if (!team && !scopes.some((scope) => scope.unconfirmed)) return;
+      let counted = false;
       try {
         openJournal();
         const recorded = new Set(await recordedShares());
+        counted = true;
         // A start that was cut short before the share was made shared nothing.
         scopes = scopes.filter((scope) => !scope.unconfirmed || recorded.has(scope.share));
         // Every share still in force has to be on the list, or what it covers cannot be told.
+        let broken: unknown;
         for (const share of recorded) {
-          const record = await transact(share, ({ ended, project }) => ({ ended, project }));
-          if (!record.ended && !scopes.some((scope) => scope.share === share && scope.project === record.project)) {
-            throw new Error("A shared project is missing from the list");
+          try {
+            const record = await transact(share, ({ ended, project }) => ({ ended, project }));
+            if (!record.ended && !scopes.some((scope) => scope.share === share && scope.project === record.project)) {
+              unknown = true;
+              throw new Error("A shared project is missing from the list");
+            }
+          } catch (error) {
+            // One that is on the list says what it covers, whatever its record says.
+            unknown ||= !scopes.some((scope) => scope.share === share);
+            broken = error;
           }
         }
+        if (broken) throw broken;
       } catch (error) {
         lost = true;
+        unknown ||= !counted;
         console.error("Cannot check which projects are shared, so no chat can run:", error);
       }
       // Clearing up only takes away, so it is tried even then.
