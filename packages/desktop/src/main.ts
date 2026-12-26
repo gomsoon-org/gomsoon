@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, Notification, powerMonitor, shell } from "electron";
+import { app, BrowserWindow, dialog, Notification, powerMonitor, safeStorage, shell } from "electron";
 import { resolveGomsoonHome, startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
 import { configureGuestRuntime } from "@gomsoon/daemon/dist/team/guest.js";
 import { openOutside } from "./external-links.js";
@@ -11,6 +11,9 @@ import { systemPermission } from "./notification-permission.js";
 import { macNotificationSender, targetFragment } from "./notifications.js";
 import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
+import { linkKind } from "./team/invite.js";
+import { peerWindow } from "./team/peer-window.js";
+import { startTeam, type TeamApp } from "./team/peer.js";
 import { startMacUpdates } from "./update-wiring.js";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -21,6 +24,9 @@ let detachPowerMonitor: (() => void) | undefined;
 let mainWindow: BrowserWindow | undefined;
 let pendingDeepLinkUrl: string | undefined;
 let pendingTargetFragment: string | undefined;
+/** A team link holds an invite secret: it goes to the team side only, never into the app's page. */
+let pendingTeamLink: string | undefined;
+let team: TeamApp | undefined;
 let quitting = false;
 let cleanupDone = false;
 
@@ -109,6 +115,13 @@ async function createMainWindow(daemonPort: number): Promise<void> {
 
 app.on("open-url", (event, url) => {
   event.preventDefault();
+  if (linkKind(url) === "team") {
+    if (team) team.openLink(url);
+    else pendingTeamLink = url;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+    else if (runningDaemon) void createMainWindow(runningDaemon.port);
+    return;
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     forwardDeepLinkToWindow(mainWindow, url);
     mainWindow.focus();
@@ -151,7 +164,10 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
-  detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon);
+  startTeamSide();
+  detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon, {
+    onWake: () => team?.reconnectNow(),
+  });
   powerMonitor.on("lock-screen", () => runningDaemon?.userLeftMac());
   powerMonitor.on("suspend", () => runningDaemon?.userLeftMac());
   // Only a packaged build has a version and a signature that a release can replace.
@@ -159,12 +175,14 @@ app.whenReady().then(async () => {
     startMacUpdates({ appOrigin: `http://127.0.0.1:${runningDaemon.port}`, beforeInstall: shutDownDaemon });
   }
   // Started at login, the app only runs schedules until someone opens it or follows a link.
-  if (!startedAtLogin(app) || pendingDeepLinkUrl || pendingTargetFragment) {
+  if (!startedAtLogin(app) || pendingDeepLinkUrl || pendingTargetFragment || pendingTeamLink) {
+    pendingTeamLink = undefined;
     await createMainWindow(runningDaemon.port);
   }
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0 && runningDaemon) {
+    // The hidden team window does not count: only the app's own window is one to come back to.
+    if (!mainWindow && runningDaemon) {
       void createMainWindow(runningDaemon.port);
     }
   });
@@ -176,9 +194,30 @@ app.on("window-all-closed", () => {
   }
 });
 
+/** Off unless a setup server is configured. Whatever fails here leaves the rest of the app as it was. */
+function startTeamSide(): void {
+  const failed = () => console.warn("Team connections are unavailable");
+  try {
+    team = startTeam({
+      env: process.env,
+      folder: join(app.getPath("userData"), "team-keys"),
+      vault: safeStorage,
+      engine: peerWindow(),
+      // Nothing serves team requests yet.
+      onMember: () => {},
+    });
+    team?.hosting.catch(failed);
+    if (pendingTeamLink) team?.openLink(pendingTeamLink);
+  } catch {
+    failed();
+  }
+}
+
 async function shutDownDaemon(): Promise<void> {
   detachPowerMonitor?.();
   detachPowerMonitor = undefined;
+  team?.close();
+  team = undefined;
   const daemon = runningDaemon;
   if (daemon) {
     await Promise.race([

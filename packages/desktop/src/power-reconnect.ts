@@ -11,6 +11,8 @@ export interface ReconnectableDaemon {
 export interface PowerMonitorReconnectOptions {
   debounceMs?: number;
   now?: () => number;
+  /** Anything else that has to reach out again after sleep. */
+  onWake?: () => void;
 }
 
 export function attachPowerMonitorReconnect(
@@ -27,6 +29,7 @@ export function attachPowerMonitorReconnect(
     if (current - lastTriggerAt < debounceMs) return;
     lastTriggerAt = current;
     daemon.reconnectRelayNow();
+    options.onWake?.();
   };
 
   monitor.on("resume", trigger);
