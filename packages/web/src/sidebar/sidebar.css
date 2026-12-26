@@ -336,7 +336,14 @@ input:focus-visible {
 }
 
 .sb-pinned-section {
+  max-height: 25dvh;
+  overflow-y: auto;
+  padding: 0 8px;
   margin-bottom: 14px;
+}
+
+.sb-recents-label {
+  margin-top: 14px;
 }
 
 .sb-projects-list {
@@ -625,6 +632,14 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+.sb-row-menu:popover-open {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-height: calc(100dvh - 8px);
+  overflow-y: auto;
 }
 
 .sb-empty-note {

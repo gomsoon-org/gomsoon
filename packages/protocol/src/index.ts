@@ -153,7 +153,7 @@ export type ProjectSummary = z.infer<typeof ProjectSummarySchema>;
 
 export const WorkspaceSummarySchema = z.object({
   id: z.string().trim().min(1),
-  projectId: z.string().trim().min(1),
+  projectId: z.string().trim().min(1).nullable(),
   name: z.string().trim().min(1),
   branch: z.string().min(1).optional(),
   /** The chat whose agent started this one. */
@@ -760,6 +760,7 @@ export const ChatSessionStateSchema = z.object({
   /** Missing in legacy records. Null explicitly means unassigned. */
   projectId: z.string().min(1).nullable().optional(),
   originalFolder: OriginalChatFolderSchema.optional(),
+  createdAt: z.string().datetime().optional(),
   provider: ChatSessionProviderSchema,
   nativeId: z.string().min(1).nullable().optional(),
   /** The account a turn's error is about. Like every account field, it stays on the Mac. */
@@ -1495,6 +1496,7 @@ export {
   mergeSidebarStatePatch,
   mergeWithRemainder,
   projectSidebarView,
+  RECENTS_ORDER_KEY,
   type ProjectedProjectGroup,
   type ProjectedSidebarView,
 } from "./sidebar.js";

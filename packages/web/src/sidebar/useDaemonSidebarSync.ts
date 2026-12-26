@@ -310,6 +310,7 @@ export function useDaemonSidebarSync(
     const first =
       projected.pinnedWorkspaces[0] ??
       projected.projectGroups.find((g) => g.workspaces.length > 0)?.workspaces[0] ??
+      projected.recents.workspaces[0] ??
       null;
     if (first) {
       hasAutoSelectedRef.current = true;

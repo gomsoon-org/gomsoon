@@ -159,6 +159,7 @@ export function replaceSessionsForBootChange(
 export interface UnifiedSidebarSession {
   id: string;
   workspaceId: string;
+  projectId: string | null;
   provider: ChatSessionProvider;
   title: string;
   cwd: string;
@@ -317,6 +318,7 @@ export function mergeSidebarSessions(
     byId.set(imp.id, {
       id: imp.id,
       workspaceId: imp.workspaceId,
+      projectId: imp.workspaceId,
       provider: imp.provider,
       title: imp.title,
       cwd: imp.cwd,
@@ -333,6 +335,7 @@ export function mergeSidebarSessions(
     byId.set(live.sessionId, {
       id: live.sessionId,
       workspaceId: live.workspaceId,
+      projectId: live.projectId === undefined ? live.workspaceId : live.projectId,
       provider: live.provider,
       title: live.title,
       cwd: live.cwd,

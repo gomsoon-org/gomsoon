@@ -309,3 +309,9 @@ describe("ChatTimeline chat settings", () => {
     }
   });
 });
+
+it("explains first-send folder creation only for a private draft", () => {
+  const html = render({ workspaceId: "private-s1", projectId: null, cwd: "", messages: [] });
+  expect(html).toContain("Gomsoon creates a folder when you send your first message.");
+  expect(render({ messages: [] })).toContain("/repo");
+});

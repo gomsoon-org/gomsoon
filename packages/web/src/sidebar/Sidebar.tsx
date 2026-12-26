@@ -1,5 +1,5 @@
 import { arrayMove } from "@dnd-kit/sortable";
-import type { SidebarWorkspaceSort, WorkspaceSummary } from "@gomsoon/protocol";
+import { RECENTS_ORDER_KEY, type SidebarWorkspaceSort, type WorkspaceSummary } from "@gomsoon/protocol";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   ArchiveIcon,
@@ -52,6 +52,8 @@ export function Sidebar({
   onOpenSettings,
   onOpenImport,
   onAddWorkspace,
+  onNewChat,
+  onArchiveRecent,
   onNewChatInProject,
   places = NO_PLACES,
   onNewWorktree,
@@ -71,6 +73,8 @@ export function Sidebar({
   onOpenSettings?: () => void;
   onOpenImport?: () => void;
   onAddWorkspace?: () => void;
+  onNewChat?: () => void;
+  onArchiveRecent?: (id: string) => void;
   onNewChatInProject?: (projectId: string) => void;
   /** Where each project's folder stands in git, by project id. */
   places?: ReadonlyMap<string, GitPlace>;
@@ -224,6 +228,16 @@ export function Sidebar({
             <div
               role="menu"
               aria-label={`Actions for ${ws.name}`}
+              popover="manual"
+              ref={(menu) => {
+                // A short Pinned list must not clip actions for its last row.
+                const trigger = menu?.previousElementSibling;
+                if (!menu || !trigger || !menu.showPopover) return;
+                if (!menu.matches(":popover-open")) menu.showPopover();
+                const rect = trigger.getBoundingClientRect();
+                menu.style.left = `${Math.max(4, rect.right - menu.offsetWidth)}px`;
+                menu.style.top = `${Math.max(4, Math.min(rect.bottom, innerHeight - menu.offsetHeight - 4))}px`;
+              }}
               className="sb-row-menu"
               onClick={(e) => e.stopPropagation()}
             >
@@ -241,6 +255,20 @@ export function Sidebar({
                   <span>{pinned ? "Unpin" : "Pin"}</span>
                 </span>
               </button>
+
+              {!ws.archived && ws.projectId === null && onArchiveRecent && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-menu-item"
+                  onClick={() => {
+                    setOpenRowMenu(null);
+                    onArchiveRecent(ws.id);
+                  }}
+                >
+                  Archive
+                </button>
+              )}
 
               {ws.archived && onRestoreWorkspace && (
                 <button
@@ -399,7 +427,10 @@ export function Sidebar({
     );
   };
 
-  const renderChats = ({ project, workspaces, totalCount }: (typeof projected.projectGroups)[number]) => {
+  const renderChats = (
+    orderKey: string,
+    { workspaces, totalCount }: typeof projected.recents,
+  ) => {
     if (workspaces.length === 0) {
       return <div className="sb-empty-note">{totalCount > 0 ? "Chats are in Pinned" : "No chats"}</div>;
     }
@@ -409,9 +440,9 @@ export function Sidebar({
         items={rows}
         getKey={(row) => row.ws.id}
         enabled={isManualSort}
-        onReorder={(nextIds) => controller.reorderProjectWorkspaces(project.id, nextIds)}
+        onReorder={(nextIds) => controller.reorderProjectWorkspaces(orderKey, nextIds)}
         className="sb-rows-list"
-        renderItem={(row) => renderWorkspaceRow(rows, row, project.id, isManualSort)}
+        renderItem={(row) => renderWorkspaceRow(rows, row, orderKey, isManualSort)}
       />
     );
   };
@@ -490,7 +521,7 @@ export function Sidebar({
                     ])}
                   </div>
                 </div>
-                {renderChats(group)}
+                {renderChats(group.project.id, group)}
               </div>
             );
           })}
@@ -638,26 +669,56 @@ export function Sidebar({
         </div>
       )}
 
-      {onOpenSchedules && (
+      {(onNewChat || onOpenSchedules) && (
         <div className="sb-destinations">
-          <button
-            type="button"
-            className="sb-destination"
-            aria-current={schedulesActive ? "page" : undefined}
-            onClick={() => {
-              onOpenSchedules();
-              onCloseMobile?.();
-            }}
-          >
-            <ClockIcon size={14} />
-            <span>Schedules</span>
-          </button>
+          {onNewChat && (
+            <button
+              type="button"
+              className="sb-destination"
+              onClick={() => {
+                onNewChat();
+                onCloseMobile?.();
+              }}
+            >
+              <span aria-hidden="true" style={{ fontSize: 19, width: 14 }}>＋</span>
+              New chat
+            </button>
+          )}
+          {onOpenSchedules && (
+            <button
+              type="button"
+              className="sb-destination"
+              aria-current={schedulesActive ? "page" : undefined}
+              onClick={() => {
+                onOpenSchedules();
+                onCloseMobile?.();
+              }}
+            >
+              <ClockIcon size={14} />
+              <span>Schedules</span>
+            </button>
+          )}
           {pluginDestinations}
         </div>
       )}
 
+      {projected.pinnedWorkspaces.length > 0 && (
+        <section aria-label="Pinned" className="sb-pinned-section">
+          <div className="sb-section-label">Pinned</div>
+          <SortableList
+            items={pinnedRows}
+            getKey={(row) => row.ws.id}
+            enabled
+            onReorder={controller.reorderPinned}
+            className="sb-rows-list"
+            renderItem={(row) => renderWorkspaceRow(pinnedRows, row, "pinned", true)}
+          />
+        </section>
+      )}
+
       {/* Scrollable Navigation Rail */}
       <nav aria-label="Projects and chats" className="sb-scroll">
+        <div className="sb-section-label">Projects</div>
         {controller.catalog.projects.length === 0 ? (
           <div className="sb-empty-card">
             <div className="sb-empty-card-title">No projects yet</div>
@@ -698,22 +759,6 @@ export function Sidebar({
           </div>
         ) : (
           <>
-            {projected.pinnedWorkspaces.length > 0 && (
-              <section aria-label="Pinned" className="sb-pinned-section">
-                <div className="sb-section-label">Pinned</div>
-                <SortableList
-                  items={pinnedRows}
-                  getKey={(row) => row.ws.id}
-                  enabled
-                  onReorder={controller.reorderPinned}
-                  className="sb-rows-list"
-                  renderItem={(row) => renderWorkspaceRow(pinnedRows, row, "pinned", true)}
-                />
-              </section>
-            )}
-
-            <div className="sb-section-label">Projects</div>
-
             {projected.projectGroups.length === 0 ? (
               <div className="sb-empty-note">All projects are hidden by current view filters.</div>
             ) : (
@@ -782,7 +827,7 @@ export function Sidebar({
                         </div>
                       </div>
 
-                      {!collapsed && renderChats(group)}
+                      {!collapsed && renderChats(group.project.id, group)}
                     </section>
                   );
                 }}
@@ -790,6 +835,8 @@ export function Sidebar({
             )}
           </>
         )}
+        <div className="sb-section-label sb-recents-label">Recents</div>
+        {renderChats(RECENTS_ORDER_KEY, projected.recents)}
       </nav>
 
       <UpdateCard />

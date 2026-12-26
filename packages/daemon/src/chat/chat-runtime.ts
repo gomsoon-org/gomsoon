@@ -1115,8 +1115,16 @@ export class ChatRuntimeManager {
 
   // Lightweight summaries without full message bodies for WebSocket hello snapshots.
   listSessionSummaries(): ChatSessionState[] {
+    return this.summaries(false);
+  }
+
+  listSidebarSummaries(): ChatSessionState[] {
+    return this.summaries(true);
+  }
+
+  private summaries(includeArchivedRecents: boolean): ChatSessionState[] {
     return [...this.sessions.values()]
-      .filter((state) => !state.archivedAt)
+      .filter((state) => !state.archivedAt || (includeArchivedRecents && state.projectId === null))
       .map((state) => ({
         ...state,
         pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
@@ -1288,6 +1296,7 @@ export class ChatRuntimeManager {
       sessionId,
       workspaceId,
       projectId,
+      createdAt: now,
       provider: request.provider,
       nativeId: null,
       title: request.title ?? "New chat",

@@ -44,6 +44,7 @@ export interface WorkspaceWorkbenchProps {
   sessionLoading: boolean;
   sendError: string | null;
   isImported: boolean;
+  privateFolder?: boolean;
   wsClient: DaemonWsClient | null;
   wsConnected: boolean;
   /** False while the chat itself goes first on the connection to a paired Mac. */
@@ -82,6 +83,7 @@ export function WorkspaceWorkbench({
   sessionLoading,
   sendError,
   isImported,
+  privateFolder = false,
   wsClient,
   wsConnected,
   connectionReady,
@@ -102,11 +104,15 @@ export function WorkspaceWorkbench({
   onToggleSidebar,
 }: WorkspaceWorkbenchProps) {
   // Split Workbench state
-  const [showDiffDesktop, setShowDiffDesktop] = useState(true);
-  const [showTermDesktop, setShowTermDesktop] = useState(false);
-  const [mobileTab, setMobileTab] = useState<"chat" | "diff" | "terminal">("chat");
+  const [diffOpen, setDiffOpen] = useState(true);
+  const [termOpen, setTermOpen] = useState(false);
+  const [tab, setTab] = useState<"chat" | "diff" | "terminal">("chat");
+  // Only registered workspaces have diff and PTY endpoints.
+  const showDiffDesktop = !privateFolder && diffOpen;
+  const showTermDesktop = !privateFolder && termOpen;
+  const mobileTab = privateFolder ? "chat" : tab;
   // On a wide screen the tabs are not shown, so there is nothing to go back from.
-  useBackHandler(isMobileViewport && mobileTab !== "chat", () => setMobileTab("chat"));
+  useBackHandler(isMobileViewport && mobileTab !== "chat", () => setTab("chat"));
 
   const [diffScope, setDiffScope] = useState<GitDiffScope>("uncommitted");
   const [diff, setDiff] = useState<WorkspaceDiffResponse | null>(null);
@@ -178,7 +184,7 @@ export function WorkspaceWorkbench({
   const readDiffRef = useRef<typeof refreshDiff | null>(null);
   const lastMessageId = session.messages.at(-1)?.id;
   useEffect(() => {
-    if (!connectionReady) return;
+    if (!connectionReady || privateFolder) return;
     if (session.status !== "idle" && readDiffRef.current === refreshDiff) return;
     // After the request for a chat that was just opened, which is sent in this same round.
     const timer = window.setTimeout(() => {
@@ -186,7 +192,7 @@ export function WorkspaceWorkbench({
       void refreshDiff();
     });
     return () => window.clearTimeout(timer);
-  }, [connectionReady, session.status, lastMessageId, refreshDiff]);
+  }, [connectionReady, privateFolder, session.status, lastMessageId, refreshDiff]);
 
   const handleSetupDecision = async (run: boolean) => {
     if (!pendingSetup) return;
@@ -197,8 +203,8 @@ export function WorkspaceWorkbench({
     setSelectedTerminalId(setup.terminalId);
     // The pane opens before the new terminal is listed; it must not add a shell.
     termAutoSpawnedWsRef.current = workspaceId;
-    if (window.matchMedia("(max-width: 860px)").matches) setMobileTab("terminal");
-    else setShowTermDesktop(true);
+    if (window.matchMedia("(max-width: 860px)").matches) setTab("terminal");
+    else setTermOpen(true);
   };
 
   const handleCreateTerminal = useCallback(
@@ -325,23 +331,27 @@ export function WorkspaceWorkbench({
         </div>
 
         <div className="ws-header-actions">
-          <button
-            type="button"
-            className={`ws-btn va-desktop-only${showDiffDesktop ? " active" : ""}`}
-            aria-pressed={showDiffDesktop}
-            onClick={() => setShowDiffDesktop((v) => !v)}
-          >
-            Diff ({diffCount})
-          </button>
-          <button
-            type="button"
-            className={`ws-btn va-desktop-only${showTermDesktop ? " active" : ""}`}
-            aria-pressed={showTermDesktop}
-            onClick={() => setShowTermDesktop((v) => !v)}
-          >
-            Terminal
-          </button>
-          {isImported && onArchiveSession && (
+          {!privateFolder && (
+            <>
+              <button
+                type="button"
+                className={`ws-btn va-desktop-only${showDiffDesktop ? " active" : ""}`}
+                aria-pressed={showDiffDesktop}
+                onClick={() => setDiffOpen((v) => !v)}
+              >
+                Diff ({diffCount})
+              </button>
+              <button
+                type="button"
+                className={`ws-btn va-desktop-only${showTermDesktop ? " active" : ""}`}
+                aria-pressed={showTermDesktop}
+                onClick={() => setTermOpen((v) => !v)}
+              >
+                Terminal
+              </button>
+            </>
+          )}
+          {(isImported || session.projectId === null) && !session.archivedAt && onArchiveSession && (
             <button
               type="button"
               className="ws-btn"
@@ -353,38 +363,40 @@ export function WorkspaceWorkbench({
         </div>
       </header>
 
-      <div className="va-mobile-tabs" role="tablist" aria-label="Mobile workspace view">
-        <div className="ws-segmented ws-mobile-segmented">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === "chat"}
-            className={`ws-seg-tab${mobileTab === "chat" ? " active" : ""}`}
-            onClick={() => setMobileTab("chat")}
-          >
-            Chat
-            {pendingCount > 0 && <span className="ws-dot running" aria-hidden="true" />}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === "diff"}
-            className={`ws-seg-tab${mobileTab === "diff" ? " active" : ""}`}
-            onClick={() => setMobileTab("diff")}
-          >
-            Diff ({diffCount})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === "terminal"}
-            className={`ws-seg-tab${mobileTab === "terminal" ? " active" : ""}`}
-            onClick={() => setMobileTab("terminal")}
-          >
-            Terminal
-          </button>
+      {!privateFolder && (
+        <div className="va-mobile-tabs" role="tablist" aria-label="Mobile workspace view">
+          <div className="ws-segmented ws-mobile-segmented">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "chat"}
+              className={`ws-seg-tab${mobileTab === "chat" ? " active" : ""}`}
+              onClick={() => setTab("chat")}
+            >
+              Chat
+              {pendingCount > 0 && <span className="ws-dot running" aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "diff"}
+              className={`ws-seg-tab${mobileTab === "diff" ? " active" : ""}`}
+              onClick={() => setTab("diff")}
+            >
+              Diff ({diffCount})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "terminal"}
+              className={`ws-seg-tab${mobileTab === "terminal" ? " active" : ""}`}
+              onClick={() => setTab("terminal")}
+            >
+              Terminal
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="va-body">
         <div className={`va-upper${!showDiffDesktop ? " no-diff" : ""}`}>
@@ -483,7 +495,7 @@ export function WorkspaceWorkbench({
               onCreateTerminal={(c, r) => void handleCreateTerminal(c, r)}
               onRestartTerminal={(c, r) => void handleRestartTerminal(c, r)}
               onKillTerminal={(id) => void handleKillTerminal(id)}
-              onHide={() => setShowTermDesktop(false)}
+              onHide={() => setTermOpen(false)}
             />
           </section>
         )}

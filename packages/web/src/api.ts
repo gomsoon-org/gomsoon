@@ -301,12 +301,12 @@ export async function fetchProviderCatalogs(): Promise<ProviderCatalogSnapshot[]
 export async function fetchChatSessions(): Promise<ChatSessionState[]> {
   // A paired Mac sends summaries in its hello; full transcripts of every chat would not fit a frame.
   if (sharedRemoteClient.isRemoteMode()) return [];
-  const res = await requestJson<{ sessions: ChatSessionState[] }>("/api/chat/sessions");
+  const res = await requestJson<{ sessions: ChatSessionState[] }>("/api/chat/sessions?sidebar=1");
   return res.sessions;
 }
 
 export async function createChatSession(input: {
-  workspaceId: string;
+  workspaceId: string | null;
   provider: ChatSessionProvider;
   title?: string;
   model?: string;
@@ -940,6 +940,10 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
       stopLocalSocket();
     },
   };
+}
+
+export function archiveRecentChat(id: string): Promise<ChatSessionState> {
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(id)}/archive`, { method: "POST" });
 }
 
 /** A chat that was archived, such as a finished schedule run, takes turns again. */

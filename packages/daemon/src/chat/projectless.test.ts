@@ -189,3 +189,17 @@ it("never publishes an incomplete reservation when its initial write fails", asy
   await runtime.waitForIdle(draft.sessionId);
   expect(await readFile(join(session.cwd, "ran"), "utf8")).toBe(session.cwd + "\n");
 });
+
+it("keeps archived Recents discoverable after restart without listing them for agents", async () => {
+  await setup();
+  const draft = await runtime.createSession(request);
+  await runtime.archiveSession(draft.sessionId);
+  await runtime.dispose();
+  await start();
+  expect(runtime.listSessionSummaries()).toEqual([]);
+  expect(runtime.listSidebarSummaries()).toMatchObject([
+    { sessionId: draft.sessionId, projectId: null, archivedAt: expect.any(String), messages: [] },
+  ]);
+  await runtime.unarchiveSession(draft.sessionId);
+  expect(runtime.listSessionSummaries()).toMatchObject([{ sessionId: draft.sessionId, cwd: "" }]);
+});
