@@ -10,7 +10,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import {
   appendFile, chmod, cp, link, lstat, mkdir, mkdtemp, open as openFile, readdir, readFile, readlink, realpath, rename,
   rm, symlink, unlink, writeFile,
@@ -1581,6 +1581,137 @@ describe("a folder that cannot be synced after something is put in it", () => {
     refuse = false;
     await retried(run);
     await appliedOnce(run);
+  }, 15_000);
+});
+
+describe("a folder that goes while a finished change is put on disk", () => {
+  /** Runs `then` at the first sync of `at` once step `last` is noted as written. */
+  function whileSettling(last: number, at: string, then: () => void) {
+    let written = false;
+    let made = false;
+    disk.syncing = (file) => {
+      if (file.endsWith("/apply/progress")) written ||= readFileSync(file, "utf8").includes(`\n=${last}\n`);
+      else if (written && !made && file === at) {
+        made = true;
+        then();
+      }
+    };
+    return () => made;
+  }
+  /** The record stays closed over the copies, until the folder is back. */
+  async function keptUntilBack(run: string, made: () => boolean, copyOf: string, gone: string) {
+    await vi.waitUntil(made, patience);
+    await publish(member, asked(run));
+    expect((await record()).applications?.[0]?.phase).toBe("blocked");
+    expect((await entryOf(run))?.state).not.toBe("applied");
+    expect(await copy(copyOf)).toBe(five());
+    disk.syncing = undefined;
+    await rm(gone, { recursive: true, force: true });
+    await rename(gone + "-moved", gone);
+    await retried(run);
+  }
+
+  it.each([
+    ["the project folder is exchanged during the last sync", "src/new", "", "src/new"],
+    ["the folder of the new file is exchanged during its own", "src/new", "src/new", "src/new"],
+    ["a folder above is moved away before its turn", "", "src", undefined],
+  ] as const)("is not called done: %s", async (_name, during, gone, inItsPlace) => {
+    const at = join(repo, gone);
+    if (!gone) temporary.push(at + "-moved");
+    const made = whileSettling(2, join(repo, during), () => {
+      renameSync(at, at + "-moved");
+      if (inItsPlace) mkdirSync(join(repo, inItsPlace), { recursive: true });
+    });
+    const run = await done(member, change);
+    await keptUntilBack(run, made, "old-1", at);
+    await appliedOnce(run);
+  });
+
+  it("is not called done where the folder a file was deleted from goes", async () => {
+    const at = join(repo, "src");
+    const made = whileSettling(0, repo, () => renameSync(at, at + "-moved"));
+    const run = await done(member, (work) => unlink(join(work, "src/app.ts")));
+    await keptUntilBack(run, made, "old-0", at);
+    await applied(run);
+    expect(await files(repo)).toEqual({ "notes.txt": "notes\n", ".env": "SECRET=1\n" });
+  });
+
+  it("is done where a new file and its folder were there already, just as the run has them", async () => {
+    disk.after = async (op, from) => {
+      if ((await phaseSaved(op, from)) === "writing" && !(await isThere(join(repo, "src/new")))) {
+        await write(repo, { "src/new/added.ts": "added\n" });
+      }
+    };
+    const run = await done(member, change);
+    await appliedOnce(run);
+  });
+});
+
+describe("a change that is taken back", () => {
+  it("does not keep the tree closed over a folder it never wrote in, now a link to itself", async () => {
+    const elsewhere = join(await folder("moved"), "src");
+    let looped = false;
+    disk.after = async (op, from) => {
+      if (looped || (await phaseSaved(op, from)) !== "writing") return;
+      looped = true;
+      await rename(join(repo, "src"), elsewhere);
+      await symlink("src", join(repo, "src"));
+    };
+    await done(member, change);
+    await vi.waitUntil(async () => looped && !(await record()).applications?.length, patience);
+    expect(await readFile(join(repo, "notes.txt"), "utf8")).toBe("notes\n");
+    expect(await recover("ws-1")).toBe("ready");
+  });
+
+  it("does not sync another folder in place of one it wrote in", async () => {
+    let refuse = true;
+    let back = false;
+    let exchanged = false;
+    disk.before = async (_op, _from, to) => {
+      if (refuse && to === join(repo, "src/new/added.ts")) throw failing("ENOSPC");
+    };
+    // The last file to be put back, after which only the syncs are left.
+    disk.after = async (_op, from, to) => {
+      if (from.endsWith("/apply/old-0") && to === join(repo, "notes.txt")) back = true;
+    };
+    disk.syncing = (file) => {
+      if (!back || exchanged || file !== repo) return;
+      exchanged = true;
+      renameSync(join(repo, "src"), join(repo, "src-moved"));
+      mkdirSync(join(repo, "src"));
+    };
+    const run = await done(member, change);
+    await vi.waitUntil(() => exchanged, patience);
+    await publish(member, asked(run));
+    expect((await record()).applications?.[0]?.phase).toBe("blocked");
+    refuse = false;
+    await rm(join(repo, "src"), { recursive: true });
+    await rename(join(repo, "src-moved"), join(repo, "src"));
+    await retried(run);
+    await appliedOnce(run);
+  });
+
+  it("is not forgotten until what is left above a folder it removed is synced", async () => {
+    let refuse = true;
+    let tried = false;
+    let refused = 0;
+    disk.before = async (_op, _from, to) => {
+      if (!refuse || to !== join(repo, "lib/new/added.ts")) return;
+      tried = true;
+      throw failing("ENOSPC");
+    };
+    disk.syncing = (file) => {
+      if (!refuse || !tried || file !== repo || existsSync(join(repo, "lib"))) return;
+      refused++;
+      throw failing("EIO");
+    };
+    const run = await done(member, edit({ "lib/new/added.ts": "added\n" }));
+    await vi.waitUntil(() => refused >= 2, patience);
+    expect((await record()).applications?.[0]?.phase).toBe("writing");
+    refuse = false;
+    await retried(run);
+    await applied(run);
+    expect(await files(repo)).toEqual({ ...before, "lib/new/added.ts": "added\n" });
   }, 15_000);
 });
 

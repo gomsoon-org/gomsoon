@@ -429,18 +429,6 @@ async function inPlace({ root, manifest, folders }: Writing, index?: number): Pr
   }
 }
 
-/**
- * Syncs every folder on the way to a step's path. A call may have been made and
- * its folder not synced, so this comes before any copy is given up.
- */
-async function flush({ root, manifest }: Writing): Promise<void> {
-  const folders = new Set([root]);
-  for (const { path } of manifest.steps) {
-    for (const name of parents(path).slice(0, -1)) folders.add(join(root, name));
-  }
-  for (const folder of folders) await sync(folder).catch(absent);
-}
-
 /** Writes one step, only while its path holds what it had. */
 async function write(job: Writing, index: number): Promise<void> {
   const { root, folder } = job;
@@ -555,6 +543,8 @@ async function settle(job: Writing): Promise<void> {
     const target = targetOf(job, index);
     const old = await aside(job, index, "old");
     const gone = await aside(job, index, "gone");
+    // Nothing was moved for it, and its path may by now be one that cannot be looked at.
+    if (!old && !gone) continue;
     const there = await identity(target).catch(absent);
     if (there) {
       for (const at of [old, gone]) if (at && (await identity(at)).id === there.id) await removeSpare(at, target);
@@ -627,6 +617,54 @@ async function takeBack(job: Writing): Promise<void> {
     await rmdir(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOTEMPTY") absent(error);
     });
+  }
+}
+
+/**
+ * Puts a finished change on disk, and says whether all of it is still there
+ * afterwards. The copies are given up on the strength of this, so every folder
+ * on the way has to be there and be the one written in.
+ */
+async function lasts(job: Writing): Promise<boolean> {
+  const { root, manifest } = job;
+  const names = new Set(manifest.steps.flatMap(({ path }) => parents(path).slice(0, -1)));
+  // One that came with the very file in it, so that nothing was written, is held to from here.
+  for (const name of names) {
+    if (job.folders[name] || !(await identity(join(root, name)).catch(absent))?.directory) continue;
+    job.folders[name] = (await noteMade(job, join(root, name), "#")).id;
+  }
+  try {
+    for (const folder of [root, ...[...names].map((name) => join(root, name))]) await sync(folder);
+    for (const index of manifest.steps.keys()) await inPlace(job, index);
+  } catch (error) {
+    if (!(error instanceof Moved) && !["ENOENT", "ENOTDIR", "ELOOP"].includes(codeOf(error))) throw error;
+    return false;
+  }
+  return (await survey(job)) === "in";
+}
+
+/**
+ * Puts a taken-back change on disk: the folders of the steps still noted, and
+ * what is left above a folder that was made here and is gone. No other folder
+ * was changed, and one may by now be what cannot be synced at all.
+ */
+async function syncTakenBack(job: Writing): Promise<void> {
+  const { root, folder, manifest, folders } = job;
+  await inPlace(job);
+  const above = (path: string) => parents(path).at(-2) ?? "";
+  const there = (name: string) => identity(join(root, name)).catch(absent);
+  const altered = new Set([...(await marks(folder)).keys()].map((index) => above(manifest.steps[index]!.path)));
+  for (const { at, directory } of await made(folder)) {
+    if (directory && !(await there(at))) altered.add(above(at));
+  }
+  for (let name of altered) {
+    // What went with a folder is recorded by the nearest one that is left.
+    while (name && !(await there(name))) name = above(name);
+    if (name) {
+      const found = await there(name);
+      if (!found?.directory || found.id !== folders[name]) throw new Moved();
+    }
+    await sync(join(root, name));
   }
 }
 
@@ -730,7 +768,7 @@ export async function advance(share: string, run: string): Promise<Advanced> {
   if (!job) return block();
   const { steps, files } = job.manifest;
   const done = async () => {
-    await flush(job);
+    if (!(await lasts(job))) return block();
     await finish(share, run, files);
     return "done" as const;
   };
@@ -765,11 +803,11 @@ export async function advance(share: string, run: string): Promise<Advanced> {
   await change(share, run, { phase: "writing", undo: true });
   try {
     await takeBack(job);
+    await syncTakenBack(job);
   } catch (error) {
     if (error instanceof Elsewhere) return block();
     throw error;
   }
-  await flush(job);
   if (!(await discard(job))) return block();
   await drop();
   if (refused) throw refused;
