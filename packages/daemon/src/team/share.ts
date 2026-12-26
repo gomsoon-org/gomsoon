@@ -26,7 +26,7 @@ import { insideGit, surveyFolder } from "./ignore.js";
 import { committed, openTeam, recordedShares, TeamError, transact } from "./journal.js";
 import { closeTeam, createShare, finishCleanup } from "./roster.js";
 import { ask, deliver } from "./timeline.js";
-import { configureTeamTrees, covers, createTrees, type Trees, type TreesHost } from "./trees.js";
+import { configureTeamTrees, covers, createTrees, type Origin, type Trees, type TreesHost } from "./trees.js";
 import { configureTeamTurns, createTurns, type TurnRuntime, type Turns } from "./turns.js";
 
 /** What the owner is shown before agreeing. `preview` names exactly this. */
@@ -96,8 +96,8 @@ interface Scope {
    * `below` marks one whose workspace is the whole checkout around it.
    */
   trees: { tree: string; folder: string; spelled: string; id?: string; below?: boolean }[];
-  /** Folders it was not given, and the checkouts each came from. */
-  withheld?: { folder: string; origins: string[] }[];
+  /** Folders it was not given, and the folders each came from. */
+  withheld?: { folder: string; origins: Origin[] }[];
   /** Written before the share's record was, and not yet seen to have one. */
   unconfirmed?: boolean;
 }
@@ -236,7 +236,7 @@ export function createSharing(host: SharingHost) {
   }
 
   /** Keeps what a worktree that was not given to a share came from, for when it is opened again. */
-  function withhold(share: string, folder: string, origins: string[]): Promise<void> {
+  function withhold(share: string, folder: string, origins: Origin[]): Promise<void> {
     return listed(async () => {
       const scope = scopes.find((found) => found.share === share);
       if (!scope) throw new TeamError("failed");

@@ -5,7 +5,7 @@
  * chats, the VM and the provider are stand-ins, so no agent or shell is started.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -631,6 +631,73 @@ describe("a new tree from one that keeps a committed file back", () => {
     const made = await branchFromSide(side);
     expect(onGit.run).toBeUndefined();
     await withheld(made.workspace.id);
+  });
+});
+
+describe("a new tree withheld for a rule in the shared folder of its source", () => {
+  let side: string;
+  let kept: string;
+  let made: { id: string; cwd: string };
+  const open = async () => { await workspaces.createWorkspace({ cwd: made.cwd }); };
+  const withheld = async () => {
+    await expect(listAllowed(member, made.id)).rejects.toMatchObject({ code: "not_found" });
+    expect(await stateOf(made.id)).toEqual([]);
+  };
+
+  beforeEach(async () => {
+    side = join(root, "side");
+    kept = join(side, "src-was");
+    git(repo, "worktree", "add", "-q", "-b", "side", side);
+    await write(side, { "src/notes.txt": "kept back\n" });
+    git(side, "add", "-A");
+    git(side, "commit", "-q", "-m", "notes");
+    await write(side, { "src/.gomsoonignore": "notes.txt\n" });
+    await shareFolder("src");
+    await workspaces.createWorkspace({ cwd: side });
+    made = (await service.create(side, { branch: { kind: "new", name: "topic", base: "side" } })).workspace;
+    await withheld();
+  });
+
+  const source = () => join(side, "src");
+  const moveAway = () => renameSync(source(), kept);
+
+  it.each([
+    ["renamed", () => {}],
+    ["replaced by another folder", () => mkdirSync(source())],
+    ["replaced by a link", () => symlinkSync(join(repo, "src"), source())],
+  ])("stays withheld once that folder is %s, and is checked again when it is back", async (_how, put) => {
+    moveAway();
+    put();
+    await open();
+    await withheld();
+    await restart();
+    await open();
+    await withheld();
+
+    rmSync(source(), { recursive: true, force: true });
+    renameSync(kept, source());
+    await open();
+    await withheld();
+    await rm(join(source(), ".gomsoonignore"));
+    await open();
+    expect(await listAllowed(member, made.id)).toEqual(["app.ts", "notes.txt"]);
+  });
+
+  it("stays withheld when that folder is replaced while it is being checked", async () => {
+    await rm(join(source(), ".gomsoonignore"));
+    let looked = false;
+    onGit.run = (args, cwd) => {
+      if (!args.includes("ls-files")) return;
+      looked ||= cwd === source();
+      if (!looked || !cwd.startsWith(join(home, "worktrees") + "/")) return;
+      onGit.run = undefined;
+      moveAway();
+      mkdirSync(source());
+    };
+
+    await open();
+    expect(onGit.run).toBeUndefined();
+    await withheld();
   });
 });
 

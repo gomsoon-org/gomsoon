@@ -24,6 +24,12 @@ import { answer, answered, committed, TeamError, transact, type TeamState } from
 import { actorFor, permits, track } from "./roster.js";
 import { copySeen } from "./snapshot.js";
 
+/** The shared folder in a checkout that a new worktree came from, and which folder that was. */
+export interface Origin {
+  folder: string;
+  id: string;
+}
+
 type Request = Extract<TeamRequest, { action: "createTree" }>;
 type Adopted = Awaited<ReturnType<SharedTrees["adopt"]>>;
 
@@ -48,8 +54,8 @@ export interface TreeScope {
   repository: string | null;
   rel: string;
   trees: readonly { tree: string; folder: string }[];
-  /** Folders it was not given, each with the checkouts whose rules it has to pass as well. */
-  withheld?: readonly { folder: string; origins: readonly string[] }[];
+  /** Folders it was not given, each with the folders whose rules it has to pass as well. */
+  withheld?: readonly { folder: string; origins: readonly Origin[] }[];
 }
 
 export interface TreesHost {
@@ -69,7 +75,7 @@ export interface TreesHost {
   /** Saves that a share covers this folder, before its workspace is listed. */
   register(share: string, tree: string, folder: string): Promise<void>;
   /** Saves what a folder that was not given to a share came from. */
-  withhold(share: string, folder: string, origins: string[]): Promise<void>;
+  withhold(share: string, folder: string, origins: Origin[]): Promise<void>;
   /** Tells a share's history of what it has not heard yet. */
   announce(share: string): Promise<unknown>;
 }
@@ -102,6 +108,13 @@ async function placed(checkout: string, rel: string): Promise<string | undefined
   return real === folder && (await lstat(folder)).isDirectory() ? folder : undefined;
 }
 
+/** Which folder a path is now, when it is a real one that no link leads to. */
+async function identityOf(folder: string): Promise<string | undefined> {
+  if ((await realpath(folder).catch(() => undefined)) !== folder) return undefined;
+  const info = await lstat(folder, { bigint: true });
+  return info.isDirectory() ? `${info.dev}:${info.ino}` : undefined;
+}
+
 /** A path and the folders above it, as the rules are asked about them. */
 const lineage = (path: string) =>
   path.split("/").map((_, at, parts) => ({ path: parts.slice(0, at + 1).join("/"), folder: at + 1 < parts.length }));
@@ -130,28 +143,30 @@ interface Target {
 
 /**
  * The same for the owner's own new worktree, against the folder that was shared
- * and against the checkouts it came from.
+ * and against those it came from.
  */
 async function requireWithinProject(
-  scope: TreeScope, tree: string, folder: string, origins: readonly string[],
+  scope: TreeScope, tree: string, folder: string, origins: readonly Origin[],
 ): Promise<Target> {
   const owner = await actorFor(scope.share, "host");
   if (!owner) throw new TeamError("not_found");
   // Also refused when the repository is not the one that was approved.
   const view = await treeView(owner, scope.project);
-  const roots = new Set([view.root]);
-  for (const origin of origins) {
-    // One that has gone can no longer say what it kept back, so this fails.
-    if (!(await lstat(origin)).isDirectory()) throw new TeamError("failed");
-    const root = await placed(origin, scope.rel);
-    if (root) roots.add(root);
-  }
+  // A folder that is not the one that was found can no longer say what was kept back there.
+  const unchanged = async () => {
+    for (const origin of origins) {
+      if ((await identityOf(origin.folder)) !== origin.id) throw new TeamError("failed");
+    }
+  };
+  await unchanged();
+  const roots = new Set([view.root, ...origins.map((origin) => origin.folder)]);
   // Twice, so that a rule added while the new tree was looked through is seen.
   for (const root of [...roots, ...roots]) {
     const from = root === view.root ? view : { ...view, root, grants: new Set<string>() };
     const shown = await reading(root, () => survey(from));
     await requireNoWider(view, shown, tree, folder);
   }
+  await unchanged();
   return { project: view.project, tree, folder, storage: view.storage };
 }
 
@@ -438,11 +453,15 @@ export function createTrees(host: TreesHost) {
         if (scope.trees.some((found) => found.tree === tree || (found.folder === folder && host.listed(found.tree)))) {
           continue;
         }
-        const origins = [...new Set([
-          ...(source === undefined ? [] : [source]),
-          ...holders.map((found) => found.path),
-          ...(scope.withheld?.find((found) => found.folder === folder)?.origins ?? []),
-        ])].filter((origin) => origin !== path);
+        // What was saved stays as it was found, also when another folder is there now.
+        const origins: Origin[] = [...(scope.withheld?.find((found) => found.folder === folder)?.origins ?? [])];
+        for (const checkout of new Set([...(source === undefined ? [] : [source]), ...holders.map((h) => h.path)])) {
+          const root = checkout === path ? undefined : await placed(checkout, scope.rel);
+          const id = root && (await identityOf(root));
+          if (root && id && !origins.some((found) => found.folder === root && found.id === id)) {
+            origins.push({ folder: root, id });
+          }
+        }
         let target: Target;
         try {
           target = await guarded(() => requireWithinProject(scope, tree, folder, origins));
