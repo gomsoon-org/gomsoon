@@ -1,28 +1,44 @@
 /**
  * The host side of moving work files into and out of a guest. The source is a
  * prefiltered private copy. The guest's answer is untrusted: it may only create
- * new files and folders inside an empty result directory, never links.
+ * new files and folders inside an empty result directory, never links. A link it
+ * reports is handed on as words, and only one that cannot lead out of the tree.
  */
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, realpath, rm, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, readlink, realpath, rm, type FileHandle } from "node:fs/promises";
 import { join, sep } from "node:path";
 
 export type FileFrame =
   | { t: "dir" | "file"; path: string; mode: number }
+  | { t: "link"; path: string; target: string }
   | { t: "chunk"; data: string };
 
+export type ResultLink = { path: string; target: string };
+
 // The guest's work volume is 512 MiB, part of which builds need for themselves.
-const maxBytes = 384 * 1024 * 1024;
-const maxEntries = 100_000;
+export const maxBytes = 384 * 1024 * 1024;
+export const maxEntries = 100_000;
 const chunkBytes = 48 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 const unsupported = (path: string) => new Error("Unsupported file system entry: " + JSON.stringify(path.slice(0, 200)));
 
+/**
+ * A relative target that cannot lead out of the tree, even through other such
+ * links: any `..` comes first, and no more of them than the link is deep.
+ */
+export function safeLinkTarget(path: string, target: string): boolean {
+  if (typeof target !== "string" || !target || target.length > 1024 || target.includes("\0")) return false;
+  const parts = target.split("/");
+  let up = 0;
+  while (parts[up] === "..") up++;
+  return up < path.split("/").length && parts.slice(up).every((part) => part && part !== "." && part !== "..");
+}
+
 /** Checks the whole tree before the first frame, so a refused one stages nothing. */
 export async function sourceFrames(root: string): Promise<AsyncIterable<FileFrame>> {
   if (!(await lstat(root)).isDirectory()) throw unsupported(root);
-  const entries: { t: "dir" | "file"; path: string; mode: number }[] = [];
+  const entries: Exclude<FileFrame, { t: "chunk" }>[] = [];
   let total = 0;
   async function walk(parent: string) {
     for (const raw of await readdir(join(root, parent), { encoding: "buffer" })) {
@@ -34,6 +50,13 @@ export async function sourceFrames(root: string): Promise<AsyncIterable<FileFram
       }
       const path = parent ? parent + "/" + name : name;
       const info = await lstat(join(root, path));
+      if (info.isSymbolicLink()) {
+        const target = utf8.decode(await readlink(join(root, path), { encoding: "buffer" }));
+        if (!safeLinkTarget(path, target)) throw unsupported(path);
+        if (entries.length >= maxEntries) throw new Error("Unsupported work size");
+        entries.push({ t: "link", path, target });
+        continue;
+      }
       // Dependencies are installed in the guest and never collected back.
       const folder = info.isDirectory() && name !== "node_modules";
       if ((!folder && !(info.isFile() && info.nlink === 1)) || info.mode & 0o7000) throw unsupported(path);
@@ -76,6 +99,9 @@ export async function resultWriter(root: string, ...sources: string[]) {
   }
   const folders = new Map<string, number>();
   const files = new Set<string>();
+  const links: ResultLink[] = [];
+  // Links are not made, so their names are kept apart here, as a Mac volume would.
+  const linkNames = new Set<string>();
   const top = new Set<string>();
   let current: { handle: FileHandle; mode: number } | undefined;
   let total = 0;
@@ -92,6 +118,8 @@ export async function resultWriter(root: string, ...sources: string[]) {
   }
 
   return {
+    /** The links the guest reported. None of them is made on the host. */
+    links,
     async add(frame: FileFrame) {
       if (frame.t === "chunk") {
         if (!current || typeof frame.data !== "string") throw new Error("Invalid file content from the guest");
@@ -101,8 +129,9 @@ export async function resultWriter(root: string, ...sources: string[]) {
         return;
       }
       await closeFile();
-      const { t, path, mode } = frame;
-      if ((t !== "dir" && t !== "file") || typeof path !== "string" || !Number.isInteger(mode) ||
+      const { t, path } = frame;
+      const mode = frame.t === "link" ? 0 : frame.mode;
+      if ((t !== "dir" && t !== "file" && t !== "link") || typeof path !== "string" || !Number.isInteger(mode) ||
           mode < 0 || mode > 0o777) {
         throw new Error("Unsupported entry from the guest");
       }
@@ -111,7 +140,16 @@ export async function resultWriter(root: string, ...sources: string[]) {
           (parts.length > 1 && !folders.has(parts.slice(0, -1).join("/")))) {
         throw unsupported(path);
       }
-      if (folders.size + files.size >= maxEntries) throw new Error("Unsupported work size");
+      if (folders.size + files.size + links.length >= maxEntries) throw new Error("Unsupported work size");
+      const name = path.toLowerCase();
+      if (linkNames.has(name)) throw unsupported(path);
+      if (frame.t === "link") {
+        const used = [...folders.keys(), ...files].some((other) => other.toLowerCase() === name);
+        if (used || !safeLinkTarget(path, frame.target)) throw unsupported(path);
+        linkNames.add(name);
+        links.push({ path, target: frame.target });
+        return;
+      }
       const target = join(root, ...parts);
       try {
         // Both calls fail on an existing name, including one that differs only in case.

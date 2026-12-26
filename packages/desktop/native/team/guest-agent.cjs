@@ -198,6 +198,11 @@ function stage(message) {
     if (staging !== undefined) fs.closeSync(staging);
     staging = undefined;
     const path = target(message.path);
+    if (message.t === "link") {
+      fs.symlinkSync(message.target, path);
+      fs.lchownSync(path, user, user);
+      return;
+    }
     if (message.t === "dir") fs.mkdirSync(path);
     else staging = fs.openSync(path, "wx");
     fs.chownSync(path, user, user);
@@ -221,6 +226,12 @@ async function collect() {
       const path = parent ? parent + "/" + name : name;
       const info = fs.lstatSync(target(path));
       if (info.isDirectory() && name === "node_modules") continue;
+      if (info.isSymbolicLink()) {
+        // Sent as it is written: the host decides which targets it accepts.
+        const to = utf8.decode(fs.readlinkSync(target(path), { encoding: "buffer" }));
+        await send({ t: "link", path, target: to });
+        continue;
+      }
       const folder = info.isDirectory();
       if ((!folder && !(info.isFile() && info.nlink === 1)) || info.mode & 0o7000) throw refuse(path);
       await send({ t: folder ? "dir" : "file", path, mode: info.mode & 0o777 });

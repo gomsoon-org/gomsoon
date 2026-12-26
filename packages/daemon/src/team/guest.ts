@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import type { Writable } from "node:stream";
 import { promisify } from "node:util";
 import { Egress, type Grant, type Network, type StreamMessage } from "./egress.js";
-import { resultWriter, sourceFrames, type FileFrame } from "./guest-files.js";
+import { resultWriter, sourceFrames, type FileFrame, type ResultLink } from "./guest-files.js";
 import { guestEnv, prepareImage, verifyHelper, type GuestRuntime } from "./guest-image.js";
 
 export interface CommandIo {
@@ -34,8 +34,11 @@ export interface Guest {
   install(): Promise<number>;
   /** Copies a prefiltered private tree into the empty work folder. */
   stage(root: string): Promise<void>;
-  /** Writes the work folder, without dependencies, into an empty private folder. */
-  collect(root: string): Promise<void>;
+  /**
+   * Writes the work folder, without dependencies, into an empty private folder.
+   * Links are not written; they are returned.
+   */
+  collect(root: string): Promise<ResultLink[]>;
   close(): Promise<void>;
 }
 
@@ -353,7 +356,7 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
             if (failure) throw failure;
             return { done: true };
           }
-          if (!["dir", "file", "chunk"].includes(message.t)) return unexpected();
+          if (!["dir", "file", "link", "chunk"].includes(message.t)) return unexpected();
           // After a refused entry the rest is read and dropped, so that the
           // guest and the host stay in step.
           written = written.then(async () => {
@@ -362,6 +365,7 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
           return written.then(() => undefined);
         }, () => send({ t: "collect" }));
         await writer.finish();
+        return writer.links;
       } catch (error) {
         await written;
         await writer.abort();

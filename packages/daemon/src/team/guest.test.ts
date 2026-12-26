@@ -361,6 +361,8 @@ it("carries files, folders and modes through a transfer", async () => {
 describe.skipIf(process.platform === "win32")("unsupported input", () => {
   it.each([
     ["symbolic link", (root: string) => symlink("/etc/hosts", join(root, "bin/link"))],
+    ["link that climbs out of the tree", (root: string) => symlink("../../outside", join(root, "bin/link"))],
+    ["link that climbs after going down", (root: string) => symlink("run.sh/../../..", join(root, "bin/link"))],
     ["hard link", (root: string) => link(join(root, "data.bin"), join(root, "bin/again"))],
     ["FIFO", async (root: string) => void execFileSync("mkfifo", [join(root, "bin/pipe")])],
     ["special mode", (root: string) => chmod(join(root, "bin/run.sh"), 0o4755)],
@@ -408,6 +410,14 @@ it.each<[string, unknown[]]>([
   ["the same name twice", [file("a"), file("a")]],
   ["a special mode", [file("a", 0o4755)]],
   ["a link", [{ t: "link", path: "a", target: "/Users/dev" }]],
+  ["a link that climbs out", [{ t: "link", path: "a", target: "../outside" }]],
+  ["a link that climbs through another", [
+    dir("d"), { t: "link", path: "d/up", target: ".." }, { t: "link", path: "a", target: "d/up/.." },
+  ]],
+  ["a link with a parent path", [{ t: "link", path: "../a", target: "b" }]],
+  ["a link in a folder that was never sent", [{ t: "link", path: "missing/a", target: "b" }]],
+  ["a file over a link", [{ t: "link", path: "a", target: "b" }, file("a")]],
+  ["a link over a file", [file("a"), { t: "link", path: "A", target: "b" }]],
   ["content without a file", [dir("other"), { t: "chunk", data: "eA==" }]],
 ])("rejects %s from the guest and leaves the result empty", async (_name, frames) => {
   const parent = await folder();

@@ -84,6 +84,11 @@ export interface TeamState {
   completed: string[];
   /** What was decided about each finished run's changes. */
   publications: { run: string; state: string }[];
+  /**
+   * Ignored files the owner let through one by one, by tree. `policy` is the
+   * version of this list, which a change to it has to name.
+   */
+  fileGrants?: { policy: number; grants: { tree: string; path: string }[] };
 }
 
 interface Entry {
@@ -262,6 +267,14 @@ function withRevocations(state: TeamState, next: TeamState): TeamState {
     const after = next.invites.find((other) => other.id === invite.id);
     // An invite closed by approving it is not a revocation: that needs saving first.
     if (after?.state === "closed" && !after.member) invite.state = "closed";
+  }
+  const granted = result.fileGrants;
+  if (granted) {
+    const kept = granted.grants.filter((grant) =>
+      next.fileGrants?.grants.some((other) => other.tree === grant.tree && other.path === grant.path));
+    if (kept.length < granted.grants.length) {
+      result.fileGrants = { policy: Math.max(granted.policy, next.fileGrants?.policy ?? 0), grants: kept };
+    }
   }
   return result;
 }
