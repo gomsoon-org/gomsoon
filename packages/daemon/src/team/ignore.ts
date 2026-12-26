@@ -47,8 +47,8 @@ const list = (output: string) => output.split("\0").filter(Boolean);
  * Git may run as long as it needs and say as much as it has: both limits that
  * could be set here would end it from outside.
  */
-export const git = (cwd: string, args: string[], input?: string) =>
-  runGit(cwd, args, Infinity, undefined, { timeoutMs: 0, input });
+export const git = (cwd: string, args: string[], input?: string, env?: Record<string, string>) =>
+  runGit(cwd, args, Infinity, env, { timeoutMs: 0, input });
 
 const exists = (path: string) => lstat(path).then(() => true, () => false);
 

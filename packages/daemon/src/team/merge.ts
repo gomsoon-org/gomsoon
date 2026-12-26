@@ -10,7 +10,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { TeamPathSchema, type Actor } from "@gomsoon/protocol";
 import { guarded, isProtected, openSeen, sameStamp, stillCurrent } from "./files.js";
@@ -71,10 +71,7 @@ export type ReadyPlan = PlanOf & { status: "apply"; reason: null; conflicts: [];
 export type HeldPlan = PlanOf & { status: "hold"; reason: HeldReason; conflicts: string[]; paths: [] };
 export type PublicationPlan = ReadyPlan | HeldPlan;
 
-/** Text above this is not merged, which holds the run. */
-const mergeLimit = 4 * 1024 * 1024;
 const chunk = 64 * 1024;
-const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 /** Where the content of a planned write is kept. */
 export const contentPath = (base: Snapshot, sha256: string) => join(base.root, "..", "plan", sha256);
@@ -132,7 +129,8 @@ export function planPublication(
     };
     const held = (reason: HeldReason, conflicts: string[] = []): HeldPlan =>
       ({ ...about, status: "hold", reason, conflicts, paths: [] });
-    const plan = seen.waits ? held(seen.waits) : await weigh(home, result.root, review, about, held);
+    const plan = seen.waits ? held(seen.waits)
+      : await inFolder(home, "merge-", (scratch) => weigh(home, scratch, review, about, held));
     stillCurrent(seen.host, review.view);
     await save(join(home, "plan.json"), JSON.stringify(plan));
     return plan;
@@ -142,8 +140,8 @@ export function planPublication(
 /** `alias`: not there by this name, but by one a Mac volume takes to be the same. */
 type Live = LiveState | { type: "alias"; path: string } | { type: "other" };
 type File = { mode: number; sha256: string };
-/** The bytes to keep for a write: a file to copy, or what a merge made. */
-type Source = { open(): Promise<FileHandle> } | Buffer;
+/** Opens the bytes to keep for a write: a file of a side, or what a merge made. */
+type Source = () => Promise<FileHandle>;
 
 interface Weighed {
   status: PathStatus;
@@ -159,21 +157,41 @@ const same = (live: File, was: File) => live.sha256 === was.sha256 && executable
 const withExecute = (mode: number, execute: boolean) =>
   execute === executable(mode) ? mode : execute ? mode | ((mode & 0o444) >> 2) : mode & ~0o111;
 
-/** Reads a whole file through one handle, keeping the bytes only while they are few. */
-async function read(handle: FileHandle) {
-  const hash = createHash("sha256");
-  const parts: Buffer[] = [];
-  let size = 0;
-  for (const buffer = Buffer.alloc(chunk); ;) {
-    const { bytesRead } = await handle.read(buffer, 0, chunk, size);
-    if (!bytesRead) break;
-    hash.update(buffer.subarray(0, bytesRead));
-    if ((size += bytesRead) <= mergeLimit) parts.push(Buffer.from(buffer.subarray(0, bytesRead)));
+/** Hands on a whole file through one handle, a piece at a time. */
+async function pieces(handle: FileHandle, each: (piece: Buffer) => unknown) {
+  for (let at = 0, buffer = Buffer.alloc(chunk); ;) {
+    const { bytesRead } = await handle.read(buffer, 0, chunk, at);
+    if (!bytesRead) return;
+    at += bytesRead;
+    await each(buffer.subarray(0, bytesRead));
   }
-  return { sha256: hash.digest("hex"), bytes: size <= mergeLimit ? Buffer.concat(parts) : undefined };
 }
 
-async function using<T>(source: () => Promise<FileHandle>, work: (handle: FileHandle) => Promise<T>) {
+/**
+ * The hash of a whole file, and whether all of it is text: UTF-8 with no zero
+ * byte. Git itself looks only at how a file starts.
+ */
+async function read(handle: FileHandle) {
+  const hash = createHash("sha256");
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  let text = true;
+  /** A character may lie across two pieces; the last call takes no piece. */
+  const decodes = (piece?: Buffer) => {
+    try {
+      utf8.decode(piece, { stream: !!piece });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  await pieces(handle, (piece) => {
+    hash.update(piece);
+    text &&= !piece.includes(0) && decodes(piece);
+  });
+  return { sha256: hash.digest("hex"), text: text && decodes() };
+}
+
+async function using<T>(source: Source, work: (handle: FileHandle) => Promise<T>) {
   const handle = await source();
   try {
     return await work(handle);
@@ -182,30 +200,73 @@ async function using<T>(source: () => Promise<FileHandle>, work: (handle: FileHa
   }
 }
 
-const own = (path: string) => () => open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+const own = (path: string): Source => () => open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
 
-const isText = (bytes: Buffer | undefined): bytes is Buffer => {
-  if (!bytes || bytes.includes(0)) return false;
+/** Copies content into a new file, refusing any bytes but those of this hash. */
+async function copyTo(file: string, sha256: string, content: Source) {
+  const to = await open(file, "wx", 0o600);
   try {
-    utf8.decode(bytes);
-    return true;
-  } catch {
-    return false;
+    const hash = createHash("sha256");
+    await using(content, (from) => pieces(from, async (piece) => {
+      hash.update(piece);
+      await to.writeFile(piece);
+    }));
+    if (hash.digest("hex") !== sha256) throw new TeamError("stale");
+    await to.sync();
+  } finally {
+    await to.close();
   }
-};
+}
 
-/** Git's three-way merge of one text file, or nothing when the edits meet. */
-async function mergeText(home: string, now: Buffer, was: Buffer, made: Buffer): Promise<Buffer | undefined> {
-  const folder = await mkdtemp(join(home, "merge-"));
+/** Does work in a folder of its own, which is gone afterwards. */
+async function inFolder<T>(parent: string, prefix: string, work: (folder: string) => Promise<T>) {
+  const folder = await mkdtemp(join(parent, prefix));
   try {
-    for (const [name, bytes] of [["now", now], ["was", was], ["made", made]] as const) {
-      await writeFile(join(folder, name), bytes);
-    }
-    const merged = await git(folder, ["merge-file", "-p", "-q", "now", "was", "made"]);
-    return merged.exitCode === 0 ? Buffer.from(merged.stdout, "utf8") : undefined;
+    return await work(folder);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+}
+
+interface Side {
+  sha256: string;
+  content: Source;
+}
+
+/**
+ * Git's three-way merge of one text file, made on private copies that stay
+ * under `scratch`. Nothing when the edits meet. Git is given fixed names and no
+ * repository, so no setting or attribute of one has a say.
+ */
+async function mergeText(scratch: string, now: Side, was: Side, made: Side): Promise<Side | undefined> {
+  const folder = await mkdtemp(join(scratch, "file-"));
+  for (const [name, side] of [["now", now], ["was", was], ["made", made]] as const) {
+    await copyTo(join(folder, name), side.sha256, side.content);
+  }
+  const merged = await git(folder, ["merge-file", "-q", "now", "was", "made"], undefined, {
+    GIT_DIR: join(folder, "none"),
+  });
+  if (merged.exitCode !== 0) return undefined;
+  const content = own(join(folder, "now"));
+  return { sha256: (await using(content, read)).sha256, content };
+}
+
+/**
+ * Of new files' names, those a volume that ignores case or unicode form cannot
+ * keep beside each other: one name spelled two ways at any depth, or used for a
+ * file and a folder.
+ */
+export function clashingNames(paths: string[]): Set<string> {
+  const uses = new Map<string, { as: Set<string>; by: string[] }>();
+  for (const path of paths) {
+    for (const name of parents(path)) {
+      const use = uses.get(folded(name)) ?? { as: new Set<string>(), by: [] };
+      use.as.add(JSON.stringify([name, name === path]));
+      use.by.push(path);
+      uses.set(folded(name), use);
+    }
+  }
+  return new Set([...uses.values()].flatMap((use) => (use.as.size > 1 ? use.by : [])));
 }
 
 /** What is at each path of the tree, looked at once for a whole run. */
@@ -217,7 +278,7 @@ function lookAt({ view, current }: Review) {
     entries.has(path) || current.excluded.has(path) ? undefined : names.get(folded(path));
   const opened = (entry: SharedEntry & { type: "file" }) => () => openSeen(view.root, entry.path, entry.stamp);
 
-  async function state(path: string): Promise<{ live: Live; source?: () => Promise<FileHandle>; bytes?: Buffer }> {
+  async function state(path: string): Promise<{ live: Live; source?: Source; text?: boolean }> {
     const entry = entries.get(path);
     if (entry?.type === "link") return { live: { type: "link", original: entry.original } };
     if (entry?.type === "file") {
@@ -228,7 +289,7 @@ function lookAt({ view, current }: Review) {
         return content;
       });
       const mode = Number(entry.stamp.mode) & 0o777;
-      return { live: { type: "file", mode, sha256: found.sha256 }, source, bytes: found.bytes };
+      return { live: { type: "file", mode, sha256: found.sha256 }, source, text: found.text };
     }
     const alias = aliasOf(path);
     if (alias !== undefined) return { live: { type: "alias", path: alias } };
@@ -244,7 +305,7 @@ function lookAt({ view, current }: Review) {
 
 /** One changed path: what becomes of it beside what is there now. */
 async function weighPath(
-  home: string, result: string, review: Review, look: ReturnType<typeof lookAt>, path: string,
+  home: string, scratch: string, review: Review, look: ReturnType<typeof lookAt>, path: string,
 ): Promise<Weighed> {
   const forbidden = (reason: "excluded" | "unsupported"): Weighed => ({ status: "forbidden", reason });
   if (review.barred.has(path)) return forbidden("excluded");
@@ -257,7 +318,7 @@ async function weighPath(
   const rulesFile = review.rules.has(path);
   // What is not shared is never compared, so that no guess at it is confirmed.
   if (rulesFile && isProtected(path)) return forbidden("excluded");
-  const { live, source, bytes } = await look.state(path);
+  const { live, source, text } = await look.state(path);
 
   const clean = (expect: LiveState, change: Write | null = null, content?: Source): Weighed =>
     ({ status: "clean", planned: { path, expect, write: change }, content });
@@ -289,47 +350,32 @@ async function weighPath(
   if (live.type === "missing") {
     if (was) return conflict;
     const mode = executable(left.mode) ? 0o755 : 0o644;
-    return clean(live, { type: "file", mode, sha256: left.sha256 }, { open: from });
+    return clean(live, { type: "file", mode, sha256: left.sha256 }, from);
   }
   if (was?.type !== "file") return conflict;
   const mode = withExecute(live.mode, executable(left.mode) === executable(was.mode)
     ? executable(live.mode) : executable(left.mode));
   const write = (sha256: string, content: Source) => sha256 === live.sha256 && mode === live.mode
     ? clean(live) : clean(live, { type: "file", mode, sha256 }, content);
-  if (live.sha256 === left.sha256 || left.sha256 === was.sha256) return write(live.sha256, { open: source! });
-  if (live.sha256 === was.sha256) return write(left.sha256, { open: from });
+  if (live.sha256 === left.sha256 || left.sha256 === was.sha256) return write(live.sha256, source!);
+  if (live.sha256 === was.sha256) return write(left.sha256, from);
 
-  const before = await using(own(join(home, "base", path)), read);
-  const after = await using(from, read);
-  if (!isText(bytes) || !isText(before.bytes) || !isText(after.bytes)) return conflict;
-  const merged = await mergeText(home, bytes, before.bytes, after.bytes);
-  if (!merged) return conflict;
-  return write(createHash("sha256").update(merged).digest("hex"), merged);
+  const base = own(join(home, "base", path));
+  const before = await using(base, read);
+  if (!text || !before.text || !(await using(from, read)).text) return conflict;
+  const merged = await mergeText(
+    scratch, { sha256: live.sha256, content: source! }, { sha256: before.sha256, content: base },
+    { sha256: left.sha256, content: from },
+  );
+  return merged ? write(merged.sha256, merged.content) : conflict;
 }
 
 /** Copies content into the plan's folder under its hash, refusing any other bytes. */
 async function keep(folder: string, sha256: string, content: Source) {
   const file = join(folder, sha256);
-  if (Buffer.isBuffer(content)) return save(file, content);
   const part = `${file}.${randomUUID()}.part`;
   try {
-    const to = await open(part, "wx", 0o600);
-    try {
-      const hash = createHash("sha256");
-      await using(content.open, async (from) => {
-        for (const buffer = Buffer.alloc(chunk), at = { byte: 0 }; ;) {
-          const { bytesRead } = await from.read(buffer, 0, chunk, at.byte);
-          if (!bytesRead) break;
-          at.byte += bytesRead;
-          hash.update(buffer.subarray(0, bytesRead));
-          await to.writeFile(buffer.subarray(0, bytesRead));
-        }
-      });
-      if (hash.digest("hex") !== sha256) throw new TeamError("stale");
-      await to.sync();
-    } finally {
-      await to.close();
-    }
+    await copyTo(part, sha256, content);
     await rename(part, file);
   } finally {
     await rm(part, { force: true });
@@ -337,7 +383,7 @@ async function keep(folder: string, sha256: string, content: Source) {
 }
 
 async function weigh(
-  home: string, result: string, review: Review, about: PlanOf,
+  home: string, scratch: string, review: Review, about: PlanOf,
   held: (reason: HeldReason, conflicts?: string[]) => HeldPlan,
 ): Promise<PublicationPlan> {
   const look = lookAt(review);
@@ -345,20 +391,20 @@ async function weigh(
   for (const { path } of review.files) {
     // A path that cannot be read as it was seen holds the whole run.
     weighed.set(path, TeamPathSchema.safeParse(path).success
-      ? await weighPath(home, result, review, look, path).catch((error: unknown): Weighed => {
+      ? await weighPath(home, scratch, review, look, path).catch((error: unknown): Weighed => {
           console.error("A shared run's change could not be compared:", error);
           return { status: "forbidden", reason: "unsupported" };
         })
       : { status: "forbidden", reason: "unsupported" });
   }
-  // Two writes that a Mac volume takes for one name, or a folder spelled another way.
-  const written = new Set<string>();
-  for (const [path, item] of weighed) {
-    if (item.planned?.write?.type !== "file") continue;
-    if (written.has(folded(path)) || parents(path).some(look.aliased)) {
+  // New names that meet each other, or a folder spelled another way than the one there.
+  const writes = [...weighed].flatMap(([path, { planned }]) =>
+    planned?.write?.type === "file" ? [{ path, added: planned.expect.type === "missing" }] : []);
+  const clashing = clashingNames(writes.filter((write) => write.added).map((write) => write.path));
+  for (const { path } of writes) {
+    if (clashing.has(path) || parents(path).some(look.aliased)) {
       weighed.set(path, { status: "forbidden", reason: "unsupported" });
     }
-    written.add(folded(path));
   }
 
   const found = [...weighed.values()];

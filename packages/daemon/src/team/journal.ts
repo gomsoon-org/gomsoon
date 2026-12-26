@@ -304,7 +304,7 @@ async function syncFolder(path: string) {
 }
 
 /** Replaces the file, and returns only once both it and its name are on disk. */
-export async function save(file: string, text: string | Uint8Array) {
+export async function save(file: string, text: string) {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temporary, "wx", 0o600);

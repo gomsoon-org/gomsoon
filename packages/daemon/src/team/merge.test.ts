@@ -8,6 +8,7 @@
  * later step that does.
  */
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
   chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, unlink, writeFile,
 } from "node:fs/promises";
@@ -22,13 +23,15 @@ import { resultWriter, sourceFrames } from "./guest-files.js";
 import type { Guest } from "./guest.js";
 import { history } from "./history.js";
 import { transact } from "./journal.js";
-import { batchStatus, compare, contentPath } from "./merge.js";
+import { batchStatus, clashingNames, compare, contentPath } from "./merge.js";
 import { actorFor, endShare, removeMember } from "./roster.js";
 import { createSharing, type Sharing, type SharingHost } from "./share.js";
 import { relatedVersion } from "./snapshot.js";
 import { accept, archive, collected, prepare } from "./turns.js";
 
 const NOW = "2026-01-01T00:00:00.000Z";
+/** Whether temporary folders keep apart names that differ only in case. */
+const caseSensitive = !existsSync(tmpdir().toUpperCase());
 
 /** What the provider stand-in does in its VM for each prompt. */
 const scripts = new Map<string, (work: string) => Promise<void>>();
@@ -403,14 +406,6 @@ describe("comparing a finished run with the project", () => {
       .toEqual([["notes.txt", null], ["src/app.ts", null], ["src/new.ts", "file"]]);
   });
 
-  it("does not merge text too large to read whole, however far apart the edits are", async () => {
-    const big = (first: string, last: string) => [first, ...Array<string>(1_000_000).fill("line"), last, ""].join("\n");
-    await write(repo, { "big.txt": big("one", "five") });
-    const run = await done(member, edit({ "big.txt": big("ONE", "five") }));
-    await write(repo, { "big.txt": big("one", "FIVE") });
-    expect((await compared(run)).status).toBe("hold");
-  });
-
   it("deletes a link only while it still says what it said", async () => {
     await symlink("notes.txt", join(repo, "alias"));
     const run = await done(member, (work) => unlink(join(work, "alias")));
@@ -459,6 +454,109 @@ describe("comparing a finished run with the project", () => {
       await expect(compare(run, base.snapshot, { ...base.snapshot, root }))
         .rejects.toMatchObject({ code: "not_found" });
     }
+  });
+});
+
+describe("files of several megabytes", () => {
+  /** Over 5 MB of numbered lines, so that characters of several bytes fall across any read. */
+  const big = (first: string, last: string) => Buffer.from(
+    [first, ...Array.from({ length: 500_000 }, (_, at) => "\u20ac " + at), last, ""].join("\n"),
+  );
+  /** As `big`, with one byte at the very end that no text has. */
+  const notText = (byte: number) => (first: string, last: string) =>
+    Buffer.concat([big(first, last), Buffer.from([byte])]);
+
+  async function changedOnBoth(path: string, was: Buffer, made: Buffer, now: Buffer) {
+    await write(repo, { [path]: was });
+    const run = await done(member, edit({ [path]: made }));
+    await write(repo, { [path]: now });
+    return run;
+  }
+
+  it("merges text whose edits are apart", async () => {
+    const run = await changedOnBoth("big.txt", big("one", "five"), big("ONE", "five"), big("one", "FIVE"));
+    expect(await publish(run)).toMatchObject({ status: "apply" });
+    expect((await readFile(join(repo, "big.txt"))).equals(big("ONE", "FIVE"))).toBe(true);
+  });
+
+  it("holds text whose edits meet", async () => {
+    const run = await changedOnBoth("big.txt", big("one", "five"), big("ONE", "five"), big("MINE", "five"));
+    expect((await compared(run)).status).toBe("hold");
+    expect(await prepare(share, run)).toBeUndefined();
+    expect(await runOf(run)).toMatchObject({ held: "conflict" });
+    expect((await readFile(join(repo, "big.txt"))).equals(big("MINE", "five"))).toBe(true);
+  });
+
+  // Git looks only at the start of a file to call it binary, and would merge these.
+  it.each([["a zero byte", 0], ["a byte no encoding has", 0xff]])(
+    "holds a binary changed on both sides, told by %s at its end", async (_what, byte) => {
+      const file = notText(byte);
+      const run = await changedOnBoth("big.bin", file("one", "five"), file("ONE", "five"), file("one", "FIVE"));
+      expect(await prepare(share, run)).toBeUndefined();
+      expect(await runOf(run)).toMatchObject({ held: "conflict" });
+      expect((await heldChange(member, run)).files.map((change) => change.path)).toEqual(["big.bin"]);
+    },
+  );
+});
+
+describe("what decides a merge", () => {
+  const changedApart = async () => {
+    const run = await done(member, edit({ "src/app.ts": five("ONE") }));
+    await write(repo, { "src/app.ts": five("one", "FIVE") });
+    return run;
+  };
+
+  it("is not a merge driver or an attribute of the workspace", async () => {
+    const marker = join(await folder("marker"), "ran");
+    git(repo, "config", "merge.evil.driver", `touch '${marker}'`);
+    git(repo, "config", "merge.default", "evil");
+    await write(repo, { ".gitattributes": "*.ts merge=evil\n" });
+    const run = await changedApart();
+    await publish(run);
+    expect(await at("src/app.ts")).toBe(five("ONE", "FIVE"));
+    expect(await isThere(marker)).toBe(false);
+  });
+
+  it("is not a setting of a repository that holds the daemon's own folders", async () => {
+    const run = await changedApart();
+    git(home, "init", "-q");
+    git(home, "config", "merge.conflictstyle", "no-such-style");
+    await publish(run);
+    expect(await at("src/app.ts")).toBe(five("ONE", "FIVE"));
+  });
+});
+
+describe("new names that only some volumes keep apart", () => {
+  it.each<[string, string[], string[]]>([
+    ["a file and a folder", ["Foo", "foo/x"], ["Foo", "foo/x"]],
+    ["two folders", ["New/a", "new/b"], ["New/a", "new/b"]],
+    ["folders deeper down", ["src/Sub/a", "src/sub/b", "src/c"], ["src/Sub/a", "src/sub/b"]],
+    ["two files", ["a.txt", "A.txt", "b.txt"], ["A.txt", "a.txt"]],
+    ["two unicode forms", ["caf\u00e9/a", "cafe\u0301/b"], ["cafe\u0301/b", "caf\u00e9/a"]],
+    ["one name as a file and a folder", ["foo", "foo/x"], ["foo", "foo/x"]],
+    ["nothing that meets", ["New/a", "New/b", "New/c/d", "other"], []],
+  ])("tells %s", (_what, paths, clashing) => {
+    expect([...clashingNames(paths)].sort()).toEqual([...clashing].sort());
+    expect([...clashingNames([...paths].reverse())].sort()).toEqual([...clashing].sort());
+  });
+
+  it.runIf(caseSensitive)("writes two files the project already keeps apart", async () => {
+    await write(repo, { "Both/a": "one\n", "both/b": "two\n" });
+    const run = await done(member, edit({ "Both/a": "ONE\n", "both/b": "TWO\n" }));
+    await publish(run);
+    expect([await at("Both/a"), await at("both/b")]).toEqual(["ONE\n", "TWO\n"]);
+  });
+
+  // Only a volume that keeps them apart can hold what such a run leaves.
+  it.runIf(caseSensitive).each<[string, string[]]>([
+    ["a file and a folder", ["Foo", "foo/x"]],
+    ["two folders", ["New/a", "new/b"]],
+  ])("holds the whole run for %s", async (_what, paths) => {
+    const run = await done(member, edit({ "notes.txt": "run\n", ...Object.fromEntries(paths.map((path) => [path, "new\n"])) }));
+    expect((await compared(run)).status).toBe("hold");
+    expect(await prepare(share, run)).toBeUndefined();
+    expect(await runOf(run)).toMatchObject({ held: "unsupported" });
+    expect(await at("notes.txt")).toBe("notes\n");
   });
 });
 
@@ -641,6 +739,31 @@ describe("a change that is held", () => {
     await open(home);
     await vi.waitUntil(async () => !(await isThere(dirname(snapshot!.root))), { interval: 10 });
   });
+
+  it.each(["still a member", "removed"])(
+    "is found again when a daemon died before recording that it collected it, its requester %s", async (standing) => {
+      uncollectable = true;
+      const run = await done(member, edit({ "notes.txt": "run\n" }));
+      expect(await runOf(run)).toMatchObject({ collected: false, reported: true });
+      if (standing === "removed") await removeMember(owner, member.member);
+      uncollectable = false;
+      // Stopping collects the work at last; the record is then put back as it
+      // was, which is what is left when the daemon dies before writing it.
+      await sharing!.close();
+      await open(home);
+      const before = await runOf(run);
+      expect(before.collected).toBe(true);
+      await transact(share, (state) => void (state.runs!.find((found) => found.id === run)!.collected = false));
+      await sharing!.close();
+      await open(home);
+
+      await vi.waitUntil(async () => (await runOf(run)).collected, { interval: 10 });
+      expect(await runOf(run)).toEqual(before);
+      await ask(owner, run, 0, "retry");
+      await publish(run);
+      expect(await at("notes.txt")).toBe("run\n");
+    },
+  );
 
   it("is still listed, with its work, after sharing has ended", async () => {
     const held = await conflicted();

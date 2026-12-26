@@ -1071,11 +1071,15 @@ export function createTurns(host: TurnsHost) {
           }
           return run.reported ? [] : [structuredClone(run)];
         }));
+        // The last daemon may have collected a run's work and died before saying
+        // so, also of a run whose end it had already told.
+        const unmarked = await transact(share, (state) => structuredClone((state.runs ?? []).filter((run) =>
+          !run.collected && !running.has(run.id) &&
+          !state.publications.some((entry) => entry.run === run.id && entry.state === "discarded"))));
+        for (const run of unmarked) {
+          if (await kept(run)) await update(share, run.id, (record) => void (record.collected = true));
+        }
         for (const run of left) {
-          // The last daemon may have collected the work and died before saying so.
-          if (!run.collected && await kept(run)) {
-            await update(share, run.id, (record) => void (record.collected = true));
-          }
           const told = (await host.read(share)).some((event) =>
             event.type === "state" && event.body.of === "run" && event.body.run === run.id);
           if (!told) await host.append(share, run.request, opening(run, []));
