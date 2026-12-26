@@ -2,8 +2,8 @@ import { generateKeyPairSync, randomBytes, randomInt } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createShare, closeTeam, removeMember, endShare } from "@gomsoon/daemon/dist/team/roster.js";
-import { approveInvite, cancelInvite, claimant, createInvite } from "@gomsoon/daemon/dist/team/enrollment.js";
+import { actorFor, createShare, closeTeam, removeMember, endShare } from "@gomsoon/daemon/dist/team/roster.js";
+import { approveInvite, cancelInvite, claimant, createInvite, enroll } from "@gomsoon/daemon/dist/team/enrollment.js";
 import { openTeam, transact } from "@gomsoon/daemon/dist/team/journal.js";
 import type { Actor } from "@gomsoon/protocol";
 import { generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
@@ -20,6 +20,21 @@ import {
 import {
   MAX_MESSAGE_BYTES, servePeer, type PeerCommand, type PeerEngine, type PeerEvent, type TeamChannel,
 } from "./transport.js";
+
+/** Run once, just before the host next asks who a device is: where another change to the roster can land. */
+const meanwhile = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }));
+vi.mock("@gomsoon/daemon/dist/team/roster.js", async (original) => {
+  const real = await original<typeof import("@gomsoon/daemon/dist/team/roster.js")>();
+  return {
+    ...real,
+    actorFor: async (share: string, device: string) => {
+      const { run } = meanwhile;
+      meanwhile.run = undefined;
+      await run?.();
+      return real.actorFor(share, device);
+    },
+  };
+});
 
 const ROUTE = `rt-${"a".repeat(52)}`;
 const HOST = "0".repeat(64);
@@ -647,6 +662,30 @@ describe("team connections", () => {
     await admitted(1);
   });
 
+  it.each(["while it waits", "while it was away"])(
+    "hands no connection to a later membership of the same device, when approved %s", async (when) => {
+      const issued = await invite();
+      const guest = device();
+      const claiming = attempt(guest.peer, issued.url);
+      await vi.waitFor(() => expect(claiming.told.code).not.toBe(""));
+      if (when === "while it was away") {
+        claiming.stop.abort();
+        await expect(claiming.done).rejects.toMatchObject({ name: "AbortError" });
+      }
+      // Between the look at the invite and the look at the device: removed, and approved anew on another link.
+      meanwhile.run = async () => {
+        await removeMember(owner, (await actorFor(share, guest.identity.id))!.member);
+        const next = await createInvite(owner);
+        await enroll(share, next.invite, guest.identity.id, "Guest", next.secret);
+        await approveInvite(owner, next.invite, guest.identity.id);
+      };
+      await approve(issued.invite, claiming.told.code);
+      const joining = when === "while it waits" ? claiming : attempt(guest.peer, issued.url);
+      await expect(joining.done).rejects.toMatchObject({ reason: "refused" });
+      expect(meanwhile.run).toBeUndefined();
+      expect(members).toHaveLength(0);
+    });
+
   it("tells a guest the owner refused", async () => {
     const issued = await invite();
     const joining = attempt(device().peer, issued.url);
@@ -852,6 +891,44 @@ describe("team connections", () => {
     await admit();
   });
 
+  /** What a wait has come to shortly, without waiting for it longer than that. */
+  const outcome = (wait: Promise<void>) => Promise.race([
+    wait.then(() => "ready", (error: { reason?: string }) => error.reason ?? "failed"),
+    new Promise<string>((resolve) => setTimeout(resolve, 500, "pending")),
+  ]);
+
+  it("ends a wait that was under way when the computer woke, and keeps what is open", async () => {
+    const first = await admit();
+    host.reconnectNow();
+    const before = host.ready();
+    // Woken again before the setup server has answered.
+    host.reconnectNow();
+    expect(await Promise.all([outcome(before), outcome(host.ready())])).toEqual(["ready", "ready"]);
+    first.channel.send(Buffer.from("still here"));
+    await vi.waitFor(() => expect(members[0]!.frames).toEqual(["still here"]));
+    expect(first.told.closed).toBe(false);
+  });
+
+  it("is not ready again until the setup server that dropped it has it back", async () => {
+    const first = await admit();
+    const port = server.port;
+    await server.close();
+    await vi.waitFor(async () => expect(await outcome(host.ready())).toBe("pending"), { timeout: 3_000 });
+    const back = host.ready();
+    first.channel.send(Buffer.from("still here"));
+    await vi.waitFor(() => expect(members[0]!.frames).toEqual(["still here"]));
+    server = await start(port);
+    await expect(back).resolves.toBeUndefined();
+  });
+
+  it("ends every wait when the host is closed, and starts none after", async () => {
+    host.reconnectNow();
+    const pending = host.ready();
+    host.close();
+    expect(await outcome(pending)).toBe("unavailable");
+    expect(await outcome(host.ready())).toBe("unavailable");
+  });
+
   it("carries a message larger than one WebRTC message, up to a bound", async () => {
     const first = await admit();
     const large = Buffer.from(Array.from({ length: 700_000 }, (_, i) => String(i % 10)).join(""));
@@ -983,11 +1060,17 @@ describe("team connections", () => {
       const created = await createInvite(owner);
       const url = await hosting.started.link(share, created.invite, created.secret);
       const stop = new AbortController().signal;
-      await expect(guest.started.join(stop, { name: "Guest" })).rejects.toMatchObject({ reason: "invalid" });
-      expect(guest.started.openLink("gomsoon://pair#offer=abc")).toBe(false);
-      expect(guest.started.openLink(url)).toBe(true);
+      await expect(guest.started.join("", stop, { name: "Guest" })).rejects.toMatchObject({ reason: "invalid" });
+      expect(guest.started.openLink("gomsoon://pair#offer=abc")).toBeUndefined();
+      const agreed = guest.started.openLink(url)!;
+      // Which link it is, and nothing that is in it.
+      expect(url).not.toContain(agreed);
+      expect(agreed).not.toContain(created.secret);
+      // Neither a pairing link nor the same link again replaces it.
+      expect(guest.started.openLink("gomsoon://pair#offer=abc")).toBeUndefined();
+      expect(guest.started.openLink(url)).toBe(agreed);
       let code = "";
-      const joining = guest.started.join(stop, { name: "Guest", onCode: (shown) => { code = shown; } });
+      const joining = guest.started.join(agreed, stop, { name: "Guest", onCode: (shown) => { code = shown; } });
       await vi.waitFor(() => expect(code).not.toBe(""));
       await approve(created.invite, code);
       channels.push(await joining);
@@ -996,11 +1079,39 @@ describe("team connections", () => {
       guest.started.close();
     });
 
+    it("drops the link it held when a new team link cannot be read", async () => {
+      const guest = team("guest");
+      const sent = vi.spyOn(WebSocket.prototype, "send");
+      const agreed = guest.started.openLink(formatTeamLink(invited))!;
+      // Another invite, cut short on its way here.
+      expect(guest.started.openLink(formatTeamLink({ ...invited, invite: "invite-2" }).slice(0, -20))).toBeUndefined();
+      await expect(guest.started.join(agreed, new AbortController().signal, { name: "Guest" }))
+        .rejects.toMatchObject({ reason: "invalid" });
+      expect(sent.mock.calls.map(([message]) => String(message)).join()).not.toContain('"join"');
+      guest.started.close();
+    });
+
+    it("asks again when another link has replaced the one agreed to", async () => {
+      const guest = team("guest");
+      const sent = vi.spyOn(WebSocket.prototype, "send");
+      const joins = () => sent.mock.calls.map(([message]) => String(message)).filter((m) => m.includes('"join"'));
+      const agreed = guest.started.openLink(formatTeamLink(invited))!;
+      const newer = guest.started.openLink(formatTeamLink({ ...invited, invite: "invite-2" }))!;
+      expect(newer).not.toBe(agreed);
+      const stop = new AbortController().signal;
+      await expect(guest.started.join(agreed, stop, { name: "Guest" })).rejects.toMatchObject({ reason: "replaced" });
+      expect(joins()).toEqual([]);
+      // Agreed to anew, the newer link is the one that goes out.
+      await expect(guest.started.join(newer, stop, { name: "Guest" })).rejects.toMatchObject({ reason: "host_offline" });
+      expect(joins()).toEqual([expect.stringContaining('"invite":"invite-2"')]);
+      guest.started.close();
+    });
+
     it("stays off, writing nothing, without a key store", async () => {
       const { started } = team("locked", undefined, { ...vault, isEncryptionAvailable: () => false });
       await expect(started.hosting).rejects.toThrow();
-      started.openLink(formatTeamLink(invited));
-      await expect(started.join(new AbortController().signal, { name: "Guest" }))
+      const agreed = started.openLink(formatTeamLink(invited))!;
+      await expect(started.join(agreed, new AbortController().signal, { name: "Guest" }))
         .rejects.toMatchObject({ reason: "unavailable" });
       await expect(stat(join(dir, "locked"))).rejects.toThrow();
       started.close();

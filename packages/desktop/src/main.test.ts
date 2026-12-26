@@ -69,7 +69,7 @@ async function launch(options: Launch = {}) {
   const daemon = { port: 4100, close: vi.fn(async () => {}), reconnectRelayNow: vi.fn(), userLeftMac: vi.fn() };
   const team = {
     hosting: options.team === "cannot host" ? Promise.reject(new Error(teamLink)) : Promise.resolve(),
-    openLink: vi.fn(() => true),
+    openLink: vi.fn(() => "link-1"),
     reconnectNow: vi.fn(),
     close: vi.fn(),
   };
@@ -140,6 +140,17 @@ describe("team links in the app", () => {
     expect(app.team.openLink.mock.calls).toEqual([[teamLink]]);
     expect(app.windows).toHaveLength(1);
     expect(inPages(app.windows)).toBe("http://127.0.0.1:4100/");
+  });
+
+  it("hands the team side the newest of the team links that came before the start, readable or not", async () => {
+    const app = await launch();
+    app.openUrl(teamLink);
+    app.openUrl("gomsoon://team#cut-short");
+    app.openUrl(pairingLink);
+    await app.ready();
+    // The team side drops the older one: it must hear of the newer one, even a bad one.
+    expect(app.team.openLink.mock.calls).toEqual([["gomsoon://team#cut-short"]]);
+    expect(inPages(app.windows)).not.toContain("team#");
   });
 
   it("hands a link opened while running to the team side only, and brings the window forward", async () => {

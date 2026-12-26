@@ -17,7 +17,8 @@ import { TeamRequestSchema, transition, type Actor } from "@gomsoon/protocol";
 import { deriveRelayRouteId, generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import type { SignalingClientMessage, SignalingServerMessage, SignalingSignal } from "@gomsoon/relay/signaling";
 import {
-  fingerprintOf, formatTeamLink, loadIdentity, parseTeamLink, prove, proven, sealed, type DeviceIdentity, type Vault,
+  fingerprintOf, formatTeamLink, linkKind, loadIdentity, parseTeamLink, prove, proven, sealed,
+  type DeviceIdentity, type Vault,
 } from "./invite.js";
 import { MAX_MESSAGE_BYTES, type PeerEngine, type PeerEvent, type TeamChannel } from "./transport.js";
 
@@ -79,7 +80,10 @@ export interface HostOptions {
 }
 
 export interface TeamHost {
-  /** Ends once the setup server has the host waiting. */
+  /**
+   * Ends once the setup server has the host waiting, the next time it does if it
+   * does not now. Rejects when the host is closed first.
+   */
   ready(): Promise<void>;
   /** The invite link for an invite of the roster's. */
   link(share: string, invite: string, secret: string): Promise<string>;
@@ -95,7 +99,8 @@ export interface TeamPeer {
 
 export type TeamConnectReason =
   | "unavailable" | "invalid" | "signaling" | "host_offline" | "rate" | "connections" | "capacity"
-  | "unanswered" | "direct_failed" | "relay" | "wrong_device" | "refused" | "closed";
+  | "unanswered" | "direct_failed" | "relay" | "wrong_device" | "refused" | "closed"
+  | "replaced";
 
 /** What the setup server may say for itself. */
 const RETRY_REASONS = ["host_offline", "rate", "connections", "capacity"] as const;
@@ -478,11 +483,14 @@ function serve(
     deadline = setTimeout(() => connection.end(), LINGER_MS);
   };
 
-  const admit = async () => {
+  /** `approved` is the member an invite's approval made, for a guest that came with that invite. */
+  const admit = async (approved?: string) => {
     const actor = await actorFor(share, device!);
     const own = actor && await returnLabelOf(actor);
-    // A returning guest's label has to be the one of the membership its device holds.
-    if (!actor || !own || ("label" in label && own !== label.label)) return refuse();
+    // The device may hold another membership by now: a connection takes only the one it asked
+    // about, by its approved invite or by its return label.
+    if (!actor || !own || (approved !== undefined && actor.member !== approved) ||
+        ("label" in label && own !== label.label)) return refuse();
     if (connection.ended) return;
     forget = track(actor, () => connection.end());
     settled();
@@ -514,7 +522,7 @@ function serve(
     const { invite, secret, name } = request.data.body;
     // Approved while the guest was away; otherwise this is a claim, or the same one again.
     const status = await claimStatus(share, invite, device, secret).catch(() => undefined);
-    if (status?.state === "approved") return admit();
+    if (status?.state === "approved") return admit(status.member);
     const code = await enroll(share, invite, device, name, secret);
     claim = { invite, secret, device };
     patience();
@@ -523,7 +531,7 @@ function serve(
 
   const status = async () => {
     const found = await claimStatus(share, claim!.invite, claim!.device, claim!.secret);
-    if (found.state === "approved") return admit();
+    if (found.state === "approved") return admit(found.member);
     if (found.state === "closed") return refuse();
     patience();
   };
@@ -549,10 +557,20 @@ function serve(
   return connection;
 }
 
+/** One wait that any number can share. It ends once: with nothing, or with why it never will. */
 function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => { resolve = done; });
-  return { promise, resolve };
+  let pending = true;
+  let settle!: (error?: Error) => void;
+  const promise = new Promise<void>((resolve, reject) => {
+    settle = (error) => {
+      pending = false;
+      if (error) reject(error);
+      else resolve();
+    };
+  });
+  // A host may be closed with nobody waiting for it.
+  promise.catch(() => {});
+  return { promise, settle, pending: () => pending };
 }
 
 function hostRoute(setup: TeamSetup, options: HostOptions): TeamHost {
@@ -566,7 +584,13 @@ function hostRoute(setup: TeamSetup, options: HostOptions): TeamHost {
   let again: ReturnType<typeof setTimeout> | undefined;
   let waiting = deferred();
 
+  /** The server no longer has the host waiting. A wait not yet ended goes on; a later one is new. */
+  const lost = () => {
+    if (!waiting.pending()) waiting = deferred();
+  };
+
   const later = (at = delay) => {
+    lost();
     server?.close();
     server = undefined;
     clearTimeout(again);
@@ -613,7 +637,7 @@ function hostRoute(setup: TeamSetup, options: HostOptions): TeamHost {
       (message) => {
         if (message.type === "waiting") {
           delay = setup.retryMs ?? RETRY_MS;
-          waiting.resolve();
+          waiting.settle();
         } else if (message.type === "retry") {
           const asked = message.retryAfterMs;
           later(Number.isFinite(asked) ? Math.min(Math.max(asked, delay), MAX_RETRY_MS) : delay);
@@ -644,11 +668,13 @@ function hostRoute(setup: TeamSetup, options: HostOptions): TeamHost {
     reconnectNow: () => {
       if (closed) return;
       clearTimeout(again);
-      waiting = deferred();
+      lost();
       wait();
     },
     close: () => {
       closed = true;
+      lost();
+      waiting.settle(new TeamConnectError("unavailable"));
       clearTimeout(again);
       server?.close();
       for (const connection of [...connections]) connection.end();
@@ -678,8 +704,17 @@ export interface TeamApp {
   /** Ends once the host is reaching for the setup server, or says why it cannot. */
   hosting: Promise<void>;
   link(share: string, invite: string, secret: string): Promise<string>;
-  openLink(url: string): boolean;
-  join(signal: AbortSignal, events: JoinEvents): Promise<TeamChannel>;
+  /**
+   * Holds a team link in place of the one held, and says which one that is: a
+   * name for it that holds nothing of it. A team link that cannot be read
+   * leaves none. Other links are not the team's and change nothing.
+   */
+  openLink(url: string): string | undefined;
+  /**
+   * Joins with the link the user agreed to, by what `openLink` said of it. When
+   * another has replaced it since, the user has to be asked again.
+   */
+  join(link: string, signal: AbortSignal, events: JoinEvents): Promise<TeamChannel>;
   reconnectNow(): void;
   close(): void;
 }
@@ -701,7 +736,7 @@ export function startTeam(options: TeamAppOptions): TeamApp | undefined {
   const peer = teamPeer({ ...config, identity, engine });
   useTeamPeer(peer);
   let host: TeamHost | undefined;
-  let held: string | undefined;
+  let held: { id: string; url: string } | undefined;
   let closed = false;
   const hosting = sealed(join(folder, "route.key"), vault, generateRelayRouteSecret).then((routeSecret) => {
     if (!closed) host = peer.host({ routeSecret, onMember });
@@ -714,11 +749,16 @@ export function startTeam(options: TeamAppOptions): TeamApp | undefined {
       return host.link(share, invite, secret);
     },
     openLink: (url) => {
-      if (!parseTeamLink(url)) return false;
-      held = url;
-      return true;
+      if (linkKind(url) !== "team") return;
+      // The newest team link is the one meant: one that cannot be read leaves none.
+      if (!parseTeamLink(url)) held = undefined;
+      else if (held?.url !== url) held = { id: randomUUID(), url };
+      return held?.id;
     },
-    join: (signal, events) => peer.connect(held ?? "", signal, events),
+    join: (link, signal, events) => {
+      if (held && held.id !== link) return Promise.reject(new TeamConnectError("replaced"));
+      return peer.connect(held?.url ?? "", signal, events);
+    },
     reconnectNow: () => host?.reconnectNow(),
     close: () => {
       closed = true;
