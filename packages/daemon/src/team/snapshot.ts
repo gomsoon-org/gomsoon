@@ -8,7 +8,8 @@ import { chmod, lstat, mkdir, open, readdir, readFile, rm, symlink, writeFile } 
 import { join } from "node:path";
 import { TeamPathSchema, type Actor } from "@gomsoon/protocol";
 import {
-  guarded, isBuildOutput, isProtected, openSeen, privateStorage, sameStamp, stillCurrent, treeView, type TreeView,
+  guarded, isBuildOutput, isProtected, openSeen, privateStorage, reading, sameStamp, stillCurrent, treeView,
+  type TreeView,
 } from "./files.js";
 import { maxBytes, maxEntries, safeLinkTarget, type ResultLink } from "./guest-files.js";
 import { git, inRepositoryTerms, ruledOut, survey, type SharedEntry, type Survey } from "./ignore.js";
@@ -106,6 +107,11 @@ export function snapshot(actor: Actor, tree: string): Promise<Snapshot> {
 
 async function take(actor: Actor, tree: string): Promise<Snapshot> {
   const view = await treeView(actor, tree);
+  return reading(view.root, () => copyTree(actor, view));
+}
+
+async function copyTree(actor: Actor, view: TreeView): Promise<Snapshot> {
+  const tree = view.tree;
   const found = await survey(view);
   const { entries } = found;
   const size = entries.reduce((sum, entry) => sum + (entry.type === "file" ? Number(entry.stamp.size) : 0), 0);
@@ -319,13 +325,18 @@ export function readSnapshot(taken: Snapshot): Promise<{ home: string; record: S
 
 /** `snapshotChanges` with everything it looked at, for comparing and applying. */
 export function reviewChanges(actor: Actor, taken: Snapshot, result: string, links: ResultLink[]): Promise<Review> {
-  return guarded(() => judge(actor, taken, result, links));
+  return guarded(async () => {
+    const { record } = await readSnapshot(taken);
+    if (record.share !== actor.share) throw new TeamError("not_allowed");
+    const view = await treeView(actor, record.tree);
+    return reading(view.root, () => judge(record, view, actor, result, links));
+  });
 }
 
-async function judge(actor: Actor, taken: Snapshot, result: string, links: ResultLink[]): Promise<Review> {
-  const { record } = await readSnapshot(taken);
-  if (record.share !== actor.share) throw new TeamError("not_allowed");
-  const view = await treeView(actor, record.tree);
+/** `reviewChanges` for whoever is already reading or writing the tree of `view`. */
+export async function judge(
+  record: SnapshotRecord, view: TreeView, actor: Actor, result: string, links: ResultLink[],
+): Promise<Review> {
   if (view.project !== record.project) throw new TeamError("not_allowed");
   if (view.dev !== record.dev || view.ino !== record.ino) throw new TeamError("stale");
 
@@ -381,16 +392,18 @@ async function judge(actor: Actor, taken: Snapshot, result: string, links: Resul
 export function relatedVersion(actor: Actor, tree: string, paths: string[]): Promise<string | null> {
   return guarded(async () => {
     const view = await treeView(actor, tree);
-    const found = await survey(view);
-    const shared = new Map(found.entries.map((entry) => [entry.path, entry]));
-    const states: unknown[] = [];
-    for (const path of [...new Set(paths)].sort()) {
-      const entry = shared.get(path);
-      if (entry?.type === "file") {
-        states.push([path, "file", Number(entry.stamp.mode) & 0o111 ? 1 : 0, await copy(view, entry, [])]);
-      } else states.push([path, entry?.type === "link" ? entry.target : null]);
-    }
-    stillCurrent(actor, view);
-    return states.length ? createHash("sha256").update(JSON.stringify([tree, states])).digest("hex") : null;
+    return reading(view.root, async () => {
+      const found = await survey(view);
+      const shared = new Map(found.entries.map((entry) => [entry.path, entry]));
+      const states: unknown[] = [];
+      for (const path of [...new Set(paths)].sort()) {
+        const entry = shared.get(path);
+        if (entry?.type === "file") {
+          states.push([path, "file", Number(entry.stamp.mode) & 0o111 ? 1 : 0, await copy(view, entry, [])]);
+        } else states.push([path, entry?.type === "link" ? entry.target : null]);
+      }
+      stillCurrent(actor, view);
+      return states.length ? createHash("sha256").update(JSON.stringify([tree, states])).digest("hex") : null;
+    });
   });
 }

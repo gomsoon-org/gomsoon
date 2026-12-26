@@ -10,7 +10,7 @@ import { TeamPathSchema, type Actor } from "@gomsoon/protocol";
 import { runGit } from "../git/run-git.js";
 import { readRepositoryFile } from "../worktrees/repository-file.js";
 import {
-  fileScope, guarded, isProtected, privateStorage, stillCurrent, treeView, within, type Stamp, type TreeView,
+  fileScope, guarded, isProtected, privateStorage, reading, stillCurrent, treeView, within, type Stamp, type TreeView,
 } from "./files.js";
 import { TeamError, transact } from "./journal.js";
 import { requireOwner } from "./roster.js";
@@ -312,7 +312,7 @@ const shared = (found: Survey) =>
 export function listAllowed(actor: Actor, tree: string): Promise<string[]> {
   return guarded(async () => {
     const view = await treeView(actor, tree);
-    const found = await survey(view);
+    const found = await reading(view.root, () => survey(view));
     stillCurrent(actor, view);
     return shared(found);
   });
@@ -338,7 +338,7 @@ export function previewFiles(owner: Actor, tree: string): Promise<{
   return guarded(async () => {
     await transact(owner.share, (state) => requireOwner(state, owner));
     const view = await treeView(owner, tree);
-    const found = await survey(view);
+    const found = await reading(view.root, () => survey(view));
     const files = listing(found);
     stillCurrent(owner, view);
     return {
@@ -364,9 +364,9 @@ export function surveyFolder(project: string, tree: string, folder: string, stor
     const root = await realpath(folder);
     const info = await lstat(root, { bigint: true });
     const [dev, ino] = [String(info.dev), String(info.ino)];
-    const found = await survey({
-      project, tree, root, storage: await privateStorage(root, storage), dev, ino, grants: new Set(), policy: 0,
-    });
+    const apart = await privateStorage(root, storage);
+    const found = await reading(root, () =>
+      survey({ project, tree, root, storage: apart, dev, ino, grants: new Set(), policy: 0 }));
     return { dev, ino, files: listing(found), omitted: found.omitted };
   });
 }

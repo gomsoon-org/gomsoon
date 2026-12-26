@@ -3,9 +3,9 @@
  * run, with its own VM and its own copy of the files. Runs do not wait for each
  * other, in one chat or across chats.
  *
- * Nothing here changes a project. A run's work is collected into a folder of the
- * host's own and recorded; applying it is for whatever is installed as
- * `publish`. A request is never asked of a provider a second time unless its
+ * A run changes nothing of the project itself. Its work is collected into a
+ * folder of the host's own and recorded, and publication applies it from there,
+ * unless `publish` is installed in its place. A request is never asked of a provider a second time unless its
  * author asks for that. A run that may not change the project by itself asks
  * its author, and only its author can answer.
  */
@@ -27,6 +27,7 @@ import {
   type TeamState,
 } from "./journal.js";
 import { ProviderRunError, runProvider, type ProviderRunFailure, type RunSharing, type ToolStep } from "./provider.js";
+import { createPublisher } from "./publish.js";
 import { authorized, bindGuest, lapsed, permits, track } from "./roster.js";
 import { releaseSnapshot, snapshot, snapshotChanges, type Snapshot, type SnapshotChanges } from "./snapshot.js";
 import { callTeamTool } from "./tools.js";
@@ -59,8 +60,9 @@ export interface TurnsHost {
   /** Puts a question to one member alone. Returns how to withdraw it. */
   ask(share: string, member: string, question: TeamResponse): () => void;
   /**
-   * Told of a run whose changes nothing holds, once that is saved: completed, or
-   * asked for again and found clear. A nudge only; `publicationQueue` is owed.
+   * In place of publication: told of a run whose changes nothing holds, once
+   * that is saved. A nudge only; `publicationQueue` is owed. When unset, such a
+   * run's changes are applied to the project.
    */
   publish?(share: string, run: string): Promise<void>;
   runtime?: Partial<TurnRuntime>;
@@ -482,6 +484,7 @@ export function createTurns(host: TurnsHost) {
   const watches = new Map<string, () => void>();
   let retrying: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+  const publisher = createPublisher({ told: (share) => catchUp(share) });
 
   /** One decision about a share's requests and chats at a time. No run is carried out inside. */
   function gated<T>(share: string, work: () => Promise<T>): Promise<T> {
@@ -559,8 +562,8 @@ export function createTurns(host: TurnsHost) {
 
   /** A nudge to publish. The queue in the record is what is owed, so a lost one loses nothing. */
   function handOn(share: string, id: string): void {
-    if (!host.publish) return;
-    const published = host.publish(share, id).catch(note("A shared result could not be handed on:"));
+    const published = (host.publish ? host.publish(share, id) : publisher.wake(share))
+      .catch(note("A shared result could not be handed on:"));
     publications.add(published);
     void published.then(() => publications.delete(published));
   }
@@ -575,7 +578,6 @@ export function createTurns(host: TurnsHost) {
       event.type === "state" && event.body.of === "run" && event.body.run === run.id && event.body.state === run.state);
     // A wait that was told and then given up before that was recorded is cleared with its end.
     if (!told) await host.append(share, run.request, [...(waited ? [limit(run, "cleared")] : []), ...closing(run)]);
-    if (run.state === "completed" && !run.held) handOn(share, run.id);
     await update(share, run.id, (record, state) => {
       record.reported = true;
       delete record.permission;
@@ -583,6 +585,23 @@ export function createTurns(host: TurnsHost) {
       if (run.state === "limited" && record.state === "cancelled") owe(state, run.request, after, givenUp(run));
     });
     await catchUp(share);
+    if (run.state === "completed" && !run.held) handOn(share, run.id);
+  }
+
+  /**
+   * A retry ends the wait of the run it asks again, and tells it with its own
+   * opening. A daemon that died in between left the history waiting.
+   */
+  async function reconcileRetries(share: string) {
+    const retried = await transact(share, (state) => structuredClone((state.runs ?? [])
+      .filter((run) => run.retriedAs && run.state === "cancelled")));
+    if (!retried.length) return;
+    const events = await host.read(share);
+    for (const run of retried) {
+      const said = (state: "waiting" | "cleared") => events.some((event) =>
+        event.type === "limit" && event.body.run === run.id && event.body.state === state);
+      if (said("waiting") && !said("cleared")) await host.append(share, run.request, givenUp(run));
+    }
   }
 
   /** Saves and tells how a run ended. Saving it again changes nothing. */
@@ -712,22 +731,25 @@ export function createTurns(host: TurnsHost) {
       for (const forget of bound) forget();
     }
 
-    let changes: SnapshotChanges | undefined;
+    let changes: Pick<SnapshotChanges, "held"> & { changed: boolean } | undefined;
     if (links) {
       const reviewer = authorized(actor) ? actor : await transact(actor.share, (state) => {
         const owner = state.members.find((m) => m.role === "owner")!;
         return { share: state.share, member: owner.id, role: owner.role, epoch: owner.epoch };
       });
       changes = await snapshotChanges(reviewer, taken!, join(dirname(taken!.root), "result"), links)
-        .catch((error: unknown) => void console.error("A shared result could not be checked:", error)) ?? undefined;
+        .then(({ held, files }) => ({ held, changed: files.length > 0 }), (error: unknown) => {
+          // A tree that cannot be read just now says nothing against the work, which
+          // publication compares in full before it writes any of it.
+          if (error instanceof TeamError && error.code === "unavailable") return { held: null, changed: true };
+          console.error("A shared result could not be checked:", error);
+          return undefined;
+        });
     }
     // Copies that no guest was given hold nothing to compare with.
     if (taken && !staged) await releaseSnapshot(taken).catch(note("Unused copies could not be removed:"));
 
-    const end: End = {
-      failure, staged, collected: !!links,
-      ...(changes ? { changes: { held: changes.held, changed: changes.files.length > 0 } } : {}),
-    };
+    const end: End = { failure, staged, collected: !!links, ...(changes ? { changes } : {}) };
     if (taken && staged) await keepEnd(taken, end).catch(note("A shared run's end could not be kept:"));
     // If it cannot be saved now it is tried again; the provider is never asked twice for it.
     await finish(actor.share, run.id, end).catch((error: unknown) => {
@@ -1048,9 +1070,11 @@ export function createTurns(host: TurnsHost) {
      * For a daemon that has just started: runs the last one did not see end are
      * recorded as interrupted and told so. None of them is started again.
      */
-    recover(share: string): Promise<void> {
+    async recover(share: string): Promise<void> {
+      // Before anything can read a tree that the last daemon was writing.
+      await publisher.recover(share);
       // In turn with requests: one that is being started has not been left behind.
-      return gated(share, async () => {
+      await gated(share, async () => {
         const open = await transact(share, (state) =>
           structuredClone((state.runs ?? []).filter((run) => unfinished(run) && !running.has(run.id))));
         const ends = new Map<string, End>();
@@ -1079,6 +1103,7 @@ export function createTurns(host: TurnsHost) {
         for (const run of unmarked) {
           if (await kept(run)) await update(share, run.id, (record) => void (record.collected = true));
         }
+        await reconcileRetries(share);
         for (const run of left) {
           const told = (await host.read(share)).some((event) =>
             event.type === "state" && event.body.of === "run" && event.body.run === run.id);
@@ -1091,12 +1116,17 @@ export function createTurns(host: TurnsHost) {
         }));
         for (const actor of limits) await watchWait(actor);
         await releaseDiscarded(share, true);
+        await catchUp(share);
       });
+      // A completion whose nudge was lost is still in the record.
+      for (const id of await transact(share, publicationQueue)) handOn(share, id);
     },
 
     /** For a daemon that is stopping: runs are stopped and their work kept before this answers. */
     async close(): Promise<void> {
       closed = true;
+      // What is not being written yet waits in the record for the next daemon.
+      const published = publisher.close();
       await Promise.all(gates.values());
       for (const forget of watches.values()) forget();
       watches.clear();
@@ -1107,7 +1137,7 @@ export function createTurns(host: TurnsHost) {
       // A retry that had already fired is waited for, then each end gets a last try.
       await Promise.all(gates.values());
       for (const share of waiting()) await settle(share);
-      await Promise.all(publications);
+      await Promise.all([published, ...publications]);
       for (const [id, { share, guest, snapshot: taken }] of stranded) {
         stranded.delete(id);
         // The last chance: the guest goes with the daemon.

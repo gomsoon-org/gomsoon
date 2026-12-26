@@ -30,7 +30,7 @@ const cooperative: Record<string, { forms: RegExp[]; imports?: string[] }> = {
     imports: [
       "node:crypto", "node:fs", "node:fs/promises", "node:path", "@gomsoon/protocol", "../attachments/store.js",
       "./conflicts.js", "./context.js", "./guest.js", "./history.js", "./ignore.js", "./journal.js", "./provider.js",
-      "./roster.js", "./snapshot.js", "./tools.js",
+      "./publish.js", "./roster.js", "./snapshot.js", "./tools.js",
     ],
   },
   "identity.integration.test.ts": {

@@ -3,11 +3,11 @@
  * tree is, and what the owner has let through one by one. Folders are found only
  * through the host's own records: a request names a tree by ID, never by path.
  */
-import { constants, type BigIntStats } from "node:fs";
+import { constants, statSync, type BigIntStats } from "node:fs";
 import { lstat, mkdir, open, readlink, realpath, type FileHandle } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { TeamIdSchema, TeamPathSchema, type Actor } from "@gomsoon/protocol";
-import { committed, TeamError, transact, type TeamState } from "./journal.js";
+import { committed, openShares, TeamError, transact, type ApplicationPhase, type TeamState } from "./journal.js";
 import { authorized, permits, requireOwner } from "./roster.js";
 
 /** Version control, secrets and build output. Nothing the project or the owner says opens these. */
@@ -42,6 +42,68 @@ export function configureTeamFiles(files: TeamFilesHost): void {
 }
 
 export const within = (parent: string, child: string) => child === parent || child.startsWith(parent + sep);
+
+/** Whether a tree with a change at this point holds it whole or not at all. */
+export const readable = (phase: ApplicationPhase): boolean => phase === "prepared" || phase === "done";
+
+/** One use of a folder that is going on. `over` settles when it ends. */
+interface Use {
+  root: string;
+  over: Promise<void>;
+}
+
+const readers = new Set<Use>();
+const writers = new Set<Use>();
+
+/** Whether the folder that was written to is still the one at its path. */
+function stillThere({ root, folder }: { root: string; folder: string }): boolean {
+  try {
+    const found = statSync(root, { bigint: true, throwIfNoEntry: false });
+    return !!found && `${found.dev}:${found.ino}` === folder;
+  } catch {
+    return false;
+  }
+}
+
+/** Those using a folder that is, holds or lies in `root`. */
+const meeting = (uses: Set<Use>, root: string) =>
+  [...uses].filter((use) => within(use.root, root) || within(root, use.root)).map((use) => use.over);
+
+async function using<T>(uses: Set<Use>, root: string, work: () => Promise<T>): Promise<T> {
+  let end = () => {};
+  const use = { root, over: new Promise<void>((resolve) => { end = resolve; }) };
+  uses.add(use);
+  try {
+    return await work();
+  } finally {
+    uses.delete(use);
+    end();
+  }
+}
+
+/**
+ * Looks at the files of a tree, whose real folder is `root`, while nothing is
+ * being written there. Refused when a change is in it in part, which also holds
+ * after a restart. `work` must not ask for this again: a writer that is waiting
+ * in between would never get its turn.
+ */
+export async function reading<T>(root: string, work: () => Promise<T>): Promise<T> {
+  for (let busy; (busy = meeting(writers, root)).length;) await Promise.all(busy);
+  // Nothing is awaited from here until the folder is taken.
+  const partial = openShares().some((state) => state.applications?.some((found) =>
+    !readable(found.phase) && (within(found.root, root) || within(root, found.root)) && stillThere(found)));
+  if (partial) throw new TeamError("unavailable");
+  return using(readers, root, work);
+}
+
+/** Writes a tree while nothing else reads or writes it. Those who come later wait. */
+export async function writing<T>(root: string, work: () => Promise<T>): Promise<T> {
+  for (let busy; (busy = meeting(writers, root)).length;) await Promise.all(busy);
+  return using(writers, root, async () => {
+    await Promise.all(meeting(readers, root));
+    return work();
+  });
+}
 
 /** Runs `work`, leaving only a code behind if it fails: a message could carry a path. */
 export const guarded = <T>(work: () => Promise<T>): Promise<T> => work().catch((error: unknown) => {

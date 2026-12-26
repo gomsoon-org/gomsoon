@@ -13,13 +13,13 @@ import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { TeamPathSchema, type Actor } from "@gomsoon/protocol";
-import { guarded, isProtected, openSeen, sameStamp, stillCurrent } from "./files.js";
+import { guarded, isProtected, openSeen, reading, sameStamp, stillCurrent, treeView } from "./files.js";
 import type { ResultLink } from "./guest-files.js";
 import { git, type SharedEntry } from "./ignore.js";
 import { save, TeamError, transact, type HeldReason, type TeamState } from "./journal.js";
 import { lapsed } from "./roster.js";
 import {
-  folded, parents, readSnapshot, reviewChanges, type FileChange, type Produced, type Review, type Snapshot,
+  folded, judge, parents, readSnapshot, type FileChange, type Produced, type Review, type Snapshot,
 } from "./snapshot.js";
 
 export type PathStatus = "clean" | "conflict" | "forbidden";
@@ -97,10 +97,11 @@ function recorded(state: Readonly<TeamState>, runId: string, base: Snapshot) {
 
 /**
  * `compare` with the whole plan, which is also kept. `asked` is the member who
- * asked for a held result again, and on whose access it then depends.
+ * asked for a held result again, and on whose access it then depends. `taken`
+ * says that the caller is already writing the tree and nobody else can be.
  */
 export function planPublication(
-  runId: string, base: Snapshot, result: Snapshot, asked?: Actor,
+  runId: string, base: Snapshot, result: Snapshot, asked?: Actor, taken = false,
 ): Promise<PublicationPlan> {
   return guarded(async () => {
     // The share comes from the host's record of the copies, never from the caller.
@@ -122,16 +123,22 @@ export function planPublication(
         host: { share: state.share, member: owner.id, role: owner.role, epoch: owner.epoch } satisfies Actor,
       };
     });
-    const review = await reviewChanges(seen.host, base, result.root, await resultLinks(base));
-    const about: PlanOf = {
-      version: 1, run: runId, share: record.share, tree: record.tree, dev: record.dev, ino: record.ino,
-      policy: review.view.policy, files: review.files,
+    const view = await treeView(seen.host, record.tree);
+    const links = await resultLinks(base);
+    const work = async (): Promise<PublicationPlan> => {
+      const review = await judge(record, view, seen.host, result.root, links);
+      const about: PlanOf = {
+        version: 1, run: runId, share: record.share, tree: record.tree, dev: record.dev, ino: record.ino,
+        policy: review.view.policy, files: review.files,
+      };
+      const held = (reason: HeldReason, conflicts: string[] = []): HeldPlan =>
+        ({ ...about, status: "hold", reason, conflicts, paths: [] });
+      const plan = seen.waits ? held(seen.waits)
+        : await inFolder(home, "merge-", (scratch) => weigh(home, scratch, review, about, held));
+      stillCurrent(seen.host, review.view);
+      return plan;
     };
-    const held = (reason: HeldReason, conflicts: string[] = []): HeldPlan =>
-      ({ ...about, status: "hold", reason, conflicts, paths: [] });
-    const plan = seen.waits ? held(seen.waits)
-      : await inFolder(home, "merge-", (scratch) => weigh(home, scratch, review, about, held));
-    stillCurrent(seen.host, review.view);
+    const plan = await (taken ? work() : reading(view.root, work));
     await save(join(home, "plan.json"), JSON.stringify(plan));
     return plan;
   });
@@ -171,7 +178,7 @@ async function pieces(handle: FileHandle, each: (piece: Buffer) => unknown) {
  * The hash of a whole file, and whether all of it is text: UTF-8 with no zero
  * byte. Git itself looks only at how a file starts.
  */
-async function read(handle: FileHandle) {
+export async function read(handle: FileHandle) {
   const hash = createHash("sha256");
   const utf8 = new TextDecoder("utf-8", { fatal: true });
   let text = true;
@@ -200,10 +207,10 @@ async function using<T>(source: Source, work: (handle: FileHandle) => Promise<T>
   }
 }
 
-const own = (path: string): Source => () => open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+export const own = (path: string): Source => () => open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
 
 /** Copies content into a new file, refusing any bytes but those of this hash. */
-async function copyTo(file: string, sha256: string, content: Source) {
+export async function copyTo(file: string, sha256: string, content: Source) {
   const to = await open(file, "wx", 0o600);
   try {
     const hash = createHash("sha256");

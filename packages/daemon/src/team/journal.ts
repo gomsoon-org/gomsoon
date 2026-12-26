@@ -139,6 +139,27 @@ export interface Publication {
   by?: { member: string; epoch: number };
 }
 
+/**
+ * How far one run's changes are on their way into their tree. `prepared`: what
+ * will be written and what was there is kept, and nothing is written yet.
+ * `writing`: decided, and the tree may hold a part of it. `blocked`: it holds a
+ * part that cannot be completed or taken back without writing over a change
+ * made elsewhere. `done`: all of it is there and only the copies are left.
+ */
+export type ApplicationPhase = "prepared" | "writing" | "done" | "blocked";
+
+export interface Application {
+  run: string;
+  tree: string;
+  /** The tree's real folder, by which reading it is refused. Never leaves the host. */
+  root: string;
+  /** Which folder that was: another one put at its path holds nothing of this. */
+  folder: string;
+  phase: ApplicationPhase;
+  /** What was written is being taken back. */
+  undo?: boolean;
+}
+
 export interface TeamState {
   version: 1;
   share: string;
@@ -153,6 +174,8 @@ export interface TeamState {
   /** Runs in the order their results are taken: as they finished, one asked for again at the end. */
   completed: string[];
   publications: Publication[];
+  /** Changes going into a tree now, at most one for each tree. */
+  applications?: Application[];
   /**
    * Ignored files the owner let through one by one, by tree. `policy` is the
    * version of this list, which a change to it has to name.

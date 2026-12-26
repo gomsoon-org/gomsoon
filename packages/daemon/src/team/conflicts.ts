@@ -75,7 +75,7 @@ function shown(state: Readonly<TeamState>, run: TeamRun, revision: number): void
 }
 
 /** Records a decision as the next version of the run's change. Returns that version. */
-function decide(state: TeamState, run: string, to: Publication["state"], by?: Actor): number {
+export function decide(state: TeamState, run: string, to: Publication["state"], by?: Actor): number {
   const revision = (published(state, run)?.revision ?? 0) + 1;
   state.publications = [
     ...state.publications.filter((entry) => entry.run !== run),
@@ -200,16 +200,19 @@ export async function heldChange(actor: Actor, runId: string): Promise<HeldChang
 /**
  * For whatever publishes, in the queue's order and one tree at a time: compares
  * a queued run right before it is applied. Returns the plan to apply, or
- * nothing when the run is not queued or has just been held.
+ * nothing when the run is not queued or has just been held. `taken` says that
+ * the caller is already writing the run's tree.
  */
-export async function preparePublication(share: string, runId: string): Promise<PreparedPlan | undefined> {
+export async function preparePublication(
+  share: string, runId: string, taken = false,
+): Promise<PreparedPlan | undefined> {
   const look = (state: Readonly<TeamState>) => publicationQueue(state).includes(runId)
     ? { run: state.runs!.find((run) => run.id === runId)!, entry: published(state, runId) }
     : undefined;
   const seen = await transact(share, (state) => structuredClone(look(state)));
   if (!seen) return undefined;
-  const taken = seen.run.snapshot!;
-  const plan = await planPublication(runId, taken, resultOf(taken)).catch((error: unknown) => {
+  const copies = seen.run.snapshot!;
+  const plan = await planPublication(runId, copies, resultOf(copies), undefined, taken).catch((error: unknown) => {
     // A tree or a result that is not what it was cannot be written from.
     if (error instanceof TeamError && ["stale", "not_found", "failed", "unsupported"].includes(error.code)) {
       return undefined;
