@@ -26,6 +26,7 @@ import { insideGit, surveyFolder } from "./ignore.js";
 import { committed, openTeam, recordedShares, TeamError, transact } from "./journal.js";
 import { closeTeam, createShare, finishCleanup } from "./roster.js";
 import { ask, deliver } from "./timeline.js";
+import { configureTeamTrees, createTrees, type Trees, type TreesHost } from "./trees.js";
 import { configureTeamTurns, createTurns, type TurnRuntime, type Turns } from "./turns.js";
 
 /** What the owner is shown before agreeing. `preview` names exactly this. */
@@ -67,6 +68,8 @@ export interface SharingHost {
   automations(): Promise<string[]>;
   /** The setup commands of new worktrees that have not ended. */
   setups(): { folder: string; repository: string; ended: Promise<void> }[];
+  /** What making a worktree needs of the host. Without it no shared tree is made. */
+  trees?: Pick<TreesHost, "knows" | "add" | "removing">;
   /**
    * In place of publication: told of a run whose changes nothing holds, after
    * that was saved. The daemon leaves this unset, and such changes are applied.
@@ -88,8 +91,11 @@ interface Scope {
   /** Which folder git's was when the owner agreed. */
   repositoryId?: string;
   rel: string;
-  /** `id` is which folder each was. A tree that had gone by then has none and stays closed. */
-  trees: { tree: string; folder: string; spelled: string; id?: string }[];
+  /**
+   * `id` is which folder each was. A tree that had gone by then has none and stays closed.
+   * `below` marks one made since whose workspace is the whole checkout around it.
+   */
+  trees: { tree: string; folder: string; spelled: string; id?: string; below?: boolean }[];
   /** Written before the share's record was, and not yet seen to have one. */
   unconfirmed?: boolean;
 }
@@ -120,6 +126,8 @@ const identity = (path: string): string | undefined => {
 };
 
 const same = (a: string, b: string): boolean => a === b || (identity(a) !== undefined && identity(a) === identity(b));
+
+const treeName = (name: string) => name.replace(/\p{Cc}+/gu, " ").trim().slice(0, 200) || "Folder";
 
 /** A folder and everything above it. */
 function upFrom(folder: string): string[] {
@@ -196,6 +204,28 @@ export function createSharing(host: SharingHost) {
   const abandoned = new Promise<void>((resolve) => (giveUp = resolve));
   const reading = new Map<string, Promise<unknown>>();
   let turns: Turns | undefined;
+  let trees: Trees | undefined;
+  /** One change of the list of shared projects at a time, so that none undoes another. */
+  let listing: Promise<unknown> = Promise.resolve();
+
+  function listed<T>(job: () => Promise<T>): Promise<T> {
+    const next = listing.then(job, job);
+    listing = next.catch(() => {});
+    return next;
+  }
+
+  /** Adds a worktree made since to what a share covers. It opens once its workspace is listed. */
+  function register(share: string, tree: string, folder: string): Promise<void> {
+    return listed(async () => {
+      const scope = scopes.find((found) => found.share === share);
+      const id = identity(folder);
+      if (!scope || !id) throw new TeamError("failed");
+      const made = { tree, folder, spelled: folder, id, ...(scope.rel ? { below: true } : {}) };
+      const next = [...scope.trees.filter((found) => found.tree !== tree), made];
+      await save(scopesFile, scopes.map((found) => (found === scope ? { ...scope, trees: next } : found)));
+      scope.trees = next;
+    });
+  }
 
   const ended = (scope: Scope) => committed(scope.share)?.ended === true;
   const active = () => scopes.filter((scope) => !ended(scope));
@@ -232,6 +262,16 @@ export function createSharing(host: SharingHost) {
       runtime: host.runtime,
     });
     configureTeamTurns(turns);
+    if (host.trees) {
+      trees = createTrees({
+        ...host.trees,
+        root: join(home, "worktrees"),
+        scopes: () => scopes,
+        register,
+        announce: readInTurn,
+      });
+      configureTeamTrees(trees);
+    }
   }
 
   /**
@@ -273,6 +313,14 @@ export function createSharing(host: SharingHost) {
       if (event.type === "chat" && event.body.of === "chat") chats.set(event.body.chat, event.body);
     }
     const changes: Parameters<typeof follow>[2] = [];
+    // Worktrees made since sharing are told of once their workspace is listed.
+    for (const made of scope.trees) {
+      if (trees.has(made.tree)) continue;
+      const workspace = host.workspaces.allWorkspaces().find((w) => w.id === made.tree && !w.archivedAt);
+      if (!workspace || !(await lstat(made.folder).catch(() => null))) continue;
+      const name = treeName(workspace.name);
+      changes.push({ type: "state", body: { of: "tree", tree: made.tree, name, revision: 0, state: "active" } });
+    }
     for (const tree of trees.values()) {
       const folder = scope.trees.find((found) => found.tree === tree.tree)?.folder;
       const gone = !!folder && !(await lstat(folder).catch(() => null));
@@ -327,10 +375,15 @@ export function createSharing(host: SharingHost) {
     const scope = active().find((found) => found.project === project);
     const workspace = host.workspaces.allWorkspaces().find((found) => found.id === tree && !found.archivedAt);
     if (!scope || !workspace) return undefined;
-    const folder = real(workspace.cwd);
+    const listedAt = real(workspace.cwd);
+    const approved = scope.trees.find((found) => found.tree === tree);
+    const folder = approved?.below ? approved.folder : listedAt;
+    // A shared folder inside a checkout has to be that very folder, not led to by a link.
+    if (approved?.below && (real(folder) !== folder || !inside(listedAt, folder))) return undefined;
+    // Its removal is under way, and may yet be refused.
+    if (host.trees?.removing(folder)) throw new TeamError("unavailable");
     const id = identity(folder);
     if (!id || (scope.repository !== null && identity(scope.repository) !== scope.repositoryId)) return undefined;
-    const approved = scope.trees.find((found) => found.tree === tree);
     // An approved tree never passes as a new worktree.
     if (approved && approved.id !== id) return undefined;
     if (scope.repository === null ? !approved : !isWorktreeOf(folder, scope)) return undefined;
@@ -451,7 +504,7 @@ export function createSharing(host: SharingHost) {
       policy: 0,
       trees: trees.map(({ tree, name }) => ({
         tree,
-        name: name.replace(/\p{Cc}+/gu, " ").trim().slice(0, 200) || "Folder",
+        name: treeName(name),
         chats: taken.filter((chat) => chat.tree === tree).length,
         archived: taken.filter((chat) => chat.tree === tree && chat.archived).length,
       })),
@@ -516,23 +569,25 @@ export function createSharing(host: SharingHost) {
       await mkdir(dirname(historyFile(share)), { recursive: true, mode: 0o700 });
       await chmod(dirname(historyFile(share)), 0o700);
       await save(historyFile(share), history);
-      await save(scopesFile, [...scopes, { ...scope, unconfirmed: true }]);
-      try {
-        await createShare(share, { project, device: "host", name: "Owner" });
-      } catch (error) {
-        // Kept closed unless it is certain that no share was made.
-        const recorded = await recordedShares().then((all) => all.includes(share), () => true);
-        if (recorded || committed(share)) scopes.push(scope);
-        else {
-          await save(scopesFile, scopes);
-          await rm(historyFile(share), { force: true });
+      await listed(async () => {
+        await save(scopesFile, [...scopes, { ...scope, unconfirmed: true }]);
+        try {
+          await createShare(share, { project, device: "host", name: "Owner" });
+        } catch (error) {
+          // Kept closed unless it is certain that no share was made.
+          const recorded = await recordedShares().then((all) => all.includes(share), () => true);
+          if (recorded || committed(share)) scopes.push(scope);
+          else {
+            await save(scopesFile, scopes);
+            await rm(historyFile(share), { force: true });
+          }
+          throw error;
         }
-        throw error;
-      }
-      scopes.push(scope);
-      // Should this fail, the record that now exists keeps the entry.
-      await save(scopesFile, scopes).catch((error: unknown) => {
-        console.error("Could not confirm the list of shared projects:", error);
+        scopes.push(scope);
+        // Should this fail, the record that now exists keeps the entry.
+        await save(scopesFile, scopes).catch((error: unknown) => {
+          console.error("Could not confirm the list of shared projects:", error);
+        });
       });
       return share;
     } finally {
@@ -544,6 +599,13 @@ export function createSharing(host: SharingHost) {
     shared,
     blocks,
     blocksSetup,
+    /** What the worktree service asks. With nothing shared there is nothing to say. */
+    trees: {
+      adopt: (workspace: string, path: string, repository: string) =>
+        trees ? trees.adopt(workspace, path, repository) : Promise.resolve({ warnings: [], announce: async () => {} }),
+      held: (workspaces: string[], folder?: string) =>
+        trees ? trees.held(workspaces, folder) : Promise.resolve(false),
+    },
 
     /** Reads what is shared. Has to end before the daemon takes any work. */
     async open(): Promise<void> {
@@ -628,6 +690,7 @@ export function createSharing(host: SharingHost) {
       // Before the record closes: what runs have done is collected and saved first.
       await turns?.close();
       configureTeamTurns(undefined);
+      configureTeamTrees(undefined);
       configureTeamHistory(undefined);
       await closeTeam();
     },

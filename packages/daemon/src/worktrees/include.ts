@@ -15,7 +15,12 @@ export interface Copied {
   warnings: string[];
 }
 
-export async function copyIncluded(source: string, target: string): Promise<Copied> {
+/** `allowed` narrows the listed files, as for a shared project. */
+export async function copyIncluded(
+  source: string,
+  target: string,
+  allowed?: (path: string) => boolean,
+): Promise<Copied> {
   const result: Copied = { copied: [], warnings: [] };
   const include = join(source, INCLUDE_FILE);
   let patterns: string | undefined;
@@ -44,14 +49,20 @@ export async function copyIncluded(source: string, target: string): Promise<Copi
     return folder !== undefined && named.some((line) => line.startsWith(folder));
   };
 
+  let withheld = false;
   for (const path of await list([`--exclude-from=${include}`])) {
     if (!wanted(path)) continue;
+    if (allowed && !allowed(path)) {
+      withheld = true;
+      continue;
+    }
     try {
       if (await copy(source, target, path)) result.copied.push(path);
     } catch (error) {
       result.warnings.push(`${path} was not copied: ${(error as Error).message}`);
     }
   }
+  if (withheld) result.warnings.push(`Files listed in ${INCLUDE_FILE} were not copied: this project is shared`);
   return result;
 }
 

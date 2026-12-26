@@ -1,0 +1,670 @@
+/**
+ * Worktrees of a shared project: who may make and remove one, and what a new one
+ * may show. Sharing, membership, the journal, history, git, the workspace list
+ * and the worktree service are the real ones, on folders made here. Terminals,
+ * chats, the VM and the provider are stand-ins, so no agent or shell is started.
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { Actor, TeamEvent, TeamRequest } from "@gomsoon/protocol";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SessionImportService } from "../sessions/session-importer.js";
+import { RemovingFolders } from "../worktrees/removing.js";
+import { WorktreeService } from "../worktrees/service.js";
+import { CommandApprovals, commandHash } from "../worktrees/setup.js";
+import { startDaemon } from "../index.js";
+import { approveInvite, createInvite, enroll } from "./enrollment.js";
+import { grantFile } from "./files.js";
+import { resultWriter, sourceFrames } from "./guest-files.js";
+import type { Guest } from "./guest.js";
+import { history } from "./history.js";
+import { listAllowed } from "./ignore.js";
+import { transact } from "./journal.js";
+import { actorFor, removeMember } from "./roster.js";
+import { createSharing, type Sharing } from "./share.js";
+import { createTree, mayManage } from "./trees.js";
+import { accept } from "./turns.js";
+
+/**
+ * Nothing but git can be started from this file, by the daemon either, so there
+ * is never a process for anything to end.
+ */
+const refused = vi.hoisted(() => [] as string[]);
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  const refuse = (command: string) => {
+    refused.push(command);
+    throw Object.assign(new Error("Nothing is started in these tests"), { code: "ENOENT" });
+  };
+  return {
+    ...real,
+    spawn: refuse,
+    execFile: (command: string, ...rest: unknown[]) =>
+      command === "git" ? (real.execFile as (...args: unknown[]) => unknown)(command, ...rest) : refuse(command),
+  };
+});
+
+let root: string;
+let home: string;
+let repo: string;
+let workspaces: SessionImportService;
+let removing: RemovingFolders;
+let sharing: Sharing;
+let service: WorktreeService;
+/** The shared workspace, and the workspace that shows the repository's top. */
+let project: string;
+let share: string;
+let owner: Actor;
+let member: Actor;
+let requests = 0;
+const shells: string[] = [];
+const scripts = new Map<string, (work: string) => Promise<void>>();
+const unfinished = new Set<() => void>();
+/** Holds back the listing of a new workspace, so that a creation can be caught half way. */
+let listing: Promise<void> | undefined;
+
+const git = (cwd: string, ...args: string[]) => execFileSync(
+  "git", ["-c", "user.name=Dev", "-c", "user.email=dev@localhost", "-c", "core.hooksPath=/dev/null", ...args],
+  { cwd, stdio: "pipe", encoding: "utf8" },
+);
+
+async function write(folder: string, files: Record<string, string>) {
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(folder, path)), { recursive: true });
+    await writeFile(join(folder, path), content);
+  }
+}
+
+function commitAll(message: string) {
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", message);
+}
+
+async function openGuest() {
+  const work = await mkdtemp(join(root, "vm-"));
+  const sources: string[] = [];
+  return {
+    work,
+    stage: async (from: string) => {
+      sources.push(from);
+      await cp(from, work, { recursive: true, verbatimSymlinks: true });
+    },
+    collect: async (into: string) => {
+      const writer = await resultWriter(into, ...sources);
+      for await (const frame of await sourceFrames(work)) await writer.add(frame);
+      await writer.finish();
+      return writer.links;
+    },
+    close: async () => {},
+  } as unknown as Guest;
+}
+
+/** The daemon's parts as they are put together at startup. */
+async function boot() {
+  workspaces = await SessionImportService.create({ homeDir: home });
+  removing = new RemovingFolders();
+  sharing = createSharing({
+    homeDir: home,
+    workspaces: { allWorkspaces: () => workspaces.allWorkspaces(), settled: () => workspaces.settled() },
+    chats: {
+      list: () => [], read: async () => null, isBusy: () => false, isArchived: () => false,
+      waitForIdle: async () => {}, activeTurn: () => null, setArchived: async () => true,
+    },
+    automations: async () => [],
+    setups: () => service?.runningSetups() ?? [],
+    trees: {
+      knows: (folder) => workspaces.knowsFolder(folder),
+      add: async (input) => {
+        await listing;
+        return workspaces.addWorktreeWorkspace(input);
+      },
+      removing: removing.has,
+    },
+    runtime: {
+      openGuest,
+      bindGuest: async () => () => {},
+      runProvider: async function* (guest, _who, prompt) {
+        await scripts.get(prompt)!((guest as unknown as { work: string }).work);
+        yield "done";
+      },
+    },
+  });
+  await sharing.open();
+  service = new WorktreeService({
+    homeDir: home,
+    workspaces,
+    chat: { listSessions: () => [], isBusy: () => false, cancelTurn: async () => false },
+    isAwaiting: () => false,
+    stopWaiting: async () => {},
+    archiveChat: async () => {},
+    terminals: {
+      list: () => [],
+      create: (input) => {
+        shells.push(input.cwd);
+        return { id: "t" } as never;
+      },
+      kill: () => true,
+      exited: async () => {},
+    },
+    removing,
+    refusesSetup: sharing.blocksSetup,
+    team: sharing.trees,
+  });
+}
+
+async function shutdown() {
+  service.close();
+  await sharing.close();
+}
+
+async function restart() {
+  await shutdown();
+  await boot();
+}
+
+async function admit(device: string, name: string) {
+  const link = await createInvite(owner);
+  await enroll(share, link.invite, device, name, link.secret);
+  await approveInvite(owner, link.invite, device);
+  return (await actorFor(share, device))!;
+}
+
+/** Shares a folder of the repository, the whole of it unless said otherwise. */
+async function shareFolder(below = "") {
+  project = (await workspaces.createWorkspace({ cwd: join(repo, below) })).workspace.id;
+  const preview = await sharing.preview(project);
+  share = await sharing.startShare(project, preview.preview);
+  owner = (await actorFor(share, "host"))!;
+  member = await admit("device-b", "Sam");
+}
+
+const workspaceOf = (id: string) => workspaces.getWorkspace(id)!;
+const worktrees = () => git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm)!.length;
+const branches = () => git(repo, "branch", "--format=%(refname:short)").trim().split("\n").sort();
+const treeStates = async (actor = owner) => (await history(actor, 0)).flatMap((event: TeamEvent) =>
+  event.type === "state" && event.body.of === "tree" ? [event.body] : []);
+const stateOf = async (tree: string) => (await treeStates()).filter((state) => state.tree === tree).map((s) => s.state);
+
+/** Nothing was left behind by a creation that was refused. */
+async function expectNothingMade(before: { worktrees: number; branches: string[]; workspaces: number }) {
+  expect(worktrees()).toBe(before.worktrees);
+  expect(branches()).toEqual(before.branches);
+  expect(workspaces.allWorkspaces()).toHaveLength(before.workspaces);
+}
+const now = () => ({ worktrees: worktrees(), branches: branches(), workspaces: workspaces.allWorkspaces().length });
+
+/** Asks for one change in a tree and leaves it going until `finish` is called. */
+async function begin(actor: Actor, tree: string, change: (work: string) => Promise<unknown>) {
+  const prompt = "job-" + ++requests;
+  let finish = () => {};
+  const holding = new Promise<void>((resolve) => { finish = resolve; });
+  unfinished.add(() => finish());
+  let wrote = () => {};
+  const written = new Promise<void>((resolve) => { wrote = resolve; });
+  scripts.set(prompt, async (work) => {
+    await change(work);
+    wrote();
+    await holding;
+  });
+  const run = await accept(actor, {
+    version: 1, share, request: "req-" + ++requests, action: "send",
+    body: { tree, chat: null, provider: "codex", text: prompt, mode: "auto" },
+  });
+  await written;
+  const ended = () => vi.waitUntil(async () =>
+    (await transact(share, (state) => state.runs!.find((found) => found.id === run)!.reported)), 6_000);
+  return { run, finish: async () => { finish(); await ended(); return run; } };
+}
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), "team-trees-")));
+  vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  vi.stubEnv("XDG_CONFIG_HOME", join(root, "config"));
+  home = join(root, "home");
+  repo = join(root, "repo");
+  await mkdir(home, { mode: 0o700 });
+  await write(repo, {
+    "src/app.ts": "export const a = 1;\n",
+    "README.md": "# Example\n",
+    ".gitignore": "*.local\n.env\n",
+  });
+  git(repo, "init", "-q", "-b", "main");
+  commitAll("start");
+  await write(repo, { "private.local": "PRIVATE\n", ".env": "SECRET=1\n" });
+  await boot();
+});
+
+afterEach(async () => {
+  for (const finish of unfinished) finish();
+  unfinished.clear();
+  await shutdown();
+  scripts.clear();
+  shells.length = 0;
+  listing = undefined;
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true });
+});
+
+it("allows creation without repository management", () => {
+  expect(mayManage("member", "create")).toBe(true);
+  expect(mayManage("owner", "create")).toBe(true);
+  for (const op of ["commit", "push", "remove"] as const) {
+    expect(mayManage("member", op)).toBe(false);
+    expect(mayManage("owner", op)).toBe(true);
+  }
+});
+
+describe("a member's new tree", () => {
+  it("is listed for the team and apart from the tree it was made from", async () => {
+    await shareFolder();
+    const tree = await createTree(member, project);
+
+    const made = workspaceOf(tree);
+    expect(made.cwd.startsWith(join(home, "worktrees") + "/")).toBe(true);
+    expect(made.worktree).toMatchObject({
+      base: "main", baseCommit: git(repo, "rev-parse", "main").trim(),
+    });
+    expect(made.worktree!.pendingSetup).toBeUndefined();
+    expect(await listAllowed(member, tree)).toEqual([".gitignore", "README.md", "src/app.ts"]);
+    expect(await stateOf(tree)).toEqual(["active"]);
+    // No remote is set up for the new branch.
+    const branch = git(made.cwd, "branch", "--show-current").trim();
+    expect(branch).not.toBe("main");
+    expect(() => git(repo, "config", "--get", `branch.${branch}.remote`)).toThrow();
+
+    await write(made.cwd, { "src/only-here.ts": "new\n" });
+    expect(await listAllowed(member, tree)).toContain("src/only-here.ts");
+    expect(await listAllowed(member, project)).not.toContain("src/only-here.ts");
+  });
+
+  it("runs no filter or setup command of the host, even one the owner approved for themselves", async () => {
+    const marker = join(root, "ran");
+    const globalConfig = join(root, "gitconfig");
+    await writeFile(globalConfig, `[filter "mark"]\n\tsmudge = touch '${marker}-global' && cat\n`);
+    git(repo, "config", "filter.local.smudge", `touch '${marker}-local' && cat`);
+    await write(repo, {
+      ".gitattributes": "*.ts filter=mark\n*.md filter=local\n",
+      "gomsoon.json": JSON.stringify({ worktree: { setup: "touch ready" } }),
+    });
+    commitAll("filters");
+    await new CommandApprovals(home).allow(join(repo, ".git"), commandHash(["touch ready"]));
+    vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
+    await shareFolder();
+
+    const tree = await createTree(member, project);
+    const made = workspaceOf(tree);
+    expect(existsSync(`${marker}-global`)).toBe(false);
+    expect(existsSync(`${marker}-local`)).toBe(false);
+    expect(await readFile(join(made.cwd, "src/app.ts"), "utf8")).toBe("export const a = 1;\n");
+    expect(shells).toEqual([]);
+    expect(made.worktree!.pendingSetup).toBeUndefined();
+    expect(git(made.cwd, "status", "--porcelain")).toBe("");
+  });
+
+  it("gets only the listed files that the owner already lets the team read", async () => {
+    await write(repo, { ".worktreeinclude": "*.local\n.env\n" });
+    commitAll("include");
+    await write(repo, { "allowed.local": "for the team\n" });
+    await shareFolder();
+    await grantFile(owner, { op: "grant", tree: project, path: "allowed.local", policy: 0 });
+
+    const made = workspaceOf(await createTree(member, project));
+    expect(await readFile(join(made.cwd, "allowed.local"), "utf8")).toBe("for the team\n");
+    expect(existsSync(join(made.cwd, "private.local"))).toBe(false);
+    expect(existsSync(join(made.cwd, ".env"))).toBe(false);
+  });
+
+  it("holds only the shared folder when a folder of the repository is shared", async () => {
+    await shareFolder("src");
+    const tree = await createTree(member, project);
+
+    const made = workspaceOf(tree);
+    expect(await listAllowed(member, tree)).toEqual(["app.ts"]);
+    expect(await stateOf(tree)).toEqual(["active"]);
+    await restart();
+    expect(await listAllowed(member, tree)).toEqual(["app.ts"]);
+    // The workspace is the whole checkout, so the owner's own removal still works on it.
+    expect(await service.archive(tree)).toMatchObject({ status: "archived", removedFolder: true });
+    expect(existsSync(made.cwd)).toBe(false);
+  });
+
+  it("is refused when the shared folder leads elsewhere in the committed files", async () => {
+    await mkdir(join(root, "elsewhere"));
+    await write(join(root, "elsewhere"), { "private.txt": "PRIVATE\n" });
+    await rm(join(repo, "src"), { recursive: true });
+    await symlink(join(root, "elsewhere"), join(repo, "src"));
+    commitAll("a link");
+    await rm(join(repo, "src"));
+    await write(repo, { "src/app.ts": "export const a = 2;\n" });
+    await shareFolder("src");
+    const before = now();
+
+    await expect(createTree(member, project)).rejects.toMatchObject({ code: "unsupported" });
+    await expectNothingMade(before);
+  });
+
+  it.each([
+    ["an uncommitted rule keeps back a committed file", async () => {
+      await write(repo, { ".gomsoonignore": "README.md\n" });
+    }],
+    ["an uncommitted rule keeps back a committed file that is not there now", async () => {
+      await write(repo, { ".gomsoonignore": "README.md\n" });
+      await rm(join(repo, "README.md"));
+    }],
+    ["git no longer tracks a committed file and ignores it", async () => {
+      git(repo, "rm", "-q", "--cached", "README.md");
+      await writeFile(join(repo, ".gitignore"), "*.local\n.env\nREADME.md\n");
+    }],
+  ])("is refused when %s", async (_name, change) => {
+    await change();
+    await shareFolder();
+    const before = now();
+
+    await expect(createTree(member, project)).rejects.toMatchObject({ code: "not_allowed" });
+    await expectNothingMade(before);
+    expect(await treeStates()).toHaveLength(1);
+  });
+
+  it("is made only from a tree of the share, by someone who still has access", async () => {
+    const other = join(root, "other");
+    await write(other, { "secret.txt": "PRIVATE\n" });
+    git(other, "init", "-q", "-b", "main");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "private");
+    const unrelated = (await workspaces.createWorkspace({ cwd: other })).workspace.id;
+    await shareFolder();
+    const before = now();
+
+    await expect(createTree(member, unrelated)).rejects.toMatchObject({ code: "not_found" });
+    await expect(createTree({ ...member, epoch: member.epoch - 1 }, project)).rejects
+      .toMatchObject({ code: "not_allowed" });
+    await expect(createTree({ ...member, role: "owner" }, project)).rejects.toMatchObject({ code: "not_allowed" });
+    await removeMember(owner, member.member);
+    await expect(createTree(member, project)).rejects.toMatchObject({ code: "not_allowed" });
+    await expectNothingMade({ ...before });
+    expect(git(other, "worktree", "list").trim().split("\n")).toHaveLength(1);
+  });
+
+  it("is taken back when its maker loses access while it is being made", async () => {
+    await shareFolder();
+    const before = now();
+    const made = createTree(member, project);
+    const removed = removeMember(owner, member.member);
+
+    await expect(made).rejects.toMatchObject({ code: "not_allowed" });
+    await removed;
+    await expectNothingMade(before);
+    expect(await treeStates()).toHaveLength(1);
+  });
+
+  it("is made once however often the same request arrives, under the name asked for", async () => {
+    await shareFolder();
+    const request: Extract<TeamRequest, { action: "createTree" }> = {
+      version: 1, share, request: "req-tree", action: "createTree", body: { name: "Login fix", from: project },
+    };
+    const [first, second] = await Promise.all([
+      createTree(member, project, request), createTree(member, project, request),
+    ]);
+    expect(second).toBe(first);
+    expect(await createTree(member, project, request)).toBe(first);
+    expect(worktrees()).toBe(2);
+    expect(workspaceOf(first).name).toBe("Login fix");
+    expect((await treeStates()).filter((state) => state.tree === first)).toEqual([
+      { of: "tree", tree: first, name: "Login fix", revision: 0, state: "active" },
+    ]);
+    await expect(createTree(member, project, { ...request, body: { name: "Other", from: project } }))
+      .rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("keeps its ID through a new name and a restart", async () => {
+    await shareFolder();
+    const tree = await createTree(member, project);
+    await workspaces.renameWorkspace(tree, "After the first chat");
+    await restart();
+
+    expect(await listAllowed(member, tree)).toContain("src/app.ts");
+    expect(await stateOf(tree)).toEqual(["active"]);
+  });
+
+  it("is listed after a restart although the daemon stopped before listing it", async () => {
+    await shareFolder();
+    const tree = await createTree(member, project);
+    await shutdown();
+    const file = join(home, "team-history", `${share}.json`);
+    const events = JSON.parse(await readFile(file, "utf8")) as TeamEvent[];
+    await writeFile(file, JSON.stringify(events.slice(0, -1)));
+    await boot();
+
+    expect(await stateOf(tree)).toEqual(["active"]);
+  });
+});
+
+describe("the owner's own new worktree in a shared project", () => {
+  it("joins the share without setup commands, filters or personal files", async () => {
+    const marker = join(root, "ran");
+    const globalConfig = join(root, "gitconfig");
+    await writeFile(globalConfig, `[filter "mark"]\n\tsmudge = touch '${marker}' && cat\n`);
+    await write(repo, {
+      ".gitattributes": "*.ts filter=mark\n",
+      ".worktreeinclude": "*.local\n",
+      "gomsoon.json": JSON.stringify({ worktree: { setup: "touch ready" } }),
+    });
+    commitAll("setup");
+    await new CommandApprovals(home).allow(join(repo, ".git"), commandHash(["touch ready"]));
+    vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
+    await shareFolder();
+
+    const made = await service.create(repo, { branch: { kind: "new", name: "topic" } });
+    expect(made.created).toBe(true);
+    expect(made.setup.status).toBe("needs_approval");
+    expect(shells).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(join(made.workspace.cwd, "private.local"))).toBe(false);
+    expect(made.warnings).toEqual(["Files listed in .worktreeinclude were not copied: this project is shared"]);
+    expect(await stateOf(made.workspace.id)).toEqual(["active"]);
+    expect(await listAllowed(member, made.workspace.id)).toContain("src/app.ts");
+  });
+
+  it("joins a share of one folder with that folder alone", async () => {
+    await shareFolder("src");
+    const made = await service.create(repo, { branch: { kind: "new", name: "topic" } });
+
+    expect(await listAllowed(member, made.workspace.id)).toEqual(["app.ts"]);
+    expect(await stateOf(made.workspace.id)).toEqual(["active"]);
+  });
+
+  it("is not listed for the team when it would show a committed file the project keeps back", async () => {
+    await write(repo, { ".gomsoonignore": "README.md\n" });
+    await shareFolder();
+    const made = await service.create(repo, { branch: { kind: "new", name: "topic" } });
+
+    expect(made.created).toBe(true);
+    expect(made.warnings).toEqual([
+      "The team was not given this worktree: it has files that the shared project keeps back",
+    ]);
+    expect(await treeStates()).toHaveLength(1);
+  });
+
+  it("is not listed for the team when another repository has taken the shared one's place", async () => {
+    await shareFolder();
+    await rename(join(repo, ".git"), join(root, "old-git"));
+    git(repo, "init", "-q", "-b", "main");
+    commitAll("another project");
+
+    const made = await service.create(repo, { branch: { kind: "new", name: "secret-topic" } });
+    expect(made.created).toBe(true);
+    const told = await history(member, 0);
+    expect(JSON.stringify(told)).not.toContain("secret-topic");
+    expect(await treeStates()).toHaveLength(1);
+  });
+
+  it("leaves a worktree of an unrelated repository as it always was", async () => {
+    await write(repo, { ".worktreeinclude": "*.local\n" });
+    commitAll("include");
+    await write(join(root, "other"), { "a.txt": "a\n" });
+    git(join(root, "other"), "init", "-q", "-b", "main");
+    git(join(root, "other"), "add", "-A");
+    git(join(root, "other"), "commit", "-q", "-m", "other");
+    await shareFolder();
+    const before = await history(owner, 0);
+    await write(join(root, "other"), { ".worktreeinclude": "a.copy\n", ".gitignore": "a.copy\n", "a.copy": "mine\n" });
+
+    const made = await service.create(join(root, "other"), { branch: { kind: "new", name: "topic" } });
+    expect(await readFile(join(made.workspace.cwd, "a.copy"), "utf8")).toBe("mine\n");
+    expect(await history(owner, 0)).toEqual(before);
+    await expect(listAllowed(member, made.workspace.id)).rejects.toMatchObject({ code: "not_found" });
+  });
+});
+
+describe("which folders stay open", () => {
+  it("follows a worktree made outside, and closes one that was replaced", async () => {
+    await shareFolder();
+    const side = join(root, "side");
+    git(repo, "worktree", "add", "-q", "-b", "side", side);
+    const tree = (await workspaces.createWorkspace({ cwd: side })).workspace.id;
+    expect(await listAllowed(member, tree)).toContain("src/app.ts");
+
+    const made = await createTree(member, project);
+    const folder = workspaceOf(made).cwd;
+    const branch = git(folder, "branch", "--show-current").trim();
+    git(repo, "worktree", "remove", folder);
+    git(repo, "worktree", "add", "-q", folder, branch);
+    await expect(listAllowed(member, made)).rejects.toMatchObject({ code: "not_found" });
+    await expect(createTree(member, made)).rejects.toMatchObject({ code: "not_found" });
+  });
+});
+
+describe("removing a tree of a shared project", () => {
+  it("waits for running and held work, and keeps the commits and the chats", async () => {
+    await shareFolder();
+    const tree = await createTree(member, project);
+    const folder = workspaceOf(tree).cwd;
+    const branch = git(folder, "branch", "--show-current").trim();
+    await write(folder, { "kept.txt": "committed by the owner\n" });
+    git(folder, "add", "-A");
+    git(folder, "commit", "-q", "-m", "kept");
+    const commit = git(folder, "rev-parse", "HEAD").trim();
+
+    const job = await begin(member, tree, (work) => write(work, { "src/app.ts": "from the run\n" }));
+    const refused = () => expect(service.archive(tree, { force: true })).rejects
+      .toMatchObject({ statusCode: 409 });
+    await refused();
+    await expect(service.archive(tree, { byAgent: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(existsSync(folder)).toBe(true);
+
+    // A change made on the host meanwhile holds the run's work.
+    await write(folder, { "src/app.ts": "changed on the host\n" });
+    await job.finish();
+    await vi.waitUntil(() => transact(share, (state) =>
+      state.runs!.some((run) => run.id === job.run && run.held === "conflict")), 6_000);
+    await refused();
+    expect(existsSync(folder)).toBe(true);
+    expect(workspaces.getWorkspace(tree)!.archivedAt).toBeUndefined();
+
+    await accept(owner, {
+      version: 1, share, request: "req-drop", action: "resolve",
+      body: { tree, change: job.run, revision: await revisionOf(job.run), resolution: "discard" },
+    });
+    expect(await service.archive(tree, { force: true })).toMatchObject({
+      status: "archived", removedFolder: true,
+    });
+    expect(existsSync(folder)).toBe(false);
+    expect(git(repo, "rev-parse", branch).trim()).toBe(commit);
+    const told = await history(member, 0);
+    expect(JSON.stringify(told)).toContain(job.run);
+    expect((await stateOf(tree)).at(-1)).toBe("removed");
+    await expect(listAllowed(member, tree)).rejects.toMatchObject({ code: "not_found" });
+    expect(JSON.stringify(told)).not.toContain("PRIVATE");
+  });
+
+  it("is refused for a folder of the repository that was shared, with work in it", async () => {
+    await shareFolder("src");
+    const tree = await createTree(member, project);
+    const job = await begin(member, tree, async () => {});
+
+    await expect(service.archive(tree, { force: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(existsSync(workspaceOf(tree).cwd)).toBe(true);
+    await job.finish();
+    expect(await service.archive(tree, { force: true })).toMatchObject({ status: "archived" });
+  });
+
+  it("is refused while a new tree is being made from it", async () => {
+    await shareFolder();
+    const tree = await createTree(member, project);
+    let release = () => {};
+    listing = new Promise<void>((resolve) => { release = resolve; });
+    unfinished.add(release);
+    const making = createTree(member, tree);
+    await vi.waitUntil(() => worktrees() === 3, 6_000);
+
+    await expect(service.archive(tree, { force: true })).rejects.toMatchObject({ statusCode: 409 });
+    release();
+    await expect(making).resolves.toMatch(/^ws-/);
+  });
+
+  it("starts no new tree from a folder while it is being removed", async () => {
+    await shareFolder();
+    const tree = await createTree(member, project);
+    const before = now();
+    const release = removing.hold(workspaceOf(tree).cwd);
+
+    await expect(createTree(member, tree)).rejects.toMatchObject({ code: "unavailable" });
+    release();
+    await expectNothingMade(before);
+  });
+});
+
+describe("in the daemon", () => {
+  it("gives the team the trees made by a member and in the app, and runs nothing for them", async () => {
+    await shutdown();
+    const signals = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw new Error("No signal is sent in these tests");
+    });
+    const daemon = await startDaemon({
+      homeDir: join(root, "daemon"),
+      autoDiscoverDefaultAccounts: false,
+      notificationSender: { send: async () => ({ sent: true }) },
+      accountRoots: { homeDir: join(root, "userhome") },
+      scannerRoots: {
+        claudeDir: join(root, "claude"), codexDir: join(root, "codex"), geminiDir: join(root, "gemini"),
+      },
+      config: { port: 0 },
+    });
+    try {
+      const api = async (path: string, body: unknown) => {
+        const response = await fetch(`http://127.0.0.1:${daemon.port}${path}`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        });
+        return { status: response.status, body: (await response.json()) as any };
+      };
+      await write(repo, { "gomsoon.json": JSON.stringify({ worktree: { setup: "touch ready" } }) });
+      commitAll("setup");
+      const shared = (await api("/api/workspaces", { cwd: repo })).body.workspace.id as string;
+      const preview = await daemon.previewShare(shared);
+      share = await daemon.startShare(shared, preview.preview);
+      owner = (await actorFor(share, "host"))!;
+
+      const asked = await createTree(owner, shared);
+      const made = await api(`/api/workspaces/${shared}/worktrees`, { branch: { kind: "new" } });
+      expect(made.status).toBe(201);
+      expect(made.body.setup.status).toBe("needs_approval");
+      expect((await treeStates()).map((state) => [state.tree, state.state])).toEqual(
+        [[shared, "active"], [asked, "active"], [made.body.workspace.id, "active"]],
+      );
+      expect(existsSync(join(made.body.workspace.cwd, "ready"))).toBe(false);
+    } finally {
+      await daemon.close();
+      expect(signals).not.toHaveBeenCalled();
+      signals.mockRestore();
+      await boot();
+    }
+  }, 30_000);
+});
+
+/** The version of a held change, as its requester or the owner is shown it. */
+const revisionOf = (run: string) =>
+  transact(share, (state) => state.publications.find((entry) => entry.run === run)?.revision ?? 0);

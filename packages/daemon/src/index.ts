@@ -925,6 +925,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     },
     automations: () => schedules!.folders(),
     setups: () => worktrees?.runningSetups() ?? [],
+    trees: {
+      knows: (cwd) => sessionImportService.knowsFolder(cwd),
+      add: (input) => sessionImportService.addWorktreeWorkspace(input),
+      removing: removing.has,
+    },
   });
   const sessionImportService = await SessionImportService.create({
     homeDir,
@@ -2107,6 +2112,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     terminals: ptyManager,
     removing,
     refusesSetup: sharing.blocksSetup,
+    team: sharing.trees,
   });
   await agentTools.attach(chatRuntime, worktrees);
   schedules = createSchedules({

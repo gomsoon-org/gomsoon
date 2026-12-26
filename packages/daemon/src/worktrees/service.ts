@@ -28,7 +28,7 @@ import { renamePlaceholder } from "./auto-name.js";
 import { randomBranchName } from "./names.js";
 import { isWithin, type RemovingFolders } from "./removing.js";
 import { examineWorktree, removeWorktree, type OwnedWorktree } from "./remove.js";
-import { listBranches, listWorktrees, mainCheckout, mustGit } from "./repository.js";
+import { commonDirOf, listBranches, listWorktrees, mainCheckout, mustGit } from "./repository.js";
 import { planCleanup, runCleanup } from "./teardown.js";
 import { commandHash, CONFIG_FILE, readCommands, CommandApprovals, setupScript, type CommandList } from "./setup.js";
 
@@ -66,6 +66,21 @@ export interface WorktreeServiceDeps {
   removing: RemovingFolders;
   /** Whether setup commands could write into a shared project, so must not run as the host. */
   refusesSetup?: (place: SetupPlace) => boolean;
+  /** What shared projects have to say about new and removed worktrees. */
+  team?: SharedTrees;
+}
+
+export interface SharedTrees {
+  /**
+   * Adds a new worktree to the shared projects of its repository, before its
+   * workspace is listed. `announce` tells their members once it is.
+   */
+  adopt(workspaceId: string, path: string, repository: string): Promise<{
+    announce(): Promise<void>;
+    warnings: string[];
+  }>;
+  /** Whether team work keeps these workspaces, and `folder` when it goes, from being taken away. */
+  held(workspaceIds: string[], folder?: string): Promise<boolean>;
 }
 
 /** Where setup commands run, and the repository whose main checkout they are handed. */
@@ -177,10 +192,44 @@ export class WorktreeService {
     const source = (await mustGit(folder, ["rev-parse", "--show-toplevel"]).catch(() => {
       throw new WorktreeRequestError(400, `${folder} is not inside a git checkout`);
     })).replace(/\n$/, "");
+    const release = this.countCreation(source, await commonDirOf(source));
+    try {
+      return await this.createFrom(source, request.branch, release.shared);
+    } finally {
+      release.done();
+    }
+  }
+
+  /**
+   * Counts a creation under way, so that sharing cannot begin around one that
+   * was decided to be personal, and says whether it touches a shared project.
+   */
+  private countCreation(folder: string, repository: string) {
+    const place = { folder, repository };
+    let ended!: () => void;
+    const creation = { ...place, ended: new Promise<void>((resolve) => (ended = resolve)) };
+    this.setups.add(creation);
+    // Looked at after it is counted, with nothing awaited in between.
+    const shared = this.deps.refusesSetup?.(place) ?? false;
+    return {
+      shared,
+      done: () => {
+        this.setups.delete(creation);
+        ended();
+      },
+    };
+  }
+
+  private async createFrom(
+    source: string,
+    branch: CreateWorktreeRequest["branch"],
+    shared: boolean,
+  ): Promise<CreatedWorkspace> {
+    const request = { branch };
     const id = `ws-${randomUUID()}`;
     let made: CreatedWorktree;
     try {
-      made = await this.make(source, id, request);
+      made = await this.make(source, id, request, shared);
     } catch (error) {
       if (!(error instanceof BranchInUseError)) throw error;
       const opened = await this.deps.workspaces.createWorkspace({ cwd: error.path });
@@ -201,7 +250,9 @@ export class WorktreeService {
     this.deciding.add(id);
     try {
       let workspace: WorkspaceRecord;
+      let adopted: Awaited<ReturnType<SharedTrees["adopt"]>> | undefined;
       try {
+        if (shared) adopted = await this.deps.team?.adopt(id, made.path, made.commonDir);
         workspace = await this.deps.workspaces.addWorktreeWorkspace({
           id,
           name: made.branch,
@@ -216,8 +267,12 @@ export class WorktreeService {
         });
         throw error;
       }
+      await adopted?.announce();
+      warnings.push(...(adopted?.warnings ?? []));
       try {
-        warnings.push(...(await copyIncluded(source, made.path)).warnings);
+        // Nobody's own ignored files are put into a shared project.
+        const allowed = shared ? () => false : undefined;
+        warnings.push(...(await copyIncluded(source, made.path, allowed)).warnings);
       } catch (error) {
         warnings.push(`Files listed in ${INCLUDE_FILE} were not copied: ${(error as Error).message}`);
       }
@@ -240,6 +295,7 @@ export class WorktreeService {
     cwd: string,
     ownerId: string,
     { branch }: CreateWorktreeRequest,
+    isolated: boolean,
   ): Promise<CreatedWorktree> {
     const input = (wanted: CreateWorktreeInput["branch"]): CreateWorktreeInput => ({
       cwd,
@@ -247,6 +303,7 @@ export class WorktreeService {
       branch: wanted,
       ownerId,
       isTaken: (path) => this.deps.workspaces.knowsFolder(path),
+      isolated,
     });
     if (branch.kind === "existing" || branch.name) {
       return createWorktree(input(branch as CreateWorktreeInput["branch"]));
@@ -519,6 +576,8 @@ export class WorktreeService {
       if (byAgent && cleanup?.error && asked.worktree?.teardownAttempt) {
         throw new WorktreeError(cleanup.error);
       }
+      const goes = removal.removesFolder && !confirm?.startsWith("keep.");
+      await this.requireNoTeamWork(asked, goes);
       const stale = confirm !== removal.confirmation;
       if (
         (cleanup && !byAgent && (!teardown || stale)) ||
@@ -547,6 +606,8 @@ export class WorktreeService {
       }
       const gone = remove ? affected : [record];
       await this.stop(gone, remove ? record.cwd : undefined);
+      // Looked at again: stopping and cleanup took time.
+      await this.requireNoTeamWork(record, remove);
       for (const { id } of gone) this.naming.get(id)?.abort();
       if (remove) {
         try {
@@ -573,6 +634,17 @@ export class WorktreeService {
     } finally {
       release?.();
       this.archiving.delete(workspaceId);
+    }
+  }
+
+  /** Team work that is going on or waits for a decision keeps its folder, whatever was confirmed. */
+  private async requireNoTeamWork(record: WorkspaceRecord, folderGoes: boolean): Promise<void> {
+    const gone = folderGoes ? this.affected(record.id) : [record];
+    if (await this.deps.team?.held(gone.map((w) => w.id), folderGoes ? record.cwd : undefined)) {
+      throw new WorktreeRequestError(
+        409,
+        "Shared work here is not finished. Wait for its runs to end and apply or discard held changes first.",
+      );
     }
   }
 
