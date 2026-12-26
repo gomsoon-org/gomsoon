@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,8 @@ async function start(exec = false) {
   runtime = await ChatRuntimeManager.create({
     homeDir: root,
     documentsDir: join(root, "docs"),
+    folderInUse: () => false,
+    moveToTrash: path => renameSync(path, join(root, "Trash")),
     resolveWorkspace: id => ["a", "b"].includes(id)
       ? { id, name: id, cwd: join(root, id), createdAt: "", updatedAt: "" } : null,
     getConfig: () => DaemonConfigSchema.parse({
@@ -273,4 +275,19 @@ it("keeps Claude's own working directory behavior outside a move", async () => {
   await send(id);
   await writeFile(join(root, "wrong"), "");
   expect((await send(id)).status).toBe("idle");
+});
+
+it("only trashes the original after moving back to Recents", async () => {
+  const { sessionId: id } = await create("claude", null);
+  const first = await send(id);
+  await writeFile(join(first.cwd, "A"), "original");
+  await move(id, "a");
+  await writeFile(join(root, "a", "B"), "project");
+  await move(id, null);
+  await writeFile(join(root, "a", "C"), "recent");
+  expect(await runtime.deletionFolder(id)).toBe(first.cwd);
+  expect(await runtime.deleteSession(id, true)).toBe("trashed");
+  expect(await readFile(join(root, "Trash", "A"), "utf8")).toBe("original");
+  expect(await readFile(join(root, "a", "B"), "utf8")).toBe("project");
+  expect(await readFile(join(root, "a", "C"), "utf8")).toBe("recent");
 });

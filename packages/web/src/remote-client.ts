@@ -39,6 +39,7 @@ const REMOTE_MESSAGE_TYPES = new Set([
   "terminal_output",
   "terminal_exit",
   "terminal_size",
+  "chat_session_deleted",
   "chat_session_updated",
   "chat_turn_delta",
   "chat_tool_call",

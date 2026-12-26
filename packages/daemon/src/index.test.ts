@@ -147,6 +147,15 @@ describe("@gomsoon/daemon", () => {
     expect(assigned.projectId).toBe(workspace.id);
     expect((await post(`${chats}/${assigned.sessionId}/archive`)).status).toBe(409);
     expect((await post(`${chats}/absent/archive`)).status).toBe(404);
+    const projectFile = join(tempHome, "project-file");
+    await writeFile(projectFile, "keep this");
+    const deletion = `${chats}/${assigned.sessionId}/delete`;
+    expect(await (await fetch(deletion)).json()).toEqual({ folder: null });
+    expect((await post(deletion, { trash: true, path: tempHome })).status).toBe(400);
+    expect(await (await post(deletion, { trash: true })).json()).toEqual({ outcome: "protected" });
+    expect((await post(deletion)).status).toBe(404);
+    expect(await readFile(projectFile, "utf8")).toBe("keep this");
+    expect(await (await post(`${url}/delete`)).json()).toEqual({ outcome: "kept" });
   });
 
   it("serves /healthz and persists sidebar ordering atomically", async () => {
@@ -735,6 +744,23 @@ describe("@gomsoon/daemon", () => {
       sessions: ImportedSessionRecord[];
     };
     expect(afterUnarch.sessions).toHaveLength(2);
+    const source = impJson.sessions[0]!.provider === "claude"
+      ? join(claudeDir, "projects", "-repo-one", "s-claude.jsonl")
+      : join(codexDir, "sessions", "2026", "12", "22", "rollout-2026-12-22T06-00-00-s-codex.jsonl");
+    const before = await readFile(source);
+    const chat = `${baseUrl}/api/chat/sessions/${firstId}`;
+    expect((await fetch(chat)).status).toBe(200);
+    expect((await fetch(chat + "/delete", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(200);
+    expect((await fetch(chat)).status).toBe(404);
+    expect((await fetch(`${baseUrl}/api/sessions/${firstId}/transcript`)).status).toBe(404);
+    const removed = impJson.sessions[0]!;
+    await daemon.close();
+    daemon = await startDaemon({ homeDir: join(tempHome, "home"), config: { host: "127.0.0.1", port: 0 },
+      scannerRoots: { claudeDir, codexDir, geminiDir } });
+    expect(daemon.listImportedSessions({ includeArchived: true })).toHaveLength(1);
+    expect((await daemon.importAllActiveSessions({})).importedCount).toBe(0);
+    await expect(daemon.importNativeSession({ provider: removed.provider, nativeId: removed.nativeId })).rejects.toThrow();
+    expect(await readFile(source)).toEqual(before);
   });
 
   it("exposes workspace creation, git diff, WebSocket PTY terminal, and live chat endpoints", async () => {

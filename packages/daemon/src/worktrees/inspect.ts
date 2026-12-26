@@ -365,7 +365,7 @@ async function firstPresent(gitDir: string): Promise<string | null> {
 }
 
 /** Walks the whole folder, without following links, for a `.git` below the top. */
-async function nestedRepositories(root: string, submodules: Set<string>): Promise<string[]> {
+export async function nestedRepositories(root: string, submodules = new Set<string>()): Promise<string[]> {
   const found: string[] = [];
   const pending = [""];
   while (pending.length > 0) {

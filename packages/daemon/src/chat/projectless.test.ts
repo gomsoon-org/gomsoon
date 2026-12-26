@@ -6,12 +6,21 @@ import { afterEach, expect, it } from "vitest";
 import { CreateChatSessionRequestSchema, DaemonConfigSchema } from "@gomsoon/protocol";
 import { ChatRuntimeManager } from "./chat-runtime.js";
 
+let blocked: string | undefined;
+let unavailable = false;
+let trashCalls: string[] = [];
 let root: string;
 let runtime: ChatRuntimeManager;
 
 async function start() {
   runtime = await ChatRuntimeManager.create({
     homeDir: join(root, "state"),
+    folderInUse: path => path === blocked,
+    moveToTrash: path => {
+      trashCalls.push(path);
+      if (unavailable) throw new Error("no Trash");
+      renameSync(path, join(root, "Trash"));
+    },
     documentsDir: join(root, "Documents"),
     resolveWorkspace: (id) => id === "project"
       ? { id, cwd: root, name: id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
@@ -21,6 +30,9 @@ async function start() {
 }
 
 async function setup() {
+  blocked = undefined;
+  trashCalls = [];
+  unavailable = false;
   root = await realpath(await mkdtemp(join(tmpdir(), "gomsoon-private-")));
   await writeFile(join(root, "cli"), `#!/usr/bin/env node
 process.stdin.once("data", () => {
@@ -202,4 +214,175 @@ it("keeps archived Recents discoverable after restart without listing them for a
   ]);
   await runtime.unarchiveSession(draft.sessionId);
   expect(runtime.listSessionSummaries()).toMatchObject([{ sessionId: draft.sessionId, cwd: "" }]);
+});
+
+it("keeps an archived folder by default and never repeats deletion", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const { session } = await runtime.sendTurn(id, turn);
+  await runtime.waitForIdle(id);
+  await runtime.archiveSession(id);
+  expect(await runtime.deletionFolder(id)).toBe(session.cwd);
+  expect(await runtime.deleteSession(id, false)).toBe("kept");
+  await expect(runtime.deleteSession(id, true)).rejects.toThrow();
+  await runtime.dispose();
+  await start();
+  expect(await runtime.getSession(id)).toBeNull();
+  expect(await readFile(join(session.cwd, "ran"), "utf8")).toContain(session.cwd);
+});
+
+it("preserves a shared private workspace across owner deletion and restart", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const { session } = await runtime.sendTurn(id, turn);
+  await runtime.waitForIdle(id);
+  const child = await runtime.createSession({ ...request, workspaceId: session.workspaceId }, { parentSessionId: id });
+  expect(await runtime.deletionFolder(id)).toBeNull();
+  expect(await runtime.deleteSession(id, true)).toBe("protected");
+  await runtime.dispose();
+  await start();
+  expect(runtime.peekSession(id)).toBeNull();
+  await runtime.sendTurn(child.sessionId, turn);
+  await runtime.waitForIdle(child.sessionId);
+  expect((await readFile(join(session.cwd, "ran"), "utf8")).trim().split("\n")).toHaveLength(2);
+});
+
+it.each(["link", "replacement", "busy", "unavailable", "trash"])("rechecks %s at confirmation", async kind => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const { session: { cwd } } = await runtime.sendTurn(id, turn);
+  await runtime.waitForIdle(id);
+  expect(await runtime.deletionFolder(id)).toBe(cwd);
+  if (kind === "link" || kind === "replacement") {
+    await rename(cwd, cwd + "-saved");
+    if (kind === "link") await symlink(root, cwd);
+    else await mkdir(cwd);
+  }
+  if (kind === "busy") blocked = cwd;
+  if (kind === "unavailable") unavailable = true;
+  expect(await runtime.deleteSession(id, true)).toBe(
+    kind === "trash" ? "trashed" : kind === "unavailable" ? "unavailable" : "protected",
+  );
+  expect(await readFile(join(root, "cli"), "utf8")).toContain("node");
+  expect(await readdir(kind === "trash" ? join(root, "Trash") : cwd)).toBeDefined();
+  expect(trashCalls).toEqual(["trash", "unavailable"].includes(kind) ? [cwd] : []);
+});
+
+it("retains the chat if stopping fails and rejects a racing send during deletion", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const cancel = runtime.cancelTurn.bind(runtime);
+  runtime.cancelTurn = async () => { throw new Error("stop failed"); };
+  await expect(runtime.deleteSession(id, false)).rejects.toThrow("stop failed");
+  expect(runtime.peekSession(id)).toBeTruthy();
+  runtime.cancelTurn = cancel;
+  const deleting = runtime.deleteSession(id, false);
+  await expect(runtime.sendTurn(id, turn)).rejects.toThrow();
+  await deleting;
+  expect(await runtime.getSession(id)).toBeNull();
+});
+
+it("does not resurrect a deleted chat when an earlier archive finishes late", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const cancel = runtime.cancelTurn.bind(runtime);
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  runtime.cancelTurn = async () => { await pending; return false; };
+  const archiving = runtime.archiveSession(id);
+  runtime.cancelTurn = cancel;
+  await runtime.deleteSession(id, false);
+  finish();
+  await expect(archiving).rejects.toThrow();
+  await runtime.dispose();
+  await start();
+  expect(runtime.peekSession(id)).toBeNull();
+});
+
+it("keeps files if the folder becomes protected while deletion waits", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const { session } = await runtime.sendTurn(id, turn);
+  await runtime.waitForIdle(id);
+  expect(await runtime.deletionFolder(id)).toBe(session.cwd);
+  const deleting = runtime.deleteSession(id, true);
+  blocked = session.cwd;
+  expect(await deleting).toBe("protected");
+  expect(trashCalls).toEqual([]);
+});
+
+it("stops an admitted turn on confirmation, never on preview", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const sending = runtime.sendTurn(id, turn);
+  expect(await runtime.deletionFolder(id)).toBeNull();
+  expect(runtime.isBusy(id)).toBe(true);
+  const deleting = runtime.deleteSession(id, false);
+  const { session } = await sending;
+  expect(await deleting).toBe("kept");
+  expect(runtime.isBusy(id)).toBe(false);
+  expect(await readdir(session.cwd)).toEqual([]);
+  expect(runtime.peekSession(id)).toBeNull();
+});
+
+it("keeps the chat if the provider's stop hook fails", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const sending = runtime.sendTurn(id, turn);
+  runtime["activeTurns"].get(id)!.cancelHook = () => { throw new Error("could not stop"); };
+  await expect(runtime.deleteSession(id, false)).rejects.toThrow();
+  await sending;
+  expect(runtime.peekSession(id)).toBeTruthy();
+});
+
+it("retains the deletion action for archived project chats in the sidebar", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession({ ...request, workspaceId: "project" });
+  await runtime.archiveSession(id);
+  expect(runtime.listSessionSummaries()).toEqual([]);
+  expect(runtime.listSidebarSummaries()).toMatchObject([{ sessionId: id, projectId: "project" }]);
+  expect(await runtime.deleteSession(id, true)).toBe("protected");
+  expect(trashCalls).toHaveLength(0);
+});
+
+it("rechecks an identified reservation after a crash before first save", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const file = join(root, "state", "chat-sessions", id + ".json");
+  const draft = await readFile(file);
+  const { session } = await runtime.sendTurn(id, turn);
+  await runtime.waitForIdle(id);
+  await runtime.dispose();
+  await writeFile(file, draft);
+  await writeFile(file + ".reservation", JSON.stringify(session.originalFolder));
+  await start();
+  expect(await runtime.deletionFolder(id)).toBe(session.cwd);
+  expect(await runtime.deleteSession(id, true)).toBe("trashed");
+  await expect(readFile(file + ".reservation")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("protects a nested repository created after preview, including a linked worktree marker", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const { session: { cwd } } = await runtime.sendTurn(id, turn);
+  await runtime.waitForIdle(id);
+  expect(await runtime.deletionFolder(id)).toBe(cwd);
+  const repo = join(cwd, "src", "nested");
+  await mkdir(repo, { recursive: true });
+  await writeFile(join(repo, ".git"), "gitdir: elsewhere");
+  expect(await runtime.deletionFolder(id)).toBeNull();
+  expect(await runtime.deleteSession(id, true)).toBe("protected");
+  expect(await readFile(join(repo, ".git"), "utf8")).toBe("gitdir: elsewhere");
+  expect(trashCalls).toHaveLength(0);
+});
+
+it("protects files tracked by a repository above the chat directory", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const { session: { cwd } } = await runtime.sendTurn(id, turn);
+  await runtime.waitForIdle(id);
+  await mkdir(join(dirname(cwd), ".git"));
+  expect(await runtime.deletionFolder(id)).toBeNull();
+  expect(await runtime.deleteSession(id, true)).toBe("protected");
+  expect(await readFile(join(cwd, "ran"), "utf8")).toContain(cwd);
 });
