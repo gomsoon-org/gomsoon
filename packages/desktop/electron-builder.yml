@@ -10,12 +10,15 @@ directories:
   output: release
 files:
   - dist/**/*
+  - "!dist/native/team/**/*"
   - "!**/*.map"
   - "!**/*.test.*"
 # Loaded from disk, where its signature can be checked.
 asarUnpack:
   - dist/native/*.node
 extraResources:
+  - from: dist/native/team
+    to: team
   - from: ../web/dist
     to: web-dist
 publish:
@@ -27,6 +30,9 @@ mac:
   minimumSystemVersion: "13.0.0"
   category: public.app-category.developer-tools
   hardenedRuntime: true
+  sign: ./scripts/sign-team-guest.mjs
+  # Sealed by the app signature as data, never signed as an executable.
+  signIgnore: 'Contents/Resources/team/boot\.cpio$'
   notarize: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.inherit.plist

@@ -40,3 +40,5 @@ execFileSync(
   ],
   { stdio: "inherit" },
 );
+
+await import("./build-team-guest.mjs");

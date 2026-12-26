@@ -1,0 +1,22 @@
+{
+  "source": "https://alpinelinux.org/downloads/",
+  "version": "3.25.1",
+  "licenses": {
+    "linux-virt": "https://pkgs.alpinelinux.org/package/v3.25/main/aarch64/linux-virt",
+    "busybox": "https://pkgs.alpinelinux.org/package/v3.25/main/aarch64/busybox",
+    "terms": "https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html",
+    "distribution": "Download directly from Alpine on first use. Do not bundle the ISO, kernel or initramfs. Linux and BusyBox are GPL-2.0-only. Other components retain their individual licenses."
+  },
+  "arm64": {
+    "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-virt-3.25.1-aarch64.iso",
+    "sha256": "cf1d3e11b10a910f56c09f5c72209f895ad568cc1bf05518958c3d1675bd4ebd",
+    "kernel": "9704c5270982d8e4fabf85a9aa3a0457c130c582be47ec1b8396e784486a779a",
+    "initramfs": "ffaef9a2cdd0bb32a5605a79e7fdf4135f5b86c298eb0fd85ceb72498620e7c5"
+  },
+  "x64": {
+    "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-virt-3.25.1-x86_64.iso",
+    "sha256": "898a1dbca84095f8d154feb34c190d2e7d0c158057bf4013b41b666212d57352",
+    "kernel": "e0d2b6564c86a6979191387635e362b980ae948046dc0e4c85112064245adea2",
+    "initramfs": "718afe2799cb5f6470abe4a60fb7820233e5ccddd8fbeafa26627a8e4a139a88"
+  }
+}

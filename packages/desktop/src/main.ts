@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, Notification, powerMonitor, shell } from "electron";
 import { resolveGomsoonHome, startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
+import { configureGuestRuntime } from "@gomsoon/daemon/dist/team/guest.js";
 import { openOutside } from "./external-links.js";
 import { logToFile } from "./log-file.js";
 import { loginItemFor, startedAtLogin } from "./login-item.js";
@@ -123,6 +124,11 @@ logToFile(join(resolveGomsoonHome(), "logs"));
 
 app.whenReady().then(async () => {
   hydrateGuiProcessPath();
+  configureGuestRuntime({
+    resources: app.isPackaged ? join(process.resourcesPath, "team") : join(currentDir, "native", "team"),
+    cache: join(app.getPath("userData"), app.isPackaged ? "team-images" : "team-images-dev"),
+    packaged: app.isPackaged,
+  });
   const staticDir = resolveWebDistDir();
   try {
     runningDaemon = await startDaemon({
