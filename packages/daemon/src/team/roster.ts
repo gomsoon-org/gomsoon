@@ -7,9 +7,10 @@ import { randomUUID } from "node:crypto";
 import type { Actor, ChatSessionProvider } from "@gomsoon/protocol";
 import { dropShare } from "./egress.js";
 import { configureGuest } from "./guest-policy.js";
-import type { Guest } from "./guest.js";
+import { guestEgress, type Guest } from "./guest.js";
 import {
-  closeJournal, committed, createState, TeamError, transact, type TeamMember, type TeamState,
+  closeJournal, committed, createState, openShares, recordedShares, TeamError, transact, type TeamMember,
+  type TeamState,
 } from "./journal.js";
 import { login, revokeLogin } from "./login.js";
 import { providerOrigins } from "./network.js";
@@ -73,30 +74,59 @@ export async function actorFor(share: string, device: string): Promise<Actor | u
 interface Activity {
   member: string;
   cancel: () => void | Promise<void>;
+  /** A VM's network, which is cut as soon as access goes. */
+  network?: boolean;
+  /** The cancel now under way, so that overlapping removals share it. */
+  stopping?: Promise<void>;
 }
 
 /** What is running or connected for members of each share, by its own cancel handle. */
 const activities = new Map<string, Set<Activity>>();
+/** What a close could not confirm stopped, to try again. */
+const unfinished = new Set<() => Promise<unknown>>();
+
+function register(actor: Actor, activity: Activity): () => void {
+  if (!authorized(actor)) throw new TeamError("not_allowed");
+  const own = activities.get(actor.share) ?? new Set();
+  activities.set(actor.share, own.add(activity));
+  return () => void own.delete(activity);
+}
+
+function stop(share: string, activity: Activity): Promise<void> {
+  return activity.stopping ??= (async () => {
+    await activity.cancel();
+    activities.get(share)?.delete(activity);
+  })().finally(() => { activity.stopping = undefined; });
+}
+
+const belonging = (share: string, members: string[]) =>
+  [...activities.get(share) ?? []].filter((activity) => members.includes(activity.member));
 
 /**
  * Registers a connection, run or download so that losing access cancels it.
  * Throws when the actor already has none. Returns how to forget it.
  */
 export function track(actor: Actor, cancel: Activity["cancel"]): () => void {
-  if (!authorized(actor)) throw new TeamError("not_allowed");
-  const own = activities.get(actor.share) ?? new Set();
-  const activity = { member: actor.member, cancel };
-  activities.set(actor.share, own.add(activity));
-  return () => void own.delete(activity);
+  return register(actor, { member: actor.member, cancel });
 }
 
 /**
- * Gives a VM the share's network approvals, only while the actor has access.
- * Nothing runs between the check and the binding.
+ * Gives a project VM the share's network approvals, only while the actor has
+ * access. Losing access ends the VM's network and leaves the VM and its files
+ * to the run's own cancel. Returns how to forget a VM that is closed.
  */
-export async function bindGuest(actor: Actor, guest: Guest): Promise<void> {
+export async function bindGuest(actor: Actor, guest: Guest): Promise<() => void> {
   if (!authorized(actor)) throw new TeamError("not_allowed");
-  return configureGuest(guest, actor.share);
+  // Nothing runs between the check, the binding and the registration.
+  const bound = configureGuest(guest, actor.share);
+  const forget = register(actor, {
+    member: actor.member, network: true, cancel: () => guestEgress(guest).end(actor.share),
+  });
+  await bound.catch((error) => {
+    forget();
+    throw error;
+  });
+  return forget;
 }
 
 /**
@@ -111,26 +141,51 @@ export async function memberLogin(actor: Actor, provider: ChatSessionProvider): 
 
 const providers = Object.keys(providerOrigins) as ChatSessionProvider[];
 
+const signOuts = (share: string, members: string[]) => members.flatMap((member) =>
+  providers.map((provider) => () => revokeLogin({ share, member, provider })));
+
 /**
  * Stops what members who lost access still have going. Rejects when something
  * could not be confirmed stopped; calling again retries, and nothing is given
  * back meanwhile.
  */
 async function release(share: string, members: string[], ended: boolean): Promise<void> {
-  const own = activities.get(share);
-  const jobs = [...own ?? []].filter((a) => members.includes(a.member)).map(async (activity) => {
-    await activity.cancel();
-    own!.delete(activity);
-  });
+  const jobs = belonging(share, members).map((activity) => stop(share, activity));
   if (ended) jobs.push(dropShare(share));
-  for (const member of members) {
-    for (const provider of providers) jobs.push(revokeLogin({ share, member, provider }));
-  }
+  jobs.push(...signOuts(share, members).map((signOut) => signOut()));
   const results = await Promise.allSettled(jobs);
   if (results.some((result) => result.status === "rejected")) throw new TeamError("unavailable");
   await transact(share, (state) => {
     for (const member of state.members) if (members.includes(member.id)) member.cleanup = false;
   });
+}
+
+/** Runs what a close left, keeping what fails again. */
+function retire(jobs: (() => Promise<unknown>)[]): Promise<unknown>[] {
+  return [...new Set([...unfinished, ...jobs])].map(async (job) => {
+    unfinished.delete(job);
+    try {
+      await job();
+    } catch (error) {
+      unfinished.add(job);
+      throw error;
+    }
+  });
+}
+
+/**
+ * For the host itself, which needs no Actor for it: retries the cleanup that
+ * one share, or every share, still has recorded. It can only take away.
+ */
+export async function finishCleanup(share?: string): Promise<void> {
+  const shares = share === undefined ? await recordedShares() : [share];
+  const results = await Promise.allSettled([...retire([]), ...shares.map(async (id) => {
+    const left = await transact(id, (state) => ({
+      members: state.members.filter((m) => m.cleanup).map((m) => m.id), ended: state.ended,
+    }));
+    if (left.members.length) await release(id, left.members, left.ended);
+  })]);
+  if (results.some((result) => result.status === "rejected")) throw new TeamError("unavailable");
 }
 
 /** Saves a loss of access and then releases what it covered, even if saving failed. */
@@ -139,10 +194,17 @@ async function revoke(share: string, decide: (state: TeamState) => { members: st
   try {
     await transact(share, (state) => {
       decided = decide(state);
+      // Network access does not wait for the disk.
+      for (const activity of belonging(share, decided.members)) {
+        if (activity.network) void stop(share, activity).catch(() => {});
+      }
     });
-  } finally {
-    if (decided) await release(share, decided.members, decided.ended);
+  } catch (error) {
+    // A failed save is what to report, whatever the cleanup then does.
+    if (decided) await release(share, decided.members, decided.ended).catch(() => {});
+    throw error;
   }
+  await release(share, decided!.members, decided!.ended);
 }
 
 function withdraw(state: TeamState, member: TeamMember, as: "left" | "removed") {
@@ -195,11 +257,19 @@ export function endShare(owner: Actor): Promise<void> {
   });
 }
 
-/** For the daemon's shutdown: refuses everything, and cancels what is running. */
+/**
+ * For the daemon's shutdown. Nothing new starts from the call on. Then what is
+ * running is cancelled, sign-ins and network approvals are retired, and the
+ * record is written out. Rejects what could not be; calling again retries it.
+ */
 export async function closeTeam(): Promise<void> {
-  const running = [...activities.values()].flatMap((own) => [...own]);
-  activities.clear();
-  const closed = closeJournal();
-  await Promise.allSettled(running.map(async (activity) => activity.cancel()));
-  await closed;
+  const shares = openShares();
+  const saved = closeJournal();
+  const jobs = [...activities].flatMap(([share, own]) => [...own].map((activity) => () => stop(share, activity)));
+  for (const state of shares) {
+    jobs.push(() => dropShare(state.share), ...signOuts(state.share, state.members.map((m) => m.id)));
+  }
+  const [record, ...results] = await Promise.allSettled([saved, ...retire(jobs)]);
+  if (record!.status === "rejected") throw record!.reason;
+  if (results.some((result) => result.status === "rejected")) throw new TeamError("unavailable");
 }
