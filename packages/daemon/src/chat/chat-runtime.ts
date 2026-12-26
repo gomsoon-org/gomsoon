@@ -8,6 +8,7 @@ import {
   ACCESS_RANK,
   ChatSessionStateSchema,
   accountOrderScopeId,
+  privateWorkspaceId,
   type AccountSwitchedNotice,
   type AccountSwitchedWsEvent,
   type ChatMessage,
@@ -32,6 +33,7 @@ import {
   type SessionTranscript,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
+import { allocatePrivateFolder, isPrivateWorkspace, ownsPrivateWorkspace, verifyPrivateFolder } from "./private-folder.js";
 import {
   acpMcpServers,
   AGENT_TOOLS_SERVER,
@@ -231,7 +233,14 @@ export class ChatWorkspaceNotFoundError extends Error {
   }
 }
 
+export class ChatDirectoryError extends Error {
+  constructor(cause: unknown) {
+    super("The private chat folder could not be created or verified", { cause });
+  }
+}
+
 export interface ChatRuntimeOptions {
+  documentsDir?: string;
   homeDir: string;
   getConfig: () => DaemonConfig;
   baseEnv?: NodeJS.ProcessEnv;
@@ -690,6 +699,7 @@ const PLUGIN_NOTES_KEPT = 100;
 function cloneState(state: ChatSessionState): ChatSessionState {
   return {
     ...state,
+    ...(state.originalFolder ? { originalFolder: { ...state.originalFolder } } : {}),
     pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
     quotaWait: state.quotaWait ? { ...state.quotaWait } : null,
     accountSwitches: (state.accountSwitches ?? []).map((s) => ({ ...s })),
@@ -914,7 +924,9 @@ export class ChatRuntimeManager {
         if (!name.endsWith(".json")) continue;
         try {
           const raw = await readFile(join(sessionsDir, name), "utf8");
-          loaded.push(ChatSessionStateSchema.parse(JSON.parse(raw)));
+          const session = ChatSessionStateSchema.parse(JSON.parse(raw));
+          if (session.projectId === undefined) session.projectId = session.workspaceId;
+          loaded.push(session);
         } catch {
           // Skip malformed session file rather than blocking daemon boot.
         }
@@ -1226,6 +1238,7 @@ export class ChatRuntimeManager {
     return ChatSessionStateSchema.parse({
       sessionId: imported.id,
       workspaceId: imported.workspaceId,
+      projectId: imported.workspaceId,
       provider: imported.provider,
       nativeId: imported.nativeId,
       title: imported.title,
@@ -1250,21 +1263,36 @@ export class ChatRuntimeManager {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
     }
-    const workspace = this.options.resolveWorkspace(request.workspaceId);
-    if (!workspace || workspace.archivedAt || this.options.isRemoving?.(workspace.cwd)) {
-      throw new ChatWorkspaceNotFoundError(request.workspaceId);
-    }
-
     const now = new Date().toISOString();
     const sessionId = `chat-${randomUUID()}`;
+    const parent = origin.parentSessionId ? this.sessions.get(origin.parentSessionId) : undefined;
+    let workspaceId = request.workspaceId;
+    let projectId = request.workspaceId;
+    let cwd: string;
+    if (workspaceId === null) {
+      workspaceId = privateWorkspaceId(sessionId);
+      cwd = "";
+    } else if (parent && ownsPrivateWorkspace(parent, workspaceId)) {
+      // Only an agent started by a chat in this folder may inherit it.
+      projectId = null;
+      cwd = parent.cwd;
+    } else {
+      const workspace = this.options.resolveWorkspace(workspaceId);
+      if (!workspace || workspace.archivedAt) throw new ChatWorkspaceNotFoundError(workspaceId);
+      workspaceId = projectId = workspace.id;
+      cwd = workspace.cwd;
+    }
+    if (cwd && this.options.isRemoving?.(cwd)) throw new ChatWorkspaceNotFoundError(workspaceId);
+
     const state: ChatSessionState = ChatSessionStateSchema.parse({
       sessionId,
-      workspaceId: workspace.id,
+      workspaceId,
+      projectId,
       provider: request.provider,
       nativeId: null,
       title: request.title ?? "New chat",
       parentSessionId: origin.parentSessionId,
-      cwd: workspace.cwd,
+      cwd,
       model:
         request.provider === "antigravity"
           ? agyModelId(request.model, request.reasoningEffort)
@@ -1375,6 +1403,20 @@ export class ChatRuntimeManager {
       }
       // The mode may have changed while this message waited.
       refuseWiderAccess();
+      if (isPrivateWorkspace(state)) {
+        try {
+          if (state.cwd) {
+            verifyPrivateFolder(state, this.sessions);
+          } else {
+            const title = state.title === "New chat" ? deriveTitle(request.prompt || files[0]!.name) : state.title;
+            const file = this.sessionFilePath(sessionId);
+            if (!file) throw new Error("Invalid draft ID");
+            allocatePrivateFolder(state, title, file + ".reservation", this.options.isRemoving, this.options.documentsDir);
+          }
+        } catch (error) {
+          throw new ChatDirectoryError(error);
+        }
+      }
     } catch (err) {
       hold?.release();
       throw err;
@@ -1461,6 +1503,10 @@ export class ChatRuntimeManager {
     };
     try {
       await this.persistSession(state);
+      if (firstMessage && state.originalFolder) {
+        const file = this.sessionFilePath(sessionId);
+        if (file) await unlink(file + ".reservation").catch(() => undefined);
+      }
       if (firstMessage && this.options.resolveWorkspace(state.workspaceId)?.pendingBranch) {
         const nameBranch = await this.options.prepareBranchNaming?.(state.workspaceId).catch(() => null);
         if (nameBranch && request.prompt.trim()) {
@@ -1815,6 +1861,12 @@ export class ChatRuntimeManager {
     }
     this.bumpRevision(state);
     void this.persistSession(state).catch(() => undefined);
+  }
+
+  private launchDirectory(state: ChatSessionState): string {
+    if (isPrivateWorkspace(state)) verifyPrivateFolder(state, this.sessions);
+    if (!state.cwd) throw new Error("Missing chat directory");
+    return state.cwd;
   }
 
   private async executeTurn(
@@ -2582,7 +2634,7 @@ export class ChatRuntimeManager {
 
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
-      cwd: state.cwd,
+      cwd: this.launchDirectory(state),
       env: withToolToken(env, run.agentTools),
       shell: false,
       detached: process.platform !== "win32",
@@ -2999,7 +3051,7 @@ export class ChatRuntimeManager {
       : [...prefixArgs, "app-server"];
 
     const child = spawn(binaryPath, args, {
-      cwd: state.cwd,
+      cwd: this.launchDirectory(state),
       env: withToolToken(env, run.agentTools),
       shell: false,
       detached: process.platform !== "win32",
@@ -3497,7 +3549,7 @@ export class ChatRuntimeManager {
 
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
-      cwd: state.cwd,
+      cwd: this.launchDirectory(state),
       env: withToolToken(env, run.agentTools),
       shell: false,
       detached: process.platform !== "win32",
@@ -3721,7 +3773,7 @@ export class ChatRuntimeManager {
     }
 
     const child = spawn(binaryPath, args, {
-      cwd: state.cwd,
+      cwd: this.launchDirectory(state),
       env: { ...withToolToken(env, null), NO_BROWSER: "true" },
       shell: false,
       detached: process.platform !== "win32",

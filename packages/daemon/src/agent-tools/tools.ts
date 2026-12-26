@@ -1,3 +1,4 @@
+import { ownsPrivateWorkspace } from "../chat/private-folder.js";
 /** The built-in tools. Later features add their own through `AgentToolRegistry.register`. */
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
@@ -219,8 +220,14 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
     return record;
   };
   const ownWorkspaceId = (context: ToolContext) => agent(context.callerSessionId).workspaceId;
-  const chosenWorkspace = (args: Record<string, unknown>, context: ToolContext) =>
-    workspace(args["workspaceId"] ?? ownWorkspaceId(context));
+  const chosenWorkspace = (args: Record<string, unknown>, context: ToolContext) => {
+    const caller = agent(context.callerSessionId);
+    const id = args["workspaceId"] ?? caller.workspaceId;
+    if (ownsPrivateWorkspace(caller, id)) {
+      return { id: caller.workspaceId, cwd: caller.cwd };
+    }
+    return workspace(id);
+  };
 
   const named = (state: ChatSessionState) => `"${oneLine(state.title)}"`;
   const about = (verb: string) => (args: Record<string, unknown>) => {
