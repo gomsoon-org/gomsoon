@@ -72,7 +72,7 @@ A workspace can be a new git worktree of a repository, so that agents work on th
 - A folder whose state git cannot tell, a locked worktree, or a folder holding a repository that worktrees elsewhere depend on is kept.
 - A worktree that Gomsoon did not make can be opened. Archiving it only takes it off the list, and its folder is never deleted.
 - Paired devices can do all of this.
-- Agents do it with `create_workspace` and `archive_workspace`. Archiving fails when something would be lost or stopped, unless the agent passes `force`, which needs no approval of its own. When approval is required, the card for a forced archive lists what would be lost or stopped, and allowing it covers only that. A locked worktree is kept even then.
+- Agents do it with `create_workspace` and `archive_workspace`. Archiving fails when something would be lost or stopped, unless the agent passes `force`, which needs no approval of its own. When approval is required, the card for a forced archive lists what would be lost or stopped, and allowing it covers only that. A locked worktree is kept even then. If a plugin tool is still working in the folder or a subfolder, deletion must wait for it to finish or the plugin to stop, even with `force`.
 
 ## Schedules
 

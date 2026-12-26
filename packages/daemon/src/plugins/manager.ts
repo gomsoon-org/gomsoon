@@ -47,6 +47,7 @@ export interface PluginManagerOptions {
   agentToolsEnabled?: () => boolean;
   /** Tests point GitHub repositories at local ones. */
   githubUrl?: (repository: string) => string;
+  beginTool?: (folder: string) => () => void;
   timing?: Partial<PluginTiming>;
 }
 
@@ -632,7 +633,7 @@ export class PluginManager {
             if (!process || runtime.status !== "running") throw new Error(`The plugin ${name} is not running`);
             const agent = this.options.agentFor(context.callerSessionId);
             if (!agent) throw new Error("The calling agent was not found");
-            return process.call(tool.name, args, agent);
+            return process.call(tool.name, args, agent, this.options.beginTool?.(agent.directory));
           },
         }),
       );

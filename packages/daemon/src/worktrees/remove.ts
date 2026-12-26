@@ -79,7 +79,7 @@ export async function removeWorktree(
 
   const env = await resolveFilterNeutralizationEnv(path);
   const gitDir = (await mustGit(path, ["rev-parse", "--absolute-git-dir"])).replace(/\n$/, "");
-  const keptRefs = await keepLooseCommits(path, gitDir, inspection.head, env);
+  const keptRefs = await keepLooseCommits(path, gitDir, commonDir, inspection.head, env);
   // Git refuses a worktree with this folder even when nothing is in it. Only an empty one goes.
   await rmdir(join(gitDir, "modules")).catch(() => {});
 

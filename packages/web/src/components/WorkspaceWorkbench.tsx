@@ -30,6 +30,8 @@ import { ChatTimeline } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { PtyTerminal } from "./PtyTerminal";
 import { useBackHandler } from "../lib/back-stack";
+import { TerminalTabs } from "./worktrees/TerminalTabs";
+import { workspaceTerminal } from "./worktrees/setup-view";
 import { SetupCard } from "./worktrees/SetupCard";
 
 export interface WorkspaceWorkbenchProps {
@@ -124,13 +126,25 @@ export function WorkspaceWorkbench({
   const shownWorkspaceRef = useRef(workspace.id);
   shownWorkspaceRef.current = workspace.id;
   // Setup output stays in view after the commands end, even beside a running shell.
-  const [setupTerminalId, setSetupTerminalId] = useState<string | null>(null);
+  const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null);
 
-  const activeTerminal =
-    terminals.find((t) => t.workspaceId === workspace.id && t.id === setupTerminalId) ??
-    terminals.find((t) => t.workspaceId === workspace.id && t.status === "running") ??
-    terminals.find((t) => t.workspaceId === workspace.id) ??
-    null;
+  const [shellIds, setShellIds] = useState<Record<string, string>>({});
+  const activeTerminal = workspaceTerminal(terminals, workspace.id, selectedTerminalId);
+
+  const hasShell = terminals.some((item) => item.workspaceId === workspace.id && !item.purpose);
+  const terminalTabs = hasShell && (
+    <TerminalTabs
+      terminals={terminals}
+      active={activeTerminal}
+      shellId={shellIds[workspace.id]}
+      onSelect={(id) => {
+        if (activeTerminal && !activeTerminal.purpose) {
+          setShellIds((ids) => ({ ...ids, [workspace.id]: activeTerminal.id }));
+        }
+        setSelectedTerminalId(id);
+      }}
+    />
+  );
 
   // Clear previous diff immediately on workspace or scope change so stale data never flashes.
   useEffect(() => {
@@ -180,7 +194,7 @@ export function WorkspaceWorkbench({
     const { setup } = await decideWorkspaceSetup(workspaceId, { hash: pendingSetup.hash, run });
     setAnsweredSetup(setupKey);
     if (setup.status !== "running" || shownWorkspaceRef.current !== workspaceId) return;
-    setSetupTerminalId(setup.terminalId);
+    setSelectedTerminalId(setup.terminalId);
     // The pane opens before the new terminal is listed; it must not add a shell.
     termAutoSpawnedWsRef.current = workspaceId;
     if (window.matchMedia("(max-width: 860px)").matches) setMobileTab("terminal");
@@ -188,13 +202,15 @@ export function WorkspaceWorkbench({
   };
 
   const handleCreateTerminal = useCallback(
-    async (cols: number, rows: number) => {
+    async (cols: number, rows: number, replaceShellId?: string) => {
       termSuppressedWsRef.current = null;
-      setSetupTerminalId(null);
       setTermCreating(true);
       setTermError(null);
       try {
-        await createTerminal({ workspaceId: workspace.id, cols, rows });
+        if (replaceShellId) await deleteTerminal(replaceShellId).catch(() => undefined);
+        const created = await createTerminal({ workspaceId: workspace.id, cols, rows });
+        setShellIds((ids) => ({ ...ids, [workspace.id]: created.id }));
+        if (shownWorkspaceRef.current === workspace.id) setSelectedTerminalId(created.id);
       } catch (err) {
         termSuppressedWsRef.current = workspace.id;
         setTermError(err instanceof Error ? err.message : String(err));
@@ -205,25 +221,8 @@ export function WorkspaceWorkbench({
     [workspace.id],
   );
 
-  const handleRestartTerminal = useCallback(
-    async (cols: number, rows: number) => {
-      termSuppressedWsRef.current = null;
-      setTermCreating(true);
-      setTermError(null);
-      try {
-        if (activeTerminal) {
-          await deleteTerminal(activeTerminal.id).catch(() => undefined);
-        }
-        await createTerminal({ workspaceId: workspace.id, cols, rows });
-      } catch (err) {
-        termSuppressedWsRef.current = workspace.id;
-        setTermError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setTermCreating(false);
-      }
-    },
-    [activeTerminal, workspace.id],
-  );
+  const handleRestartTerminal = (cols: number, rows: number) =>
+    handleCreateTerminal(cols, rows, activeTerminal?.purpose ? undefined : activeTerminal?.id);
 
   const handleKillTerminal = useCallback(
     async (terminalId: string) => {
@@ -397,6 +396,7 @@ export function WorkspaceWorkbench({
               <SetupCard
                 key={setupKey}
                 commands={pendingSetup.commands}
+                startError={pendingSetup.startError}
                 onDecide={handleSetupDecision}
               />
             ) : null}
@@ -451,6 +451,8 @@ export function WorkspaceWorkbench({
               <PtyTerminal
                 workspaceId={workspace.id}
                 cwd={workspace.cwd}
+                key={activeTerminal?.id}
+                tabs={terminalTabs}
                 terminal={activeTerminal}
                 wsClient={wsClient}
                 wsConnected={wsConnected && connectionReady}
@@ -470,6 +472,8 @@ export function WorkspaceWorkbench({
             <PtyTerminal
               workspaceId={workspace.id}
               cwd={workspace.cwd}
+              key={activeTerminal?.id}
+              tabs={terminalTabs}
               terminal={activeTerminal}
               wsClient={wsClient}
               wsConnected={wsConnected && connectionReady}

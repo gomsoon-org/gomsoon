@@ -8,6 +8,7 @@ import { TerminalReplay } from "../lib/terminal-replay";
 import { SharedTerminalSize } from "../lib/terminal-size";
 
 export interface PtyTerminalProps {
+  tabs?: React.ReactNode;
   workspaceId: string;
   cwd: string;
   terminal: TerminalSessionSummary | null;
@@ -53,6 +54,7 @@ function shrinkToPane(pane: HTMLElement, shrink: boolean): void {
 }
 
 export function PtyTerminal({
+  tabs,
   cwd,
   terminal,
   wsClient,
@@ -248,6 +250,7 @@ export function PtyTerminal({
 
   return (
     <div className="ws-term-pane" aria-label="Embedded PTY terminal">
+      {tabs}
       <div className="ws-term-bar gm-mono">
         <span className="ws-term-title">
           <span
@@ -286,14 +289,16 @@ export function PtyTerminal({
               >
                 Clear
               </button>
-              <button
-                type="button"
-                className="ws-key-btn"
-                disabled={creating}
-                onClick={() => onRestartTerminal(...roomForNew())}
-              >
-                Restart
-              </button>
+              {(!terminal.purpose || !tabs) && (
+                <button
+                  type="button"
+                  className="ws-key-btn"
+                  disabled={creating}
+                  onClick={() => terminal.purpose ? onCreateTerminal(...roomForNew()) : onRestartTerminal(...roomForNew())}
+                >
+                  {terminal.purpose ? "Start shell" : "Restart"}
+                </button>
+              )}
               <button
                 type="button"
                 className="ws-key-btn"

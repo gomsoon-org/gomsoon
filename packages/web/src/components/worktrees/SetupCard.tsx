@@ -1,3 +1,4 @@
+import { setupClipped } from "./setup-view";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 
 /**
@@ -73,12 +74,13 @@ export function SetupCardView({
 }
 
 export interface SetupCardProps {
+  startError?: string;
   commands: string[];
   /** Answers the request. Resolves once the daemon has taken the answer. */
   onDecide: (run: boolean) => Promise<void>;
 }
 
-export function SetupCard({ commands, onDecide }: SetupCardProps) {
+export function SetupCard({ commands, onDecide, startError }: SetupCardProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [clipped, setClipped] = useState(false);
@@ -89,7 +91,7 @@ export function SetupCard({ commands, onDecide }: SetupCardProps) {
   useLayoutEffect(() => {
     const boxes = [cardRef.current, commandsRef.current].filter((box) => box !== null);
     const measure = () =>
-      setClipped(boxes.some((box) => box.scrollHeight > box.clientHeight + 1));
+      setClipped(boxes.some(setupClipped));
     measure();
     const observer = new ResizeObserver(measure);
     for (const box of boxes) observer.observe(box);
@@ -110,7 +112,7 @@ export function SetupCard({ commands, onDecide }: SetupCardProps) {
       commands={commands}
       busy={busy}
       clipped={clipped}
-      error={error}
+      error={error ?? startError ?? null}
       onDecide={decide}
       cardRef={cardRef}
       commandsRef={commandsRef}
