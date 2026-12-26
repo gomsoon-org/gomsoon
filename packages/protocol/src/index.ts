@@ -544,6 +544,13 @@ export const CreateChatSessionRequestSchema = z.object({
 });
 export type CreateChatSessionRequest = z.infer<typeof CreateChatSessionRequestSchema>;
 
+/** Pass the destination workspace ID, or null to unassign and keep the last execution workspace. */
+export const MoveChatSessionRequestSchema = z.strictObject({
+  projectId: z.string().trim().min(1).nullable(),
+  revision: z.number().int().nonnegative(),
+});
+export type MoveChatSessionRequest = z.infer<typeof MoveChatSessionRequestSchema>;
+
 const sendTurnFields = z.object({
   /** May be empty when the message carries attachments. */
   prompt: z.string().trim(),
@@ -761,6 +768,8 @@ export const ChatSessionStateSchema = z.object({
   projectId: z.string().min(1).nullable().optional(),
   originalFolder: OriginalChatFolderSchema.optional(),
   createdAt: z.string().datetime().optional(),
+  /** Still awaiting the first successful turn in a moved chat's new directory. */
+  pendingDirectoryChange: z.literal(true).optional(),
   provider: ChatSessionProviderSchema,
   nativeId: z.string().min(1).nullable().optional(),
   /** The account a turn's error is about. Like every account field, it stays on the Mac. */
