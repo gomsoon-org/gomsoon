@@ -13,6 +13,26 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.3",
+    date: "2026-12-26",
+    summary: "Your first chat can name a new worktree branch.",
+    changes: [
+      "Leave the branch name blank to start with an adjective and a capital city. Gomsoon asks the same account for a name based on your first message. It keeps names you type and leaves the folder in place.",
+      "In Codex Auto mode, Gomsoon asks before its built-in agent tools make changes outside the sandbox.",
+      "Imported Antigravity chats show what you typed without the extra metadata.",
+    ],
+  },
+  {
+    version: "0.1.2",
+    date: "2026-12-25",
+    summary: "Choose an account order for each workspace and get notifications on your Android phone.",
+    changes: [
+      "Set the order of accounts for each provider in a workspace. A repository and its worktrees share that order.",
+      "Turn on notifications after pairing your phone. Tap a notification to open its chat.",
+      "When a relay route is full, the relay makes room for a new connection by removing stale clients.",
+    ],
+  },
+  {
     version: "0.1.1",
     date: "2026-12-25",
     summary: "Better chats and terminals on a paired phone, above all on a slow connection.",
