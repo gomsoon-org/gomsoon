@@ -13,6 +13,15 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.4",
+    date: "2026-12-26",
+    summary: "Run cleanup commands before deleting a worktree.",
+    changes: [
+      "Add worktree.teardown commands to gomsoon.json to stop local services. Choose whether to run them or skip cleanup when you delete the folder.",
+      "Agents run only cleanup commands you approved as a list for that repository. If cleanup fails, the folder stays until you decide what to do.",
+    ],
+  },
+  {
     version: "0.1.3",
     date: "2026-12-26",
     summary: "Your first chat can name a new worktree branch.",
