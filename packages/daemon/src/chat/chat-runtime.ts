@@ -43,6 +43,7 @@ import {
   withToolToken,
   type AgentToolsConnection,
 } from "../agent-tools/launch.js";
+import type { ToolCaller } from "../agent-tools/registry.js";
 import { describeGit } from "../worktrees/describe.js";
 import {
   buildStructuredContextHandoff,
@@ -245,7 +246,7 @@ export interface ChatRuntimeOptions {
   onEvent?: (event: ChatRuntimeEvent) => void;
   /** Gives a turn access to the built-in agent tools; null when they are off. */
   agentTools?: {
-    open(input: { sessionId: string; mode: PermissionMode }): AgentToolsConnection | null;
+    open(context: ToolCaller): AgentToolsConnection | null;
   };
 }
 
@@ -1142,7 +1143,7 @@ export class ChatRuntimeManager {
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
   }
 
-  /** Asks the user before a built-in tool changes something for a chat in ask mode. */
+  /** Applies the ask-mode approval rules to a changing agent tool. */
   requestToolPermission(
     sessionId: string,
     info: {
@@ -1803,7 +1804,8 @@ export class ChatRuntimeManager {
     input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
   ): Promise<void> {
     run.agentTools = this.options.agentTools?.open({
-      sessionId: state.sessionId,
+      callerSessionId: state.sessionId,
+      provider: state.provider,
       mode: input.mode,
     });
     try {

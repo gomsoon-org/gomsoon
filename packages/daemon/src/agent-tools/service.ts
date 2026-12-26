@@ -5,12 +5,12 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
-import type { ImportedSessionRecord, PermissionMode } from "@gomsoon/protocol";
+import type { ImportedSessionRecord } from "@gomsoon/protocol";
 import type { ChatRuntimeEvent, ChatRuntimeManager } from "../chat/chat-runtime.js";
 import type { AgentToolsConnection } from "./launch.js";
 import { createMcpEndpoint } from "./mcp-endpoint.js";
 import { AgentNotifications, type NotificationPort } from "./notifications.js";
-import { AgentToolRegistry, type ToolContext } from "./registry.js";
+import { AgentToolRegistry, type ToolCaller } from "./registry.js";
 import { builtInTools, type AgentToolDeps } from "./tools.js";
 
 export type AgentToolsOptions = Omit<
@@ -25,7 +25,7 @@ export type AgentToolsOptions = Omit<
 
 export class AgentToolsService {
   readonly registry: AgentToolRegistry;
-  private readonly tokens = new Map<string, ToolContext>();
+  private readonly tokens = new Map<string, ToolCaller>();
   private chat?: ChatRuntimeManager;
   private notifications?: AgentNotifications;
   private endpoint?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
@@ -106,16 +106,16 @@ export class AgentToolsService {
     return this.options.getConfig().agentTools?.enabled !== false;
   }
 
-  /** A token for one turn. It carries the access mode that turn runs in. */
-  open(input: { sessionId: string; mode: PermissionMode }): AgentToolsConnection | null {
+  /** A token for one turn. It carries the provider and access mode of that turn. */
+  open(context: ToolCaller): AgentToolsConnection | null {
     const url = this.options.getUrl();
     if (!url || this.closing || !this.enabled()) return null;
     const token = randomBytes(32).toString("base64url");
-    this.tokens.set(token, { callerSessionId: input.sessionId, mode: input.mode });
+    this.tokens.set(token, context);
     return { url, token, close: () => void this.tokens.delete(token) };
   }
 
-  private authenticate(token: string): ToolContext | null {
+  private authenticate(token: string): ToolCaller | null {
     const context = this.tokens.get(token);
     if (!context || !this.enabled()) return null;
     return this.chat?.isArchived(context.callerSessionId) ? null : context;
