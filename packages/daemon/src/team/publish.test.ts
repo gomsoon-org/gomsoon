@@ -10,7 +10,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { rmSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import {
   appendFile, chmod, cp, link, lstat, mkdir, mkdtemp, open as openFile, readdir, readFile, readlink, realpath, rename,
   rm, symlink, unlink, writeFile,
@@ -1348,6 +1348,240 @@ describe("what was moved aside", () => {
     const [copies] = await readdir(join(home, "team-files"));
     expect(await readFile(join(home, "team-files", copies!, "apply", "old-1"), "utf8")).toBe("ONE" + five().slice(3));
   });
+});
+
+/** Puts an empty folder where the project, or the folder of `app.ts`, was. Its whole listing must stay as it is. */
+async function exchange(which: "project" | "file"): Promise<() => Promise<string[]>> {
+  const at = which === "project" ? repo : join(repo, "src");
+  const moved = at + "-moved";
+  renameSync(at, moved);
+  if (which === "project") temporary.push(moved);
+  mkdirSync(which === "project" ? join(repo, "src") : at, { recursive: true });
+  return async () => (await readdir(at, { recursive: true })).sort();
+}
+const untouched = (which: "project" | "file") => (which === "project" ? ["src"] : []);
+/** Puts the folder that `exchange` moved away back where it was. */
+async function moveBack(which: "project" | "file") {
+  const at = which === "project" ? repo : join(repo, "src");
+  await rm(at, { recursive: true });
+  await rename(at + "-moved", at);
+}
+const blocked = () => vi.waitUntil(async () => (await record()).applications?.[0]?.phase === "blocked", patience);
+/** A file kept in the run's own folder. */
+async function copy(name: string): Promise<string> {
+  const [copies] = await readdir(join(home, "team-files"));
+  return readFile(join(home, "team-files", copies!, "apply", name), "utf8");
+}
+const retried = (run: string) => vi.waitUntil(async () =>
+  (await publish(member, { runId: run, tree: "ws-1", paths: [], status: "apply" })) === "applied", patience);
+
+describe.each(["project", "file"] as const)("an empty %s folder put where the old one was", (which) => {
+  const path = () => join(repo, "src/app.ts");
+
+  it("gets no new file once the original has been moved out", async () => {
+    let listing: (() => Promise<string[]>) | undefined;
+    disk.after = async (_op, from, to) => {
+      if (!listing && from === path() && to !== path()) listing = await exchange(which);
+    };
+    const run = await done(member, change);
+    await blocked();
+    expect(await listing!()).toEqual(untouched(which));
+    expect(await copy("old-1")).toBe(five());
+
+    await moveBack(which);
+    await retried(run);
+    await appliedOnce(run);
+  });
+
+  it("gets nothing linked once the file to link has been made beside the path", async () => {
+    let listing: (() => Promise<string[]>) | undefined;
+    disk.before = async (op, from, to) => {
+      if (op === "rename" && crosses(from, to)) throw failing("EXDEV");
+    };
+    let syncs = 0;
+    let exchanged: Promise<() => Promise<string[]>> | undefined;
+    // Its second sync is the last thing done to it before it is linked.
+    disk.syncing = (file) => {
+      if (file.startsWith(join(repo, "src/.gomsoon-apply-")) && file.endsWith("-1") && ++syncs === 2) {
+        exchanged = exchange(which);
+      }
+    };
+    const run = await done(member, change);
+    await vi.waitUntil(() => exchanged, patience);
+    // Answers once the pass that met it is over, which takes the record up again at once.
+    await publish(member, { runId: run, tree: "ws-1", paths: [], status: "apply" });
+    expect((await record()).applications?.[0]?.phase).toBe("blocked");
+    listing = await exchanged!;
+    expect(await listing()).toEqual(untouched(which));
+
+    disk.syncing = undefined;
+    await moveBack(which);
+    await retried(run);
+    await appliedOnce(run);
+  });
+
+  it("gets no original put back while a change is being taken back", async () => {
+    let exchanged: Promise<() => Promise<string[]>> | undefined;
+    disk.before = async (_op, _from, to) => {
+      if (to === join(repo, "src/new/added.ts")) throw failing("ENOSPC");
+    };
+    // What was written has just been taken out, and the original comes next.
+    disk.after = async (_op, from, to) => {
+      if (!exchanged && from === path() && to.endsWith("/apply/gone-1")) exchanged = exchange(which);
+    };
+    await done(member, change);
+    await blocked();
+    expect(await (await exchanged!)()).toEqual(untouched(which));
+    expect(await copy("old-1")).toBe(five());
+  });
+});
+
+describe("a folder put in just as a change is about to be taken back", () => {
+  it("has nothing taken out of it or put into it", async () => {
+    let made = false;
+    disk.before = async (_op, _from, to) => {
+      if (to === join(repo, "src/new/added.ts")) throw failing("ENOSPC");
+    };
+    disk.syncing = (file) => {
+      if (made || !file.endsWith("/apply/progress") || !readFileSync(file, "utf8").includes("\n~1\n")) return;
+      made = true;
+      renameSync(join(repo, "src"), join(repo, "src-moved"));
+      mkdirSync(join(repo, "src"));
+      writeFileSync(join(repo, "src/app.ts"), five("changed"));
+    };
+    await done(member, change);
+    await blocked();
+    expect(await readdir(join(repo, "src"))).toEqual(["app.ts"]);
+    expect(await readFile(join(repo, "src/app.ts"), "utf8")).toBe(five("changed"));
+    expect(await copy("old-1")).toBe(five());
+  });
+});
+
+describe("a folder the owner made on the way after the writing was prepared", () => {
+  const made = () => join(repo, "src/new");
+  /** Makes it just as the writing is decided. */
+  const make: NonNullable<typeof disk.after> = async (op, from) => {
+    if ((await phaseSaved(op, from)) === "writing" && !(await isThere(made()))) await mkdir(made());
+  };
+
+  it("is not written in once another has taken its place, without comparing again", async () => {
+    let prepared = 0;
+    let comparisons = 0;
+    disk.after = async (op, from, to) => {
+      await make(op, from, to);
+      if ((await phaseSaved(op, from)) === "prepared") prepared++;
+      if (to === join(made(), "added.ts")) comparisons ||= prepared;
+    };
+    let exchanged = false;
+    disk.syncing = (file) => {
+      if (exchanged || !file.endsWith("/apply/progress") || !readFileSync(file, "utf8").includes("\n+2\n")) return;
+      exchanged = true;
+      renameSync(made(), made() + "-moved");
+      mkdirSync(made());
+    };
+    const run = await done(member, change);
+    await appliedOnce(run);
+    expect(comparisons).toBe(2);
+  });
+
+  it("is still the one looked for after a restart", async () => {
+    await dieAt(async (_op, _from, to) => to === join(made(), "added.ts"), "before", () => {
+      disk.after = make;
+      return done(member, change);
+    });
+    await rename(made(), made() + "-moved");
+    await mkdir(made());
+    await open();
+    await blocked();
+    expect(await readdir(made())).toEqual([]);
+  });
+});
+
+describe("a folder that cannot be synced after something is put in it", () => {
+  const adds = edit({ "src/added.ts": "added\n" });
+  const oneMore = { ...before, "src/added.ts": "added\n" };
+  it.each([
+    // What is written, where, at which step, to end with, and whether its folder stays when taken back.
+    ["a replaced file", change, "src/app.ts", 1, after, true],
+    ["a new file", adds, "src/added.ts", 0, oneMore, true],
+    ["a new file in a new folder", change, "src/new/added.ts", 2, after, false],
+  ] as const)("does not let %s be noted as written or the change be called done", async (
+    _name, work, path, step, expected, stays,
+  ) => {
+    let refuse = true;
+    let linked = false;
+    let noted = false;
+    let refused = 0;
+    let prepared = 0;
+    disk.after = async (op, from, to) => {
+      if (to === join(repo, path) && from !== to) linked = true;
+      if ((await phaseSaved(op, from)) === "prepared") prepared++;
+    };
+    disk.syncing = (file) => {
+      if (refuse && file.endsWith("/apply/progress")) {
+        noted ||= readFileSync(file, "utf8").includes(`\n=${step}\n`);
+      }
+      if (!refuse || !linked || file !== dirname(join(repo, path))) return;
+      refused++;
+      throw failing("EIO");
+    };
+    const run = await done(member, work);
+    // The third refusal is in a later attempt, a second after the first.
+    await vi.waitUntil(() => refused >= 3, patience);
+    expect(noted).toBe(false);
+    expect((await entryOf(run))?.state).not.toBe("applied");
+    // A folder made for the run goes when it is taken back, and then there is nothing left to sync.
+    if (stays) {
+      expect((await record()).applications?.[0]?.phase).toBe("writing");
+      expect(prepared).toBe(1);
+    }
+    refuse = false;
+    await retried(run);
+    await applied(run);
+    expect(await files(repo)).toEqual(expected);
+  }, 15_000);
+
+  it("does not let the change be called done after a restart", async () => {
+    const run = await dieAt(afterWrite(3));
+    let refused = 0;
+    let refuse = true;
+    disk.syncing = (file) => {
+      if (!refuse || file !== join(repo, "src/new")) return;
+      refused++;
+      throw failing("EIO");
+    };
+    await open();
+    await vi.waitUntil(() => refused, patience);
+    expect((await record()).applications?.[0]?.phase).toBe("writing");
+    expect((await entryOf(run))?.state).not.toBe("applied");
+    expect(await copy("old-1")).toBe(five());
+    refuse = false;
+    await retried(run);
+    await appliedOnce(run);
+  });
+
+  it("keeps the moved original until what it was put back as is on disk", async () => {
+    let refuse = true;
+    let back = false;
+    let refused = 0;
+    disk.before = async (_op, _from, to) => {
+      if (refuse && to === join(repo, "src/new/added.ts")) throw failing("ENOSPC");
+    };
+    disk.after = async (_op, from, to) => {
+      if (from.endsWith("/apply/old-1") && to === join(repo, "src/app.ts")) back = true;
+    };
+    disk.syncing = (file) => {
+      if (!refuse || !back || file !== join(repo, "src")) return;
+      refused++;
+      throw failing("EIO");
+    };
+    const run = await done(member, change);
+    await vi.waitUntil(() => refused >= 2, patience);
+    expect(await copy("old-1")).toBe(five());
+    refuse = false;
+    await retried(run);
+    await appliedOnce(run);
+  }, 15_000);
 });
 
 describe("a record that cannot be read just now", () => {

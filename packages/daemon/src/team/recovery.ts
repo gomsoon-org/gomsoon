@@ -7,10 +7,12 @@
  * step, and then looked at: an edit saved since the last look is put back. The
  * new file then goes only where nothing is. What was moved out is kept until the
  * whole change is in, and taking back returns that very file. Every path, also one
- * with nothing to write, is looked at again before the change is called done, and
- * the tree's folder before each step. A change made elsewhere is never written
- * over: where it stands on a noted path the folder is closed, anywhere else what
- * was written comes out again.
+ * with nothing to write, is looked at again before the change is called done. The
+ * tree's folder and those above the path are looked at right before each call
+ * that puts a file there or takes one out. A written folder is synced before the
+ * write is noted or another name of the file goes.
+ * A change made elsewhere is never written over: where it stands on a noted path
+ * the folder is closed, anywhere else what was written comes out again.
  *
  * What this does not give. A step is several calls, so a path can be seen without
  * its file between them, and a folder exchanged between the last look and the
@@ -62,7 +64,7 @@ type Found = LiveState | { type: "alias" | "other" };
 /** A change made elsewhere stands where a step would write. */
 class Elsewhere extends Error {}
 
-/** The folder at the tree's path is not the one being written. */
+/** The folder at the tree's path, or one above a step's path, is not the one being written. */
 class Moved extends Elsewhere {}
 
 /** What one `applied` event can carry. */
@@ -273,14 +275,15 @@ async function addNote(folder: string, line: string): Promise<void> {
 
 const note = (folder: string, step: number, mark: "+" | "-" | "=" | "~") => addNote(folder, mark + step);
 
-async function noteMade({ root, folder }: Writing, path: string): Promise<Made> {
+/** `#`: a folder that was found on the way, held to like one made here (`@`) but never removed. */
+async function noteMade({ root, folder }: Writing, path: string, kind: "@" | "#" = "@"): Promise<Made> {
   const made: Made = { at: relative(root, path), ...(await identity(path)) };
-  await addNote(folder, "@" + JSON.stringify(made));
+  await addNote(folder, kind + JSON.stringify(made));
   return made;
 }
 
 /** The notes of one kind. One that was cut short names nothing that was relied on. */
-const noted = async <T>(folder: string, kind: "@" | "&"): Promise<T[]> =>
+const noted = async <T>(folder: string, kind: "@" | "&" | "#"): Promise<T[]> =>
   (await notes(folder)).flatMap((line) => {
     if (!line.startsWith(kind)) return [];
     try {
@@ -307,25 +310,31 @@ async function aside(job: Writing, index: number, slot: Slot): Promise<string | 
   return undefined;
 }
 
+/** Removes another name of what is in the tree, once the folder it is in is on disk. */
+async function removeSpare(spare: string, target: string): Promise<void> {
+  await sync(dirname(target)).catch(absent);
+  await rm(spare);
+}
+
 /**
  * Puts what was moved aside back, only where nothing has taken its place since.
  * Where it cannot be, both stay.
  */
-async function restore(at: string, target: string): Promise<void> {
+async function restore(job: Writing, index: number, at: string): Promise<void> {
+  const target = targetOf(job, index);
   const found = await lstat(at);
+  await inPlace(job, index);
   try {
     if (found.isDirectory()) await rename(at, target);
-    else {
-      // A link is made anew, as a hard link to one would be a link to its target.
-      if (found.isSymbolicLink()) await symlink(await readlink(at), target);
-      else await link(at, target);
-      await rm(at);
-    }
+    // A link is made anew, as a hard link to one would be a link to its target.
+    else if (found.isSymbolicLink()) await symlink(await readlink(at), target);
+    else await link(at, target);
   } catch (error) {
     if (codeOf(error) === "EEXIST" || unlinkable.has(codeOf(error))) throw new Elsewhere();
     throw error;
   }
-  await sync(dirname(target)).catch(absent);
+  if (found.isDirectory()) await sync(dirname(target));
+  else await removeSpare(at, target);
 }
 
 /**
@@ -339,19 +348,23 @@ async function moveAside(job: Writing, index: number, slot: Slot, expected: Live
   const earlier = await aside(job, index, slot);
   if (earlier) {
     if (!same(await stateOf(earlier), expected)) throw new Elsewhere();
-    await rm(earlier);
+    await removeSpare(earlier, target);
   }
   let at = join(job.folder, `${slot}-${index}`);
-  await rename(target, at).catch(async (error: NodeJS.ErrnoException) => {
+  const move = async () => {
+    await inPlace(job, index);
+    await rename(target, at);
+  };
+  await move().catch(async (error: NodeJS.ErrnoException) => {
     if (error.code !== "EXDEV") throw error;
     at = `${beside(target, job.run, index)}-${slot}-${randomUUID()}`;
     await addNote(job.folder, "&" + JSON.stringify({ step: index, slot, at: relative(job.root, at) }));
-    await rename(target, at);
+    await move();
   });
   await sync(dirname(at));
   await sync(dirname(target)).catch(absent);
   if (same(await stateOf(at), expected)) return at;
-  await restore(at, target);
+  await restore(job, index, at);
   throw new Elsewhere();
 }
 
@@ -391,16 +404,41 @@ async function makeBeside(job: Writing, index: number, state: NewFile) {
 async function putNew(job: Writing, index: number, staged: string, state: NewFile) {
   const target = targetOf(job, index);
   let used = staged;
-  await link(staged, target).catch(async (error: NodeJS.ErrnoException) => {
-    if (error.code !== "EXDEV") throw error;
-    used = await makeBeside(job, index, state);
+  const place = async () => {
+    await inPlace(job, index);
     await link(used, target);
+  };
+  await place().catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EXDEV") throw error;
+    await inPlace(job, index);
+    used = await makeBeside(job, index, state);
+    await place();
   });
   await unlink(used);
+  // The name has to be on disk before the write is noted, after which the old file is not put back.
+  await sync(dirname(target));
 }
 
-async function inPlace({ root, manifest }: Writing): Promise<void> {
+/** Whether the tree's folder, and with `index` those above its step's path, are still the very ones. */
+async function inPlace({ root, manifest, folders }: Writing, index?: number): Promise<void> {
   if (!(await sameTree(root, manifest))) throw new Moved();
+  if (index === undefined) return;
+  for (const name of parents(manifest.steps[index]!.path).slice(0, -1)) {
+    const found = await identity(join(root, name)).catch(absent);
+    if (!found?.directory || found.id !== folders[name]) throw new Moved();
+  }
+}
+
+/**
+ * Syncs every folder on the way to a step's path. A call may have been made and
+ * its folder not synced, so this comes before any copy is given up.
+ */
+async function flush({ root, manifest }: Writing): Promise<void> {
+  const folders = new Set([root]);
+  for (const { path } of manifest.steps) {
+    for (const name of parents(path).slice(0, -1)) folders.add(join(root, name));
+  }
+  for (const folder of folders) await sync(folder).catch(absent);
 }
 
 /** Writes one step, only while its path holds what it had. */
@@ -417,7 +455,11 @@ async function write(job: Writing, index: number): Promise<void> {
     await make(staged, folder, after);
     for (const name of parents(path).slice(0, -1)) {
       const at = join(root, name);
-      if (await identity(at).catch(absent)) continue;
+      if (await identity(at).catch(absent)) {
+        // One that appeared since the writing was prepared is held to from here on.
+        job.folders[name] ||= (await noteMade(job, at, "#")).id;
+        continue;
+      }
       // One that was there and is gone was removed by someone else.
       if (job.folders[name]) throw new Elsewhere();
       await mkdir(at, { mode: 0o755 });
@@ -431,9 +473,10 @@ async function write(job: Writing, index: number): Promise<void> {
     if (before.type !== "missing") await moveAside(job, index, "old", before);
     if (after.type === "file") await putNew(job, index, staged, after);
   } catch (error) {
-    // Either way nothing of ours is at the path.
+    // Either way nothing of ours is at the path. Where a folder was exchanged the step stays
+    // noted: its file may have been moved out beside the path, and gone along with that folder.
     const appeared = codeOf(error) === "EEXIST";
-    if (appeared || error instanceof Elsewhere) await note(folder, index, "-");
+    if (appeared || (error instanceof Elsewhere && !(error instanceof Moved))) await note(folder, index, "-");
     throw appeared ? new Elsewhere() : error;
   }
   await note(folder, index, "=");
@@ -450,15 +493,15 @@ async function unwrite(job: Writing, index: number): Promise<void> {
   const withdraw = () => moveAside(job, index, "gone", after);
   if (old && now.type === "missing") {
     await note(job.folder, index, "~");
-    await restore(old, target);
+    await restore(job, index, old);
   } else if (old && after.type !== "missing" && same(now, after)) {
     await note(job.folder, index, "~");
     const gone = await withdraw();
-    await restore(old, target);
+    await restore(job, index, old);
     await rm(gone);
   } else if (old) {
     if (!same(now, before) || !same(await stateOf(old), before)) throw new Elsewhere();
-    await rm(old);
+    await removeSpare(old, target);
   } else if (same(now, before)) {
     return;
   } else if (!same(now, after)) {
@@ -514,13 +557,13 @@ async function settle(job: Writing): Promise<void> {
     const gone = await aside(job, index, "gone");
     const there = await identity(target).catch(absent);
     if (there) {
-      for (const at of [old, gone]) if (at && (await identity(at)).id === there.id) await rm(at);
+      for (const at of [old, gone]) if (at && (await identity(at)).id === there.id) await removeSpare(at, target);
     } else if ((await stateAt(job.root, job.folders, path)).type === "missing") {
       // An edit saved just before the move is where it came from again.
-      if (gone && !same(await stateOf(gone), after)) await restore(gone, target);
+      if (gone && !same(await stateOf(gone), after)) await restore(job, index, gone);
       else if (old && (!same(await stateOf(old), before) ||
           (after.type !== "missing" && ["+", "~"].includes(taken.get(index) ?? "")))) {
-        await restore(old, target);
+        await restore(job, index, old);
       }
     }
   }
@@ -574,7 +617,7 @@ async function takeBack(job: Writing): Promise<void> {
     const now = await stateAt(root, job.folders, path);
     // Another folder, or no file, is where it was: it cannot be told to be superseded.
     if (now.type === "other") throw new Elsewhere();
-    if (now.type === "missing") await restore(old, targetOf(job, index));
+    if (now.type === "missing") await restore(job, index, old);
   }
   // Folders that were made here, deepest first, if nothing else is in them.
   for (const { at, id, directory } of (await made(folder)).sort((a, b) => b.at.length - a.at.length)) {
@@ -597,7 +640,7 @@ async function writingOf(root: string, run: string, taken: Snapshot): Promise<Wr
     if (!(error instanceof SyntaxError)) absent(error as NodeJS.ErrnoException);
     return undefined;
   }
-  const folders = Object.fromEntries((await made(folder))
+  const folders = Object.fromEntries([...(await noted<Made>(folder, "#")), ...(await made(folder))]
     .filter((found) => found.directory).map(({ at, id }) => [at, id]));
   return { root, run, folder, manifest, folders: { ...manifest.folders, ...folders } };
 }
@@ -687,6 +730,7 @@ export async function advance(share: string, run: string): Promise<Advanced> {
   if (!job) return block();
   const { steps, files } = job.manifest;
   const done = async () => {
+    await flush(job);
     await finish(share, run, files);
     return "done" as const;
   };
@@ -725,6 +769,7 @@ export async function advance(share: string, run: string): Promise<Advanced> {
     if (error instanceof Elsewhere) return block();
     throw error;
   }
+  await flush(job);
   if (!(await discard(job))) return block();
   await drop();
   if (refused) throw refused;
