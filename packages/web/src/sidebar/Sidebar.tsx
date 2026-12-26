@@ -16,6 +16,7 @@ import {
   SlidersIcon,
 } from "./SidebarIcons";
 import { useBackHandler } from "../lib/back-stack";
+import { ChatDestinations, useChatDestinations, type MoveChat } from "./ChatDestinations";
 import { SortableDragHandle, SortableList } from "./SortableList";
 import { moveAmongSiblings, nestByParent, type NestedRow } from "./nestChats";
 import {
@@ -52,6 +53,7 @@ export function Sidebar({
   onOpenSettings,
   onOpenImport,
   onAddWorkspace,
+  onMoveChat,
   onNewChat,
   onArchiveRecent,
   onNewChatInProject,
@@ -72,6 +74,7 @@ export function Sidebar({
   onSelectWorkspace?: (workspaceId: string) => void;
   onOpenSettings?: () => void;
   onOpenImport?: () => void;
+  onMoveChat?: MoveChat;
   onAddWorkspace?: () => void;
   onNewChat?: () => void;
   onArchiveRecent?: (id: string) => void;
@@ -93,6 +96,13 @@ export function Sidebar({
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
+  const moveChat = useChatDestinations(onMoveChat);
+  useEffect(() => {
+    const chat = moveChat.chat;
+    if (chat && !controller.catalog.workspaces.some(ws =>
+      ws.id === chat.id && !ws.archived && ws.projectId === chat.projectId
+    )) moveChat.cancel();
+  }, [controller.catalog.workspaces, moveChat.chat]);
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const [openRowMenu, setOpenRowMenu] = useState<string | null>(null);
   useBackHandler(displayMenuOpen || openRowMenu !== null, () => {
@@ -156,6 +166,7 @@ export function Sidebar({
     scope: "pinned" | string,
     canReorder: boolean,
   ) => {
+    const movable = onMoveChat && !ws.archived;
     const selected = !schedulesActive && !pluginScreenActive && controller.selectedWorkspaceId === ws.id;
     const pinned = controller.isPinned(ws.id);
     const menuKey = `${scope}:${ws.id}`;
@@ -187,7 +198,13 @@ export function Sidebar({
         // Deeper levels share one indent so that titles stay readable.
         style={depth > 0 ? ({ "--sb-depth": Math.min(depth, 3) } as CSSProperties) : undefined}
       >
-        {canReorder && <SortableDragHandle ariaLabel={`Reorder ${ws.name}`} />}
+        {(canReorder || movable) && (
+          <SortableDragHandle
+            ariaLabel={`${movable ? "Move" : "Reorder"} ${ws.name}`}
+            onKeyboardMove={movable && !canReorder ? () => moveChat.open(ws) : undefined}
+            title={movable ? (canReorder ? "Drag outside the list to move, or within it to reorder" : "Drag to move chat") : undefined}
+          />
+        )}
 
         <button
           type="button"
@@ -255,6 +272,13 @@ export function Sidebar({
                   <span>{pinned ? "Unpin" : "Pin"}</span>
                 </span>
               </button>
+
+              {movable && (
+                <button type="button" role="menuitem" className="sb-menu-item"
+                  onClick={() => { setOpenRowMenu(null); moveChat.open(ws); }}>
+                  Move to…
+                </button>
+              )}
 
               {!ws.archived && ws.projectId === null && onArchiveRecent && (
                 <button
@@ -440,6 +464,11 @@ export function Sidebar({
         items={rows}
         getKey={(row) => row.ws.id}
         enabled={isManualSort}
+        destinations={onMoveChat ? {
+          open: !!moveChat.chat,
+          start: (row, event, list) => moveChat.start(row.ws, event, list, isManualSort),
+          end: moveChat.end,
+        } : undefined}
         onReorder={(nextIds) => controller.reorderProjectWorkspaces(orderKey, nextIds)}
         className="sb-rows-list"
         renderItem={(row) => renderWorkspaceRow(rows, row, orderKey, isManualSort)}
@@ -717,7 +746,8 @@ export function Sidebar({
       )}
 
       {/* Scrollable Navigation Rail */}
-      <nav aria-label="Projects and chats" className="sb-scroll">
+      <div className="sb-navigation">
+      <nav aria-label="Projects and chats" className="sb-scroll" inert={!!moveChat.chat}>
         <div className="sb-section-label">Projects</div>
         {controller.catalog.projects.length === 0 ? (
           <div className="sb-empty-card">
@@ -838,6 +868,8 @@ export function Sidebar({
         <div className="sb-section-label sb-recents-label">Recents</div>
         {renderChats(RECENTS_ORDER_KEY, projected.recents)}
       </nav>
+      <ChatDestinations move={moveChat} controller={controller} places={places} />
+      </div>
 
       <UpdateCard />
 

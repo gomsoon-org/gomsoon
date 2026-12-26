@@ -1081,3 +1081,10 @@ export async function fetchPluginLogs(id: string): Promise<PluginLogEntry[]> {
   const res = await requestJson<{ entries: PluginLogEntry[] }>(pluginPath(id, "/logs"));
   return res.entries;
 }
+
+export function moveChatSession(id: string, projectId: string | null, revision: number): Promise<ChatSessionState> {
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(id)}/move`, {
+    method: "POST",
+    body: JSON.stringify({ projectId, revision }),
+  });
+}

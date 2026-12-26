@@ -952,3 +952,49 @@ input:focus-visible {
     opacity: 0.85;
   }
 }
+
+.sb-navigation {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.sb-move {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  padding: 4px 8px 12px;
+  background: var(--bg-sidebar);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sb-move button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--ink-primary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom-color: var(--border-subtle);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.sb-move button:disabled {
+  color: var(--ink-muted);
+  cursor: default;
+}
+
+.sb-move button:is([data-over], :focus-visible, :enabled:hover) {
+  border-radius: 7px;
+  color: var(--gm-accent-ink);
+  background: var(--gm-accent-soft);
+  border-color: var(--status-active);
+}

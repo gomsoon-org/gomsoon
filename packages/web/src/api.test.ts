@@ -102,3 +102,26 @@ describe("connectDaemonWs", () => {
     expect(onAccountsUpdated).toHaveBeenCalledWith({ version: 2 });
   });
 });
+
+describe("chat moves", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["project", null])("moves the same revision to %s", async projectId => {
+    const { moveChatSession } = await import("./api");
+    const session = { sessionId: "chat/1", revision: 8, projectId, messages: [{ text: "A" }] };
+    const fetch = vi.fn().mockResolvedValue(Response.json({ session }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await moveChatSession("chat/1", projectId, 7)).toEqual(session);
+    expect(fetch).toHaveBeenCalledWith("/api/chat/sessions/chat%2F1/move", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ projectId, revision: 7 }),
+    }));
+  });
+
+  it("surfaces a stale move without retrying it", async () => {
+    const { moveChatSession } = await import("./api");
+    const fetch = vi.fn().mockResolvedValue(Response.json({ error: "conflict" }, { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(moveChatSession("chat", null, 1)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
