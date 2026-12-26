@@ -499,6 +499,47 @@ macTest("stops a guest that prints for a command nothing is listening to", async
   }
 }, 20_000);
 
+macTest("stops only the step that is running, over a port of its own", async () => {
+  const host = await imageFixture();
+  const helper = join(host.resources, "TeamGuest");
+  execFileSync("/usr/bin/cc", ["-x", "c", "-", "-o", helper], {
+    input: [
+      "#include <poll.h>",
+      "#include <stdio.h>",
+      "#include <string.h>",
+      "static char line[4096], asked[256];",
+      "static void reply(int code) { printf(\"{\\\"t\\\":\\\"exit\\\",\\\"code\\\":%d}\\n\", code); fflush(stdout); }",
+      "int main(int count, char **args) {",
+      '  if (count == 2) { puts("arm64"); return 0; }',
+      '  puts("READY"); fflush(stdout);',
+      "  FILE *stops = fdopen(4, \"r\");",
+      "  while (fgets(line, sizeof line, stdin)) {",
+      '    if (strstr(line, "done-at-once")) reply(0);',
+      // Fails if anything was written for the step that had already ended.
+      '    if (strstr(line, "next-step")) { struct pollfd port = { 4, POLLIN, 0 }; reply(poll(&port, 1, 200) ? 1 : 0); }',
+      '    if (strstr(line, "until-stopped")) reply(stops && fgets(asked, sizeof asked, stops) &&',
+      '      strstr(asked, "{\\"t\\":\\"stop\\",\\"step\\":3}") ? 130 : 1);',
+      "  }",
+      "  return 0;",
+      "}",
+    ].join("\n"),
+  });
+  signFixture(helper);
+  configureGuestRuntime(host);
+  const guest = await openGuest("run", "default");
+  try {
+    let late!: () => void;
+    const cancel = new Promise<void>((resolve) => { late = resolve; });
+    expect(await guest.exec(["done-at-once"], { cancel })).toBe(0);
+    late();
+    await cancel;
+    expect(await guest.exec(["next-step"])).toBe(0);
+    expect(await guest.exec(["until-stopped"], { cancel: Promise.resolve() })).toBe(130);
+  } finally {
+    await guest.close();
+  }
+}, 20_000);
+
 macTest("relays the provider CLI only on a guest reserved for it", async () => {
   const rules: [string, object[]][] = [
     ['"t":"cli","token":"', [{ t: "cli-started" }]],

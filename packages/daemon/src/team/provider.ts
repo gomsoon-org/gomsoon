@@ -59,7 +59,7 @@ const relative = (path: unknown): path is string =>
 
 const reply = (success: boolean, value: string) => ({ success, contentItems: [{ type: "inputText", text: value }] });
 
-async function useTool(guest: Guest, name: unknown, args: any) {
+async function useTool(guest: Guest, name: unknown, args: any, cancel: Promise<void>) {
   let printed = Buffer.alloc(0);
   let cut = false;
   const output = (chunk: Buffer) => {
@@ -74,15 +74,16 @@ async function useTool(guest: Guest, name: unknown, args: any) {
   try {
     if (name === "run_command" && Array.isArray(args?.argv) && args.argv.length &&
         args.argv.every((part: unknown) => typeof part === "string")) {
-      const code = await guest.exec(args.argv, { output });
+      const code = await guest.exec(args.argv, { output, cancel });
       return reply(true, "exit " + code + "\n" + shown(maxOutput));
     }
     if (name === "read_file" && relative(args?.path)) {
-      const code = await guest.exec(["node", "-e", readScript, args.path], { output });
+      const code = await guest.exec(["node", "-e", readScript, args.path], { output, cancel });
       return code === 0 ? reply(true, shown(4 * maxOutput)) : reply(false, "The file could not be read");
     }
     if (name === "write_file" && relative(args?.path) && typeof args.content === "string") {
-      const code = await guest.exec(["node", "-e", writeScript, args.path], { input: Buffer.from(args.content) });
+      const code = await guest.exec(["node", "-e", writeScript, args.path],
+        { input: Buffer.from(args.content), cancel });
       return code === 0 ? reply(true, "Written") : reply(false, "The file could not be written");
     }
     return reply(false, "That tool call is not supported");
@@ -180,9 +181,13 @@ export async function* runProvider(
         end("unavailable");
         return Promise.reject(new Error("Not permitted"));
       }
-      const next = queue.then(() => outcome
-        ? reply(false, "The request has ended")
-        : useTool(guest, params.tool, params.arguments));
+      const gone = () => reply(false, "The request has ended");
+      const next = queue.then(async () => {
+        if (outcome) return gone();
+        const result = await useTool(guest, params.tool, params.arguments, over);
+        // What a stopped command printed is not sent on.
+        return outcome && outcome !== "completed" ? gone() : result;
+      });
       queue = next;
       return next;
     }));
@@ -201,7 +206,8 @@ export async function* runProvider(
     if (known.code === "signed_out") session.expire();
     throw known;
   } finally {
-    outcome ??= new ProviderRunError("cancelled");
+    // Ends the run here too, which stops a command that is still running.
+    end("cancelled");
     for (const undo of cleanup) undo();
     if (turn && !finished) {
       // The answer names the turn, which may still be on its way.
@@ -210,5 +216,7 @@ export async function* runProvider(
       interrupted.catch(() => {});
     }
     if (threadId) rpc.request("thread/unsubscribe", { threadId }).catch(() => {});
+    // The run is not over until that command's step has settled.
+    await queue;
   }
 }

@@ -162,6 +162,31 @@ function project(share: string, printed = "", code = 0) {
   return { guest: guest as unknown as Guest, calls };
 }
 
+/** A project VM whose command keeps running until the test lets its stop take effect. */
+function busy(share: string) {
+  const egress = new Egress(async () => {});
+  egress.bind(share);
+  const calls: string[][] = [];
+  const state = { asked: false, release: () => {} };
+  const guest = {
+    egress,
+    exec(argv: string[], io?: CommandIo) {
+      calls.push(argv);
+      void io?.cancel?.then(() => { state.asked = true; });
+      return new Promise<number>((resolve) => { state.release = () => resolve(130); });
+    },
+  };
+  return { guest: guest as unknown as Guest, calls, state };
+}
+
+/** Whether a promise has settled by the time pending work has run. */
+async function settled(promise: Promise<unknown>) {
+  let done = false;
+  void promise.then(() => { done = true; }, () => { done = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  return done;
+}
+
 const never = () => new AbortController().signal;
 
 /** Starts reading a run and waits until its turn has begun. */
@@ -455,6 +480,61 @@ describe("runs", () => {
     expect(late.result?.success).not.toBe(true);
     expect(calls).toEqual([]);
     expect(vm.closed).toBe(false);
+  });
+
+  it("finish a cancelled run only after its running command has stopped", async () => {
+    const who = member();
+    const vm = await signedIn(who);
+    const { guest, calls, state } = busy(who.share);
+    const controller = new AbortController();
+    const run = await running(vm, guest, who, controller.signal);
+    const first = vm.codex.tool(run.threadId, "run_command", { argv: ["long"] });
+    const second = vm.codex.tool(run.threadId, "run_command", { argv: ["queued"] });
+    await vi.waitFor(() => expect(calls).toEqual([["long"]]));
+    controller.abort();
+    await vi.waitFor(() => expect(state.asked).toBe(true));
+    expect(await settled(run.done)).toBe(false);
+    state.release();
+    await expect(run.done).rejects.toEqual(code("cancelled"));
+    // What the stopped command printed is not sent on, and nothing queued runs.
+    for (const reply of [await first, await second]) {
+      expect(reply.result).toMatchObject({ success: false, contentItems: [{ text: "The request has ended" }] });
+    }
+    expect(calls).toEqual([["long"]]);
+  });
+
+  it("finish a signed-out run only after its running command has stopped", async () => {
+    const who = member();
+    const vm = await signedIn(who);
+    const { guest, calls, state } = busy(who.share);
+    const run = await running(vm, guest, who);
+    void vm.codex.tool(run.threadId, "run_command", { argv: ["long"] });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const revoked = revokeLogin(who);
+    await vi.waitFor(() => expect(state.asked).toBe(true));
+    expect(await settled(run.done)).toBe(false);
+    state.release();
+    await expect(run.done).rejects.toEqual(code("signed_out"));
+    await revoked;
+  });
+
+  it("stop the running command when the reader stops early", async () => {
+    const who = member();
+    const vm = await signedIn(who);
+    const { guest, calls, state } = busy(who.share);
+    const iterator = runProvider(guest, who, "x", never())[Symbol.asyncIterator]();
+    const first = iterator.next();
+    await vi.waitFor(() => expect(vm.codex.methods()).toContain("turn/start"));
+    await new Promise((resolve) => setImmediate(resolve));
+    vm.codex.say("thread-1", "partial");
+    await first;
+    void vm.codex.tool("thread-1", "run_command", { argv: ["long"] });
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const stopped = iterator.return!();
+    await vi.waitFor(() => expect(state.asked).toBe(true));
+    expect(await settled(stopped)).toBe(false);
+    state.release();
+    await stopped;
   });
 
   it("interrupt the turn when the reader stops early", async () => {

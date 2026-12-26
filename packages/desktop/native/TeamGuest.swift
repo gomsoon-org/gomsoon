@@ -32,8 +32,8 @@ private struct TeamGuest {
             #endif
             return
         }
-        guard CommandLine.arguments.count == 3, fcntl(3, F_GETFD) != -1 else {
-            fail("Expected kernel, initial RAM disk and a lifetime pipe")
+        guard CommandLine.arguments.count == 3, fcntl(3, F_GETFD) != -1, fcntl(4, F_GETFD) != -1 else {
+            fail("Expected kernel, initial RAM disk, a lifetime pipe and a stop pipe")
         }
 
         let loader = VZLinuxBootLoader(kernelURL: URL(fileURLWithPath: CommandLine.arguments[1]))
@@ -44,12 +44,19 @@ private struct TeamGuest {
             fileHandleForReading: .standardInput, fileHandleForWriting: .standardOutput
         )
 
+        // A second port the guest only reads: stopping one command must not
+        // wait behind what the control port still has to deliver.
+        let stops = VZVirtioConsoleDeviceSerialPortConfiguration()
+        stops.attachment = VZFileHandleSerialPortAttachment(
+            fileHandleForReading: FileHandle(fileDescriptor: 4), fileHandleForWriting: nil
+        )
+
         // Every VM gets a private RAM disk. No host volume, shared directories or NIC.
         let config = VZVirtualMachineConfiguration()
         config.bootLoader = loader
         config.cpuCount = 2
         config.memorySize = 1024 * 1024 * 1024
-        config.serialPorts = [port]
+        config.serialPorts = [port, stops]
         config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
         do { try config.validate() } catch { fail("Invalid guest configuration") }
 

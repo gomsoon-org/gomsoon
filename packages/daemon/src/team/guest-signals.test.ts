@@ -31,6 +31,15 @@ const cooperative: Record<string, { forms: RegExp[]; imports?: string[] }> = {
     ],
     imports: ["vitest", "./egress.js", "./guest.js", "./login.js", "./identity.js", "./provider.js"],
   },
+  "step-cancel.integration.test.ts": {
+    forms: [/\bnew AbortController\(\)/, /\bcontroller\.signal\b/],
+    imports: [
+      "vitest", "node:fs/promises", "node:os", "node:path", "node:stream", "node:url",
+      "./codex-rpc.js", "./egress.js", "./guest-policy.js", "./guest.js", "./login.js", "./provider.js",
+      // Required by the script a test runs inside the VM.
+      "fs", "net", "stream", "tls",
+    ],
+  },
   // This one starts a container, so its one signal is made inside the call that takes it.
   "codex.integration.test.ts": {
     forms: [/\brunProvider\(project, who, "write a file and check it", new Request\("http:\/\/localhost"\)\.signal\)/],

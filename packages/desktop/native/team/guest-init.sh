@@ -19,7 +19,11 @@ if [ -f /toolchain/cli/codex.tar.gz ]; then
   mount -o remount,ro /opt/codex
 fi
 ifconfig lo 127.0.0.1 netmask 255.0.0.0 up
-chmod 600 /dev/hvc0
+chmod 600 /dev/hvc0 /dev/hvc1
+# The second port carries only stops. It stays open from here on, since closing
+# it would reset its settings.
+exec 3</dev/hvc1
+stty raw -echo <&3
 exec </dev/hvc0 >/dev/hvc0 2>/dev/null
 stty raw -echo
 # PID 1 stays a shell, so that the guest powers off when the agent ends.

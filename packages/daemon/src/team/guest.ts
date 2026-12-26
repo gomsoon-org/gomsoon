@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
+import type { Writable } from "node:stream";
 import { promisify } from "node:util";
 import { Egress, type Grant, type Network, type StreamMessage } from "./egress.js";
 import { resultWriter, sourceFrames, type FileFrame } from "./guest-files.js";
@@ -13,6 +14,11 @@ export interface CommandIo {
   input?: Buffer;
   /** Receives what it prints, standard output and error together. */
   output?(chunk: Buffer): void;
+  /**
+   * Ends this command, and only this one, once it settles. What the command
+   * wrote stays, and the guest is free again when `exec` has answered.
+   */
+  cancel?: Promise<unknown>;
 }
 
 export interface CliEvents {
@@ -82,13 +88,16 @@ type Reply<T> = { done: T } | undefined;
 
 async function start(helper: string, boot: string, network?: Network): Promise<Guest> {
   const child = spawn(helper, [join(boot, "kernel"), join(boot, "initramfs")], {
-    env: guestEnv, stdio: ["pipe", "pipe", "ignore", "pipe"],
+    env: guestEnv, stdio: ["pipe", "pipe", "ignore", "pipe", "pipe"],
   });
   // Reject launch errors directly, even when no pipes or close event follow.
   await once(child, "spawn");
   const input = child.stdin!;
   const output = child.stdout!;
   const lifetime = child.stdio[3]!;
+  // Stops of single commands. The guest reads it apart from the control port.
+  const stops = child.stdio[4] as Writable;
+  let steps = 0;
   let closed = false;
   let exited = false;
   let cli: CliEvents | undefined;
@@ -123,6 +132,7 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
     deadline.unref();
     lifetime.destroy();
     input.destroy();
+    stops.destroy();
     output.resume();
     pending?.reject(error);
     pending = undefined;
@@ -141,7 +151,7 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
     clearTimeout(deadline);
     finish(true);
   });
-  for (const stream of [child, input, output, lifetime]) stream.on("error", stop);
+  for (const stream of [child, input, output, lifetime, stops]) stream.on("error", stop);
 
   /** Handles one line from the guest; a returned promise holds back the next. */
   function accept(line: string): Promise<void> | void {
@@ -248,6 +258,8 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
     checkCommand(argv);
     if (io.input && io.input.length > maxInput) throw new Error("Guest input too large");
     const token = egress.grant(grant);
+    const step = ++steps;
+    let over = false;
     try {
       return await ask<number>(30 * 60_000, (message) => {
         if (message !== "READY" && message.t === "survivors") {
@@ -263,10 +275,21 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
         if (message === "READY" || message.t !== "exit") return unexpected();
         const code = message.code as number;
         return Number.isInteger(code) && code >= 0 && code <= 255 ? { done: code } : unexpected();
-      }, () => send({
-        t: "exec", argv, token, input: io.input?.toString("base64"), capture: io.output !== undefined,
-      }));
+      }, () => {
+        const sent = send({
+          t: "exec", step, argv, token, input: io.input?.toString("base64"), capture: io.output !== undefined,
+        });
+        // Only ever for this step, and not once it has ended.
+        void io.cancel?.then(() => {
+          if (over || closed) return;
+          // Its connections go first; then the guest ends its processes.
+          egress.revoke(token);
+          stops.write(JSON.stringify({ t: "stop", step }) + "\n");
+        }, () => {});
+        return sent;
+      });
     } finally {
+      over = true;
       // Whatever this step still had open ends with it.
       egress.revoke(token);
     }

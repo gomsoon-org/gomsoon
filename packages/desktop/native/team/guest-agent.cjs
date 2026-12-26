@@ -21,6 +21,20 @@ output.setMaxListeners(0);
 const line = (message) => JSON.stringify(message) + "\n";
 const send = (message) => new Promise((resolve) => output.write(line(message), resolve));
 
+// Stops have a port of their own: a connection that nobody reads holds back the
+// control port, and a stop has to get through then too.
+const stops = new tty.ReadStream(3);
+let running; // the step's number and its end of the lifetime pipe
+let stopped; // a stop can arrive before the control port delivers its step
+let asked = "";
+stops.setEncoding("utf8").on("data", (chunk) => {
+  asked += chunk;
+  for (let end; (end = asked.indexOf("\n")) >= 0; asked = asked.slice(end + 1)) {
+    stopped = JSON.parse(asked.slice(0, end)).step;
+    if (running?.number === stopped) running.lifetime.destroy();
+  }
+});
+
 // Each loopback connection becomes one numbered stream. The host decides what
 // it may reach; nothing here inspects or grants anything.
 const sockets = new Map();
@@ -75,7 +89,7 @@ function proxied(token) {
   return { HTTP_PROXY: url, HTTPS_PROXY: url, NO_PROXY: local, http_proxy: url, https_proxy: url, no_proxy: local };
 }
 
-async function exec({ argv, token, input: given, capture }) {
+async function exec({ argv, token, input: given, capture, step: number }) {
   const home = fs.mkdtempSync("/tmp/home-");
   fs.chownSync(home, user, user);
   const proxy = proxied(token);
@@ -93,9 +107,16 @@ async function exec({ argv, token, input: given, capture }) {
       "--fork", "--pid", "--mount-proc", "--", process.execPath, "/guest-step.cjs", ...argv,
     ], {
       cwd: "/", env, detached: true,
-      stdio: [given === undefined ? "ignore" : "pipe", capture ? "pipe" : "ignore", capture ? "pipe" : "ignore"],
+      stdio: [
+        given === undefined ? "ignore" : "pipe", capture ? "pipe" : "ignore", capture ? "pipe" : "ignore", "pipe",
+      ],
     });
     step.on("error", () => resolve(127));
+    const lifetime = step.stdio[3];
+    lifetime.on("error", () => {});
+    running = { number, lifetime };
+    if (number === stopped) lifetime.destroy();
+    step.on("exit", () => lifetime.destroy());
     if (given !== undefined) {
       step.stdin.on("error", () => {});
       step.stdin.end(Buffer.from(given, "base64"));
@@ -108,6 +129,7 @@ async function exec({ argv, token, input: given, capture }) {
     // Waits for all that was printed: the namespace ends every writer with its first process.
     step.on("close", (status) => resolve(status ?? 1));
   });
+  running = undefined;
   // The isolation above should leave nothing. If it does, the host ends the VM.
   if (survivors()) return send({ t: "survivors" });
   for (const socket of sockets.values()) socket.destroy();
