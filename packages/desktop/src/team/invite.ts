@@ -7,9 +7,12 @@ import { mkdir, open, readFile, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { TeamIdSchema } from "@gomsoon/protocol";
 
-/** `host` is the hash of the host's device key, which nothing else may stand in for. */
+/**
+ * `host` is the hash of the host's device key, which nothing else may stand in
+ * for. `label` is what the host gave one member to be answered by on return.
+ */
 export type TeamLink = { route: string; share: string; host: string } &
-  ({ invite: string; secret: string } | { member: string });
+  ({ invite: string; secret: string } | { label: string });
 
 /** Whether a link is for a team. Anything else is left to the personal path. */
 export function linkKind(url: string): "team" | "other" {
@@ -25,7 +28,7 @@ const FIELDS: Record<string, (value: string) => boolean> = {
   host: (value) => /^[0-9a-f]{64}$/.test(value),
   invite: isId,
   secret: (value) => /^[A-Za-z0-9_-]{32,128}$/.test(value),
-  member: isId,
+  label: isId,
 };
 
 /** Everything is after the `#`, so that no server is ever sent any of it. */
@@ -42,7 +45,7 @@ export function parseTeamLink(url: string): TeamLink | undefined {
   if (entries.length !== Object.keys(fields).length) return;
   if (!entries.every(([name, value]) => Object.hasOwn(FIELDS, name) && FIELDS[name]!(value))) return;
   const names = Object.keys(fields).sort().join();
-  if (names !== "host,invite,route,secret,share,v" && names !== "host,member,route,share,v") return;
+  if (names !== "host,invite,route,secret,share,v" && names !== "host,label,route,share,v") return;
   const { v: _, ...link } = fields;
   return link as TeamLink;
 }

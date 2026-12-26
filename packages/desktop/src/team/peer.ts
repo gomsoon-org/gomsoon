@@ -361,18 +361,18 @@ async function connect(
           proof: prove(identity, "guest", share, at.own, at.other),
           ...("invite" in link
             ? { invite: link.invite, secret: link.secret, name: events.name }
-            : { member: link.member }),
+            : { label: link.label }),
         }));
       } else if (message["t"] === "pending" && /^\d{6}$/.test(text(message["code"])) && !code) {
         code = text(message["code"]);
         clearTimeout(deadline);
         asking = setInterval(() => at.send(write({ t: "status" })), setup.statusMs ?? STATUS_MS);
         events.onCode?.(code);
-      } else if (message["t"] === "member" && text(message["member"])) {
+      } else if (message["t"] === "member" && text(message["label"])) {
         at.send(write({ t: "ready" }));
         settle();
         channel = channelOn(at, () => true);
-        events.onJoined?.(formatTeamLink({ route, share, host, member: text(message["member"]) }));
+        events.onJoined?.(formatTeamLink({ route, share, host, label: text(message["label"]) }));
         resolve(channel);
       } else {
         failed("refused");
@@ -408,12 +408,14 @@ async function connect(
     );
     server.send({
       type: "join", route, share,
-      ...("invite" in link ? { invite: link.invite } : { member: link.member }),
+      // The setup server calls a returning guest's label `member`, and reads nothing into it.
+      ...("invite" in link ? { invite: link.invite } : { member: link.label }),
     });
   });
 }
 
-type Label = { invite: string } | { member: string };
+/** What a guest asks to be answered by: a link's invite, or its membership's return label. */
+type Label = { invite: string } | { label: string };
 
 /**
  * Whether the host should answer at all: an answer tells the other side where the
@@ -422,17 +424,22 @@ type Label = { invite: string } | { member: string };
 function answerable(share: string, label: Label): Promise<boolean> {
   return transact(share, (state) => {
     if (state.ended) return false;
-    const active = (id: string | undefined) => state.members.some((m) => m.id === id && m.state === "active");
-    if ("member" in label) return active(label.member);
+    const current = (is: (member: (typeof state.members)[number]) => boolean) =>
+      state.members.some((m) => m.role === "member" && m.state === "active" && is(m));
+    if ("label" in label) return current((m) => m.returnLabel === label.label);
     const invite = state.invites.find((i) => i.id === label.invite);
     if (!invite) return false;
     // Whether the link's time is up, by the protocol's own rule.
     const issued = { issued: invite.issued, state: "open" as const };
     if (transition(issued, "claim", "anyone", Date.now()).state === "closed") return false;
     // A used invite is answered for the guest who was approved while away.
-    return invite.state !== "closed" || active(invite.member);
+    return invite.state !== "closed" || current((m) => m.id === invite.member);
   }).catch(() => false);
 }
+
+/** The label this member returns with. None for the owner, who is never a guest. */
+const returnLabelOf = (actor: Actor) => transact(actor.share, (state) =>
+  state.members.find((m) => m.id === actor.member && m.role === "member")?.returnLabel);
 
 /** A guest that is being set up, then perhaps a member. */
 function serve(
@@ -473,14 +480,15 @@ function serve(
 
   const admit = async () => {
     const actor = await actorFor(share, device!);
-    // The label has to be the member's own.
-    if (!actor || ("member" in label && actor.member !== label.member)) return refuse();
+    const own = actor && await returnLabelOf(actor);
+    // A returning guest's label has to be the one of the membership its device holds.
+    if (!actor || !own || ("label" in label && own !== label.label)) return refuse();
     if (connection.ended) return;
     forget = track(actor, () => connection.end());
     settled();
     patience();
     member = actor;
-    connection.send(write({ t: "member", member: actor.member }));
+    connection.send(write({ t: "member", label: own }));
   };
 
   /** What the guest asked before it heard has all arrived; team data follows. */
@@ -495,7 +503,7 @@ function serve(
       ? proven(text(message["key"]), text(message["proof"]), "guest", share, connection.other, connection.own)
       : undefined;
     if (!device) return refuse();
-    if ("member" in label) return message["member"] === label.member ? admit() : refuse();
+    if ("label" in label) return message["label"] === label.label ? admit() : refuse();
     const request = TeamRequestSchema.safeParse({
       version: 1, share, request: "join", action: "claim",
       body: { invite: message["invite"], secret: message["secret"], name: message["name"] },
@@ -610,7 +618,7 @@ function hostRoute(setup: TeamSetup, options: HostOptions): TeamHost {
           const asked = message.retryAfterMs;
           later(Number.isFinite(asked) ? Math.min(Math.max(asked, delay), MAX_RETRY_MS) : delay);
         } else if (message.type === "peer" && text(message.peer)) {
-          const label = "invite" in message ? { invite: text(message.invite) } : { member: text(message.member) };
+          const label = "invite" in message ? { invite: text(message.invite) } : { label: text(message.member) };
           accept(current, message.peer, message.share, label);
         } else if (message.type === "signal" && "peer" in message) {
           guests.get(message.peer)?.(message.signal);

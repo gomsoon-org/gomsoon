@@ -143,6 +143,7 @@ export function approveInvite(owner: Actor, inviteId: string, device: string): P
     Object.assign(invite, transition(invite, "approve", device, now), { member });
     state.members.push({
       id: member, name: invite.name!, role: "member", device, epoch: 1, state: "active", cleanup: false,
+      returnLabel: randomUUID(),
     });
     return member;
   });

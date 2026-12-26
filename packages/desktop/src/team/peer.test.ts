@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createShare, closeTeam, removeMember, endShare } from "@gomsoon/daemon/dist/team/roster.js";
 import { approveInvite, cancelInvite, claimant, createInvite } from "@gomsoon/daemon/dist/team/enrollment.js";
-import { openTeam } from "@gomsoon/daemon/dist/team/journal.js";
+import { openTeam, transact } from "@gomsoon/daemon/dist/team/journal.js";
 import type { Actor } from "@gomsoon/protocol";
 import { generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fingerprintOf, formatTeamLink, identityOf, linkKind, loadIdentity, parseTeamLink, prove, proven,
-  type DeviceIdentity, type Role, type Vault,
+  type DeviceIdentity, type Role, type TeamLink, type Vault,
 } from "./invite.js";
 import {
   connectTeam, direct, readTeamConfig, startTeam, teamPeer, useTeamPeer,
@@ -25,7 +25,7 @@ const ROUTE = `rt-${"a".repeat(52)}`;
 const HOST = "0".repeat(64);
 const SECRET = "s".repeat(43);
 const invited = { route: ROUTE, share: "share-1", host: HOST, invite: "invite-1", secret: SECRET };
-const returning = { route: ROUTE, share: "share-1", host: HOST, member: "member-1" };
+const returning = { route: ROUTE, share: "share-1", host: HOST, label: "label-1" };
 
 const print = (byte: string) => Array.from({ length: 32 }, () => byte).join(":");
 const describing = (...lines: string[]) => ["v=0", "s=-", ...lines, ""].join("\r\n");
@@ -74,7 +74,8 @@ describe("team links and routes", () => {
     const good = formatTeamLink(invited);
     for (const bad of [
       good.replace(/&secret=[^&]+/, ""),
-      `${good}&member=member-1`,
+      `${good}&label=label-1`,
+      formatTeamLink(returning).replace("label=", "member="),
       `${good}&share=other`,
       `${good}&signaling=wss://example.invalid`,
       good.replace(ROUTE, "my-route"),
@@ -188,6 +189,8 @@ class Network {
   readonly connections: Connection[] = [];
   /** Everything that went over a data channel. */
   readonly carried: Buffer[] = [];
+  /** How many more pieces a data channel takes before it throws. */
+  room = Infinity;
 
   connect = (): RTCPeerConnection => {
     const connection = new Connection(this);
@@ -240,9 +243,15 @@ class Channel {
   send(data: Uint8Array): void {
     if (this.readyState !== "open") throw new Error("InvalidStateError");
     if (data.byteLength > 256 * 1024) throw new Error("Message too large for the channel");
+    if (this.net.room-- <= 0) throw new Error("OperationError");
     const copy = new Uint8Array(data);
     this.net.carried.push(Buffer.from(copy));
-    setImmediate(() => this.other?.readyState === "open" && this.other.onmessage?.({ data: copy.buffer }));
+    // Unsent until the other side has it, which is never within the same task.
+    this.bufferedAmount += copy.byteLength;
+    setImmediate(() => {
+      this.bufferedAmount -= copy.byteLength;
+      if (this.other?.readyState === "open") this.other.onmessage?.({ data: copy.buffer });
+    });
   }
   close(): void {
     if (this.readyState === "closed") return;
@@ -476,10 +485,14 @@ describe("team connections", () => {
     expect(members[0]!.actor).toMatchObject({ share, role: "member" });
   });
 
-  it("lets a member come back with a link that holds no secret", async () => {
+  it("lets a member come back with a link that holds no secret and no public ID", async () => {
+    const sent = vi.spyOn(WebSocket.prototype, "send");
     const first = await admit();
-    expect(parseTeamLink(first.told.link)).toMatchObject({ share, member: members[0]!.actor.member });
+    const { member } = members[0]!.actor;
+    const link = parseTeamLink(first.told.link)!;
+    expect(link).toEqual({ route: expect.any(String), share, host: hostIdentity.id, label: expect.any(String) });
     expect(first.told.link).not.toContain(first.issued.secret);
+    expect(first.told.link).not.toContain(member);
     first.channel.close();
     await vi.waitFor(() => expect(members[0]!.closed.aborted).toBe(true));
 
@@ -487,6 +500,52 @@ describe("team connections", () => {
     const channel = await again.done;
     channel.send(Buffer.from("back"));
     await vi.waitFor(() => expect(members[1]!.frames).toEqual(["back"]));
+    const told = sent.mock.calls.map(([message]) => String(message)).join("\n");
+    expect(told).toContain((link as { label: string }).label);
+    expect(told).not.toContain(member);
+  });
+
+  /** A return link with whatever someone might put in the label's place. */
+  const labelled = (link: string, label: string) => formatTeamLink({ ...parseTeamLink(link)!, label } as TeamLink);
+  const labelIn = (link: string) => (parseTeamLink(link) as { label: string }).label;
+  const unanswered = async (url: string, guest = device()) => {
+    const before = opened();
+    await expect(attempt(guest.peer, url).done).rejects.toMatchObject({ reason: "unanswered" });
+    expect(opened()).toBe(before);
+  };
+
+  it("answers no returning peer that names a public ID in place of its label", async () => {
+    const first = await admit();
+    // What a former member or an onlooker can know: the member's ID, and the invite the link once carried.
+    for (const known of [members[0]!.actor.member, first.issued.invite, first.guest.identity.id]) {
+      await unanswered(labelled(first.told.link, known));
+    }
+  });
+
+  it("gives each membership a label of its own, and answers only the current one", async () => {
+    const first = await admit();
+    const second = await admit();
+    expect(labelIn(second.told.link)).not.toBe(labelIn(first.told.link));
+    first.channel.close();
+    const again = attempt(first.guest.peer, first.told.link);
+    await again.done;
+    expect(again.told.link).toBe(first.told.link);
+    await admitted(3);
+
+    await removeMember(owner, members[0]!.actor.member);
+    const rejoined = await admit(device(first.guest.identity, first.guest.page));
+    expect(labelIn(rejoined.told.link)).not.toBe(labelIn(first.told.link));
+    await unanswered(first.told.link, first.guest);
+    // The other membership is untouched.
+    await attempt(second.guest.peer, second.told.link).done;
+  });
+
+  it("answers no label on the owner's record", async () => {
+    const first = await admit();
+    await transact(share, (state) => {
+      state.members.find((member) => member.role === "owner")!.returnLabel = "owner-label";
+    });
+    await unanswered(labelled(first.told.link, "owner-label"));
   });
 
   it("cuts a removed member off at once and never answers them again", async () => {
@@ -567,11 +626,13 @@ describe("team connections", () => {
     await expect(claimant(owner, issued.invite)).rejects.toThrow("not_found");
   });
 
-  it("does not take a member's ID from another device", async () => {
+  it("admits no other device, member or not, that holds a member's return link", async () => {
     const first = await admit();
-    const other = attempt(device().peer, first.told.link);
-    await expect(other.done).rejects.toMatchObject({ reason: "refused" });
-    expect(members).toHaveLength(1);
+    const second = await admit();
+    for (const other of [device(), second.guest]) {
+      await expect(attempt(other.peer, first.told.link).done).rejects.toMatchObject({ reason: "refused" });
+    }
+    expect(members).toHaveLength(2);
   });
 
   it("admits a guest that was approved while it was away", async () => {
@@ -800,6 +861,68 @@ describe("team connections", () => {
     members[0]!.channel.send(large);
     await vi.waitFor(() => expect(back).toEqual(["welcome", large.toString()]));
     expect(() => first.channel.send(new Uint8Array(MAX_MESSAGE_BYTES + 1))).toThrow(RangeError);
+  });
+
+  /** Both ends have been told, and nothing is left open. */
+  const bothClosed = async (guest: { told: { closed: boolean } }) => {
+    await vi.waitFor(() => expect(guest.told.closed).toBe(true));
+    await vi.waitFor(() => expect(members[0]!.closed.aborted).toBe(true));
+  };
+  const largest = (fill: number) => new Uint8Array(MAX_MESSAGE_BYTES).fill(fill);
+
+  it("stays open for any number of the largest messages, each one acknowledged", async () => {
+    const first = await admit();
+    const sizes: number[] = [];
+    members[0]!.channel.onFrame((data) => {
+      sizes.push(data.byteLength);
+      members[0]!.channel.send(data);
+    });
+    const back: number[] = [];
+    first.channel.onFrame((data) => back.push(data.byteLength));
+    for (let turn = 1; turn <= 5; turn += 1) {
+      first.channel.send(largest(turn));
+      // "welcome" is the first frame back.
+      await vi.waitFor(() => expect(back).toHaveLength(turn + 1));
+    }
+    expect(sizes).toEqual(Array.from({ length: 5 }, () => MAX_MESSAGE_BYTES));
+    expect(back.slice(1)).toEqual(sizes);
+    expect(first.told.closed).toBe(false);
+  });
+
+  it.each(["guest", "host"])("closes, rather than queue without bound, when the %s does not wait", async (sender) => {
+    const first = await admit();
+    const received: number[] = [];
+    const [from, to] = sender === "guest"
+      ? [first.channel, members[0]!.channel] : [members[0]!.channel, first.channel];
+    to.onFrame((data) => received.push(data.byteLength));
+    for (let turn = 0; turn < 3; turn += 1) from.send(largest(turn));
+    await bothClosed(first);
+    expect(received.filter((size) => size === MAX_MESSAGE_BYTES).length).toBeLessThan(3);
+  });
+
+  it("closes a connection that sends one message past the bound, and hands none of it over", async () => {
+    const first = await admit();
+    // Put straight onto the data channel, as a changed copy of the other side could.
+    const raw = net.connections.find((connection) => connection.offers)!.channel!;
+    const piece = new Uint8Array(16 * 1024 + 1);
+    for (let sent = 0; sent <= MAX_MESSAGE_BYTES; sent += piece.byteLength - 1) raw.send(piece);
+    await bothClosed(first);
+    expect(members[0]!.frames).toEqual([]);
+  });
+
+  it("closes a connection that nobody reads once too much has arrived", async () => {
+    const first = await admit();
+    members[0]!.channel.send(largest(1));
+    members[0]!.channel.send(largest(2));
+    await bothClosed(first);
+  });
+
+  it("closes when the data channel refuses a part of a message, so that nothing torn is left", async () => {
+    const first = await admit();
+    net.room = 3;
+    first.channel.send(new Uint8Array(100_000));
+    await bothClosed(first);
+    expect(members[0]!.frames).toEqual([]);
   });
 
   it("gives up an attempt when asked, leaving no connection open", async () => {

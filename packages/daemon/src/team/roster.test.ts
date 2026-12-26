@@ -304,6 +304,27 @@ describe("enrollment", () => {
     expect(await claimStatus(owner.share, made.invite, "device-a", made.secret)).toEqual({ state: "approved", member });
   });
 
+  it("gives each membership a return label of its own, which no answer carries", async () => {
+    const owner = await shared();
+    const first = await invited(owner, "device-a");
+    const member = await approveInvite(owner, first.invite, "device-a");
+    await joined(owner, "device-b");
+    const labelled = async () => (await stored(owner.share)).members.map((m) => m.returnLabel);
+    const [none, a, b] = await labelled();
+    expect(none).toBeUndefined();
+    expect(a).toMatch(/^[0-9a-f-]{36}$/);
+    expect(b).not.toBe(a);
+    // Not the public ID of anyone, and not the invite that travelled in a link.
+    expect([member, first.invite, "device-a"]).not.toContain(a);
+    expect(JSON.stringify(await claimStatus(owner.share, first.invite, "device-a", first.secret))).not.toContain(a);
+    // A repeated approval changes nothing; joining again after a removal is another membership.
+    await approveInvite(owner, first.invite, "device-a");
+    expect((await labelled())[1]).toBe(a);
+    await removeMember(owner, member);
+    await joined(owner, "device-a");
+    expect((await labelled()).at(-1)).not.toBe(a);
+  });
+
   it("neither consumes a link nor tells anything without its secret", async () => {
     const owner = await shared();
     const { invite, secret } = await createInvite(owner);

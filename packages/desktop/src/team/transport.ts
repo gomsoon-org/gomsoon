@@ -3,6 +3,15 @@
  * nothing about who is at the other end. The hidden window loads this file as it
  * is compiled, so it can import types only.
  */
+/**
+ * Messages between two team computers, whole and in order. Nothing says when one
+ * has left or arrived, and the channel does not queue without bound: it closes
+ * when a message is sent while more than 8 MiB of earlier ones are still unsent,
+ * or when that much arrives before anyone listens. So a caller that sends much
+ * has to pace itself: each side has the other acknowledge what it sent, and
+ * keeps at most MAX_MESSAGE_BYTES unacknowledged. A message is at most that
+ * large, so one of the largest size waits for the one before it.
+ */
 export type TeamChannel = {
   send: (data: Uint8Array) => void;
   close: () => void;
@@ -12,6 +21,7 @@ export type TeamChannel = {
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 /** Well under what one data channel message may hold. */
 const PIECE_BYTES = 16 * 1024;
+/** With one more message on top, still within what the data channel itself will buffer. */
 const MAX_UNSENT_BYTES = 8 * 1024 * 1024;
 
 export type PeerCommand =
@@ -119,14 +129,19 @@ export function servePeer(
     if (channel?.readyState !== "open") return;
     if (data.byteLength > MAX_MESSAGE_BYTES || channel.bufferedAmount > MAX_UNSENT_BYTES) return end(id);
     let at = 0;
-    do {
-      const part = data.subarray(at, at + PIECE_BYTES);
-      at += part.byteLength;
-      const piece = new Uint8Array(part.byteLength + 1);
-      piece[0] = at >= data.byteLength ? 1 : 0;
-      piece.set(part, 1);
-      channel.send(piece);
-    } while (at < data.byteLength);
+    try {
+      do {
+        const part = data.subarray(at, at + PIECE_BYTES);
+        at += part.byteLength;
+        const piece = new Uint8Array(part.byteLength + 1);
+        piece[0] = at >= data.byteLength ? 1 : 0;
+        piece.set(part, 1);
+        channel.send(piece);
+      } while (at < data.byteLength);
+    } catch {
+      // The other side holds part of a message, and the next one would be read as the rest of it.
+      end(id);
+    }
   };
 
   const describe = async (id: string, session: Session, description: RTCSessionDescriptionInit) => {

@@ -18,7 +18,11 @@ export type SignalingSignal =
   | { kind: "offer" | "answer"; sdp: string }
   | { kind: "candidate"; candidate: string; sdpMid: string; sdpMLineIndex: number };
 
-/** A first join names the invite; a later one names the member. Neither is a secret. */
+/**
+ * A first join names the invite. A later one puts in `member` the private label
+ * the host knows that membership by, not an ID anything else shows. Neither
+ * admits anyone by itself.
+ */
 export type SignalingIdentity = { invite: string } | { member: string };
 
 export type SignalingClientMessage =

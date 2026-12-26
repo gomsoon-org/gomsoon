@@ -62,6 +62,12 @@ export interface TeamMember {
   state: "active" | "left" | "removed";
   /** Something of this member's may still be running or signed in. */
   cleanup: boolean;
+  /**
+   * What this member's computer names to be answered when it returns: random,
+   * new with each membership, and none for the owner. That computer and the
+   * setup server learn it; history and team responses never carry it.
+   */
+  returnLabel?: string;
 }
 
 export interface TeamInvite extends Invite {
