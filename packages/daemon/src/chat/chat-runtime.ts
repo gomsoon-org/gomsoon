@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, renameSync, statSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -17,6 +17,7 @@ import {
   type ChatToolCall,
   type ContinuityMode,
   type CreateChatSessionRequest,
+  type MoveChatSessionRequest,
   type DaemonConfig,
   type ImportedSessionRecord,
   type PermissionDecision,
@@ -168,6 +169,13 @@ export class ChatSessionNotFoundError extends Error {
   constructor(sessionId: string) {
     super(`Chat session not found: ${sessionId}`);
     this.name = "ChatSessionNotFoundError";
+  }
+}
+
+export class ChatRevisionConflictError extends Error {
+  constructor(sessionId: string) {
+    super(`Chat changed since the last read: ${sessionId}`);
+    this.name = "ChatRevisionConflictError";
   }
 }
 
@@ -664,7 +672,17 @@ export function buildPermissionScopeKey(info: {
   return `exact\0${info.toolName}\0${digest}`;
 }
 
-async function writeJsonAtomic0600(filePath: string, data: unknown): Promise<void> {
+// Some CLI versions omit cwd. Check it when reported, allowing path aliases.
+function directoryMismatch(reported: unknown, expected: string): boolean {
+  if (typeof reported !== "string" || reported === expected) return false;
+  try {
+    return realpathSync(reported) !== realpathSync(expected);
+  } catch {
+    return true;
+  }
+}
+
+async function writeJsonAtomic0600(filePath: string, data: unknown, beforeCommit?: () => void): Promise<void> {
   let targetMode = 0o600;
   try {
     const existing = await stat(filePath);
@@ -679,7 +697,13 @@ async function writeJsonAtomic0600(filePath: string, data: unknown): Promise<voi
       mode: targetMode,
     });
     await chmod(tmp, targetMode);
-    await rename(tmp, filePath);
+    if (beforeCommit) {
+      // Do not yield to workspace removal between validation and publication.
+      beforeCommit();
+      renameSync(tmp, filePath);
+    } else {
+      await rename(tmp, filePath);
+    }
   } catch (err) {
     await unlink(tmp).catch(() => undefined);
     throw err;
@@ -852,6 +876,8 @@ export class ChatRuntimeManager {
   private readonly turnRouter?: TurnRouter;
   private readonly sessions = new Map<string, ChatSessionState>();
   private readonly hydrating = new Map<string, Promise<ChatSessionState | null>>();
+  // Check inline before mutating: awaiting a helper on the uncontended path would allow a move to start.
+  private readonly moving = new Map<string, Promise<void>>();
   private readonly activeTurns = new Map<string, ActiveTurnRun>();
   /** What each plugin note said when it was last saved, so that a failed save is tried again. */
   private readonly savedNotes = new WeakMap<object, string>();
@@ -952,15 +978,13 @@ export class ChatRuntimeManager {
     return isPathInsideDir(this.sessionsDir, candidate) ? candidate : null;
   }
 
-  private persistSession(state: ChatSessionState): Promise<void> {
+  private persistSession(state: ChatSessionState, beforeCommit?: () => void): Promise<void> {
     const filePath = this.sessionFilePath(state.sessionId);
     if (!filePath) return Promise.resolve();
     const snapshot = cloneState(state);
     const prev = this.sessionWriteQueues.get(state.sessionId) ?? Promise.resolve();
-    const next = prev.then(
-      () => writeJsonAtomic0600(filePath, snapshot),
-      () => writeJsonAtomic0600(filePath, snapshot),
-    );
+    const write = () => writeJsonAtomic0600(filePath, snapshot, beforeCommit);
+    const next = prev.then(write, write);
     const tail = next.then(
       () => undefined,
       () => undefined,
@@ -1019,6 +1043,7 @@ export class ChatRuntimeManager {
   ): Promise<void> {
     const state =
       this.sessions.get(sessionId) ?? (await this.hydrateImportedSessionIfPresent(sessionId));
+    while (this.moving.has(sessionId)) await this.moving.get(sessionId);
     if (this.disposed) throw new Error("Chat runtime is shutting down");
     if (!state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
@@ -1060,6 +1085,7 @@ export class ChatRuntimeManager {
   ): Promise<ChatSessionState> {
     const state =
       this.sessions.get(sessionId) ?? (await this.hydrateImportedSessionIfPresent(sessionId));
+    while (this.moving.has(sessionId)) await this.moving.get(sessionId);
     if (this.disposed) throw new Error("Chat runtime is shutting down");
     if (!state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
@@ -1139,11 +1165,63 @@ export class ChatRuntimeManager {
     return state ? cloneState(state) : null;
   }
 
+  async moveSession(sessionId: string, request: MoveChatSessionRequest): Promise<ChatSessionState> {
+    const state = this.sessions.get(sessionId) ?? await this.hydrateImportedSessionIfPresent(sessionId);
+    if (this.disposed) throw new Error("Chat runtime is shutting down");
+    if (!state || !this.sessionFilePath(sessionId)) throw new ChatSessionNotFoundError(sessionId);
+    if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
+    if (this.isBusy(sessionId)) throw new ChatTurnConflictError(sessionId);
+    if (request.revision !== state.revision) throw new ChatRevisionConflictError(sessionId);
+    const { projectId } = request;
+    const next = { projectId, workspaceId: state.workspaceId, cwd: state.cwd };
+    if (projectId !== null) {
+      const target = this.options.resolveWorkspace(projectId);
+      if (!target) throw new ChatWorkspaceNotFoundError(projectId);
+      next.workspaceId = target.id;
+      next.cwd = target.cwd;
+    }
+    const checkFolders = () => {
+      if (this.options.isRemoving?.(state.cwd) || this.options.isRemoving?.(next.cwd)) {
+        throw new ChatFolderRemovingError(sessionId);
+      }
+      if (projectId === null) return;
+      const target = this.options.resolveWorkspace(projectId);
+      if (!target || target.archivedAt || target.cwd !== next.cwd ||
+          !statSync(next.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new ChatWorkspaceNotFoundError(projectId);
+      }
+    };
+    checkFolders();
+    if (state.projectId === projectId && state.cwd === next.cwd) return cloneState(state);
+
+    // Keep the old snapshot visible until the atomic rename succeeds. Mutations
+    // waiting on this write must keep the same in-memory session reference.
+    const changes = {
+      ...next,
+      ...(state.cwd !== next.cwd ? { pendingDirectoryChange: true as const } : {}),
+      updatedAt: new Date().toISOString(),
+      revision: state.revision + 1,
+    };
+    const saving = this.persistSession({ ...state, ...changes }, checkFolders);
+    // Other writers can proceed against the original state if this move fails.
+    this.moving.set(sessionId, saving.catch(() => undefined));
+    try {
+      await saving;
+      if (state.cwd !== next.cwd) this.allowedGrantsBySession.delete(sessionId);
+      Object.assign(state, changes);
+    } finally {
+      this.moving.delete(sessionId);
+    }
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    return cloneState(state);
+  }
+
   isBusy(sessionId: string): boolean {
-    return this.activeTurns.has(sessionId);
+    return this.activeTurns.has(sessionId) || this.moving.has(sessionId);
   }
 
   async archiveSession(sessionId: string): Promise<void> {
+    while (this.moving.has(sessionId)) await this.moving.get(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state) throw new ChatSessionNotFoundError(sessionId);
     // Marked first, so that nothing can start a turn while the current one stops.
@@ -1164,6 +1242,7 @@ export class ChatRuntimeManager {
 
   /** Lets a restored chat take turns again after an agent had archived it. */
   async unarchiveSession(sessionId: string): Promise<void> {
+    while (this.moving.has(sessionId)) await this.moving.get(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state?.archivedAt) return;
     state.archivedAt = undefined;
@@ -1410,6 +1489,7 @@ export class ChatRuntimeManager {
       if ((this.stopRequests.get(sessionId) ?? 0) !== stopsBefore) {
         throw new ChatTurnStoppedError(sessionId);
       }
+      if (this.moving.has(sessionId)) throw new ChatTurnConflictError(sessionId);
       // The mode may have changed while this message waited.
       refuseWiderAccess();
       if (isPrivateWorkspace(state)) {
@@ -1937,6 +2017,7 @@ export class ChatRuntimeManager {
           revision: rev,
         });
       } else {
+        delete state.pendingDirectoryChange;
         state.status = "idle";
         state.quotaWait = null;
         const rev = this.bumpRevision(state);
@@ -2722,6 +2803,14 @@ export class ChatRuntimeManager {
       attachNdjsonReader(
         child,
         (msg) => {
+          if (settled) return;
+          if (state.pendingDirectoryChange && msg["type"] === "system" && msg["subtype"] === "init" &&
+              directoryMismatch(msg["cwd"], state.cwd)) {
+            run.cancelHook?.();
+            child.stdin.end();
+            finishErr(new Error("Claude opened a different working directory"));
+            return;
+          }
           const type = msg["type"];
           if (type === "system") {
             if (msg["subtype"] === "api_retry") {
@@ -3445,6 +3534,9 @@ export class ChatRuntimeManager {
         });
       }
 
+      if (state.pendingDirectoryChange && isRecord(threadRes) && directoryMismatch(threadRes["cwd"], state.cwd)) {
+        throw new Error("Codex opened a different working directory");
+      }
       if (input.mode !== "full" && isRecord(threadRes) && (await opensSandbox(threadRes["sandbox"], state.cwd, input.mode))) {
         throw new Error(
           "Codex did not close its sandbox for this chat, so the message was not sent. Update Codex and try again.",
@@ -4182,7 +4274,7 @@ export class ChatRuntimeManager {
           ) {
             throw loadErr;
           }
-          if (provider === "antigravity") {
+          if (provider === "antigravity" || state.pendingDirectoryChange) {
             recoveredPrompt = buildStructuredContextHandoff({
               priorMessages: this.priorTurnMessages(state, assistantMessage),
               currentUserPrompt: input.prompt,

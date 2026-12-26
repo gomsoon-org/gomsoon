@@ -56,6 +56,7 @@ import {
   RespondPermissionRequestSchema,
   RevealEnvRequestSchema,
   SendTurnRequestSchema,
+  MoveChatSessionRequestSchema,
   UpdateChatSettingsRequestSchema,
   SidebarCatalogSchema,
   SidebarStatePatchSchema,
@@ -136,6 +137,7 @@ import {
   ChatDirectoryError,
   ChatSessionArchivedError,
   ChatSettingsHeldError,
+  ChatRevisionConflictError,
   ChatTurnConflictError,
   ChatWorkspaceNotFoundError,
   PermissionNotFoundError,
@@ -1043,6 +1045,33 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       } catch (err) {
         if (err instanceof ChatWorkspaceNotFoundError) {
           return { status: 404, body: { error: "workspace_not_found", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
+    const moveMatch = /^\/api\/chat\/sessions\/([^/]+)\/move$/.exec(pathname);
+    if (method === "POST" && moveMatch) {
+      const parsed = MoveChatSessionRequestSchema.safeParse(await readBody());
+      if (!parsed.success) return { status: 400, body: { error: "invalid_chat_move" } };
+      try {
+        const session = await chatRuntime.moveSession(safeDecodePathParam(moveMatch[1]!), parsed.data);
+        return { status: 200, body: { session: viewSession(session) } };
+      } catch (err) {
+        if (err instanceof ChatSessionNotFoundError) {
+          return { status: 404, body: { error: "chat_session_not_found", message: err.message } };
+        }
+        if (err instanceof ChatWorkspaceNotFoundError) {
+          return { status: 404, body: { error: "workspace_not_found", message: err.message } };
+        }
+        if (err instanceof ChatRevisionConflictError) {
+          return { status: 409, body: { error: "chat_revision_conflict", message: err.message } };
+        }
+        if (err instanceof ChatTurnConflictError) {
+          return { status: 409, body: { error: "turn_already_running", message: err.message } };
+        }
+        if (err instanceof ChatSessionArchivedError) {
+          return { status: 409, body: { error: "chat_session_archived", message: err.message } };
         }
         throw err;
       }
