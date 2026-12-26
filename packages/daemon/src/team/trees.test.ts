@@ -701,6 +701,71 @@ describe("a new tree withheld for a rule in the shared folder of its source", ()
   });
 });
 
+describe("a new tree from a tree whose shared folder is not the one that was approved", () => {
+  let side: string;
+  const source = () => join(side, "src");
+  const kept = () => join(side, "src-was");
+
+  beforeEach(async () => {
+    side = join(root, "side");
+    git(repo, "worktree", "add", "-q", "-b", "side", side);
+    await write(side, { "src/notes.txt": "kept back\n" });
+    git(side, "add", "-A");
+    git(side, "commit", "-q", "-m", "notes");
+    await write(side, { "src/.gomsoonignore": "notes.txt\n" });
+    await shareFolder("src");
+    const tree = (await workspaces.createWorkspace({ cwd: side })).workspace.id;
+    expect(await stateOf(tree)).toEqual(["active"]);
+  });
+
+  const create = async (checkout: string) =>
+    service.create(checkout, { branch: { kind: "new", name: "topic", base: "side" } });
+  const open = async (cwd: string) => { await workspaces.createWorkspace({ cwd }); };
+
+  const changes = [
+    ["renamed", () => {}],
+    ["replaced by another folder", () => mkdirSync(source())],
+    ["replaced by a link", () => symlinkSync(join(repo, "src"), source())],
+  ] as const;
+  const cases = changes.flatMap(([how, put]) => [
+    ["the source", how, put, () => side] as const,
+    ["only the base", how, put, () => repo] as const,
+  ]);
+
+  it.each(cases)("is withheld when it is %s and that folder was %s", async (_as, _how, put, checkout) => {
+    renameSync(source(), kept());
+    put();
+    const made = await create(checkout());
+    const { id, cwd } = made.workspace;
+    const withheld = async () => {
+      await expect(listAllowed(member, id)).rejects.toMatchObject({ code: "not_found" });
+      expect(await stateOf(id)).toEqual([]);
+    };
+
+    expect(made.warnings).toContain(
+      "The team was not given this worktree: it could not be checked against the shared project");
+    await withheld();
+    await open(cwd);
+    await withheld();
+
+    // With the approved folder back, its rules are read again.
+    rmSync(source(), { recursive: true, force: true });
+    renameSync(kept(), source());
+    await open(cwd);
+    await withheld();
+    await rm(join(source(), ".gomsoonignore"));
+    await open(cwd);
+    expect(await listAllowed(member, id)).toEqual(["app.ts", "notes.txt"]);
+  });
+
+  it("is given to the team while that folder is the approved one and keeps nothing back", async () => {
+    await rm(join(source(), ".gomsoonignore"));
+    const made = await create(side);
+
+    expect(await listAllowed(member, made.workspace.id)).toEqual(["app.ts", "notes.txt"]);
+  });
+});
+
 describe("a checkout already open at its top when a folder of the repository is shared", () => {
   let side: string;
   const open = async (cwd: string) => (await workspaces.createWorkspace({ cwd })).workspace.id;

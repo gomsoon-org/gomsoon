@@ -53,7 +53,7 @@ export interface TreeScope {
   /** git's shared folder, and where the project is inside each checkout of it. */
   repository: string | null;
   rel: string;
-  trees: readonly { tree: string; folder: string }[];
+  trees: readonly { tree: string; folder: string; id?: string }[];
   /** Folders it was not given, each with the folders whose rules it has to pass as well. */
   withheld?: readonly { folder: string; origins: readonly Origin[] }[];
 }
@@ -456,10 +456,16 @@ export function createTrees(host: TreesHost) {
         // What was saved stays as it was found, also when another folder is there now.
         const origins: Origin[] = [...(scope.withheld?.find((found) => found.folder === folder)?.origins ?? [])];
         for (const checkout of new Set([...(source === undefined ? [] : [source]), ...holders.map((h) => h.path)])) {
-          const root = checkout === path ? undefined : await placed(checkout, scope.rel);
-          const id = root && (await identityOf(root));
-          if (root && id && !origins.some((found) => found.folder === root && found.id === id)) {
-            origins.push({ folder: root, id });
+          if (checkout === path) continue;
+          const at = join(checkout, scope.rel);
+          const root = await placed(checkout, scope.rel);
+          const now = root && (await identityOf(root));
+          // Where the team has a tree, only the folder that was approved for it can speak for it.
+          const approved = scope.trees.filter((found) => found.folder === at && host.listed(found.tree));
+          const id = approved.length && !(now && approved.some((found) => found.id === now))
+            ? approved.at(-1)!.id ?? "" : now;
+          if (id !== undefined && !origins.some((found) => found.folder === at && found.id === id)) {
+            origins.push({ folder: at, id });
           }
         }
         let target: Target;
