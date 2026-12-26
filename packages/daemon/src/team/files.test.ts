@@ -201,6 +201,15 @@ describe("a folder without git", () => {
     expect((await reasons())["backup.git"]).toBe("protected");
   });
 
+  it("shares nothing of a bare repository that is itself the tree", async () => {
+    const root = await tree();
+    git(root, "init", "-q", "--bare");
+    for (const attempt of [listAllowed, previewFiles, snapshot]) {
+      await expect(attempt(owner, "main"), attempt.name).rejects.toMatchObject({ code: "unsupported" });
+    }
+    expect(await readdir(storage)).toEqual([]);
+  });
+
   it("goes past a folder it cannot read", async () => {
     const root = await tree({ "a.txt": "a", "locked/b.txt": "b", "listed/c.txt": "c" });
     await chmod(join(root, "locked"), 0o000);
@@ -665,6 +674,72 @@ describe("what a run sends back", () => {
   it("is held when the owner now excludes what it changed", async () => {
     const edit = (work: string) => writeFile(join(work, "a.txt"), "A");
     expect((await run(edit, (root) => writeFile(join(root, ".gomsoonignore"), "a.txt\n"))).held).toBe("excluded");
+  });
+
+  describe("for a file the owner has since removed", () => {
+    type Change = "modified" | "deleted";
+    type Meanwhile = (root: string) => Promise<unknown>;
+    const gone = (root: string) => unlink(join(root, "docs/plan.md"));
+    const folderGone = (root: string) => rm(join(root, "docs"), { recursive: true });
+
+    /** The run edits `a.txt` and changes or deletes `docs/plan.md`, which the owner removes meanwhile. */
+    async function removed(change: Change, meanwhile: Meanwhile) {
+      const root = await repository({ "a.txt": "a", "docs/plan.md": "p" });
+      const taken = await snapshot(member, "main");
+      const { result, links } = await returned(taken, async (work) => {
+        await writeFile(join(work, "a.txt"), "A");
+        if (change === "modified") await writeFile(join(work, "docs/plan.md"), "from the run");
+        else await unlink(join(work, "docs/plan.md"));
+      });
+      await meanwhile(root);
+      const changes = await snapshotChanges(member, taken, result, links);
+      expect(changes.files).toEqual([{ path: "a.txt", change: "modified" }, { path: "docs/plan.md", change }]);
+      return changes.held;
+    }
+
+    const excluding: [string, Meanwhile][] = [
+      ["the owner's rules name it", async (root) => {
+        await gone(root);
+        await write(root, { ".gomsoonignore": "plan.md\n" });
+      }],
+      ["the owner's rules name its folder", async (root) => {
+        await folderGone(root);
+        await write(root, { ".gomsoonignore": "docs/\n" });
+      }],
+      ["git now ignores it", async (root) => {
+        await gone(root);
+        await write(root, { ".git/info/exclude": "plan.md\n" });
+      }],
+      ["git now ignores its folder", async (root) => {
+        await folderGone(root);
+        await write(root, { ".gitignore": "docs/\n" });
+      }],
+    ];
+
+    describe.each<Change>(["modified", "deleted"])("that the run %s", (change) => {
+      it.each(excluding)("is held as a whole when %s", async (_label, meanwhile) => {
+        expect(await removed(change, meanwhile)).toBe("excluded");
+      });
+
+      it.each<[string, Meanwhile]>([
+        ["nothing rules it out", gone],
+        ["nothing rules its folder out", folderGone],
+        ["git still tracks it", async (root) => {
+          git(root, "add", "docs/plan.md");
+          await gone(root);
+          await write(root, { ".git/info/exclude": "plan.md\n" });
+        }],
+      ])("is left to the comparison when %s", async (_label, meanwhile) => {
+        expect(await removed(change, meanwhile)).toBeNull();
+      });
+
+      it("is held when its folder is now a link", async () => {
+        expect(await removed(change, async (root) => {
+          await rename(join(root, "docs"), join(root, "papers"));
+          await symlink("papers", join(root, "docs"));
+        })).toBe("unsupported");
+      });
+    });
   });
 
   it("leaves the owner's own later edits to the comparison", async () => {

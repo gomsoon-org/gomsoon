@@ -166,7 +166,8 @@ export async function survey({ root, storage, grants }: TreeView): Promise<Surve
       const raw = await namesIn(full);
       const names = raw.map((name) => name.toString("utf8"));
       // A repository without a work tree holds history, which is not shared.
-      if (folder.path && ["HEAD", "objects", "refs"].every((name) => names.includes(name))) {
+      if (["HEAD", "objects", "refs"].every((name) => names.includes(name))) {
+        if (!folder.path) throw new TeamError("unsupported");
         excluded.set(folder.path, "protected");
         continue;
       }

@@ -238,7 +238,7 @@ const parents = (path: string) => {
   return parts.map((_, at) => parts.slice(0, at + 1).join("/"));
 };
 
-/** The new paths among `paths` that git would ignore, and those it cannot answer for. */
+/** The paths among `paths` that git would ignore, and those it cannot answer for. */
 async function gitIgnores(view: TreeView, found: Survey, paths: string[]) {
   const ignored = new Set<string>();
   const unknown = new Set<string>();
@@ -277,8 +277,8 @@ async function inProject(view: TreeView, found: Survey, path: string) {
 /**
  * What a run changed, and whether it may be applied as a whole. `result` is the
  * folder its work was collected into, and `links` what that collection returned.
- * Anything not shared now holds all of it; so does a link the run made or moved,
- * and any entry the guest reported that the host will not take.
+ * Anything that may not be shared now holds all of it; so does a link the run
+ * made or moved, and any entry the guest reported that the host will not take.
  * Whether the owner changed the same files meanwhile is not looked at here.
  */
 export function snapshotChanges(
@@ -307,7 +307,7 @@ async function judge(actor: Actor, taken: Snapshot, result: string, links: Resul
   let unsupported = strange;
   let held = false;
   const kept: FileChange[] = [];
-  /** New paths that the tree as it is cannot speak for. */
+  /** Paths that are new, or gone from the host since: the rules are asked by name. */
   const unseen: string[] = [];
   for (const file of files) {
     const { path, change } = file;
@@ -319,7 +319,7 @@ async function judge(actor: Actor, taken: Snapshot, result: string, links: Resul
     kept.push(file);
     if (!TeamPathSchema.safeParse(path).success) unsupported = true;
     else if (rulesFile.test(path) || parents(path).some((at) => excluded.has(folded(at)))) held = true;
-    else if (change === "added" && !shared.has(path)) {
+    else if (!shared.has(path)) {
       // Writing below a link would write somewhere else.
       if (parents(path).some((at) => shared.get(at) === "link")) unsupported = true;
       else if (isProtected(path)) held = true;
