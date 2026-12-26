@@ -5,7 +5,7 @@
  * chats, the VM and the provider are stand-ins, so no agent or shell is started.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -28,6 +28,19 @@ import { actorFor, endShare, removeMember } from "./roster.js";
 import { createSharing, type Sharing } from "./share.js";
 import { createTree, mayManage } from "./trees.js";
 import { accept } from "./turns.js";
+
+/** Run right before a surveyed file is opened to be read. */
+const beforeRead = vi.hoisted(() => ({ run: undefined as ((path: string) => void) | undefined }));
+vi.mock("./files.js", async (original) => {
+  const real = await original<typeof import("./files.js")>();
+  return {
+    ...real,
+    openSeen: (...args: Parameters<typeof real.openSeen>) => {
+      beforeRead.run?.(args[1]);
+      return real.openSeen(...args);
+    },
+  };
+});
 
 /**
  * Nothing but git can be started from this file, by the daemon either, so there
@@ -264,6 +277,7 @@ afterEach(async () => {
   listing = undefined;
   interrupt = undefined;
   afterListing.run = undefined;
+  beforeRead.run = undefined;
   vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true });
 });
@@ -659,6 +673,91 @@ describe("files listed for a new worktree", () => {
     await expectNothingMade(before);
   });
 
+  /** A listed file that only an uncommitted rule of the tree it is in ignores. */
+  async function ignoredHereAlone() {
+    const file = "cache/kept.secret";
+    await write(repo, { ".worktreeinclude": "cache/*.local\ncache/*.secret\n" });
+    commitAll("more");
+    await write(repo, { ".gitignore": "*.local\n.env\n*.secret\n", [file]: "approved here\n" });
+    await shareFolder();
+    await grantFile(owner, { op: "grant", tree: project, path: file, policy: 0 });
+    return file;
+  }
+
+  it("are left out of a member's tree that would not keep them ignored", async () => {
+    const file = await ignoredHereAlone();
+    expect(await listAllowed(member, project)).toContain(file);
+
+    const tree = await createTree(member, project);
+    expect(existsSync(join(workspaceOf(tree).cwd, file))).toBe(false);
+    expect(await listAllowed(member, tree)).not.toContain(file);
+  });
+
+  it("are left out of the owner's new worktree with a warning when it would not keep them ignored", async () => {
+    const file = await ignoredHereAlone();
+
+    const made = await service.create(repo, { branch: { kind: "new", name: "topic" } });
+    expect(existsSync(join(made.workspace.cwd, file))).toBe(false);
+    expect(made.warnings).toContain(`${file} was not copied: the new worktree would not keep it ignored`);
+    expect(await listAllowed(member, made.workspace.id)).not.toContain(file);
+  });
+
+  it("are settled before the owner's new worktree is listed for anyone", async () => {
+    await shareAndGrant();
+    const before = workspaces.allWorkspaces().length;
+    let listedThen: number | undefined;
+    beforeRead.run = (path) => {
+      if (path === listed) listedThen = workspaces.allWorkspaces().length;
+    };
+
+    await service.create(repo, { branch: { kind: "new", name: "topic" } });
+    expect(listedThen).toBe(before);
+  });
+
+  it("do not keep a worktree whose workspace could not be saved", async () => {
+    await shareAndGrant();
+    const before = now();
+    vi.spyOn(workspaces, "addWorktreeWorkspace").mockRejectedValueOnce(new Error("disk full"));
+
+    await expect(service.create(repo, { branch: { kind: "new", name: "topic" } })).rejects.toThrow("disk full");
+    await expectNothingMade(before);
+  });
+
+  it("never take the place of a file made while they are copied", async () => {
+    await shareAndGrant();
+    let written = "";
+    beforeRead.run = (path) => {
+      if (path !== listed) return;
+      beforeRead.run = undefined;
+      const folders = git(repo, "worktree", "list", "--porcelain").match(/^worktree .*$/gm)!;
+      written = join(folders.map((line) => line.slice(9)).find((folder) => folder !== repo)!, listed);
+      writeFileSync(written, "the host's own\n");
+    };
+
+    const made = workspaceOf(await createTree(member, project));
+    expect(written).toBe(join(made.cwd, listed));
+    expect(await readFile(written, "utf8")).toBe("the host's own\n");
+  });
+
+  it.each([
+    ["changed", (path: string) => writeFileSync(path, "the host's own\n")],
+    ["replaced", (path: string) => {
+      rmSync(path);
+      writeFileSync(path, "the host's own\n");
+    }],
+  ])("are not removed once %s by someone else, when the tree is taken back", async (_how, take) => {
+    await shareAndGrant();
+    let copy = "";
+    interrupt = (cwd) => {
+      copy = join(cwd, listed);
+      take(copy);
+      throw new Error("interrupted");
+    };
+
+    await expect(createTree(member, project)).rejects.toMatchObject({ code: "failed" });
+    expect(await readFile(copy, "utf8")).toBe("the host's own\n");
+  });
+
   it("go into the owner's own new worktree as far as the team reads them", async () => {
     await write(repo, { "cache/other.local": "the owner's alone\n" });
     await shareAndGrant();
@@ -736,6 +835,38 @@ describe("a creation that was cut short", () => {
     await rm(file);
     expect(await createTree(member, project, request())).toMatch(/^ws-/);
     expect([worktrees(), branches().length]).toEqual([2, 2]);
+  });
+
+  it.each([
+    ["an unmarked worktree", () => {}],
+    ["its branch alone", (folder: string) => { git(repo, "worktree", "remove", folder); }],
+    ["a worktree on a branch given another name", (folder: string) => { git(folder, "branch", "-m", "renamed"); }],
+  ])("makes no second one while %s is left of an attempt", async (_left, leave) => {
+    await shareFolder();
+    const tree = await createTree(member, project, request());
+    const folder = workspaceOf(tree).cwd;
+    const branch = git(folder, "branch", "--show-current").trim();
+    // As if the daemon had stopped between git's making it and the note saying whose it is.
+    await shutdown();
+    const file = join(home, "workspaces.json");
+    const saved = JSON.parse(await readFile(file, "utf8")) as { id: string }[];
+    await writeFile(file, JSON.stringify(saved.filter((workspace) => workspace.id !== tree)));
+    await rm(join(git(folder, "rev-parse", "--absolute-git-dir").trim(), "gomsoon-worktree.json"));
+    leave(folder);
+    await boot();
+    const left = now();
+
+    await expect(createTree(member, project, request())).rejects.toMatchObject({ code: "failed" });
+    await expect(createTree(member, project, request())).rejects.toMatchObject({ code: "failed" });
+    expect(now()).toEqual(left);
+
+    // Once a person has cleared it away, the request can be carried out.
+    if (existsSync(folder)) git(repo, "worktree", "remove", folder);
+    for (const name of [branch, "renamed"]) {
+      if (branches().includes(name)) git(repo, "branch", "-D", name);
+    }
+    expect(await createTree(member, project, request())).toBe(tree);
+    expect(worktrees()).toBe(2);
   });
 
   it("returns no ID of a workspace that the daemon stopped before saving", async () => {

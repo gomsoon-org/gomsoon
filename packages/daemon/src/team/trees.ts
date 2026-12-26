@@ -7,18 +7,18 @@
  * any of them.
  */
 import { randomUUID } from "node:crypto";
-import { chmod, lstat, realpath, rm } from "node:fs/promises";
-import { join, posix } from "node:path";
+import { lstat, realpath, rm } from "node:fs/promises";
+import { basename, join, posix } from "node:path";
 import { TeamRequestSchema, type Actor, type TeamRequest, type WorkspaceRecord } from "@gomsoon/protocol";
 import { createWorktree, discardWorktree, ownerNote, type CreatedWorktree } from "../worktrees/create.js";
 import { BranchExistsError } from "../worktrees/errors.js";
 import { copyIncluded } from "../worktrees/include.js";
 import { randomBranchName } from "../worktrees/names.js";
 import { isWithin } from "../worktrees/removing.js";
-import { listWorktrees, mustGit } from "../worktrees/repository.js";
+import { listWorktrees, mustGit, refExists } from "../worktrees/repository.js";
 import type { SharedTrees } from "../worktrees/service.js";
 import { heldRuns, publicationQueue } from "./conflicts.js";
-import { guarded, reading, sameStamp, stillCurrent, treeView, type TreeView } from "./files.js";
+import { guarded, reading, sameStamp, stillCurrent, treeView, type Stamp, type TreeView } from "./files.js";
 import { git, ruledOut, survey, surveyFolder, type SharedEntry, type Survey } from "./ignore.js";
 import { answer, answered, committed, TeamError, transact, type TeamState } from "./journal.js";
 import { actorFor, permits, track } from "./roster.js";
@@ -114,28 +114,42 @@ async function requireNoWider(view: TreeView, shown: Survey, tree: string, folde
   }
 }
 
+/** A tree of a share as its own files are surveyed. */
+interface Target {
+  project: string;
+  tree: string;
+  folder: string;
+  storage: string;
+}
+
 /** The same for the owner's own new worktree, against the folder that was shared. */
-async function requireWithinProject(scope: TreeScope, tree: string, folder: string) {
+async function requireWithinProject(scope: TreeScope, tree: string, folder: string): Promise<Target> {
   const owner = await actorFor(scope.share, "host");
   if (!owner) throw new TeamError("not_found");
   // Also refused when the repository is not the one that was approved.
   const view = await treeView(owner, scope.project);
   const shown = await reading(view.root, () => survey(view));
   await requireNoWider(view, shown, tree, folder);
+  return { project: view.project, tree, folder, storage: view.storage };
 }
 
 /**
  * The files listed for a new worktree that the team reads where they come from,
- * each copied as the very file that was surveyed, following no link.
+ * each copied as the very file that was surveyed, following no link. `targets`
+ * are the trees of shares that the copies go into.
  */
-function included(sources: { actor: Actor; view: TreeView; shown: Survey; rel: string }[]) {
+function included(sources: { actor: Actor; view: TreeView; shown: Survey; rel: string }[], targets: Target[]) {
   type File = Extract<SharedEntry, { type: "file" }>;
   const files = new Map(sources.flatMap(({ view, shown, rel }) => shown.entries.flatMap((entry) =>
     entry.type === "file" ? [[posix.join(rel, entry.path), { view, entry }] as const] : [])));
-  const written = new Map<string, { view: TreeView; entry: File }>();
+  /** Each copy as it was left, so that only that very file is ever removed again. */
+  const written = new Map<string, { view: TreeView; entry: File; path: string; left: Stamp }>();
   const takeBack = async (destinations: string[]) => {
     for (const destination of destinations) {
-      await rm(destination, { force: true });
+      const { left } = written.get(destination)!;
+      const now = await lstat(destination, { bigint: true }).catch(() => undefined);
+      // What someone else has changed or put there since is theirs.
+      if (now && sameStamp(left, now)) await rm(destination);
       written.delete(destination);
     }
   };
@@ -146,23 +160,31 @@ function included(sources: { actor: Actor; view: TreeView; shown: Survey; rel: s
       if (await lstat(destination).catch(() => null)) return false;
       const from = files.get(path)!;
       try {
-        await reading(from.view.root, () => copySeen(from.view, from.entry, [destination]));
-        await chmod(destination, Number(from.entry.stamp.mode) & 0o777);
+        await reading(from.view.root, () => copySeen(from.view, from.entry, [destination], async (file) => {
+          await file.chmod(Number(from.entry.stamp.mode) & 0o777);
+          written.set(destination, { ...from, path, left: await file.stat({ bigint: true }) });
+        }));
       } catch (error) {
-        await rm(destination, { force: true });
+        if (written.has(destination)) await takeBack([destination]);
         throw error;
       }
-      written.set(destination, from);
       return true;
     },
     discard: () => takeBack([...written.keys()]),
     /**
-     * Looks at the sources again, rules and all, and takes back what they no
-     * longer hand out as it was copied. Returns the later surveys.
+     * Looks again, rules and all, and takes back what a source no longer hands
+     * out as it was copied, or a target would not keep ignored as its source
+     * does: there, withdrawing the approval would not take it from the team.
+     * Returns a warning for each, and the later surveys of the sources.
      */
-    async confirm(): Promise<Survey[]> {
+    async confirm(into: Target[] = targets): Promise<{ warnings: string[]; surveys: Survey[] }> {
       try {
         const surveys: Survey[] = [];
+        const warnings: string[] = [];
+        const omit = async (destinations: string[], why: string) => {
+          warnings.push(...destinations.map((destination) => `${written.get(destination)!.path} was not copied: ${why}`));
+          await takeBack(destinations);
+        };
         for (const { actor, view } of sources) {
           // The same folder still. Not asked of the host's records, which close a
           // folder while its removal is tried, and the removal asks about this use.
@@ -173,14 +195,21 @@ function included(sources: { actor: Actor; view: TreeView; shown: Survey; rel: s
           const later = await reading(view.root, () => survey(view));
           stillCurrent(actor, view);
           const kept = new Map(later.entries.map((entry) => [entry.path, entry]));
-          await takeBack([...written].flatMap(([destination, from]) => {
+          await omit([...written].flatMap(([destination, from]) => {
             const found = kept.get(from.entry.path);
             const same = found?.type === "file" && sameStamp(from.entry.stamp, found.stamp);
             return from.view === view && !same ? [destination] : [];
-          }));
+          }), "it is no longer shared as it was copied");
           surveys.push(later);
         }
-        return surveys;
+        for (const { project, tree, folder, storage } of written.size ? into : []) {
+          const { files } = await surveyFolder(project, tree, folder, storage);
+          const visible = new Set(files.filter((file) => file.excluded === null)
+            .map((file) => join(folder, file.path).normalize("NFC")));
+          await omit([...written.keys()].filter((destination) => visible.has(destination.normalize("NFC"))),
+            "the new worktree would not keep it ignored");
+        }
+        return { warnings, surveys };
       } catch (error) {
         await takeBack([...written.keys()]);
         throw error;
@@ -213,10 +242,13 @@ export function createTrees(host: TreesHost) {
     }
   }
 
-  /** Takes back the worktrees that carry the ownership note of a tree that was never listed. */
+  /**
+   * Takes back the worktrees that carry the ownership note of a tree that was
+   * never listed. Refused while anything else of the attempt is left: what cannot
+   * be told to be its own is not removed, and no second one is made beside it.
+   */
   async function clear(checkout: string, { tree, commit, branch }: Begun): Promise<void> {
-    const root = await realpath(host.root).catch(() => undefined);
-    if (!root) return;
+    const root = await realpath(host.root).catch(() => host.root);
     for (const found of await listWorktrees(checkout)) {
       if (found.missing || !isWithin(found.path, root)) continue;
       const note = await ownerNote(found.path);
@@ -224,6 +256,13 @@ export function createTrees(host: TreesHost) {
       // Only the branch made for it, and only while nothing was committed there.
       const madeBranchAt = found.branch === branch ? commit : null;
       await discardWorktree(checkout, { path: found.path, branch, madeBranchAt, isolated: true });
+    }
+    // The branch, or a folder named for it, shows a stop before the note was written.
+    const named = new RegExp(`^${branch}(-\\d+)?$`);
+    const left = (await listWorktrees(checkout)).some((found) =>
+      found.branch === branch || (isWithin(found.path, root) && named.test(basename(found.path))));
+    if (left || (await refExists(checkout, `refs/heads/${branch}`))) {
+      throw new TeamError("failed", { cause: new Error(`An earlier attempt left the branch or folder ${branch}`) });
     }
   }
 
@@ -247,7 +286,7 @@ export function createTrees(host: TreesHost) {
     // What an attempt that was cut short left behind goes first, or nothing new is made.
     if (begun) await clear(top, begun);
     let trying: Begun = begun ?? { tree: id, commit, branch: "" };
-    const files = included([{ actor, view, shown, rel: scope.rel }]);
+    const files = included([{ actor, view, shown, rel: scope.rel }], []);
     try {
       const made = await branchFrom(top, commit, id, async (name) => {
         trying = { tree: id, commit, branch: name };
@@ -262,8 +301,10 @@ export function createTrees(host: TreesHost) {
       if (!folder) throw new TeamError("unsupported");
       // Only files that the team already reads in the tree this one came from.
       await copyIncluded(top, made.path, files);
-      const [later] = await files.confirm();
-      await requireNoWider(view, later!, id, folder);
+      const { warnings, surveys } = await files.confirm(
+        [{ project: view.project, tree: id, folder, storage: view.storage }]);
+      for (const warning of warnings) console.warn(warning);
+      await requireNoWider(view, surveys[0]!, id, folder);
       stillCurrent(actor, view);
       await host.register(actor.share, id, folder);
       // The decision, saved in the same order as removals: what is taken away before it wins.
@@ -359,6 +400,7 @@ export function createTrees(host: TreesHost) {
       const joined: string[] = [];
       const warnings: string[] = [];
       const sources: Parameters<typeof included>[0] = [];
+      const targets: Target[] = [];
       for (const scope of host.scopes()) {
         if (scope.repository !== own || committed(scope.share)?.ended) continue;
         const folder = await placed(path, scope.rel).catch(() => undefined);
@@ -367,8 +409,9 @@ export function createTrees(host: TreesHost) {
         if (scope.trees.some((found) => found.tree === tree || (found.folder === folder && host.listed(found.tree)))) {
           continue;
         }
+        let target: Target;
         try {
-          await guarded(() => requireWithinProject(scope, tree, folder));
+          target = await guarded(() => requireWithinProject(scope, tree, folder));
         } catch (error) {
           // The owner keeps the worktree; the team is not given it.
           const why = (error as TeamError).code === "not_allowed"
@@ -379,12 +422,13 @@ export function createTrees(host: TreesHost) {
         }
         await host.register(scope.share, tree, folder);
         joined.push(scope.share);
+        targets.push(target);
         const from = source === undefined ? undefined : await sourceOf(scope, source);
         if (from) sources.push(from);
       }
       return {
         warnings,
-        files: source === undefined ? undefined : included(sources),
+        files: source === undefined ? undefined : included(sources, targets),
         announce: async () => {
           for (const share of joined) {
             await host.announce(share).catch((error: unknown) => {

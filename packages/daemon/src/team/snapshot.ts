@@ -4,7 +4,7 @@
  * compared with the baseline and checked against what is shared now.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, open, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, readFile, rm, symlink, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { TeamPathSchema, type Actor } from "@gomsoon/protocol";
 import {
@@ -49,8 +49,14 @@ export interface SnapshotChanges {
 const rulesFile = /(^|\/)\.(gitignore|gomsoonignore)$/i;
 const chunk = 64 * 1024;
 
-/** Copies one seen file into the given new files and returns the hash of what was copied. */
-export async function copySeen(view: Pick<TreeView, "root">, entry: SharedEntry & { type: "file" }, into: string[]) {
+/**
+ * Copies one seen file into the given new files and returns the hash of what was
+ * copied. `settle` is handed each new file still open, however the copy went.
+ */
+export async function copySeen(
+  view: Pick<TreeView, "root">, entry: SharedEntry & { type: "file" }, into: string[],
+  settle?: (file: FileHandle) => Promise<void>,
+) {
   const source = await openSeen(view.root, entry.path, entry.stamp);
   try {
     const hash = createHash("sha256");
@@ -68,7 +74,13 @@ export async function copySeen(view: Pick<TreeView, "root">, entry: SharedEntry 
         throw new TeamError("stale");
       }
     } finally {
-      await Promise.all(targets.map((target) => target.close()));
+      await Promise.all(targets.map(async (target) => {
+        try {
+          await settle?.(target);
+        } finally {
+          await target.close();
+        }
+      }));
     }
     return hash.digest("hex");
   } finally {
