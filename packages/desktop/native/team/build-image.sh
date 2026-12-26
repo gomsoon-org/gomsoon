@@ -14,6 +14,15 @@ digest() { openssl dgst -sha256 "$1" | awk '{print $NF}'; }
 cd "$2"
 work=$(mktemp -d ./source.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
+
+# A provider's own CLI, unmodified, from its publisher's release.
+if [ "${3:-}" = codex ]; then
+  curl -q --location --proto '=https' --proto-redir '=https' --fail --silent --show-error --max-time 900 \
+    --max-filesize 134217728 --output cli "$(value cli.codex.url)"
+  test "$(digest cli)" = "$(value cli.codex.sha256)"
+  chmod 400 cli
+  exit 0
+fi
 curl -q --proto '=https' --fail --silent --show-error --max-time 180 \
   --max-filesize 134217728 --output "$work/image.iso" "$(value url)"
 test "$(digest "$work/image.iso")" = "$(value sha256)"

@@ -8,6 +8,8 @@ const net = require("node:net");
 const tty = require("node:tty");
 
 const user = 65534;
+// The provider CLI's own user, in a VM that the host never gives project work.
+const provider = 65533;
 const work = "/work";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -58,14 +60,29 @@ function survivors() {
   });
 }
 
-async function exec({ argv, token }) {
-  const home = fs.mkdtempSync("/tmp/home-");
-  fs.chownSync(home, user, user);
+/** Relays one stream to the host, pausing it while the control port is full. */
+function relay(stream, message) {
+  stream.on("data", (chunk) => {
+    if (output.write(line(message(chunk)))) return;
+    stream.pause();
+    output.once("drain", () => stream.resume());
+  });
+}
+
+function proxied(token) {
   const url = "http://run:" + token + "@127.0.0.1:3128";
   const local = "localhost,127.0.0.1,::1";
+  return { HTTP_PROXY: url, HTTPS_PROXY: url, NO_PROXY: local, http_proxy: url, https_proxy: url, no_proxy: local };
+}
+
+async function exec({ argv, token, input: given, capture }) {
+  const home = fs.mkdtempSync("/tmp/home-");
+  fs.chownSync(home, user, user);
+  const proxy = proxied(token);
+  const url = proxy.HTTP_PROXY;
   const env = {
     PATH: "/usr/local/bin:/usr/bin:/usr/sbin", HOME: home,
-    HTTP_PROXY: url, HTTPS_PROXY: url, NO_PROXY: local, http_proxy: url, https_proxy: url, no_proxy: local,
+    ...proxy,
     npm_config_proxy: url, npm_config_https_proxy: url, npm_config_update_notifier: "false",
     NODE_USE_ENV_PROXY: "1",
   };
@@ -74,15 +91,61 @@ async function exec({ argv, token }) {
   const code = await new Promise((resolve) => {
     const step = spawn("/usr/bin/unshare", [
       "--fork", "--pid", "--mount-proc", "--", process.execPath, "/guest-step.cjs", ...argv,
-    ], { cwd: "/", env, detached: true, stdio: "ignore" });
+    ], {
+      cwd: "/", env, detached: true,
+      stdio: [given === undefined ? "ignore" : "pipe", capture ? "pipe" : "ignore", capture ? "pipe" : "ignore"],
+    });
     step.on("error", () => resolve(127));
-    step.on("exit", (status) => resolve(status ?? 1));
+    if (given !== undefined) {
+      step.stdin.on("error", () => {});
+      step.stdin.end(Buffer.from(given, "base64"));
+    }
+    if (capture) {
+      for (const stream of [step.stdout, step.stderr]) {
+        relay(stream, (chunk) => ({ t: "out", data: chunk.toString("base64") }));
+      }
+    }
+    // Waits for all that was printed: the namespace ends every writer with its first process.
+    step.on("close", (status) => resolve(status ?? 1));
   });
   // The isolation above should leave nothing. If it does, the host ends the VM.
   if (survivors()) return send({ t: "survivors" });
   for (const socket of sockets.values()) socket.destroy();
   fs.rmSync(home, { recursive: true, force: true });
   await send({ t: "exit", code });
+}
+
+// The provider's official CLI, unmodified. No argument comes from the host or a
+// project. It ends when its input does, or with the VM.
+let cli;
+function startCli({ token }) {
+  if (cli) throw new Error("Already started");
+  // Sign-in state lives in this RAM folder and goes when the VM does.
+  const home = "/provider";
+  for (const folder of [home, home + "/codex", home + "/empty"]) {
+    fs.mkdirSync(folder);
+    fs.chownSync(folder, provider, provider);
+    fs.chmodSync(folder, 0o700);
+  }
+  // The toolchain layer has no certificate bundle of its own; Node carries one.
+  fs.writeFileSync("/roots.pem", require("node:tls").rootCertificates.join("\n") + "\n", { mode: 0o444 });
+  const settings = [
+    'cli_auth_credentials_store="file"', 'forced_login_method="chatgpt"', 'history.persistence="none"',
+    'web_search="disabled"', "analytics.enabled=false", "check_for_update_on_startup=false",
+    "features.shell_tool=false", "features.unified_exec=false", "features.apps=false", "features.plugins=false",
+  ];
+  cli = spawn("/opt/codex/codex-app-server", settings.flatMap((setting) => ["-c", setting]), {
+    cwd: home + "/empty", uid: provider, gid: provider, stdio: ["pipe", "pipe", "ignore"],
+    env: {
+      PATH: "/usr/bin", HOME: home, CODEX_HOME: home + "/codex", SSL_CERT_FILE: "/roots.pem", ...proxied(token),
+    },
+  });
+  cli.on("spawn", () => send({ t: "cli-started" }));
+  cli.on("error", () => send({ t: "error", message: "Provider CLI unavailable" }));
+  cli.stdin.on("error", () => {});
+  cli.stdout.setEncoding("utf8");
+  relay(cli.stdout, (data) => ({ t: "cli-out", data }));
+  cli.stdout.on("close", () => send({ t: "cli-exit" }));
 }
 
 let staging;
@@ -185,6 +248,8 @@ function receive(message) {
       return;
     case "exec": exec(message).catch(fatal); return;
     case "collect": collect().catch(fatal); return;
+    case "cli": startCli(message); return;
+    case "cli-in": cli.stdin.write(message.data); return;
     default: stage(message);
   }
 }

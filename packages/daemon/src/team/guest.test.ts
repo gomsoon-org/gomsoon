@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resultWriter, sourceFrames, type FileFrame } from "./guest-files.js";
 import { prepareImage, verifyHelper } from "./guest-image.js";
 import { configureGuest, configureProviderGuest } from "./guest-policy.js";
-import { configureGuestRuntime, guestAction, openGuest, type Guest } from "./guest.js";
+import { configureGuestRuntime, guestAction, openGuest, startCli, type Guest } from "./guest.js";
 import { newcArchive } from "./newc.js";
 
 const roots: string[] = [];
@@ -440,6 +440,151 @@ async function testResources() {
 }
 
 // Opt in on a Mac with virtualization. Only this suite may fetch the pinned image.
+// Answers each request line that contains a marker with the given messages.
+async function scriptedHelper(rules: [string, object[]][], cli = false) {
+  const host = await imageFixture();
+  if (cli) {
+    const path = join(host.resources, "image-manifest.json");
+    const manifest = JSON.parse(await readFile(path, "utf8"));
+    manifest.arm64.cli = { codex: { sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" } };
+    await writeFile(path, JSON.stringify(manifest));
+    await appendFile(join(host.resources, "build-image.sh"), '\n[ "$3" != codex ] || printf hello > "$2/cli"\n');
+  }
+  const helper = join(host.resources, "TeamGuest");
+  const cases = rules.map(([marker, replies]) => "    if (strstr(line, " + JSON.stringify(marker) + ")) puts(" +
+    JSON.stringify(replies.map((reply) => JSON.stringify(reply)).join("\n")) + ");");
+  execFileSync("/usr/bin/cc", ["-x", "c", "-", "-o", helper], {
+    input: [
+      "#include <stdio.h>",
+      "#include <string.h>",
+      "static char line[131072];",
+      "int main(int count, char **args) {",
+      '  if (count == 2) { puts("arm64"); return 0; }',
+      '  puts("READY"); fflush(stdout);',
+      "  while (fgets(line, sizeof line, stdin)) {",
+      ...cases,
+      "    fflush(stdout);",
+      "  }",
+      "  return 0;",
+      "}",
+    ].join("\n"),
+  });
+  signFixture(helper);
+  configureGuestRuntime(host);
+}
+
+macTest("gives a command its input and returns what it prints", async () => {
+  await scriptedHelper([['"input":"aGk=","capture":true', [
+    { t: "out", data: Buffer.from("hel").toString("base64") },
+    { t: "out", data: Buffer.from("lo").toString("base64") },
+    { t: "exit", code: 3 },
+  ]]]);
+  const guest = await openGuest("run", "default");
+  try {
+    const chunks: Buffer[] = [];
+    expect(await guest.exec(["cat"], { input: Buffer.from("hi"), output: (chunk) => chunks.push(chunk) })).toBe(3);
+    expect(Buffer.concat(chunks).toString()).toBe("hello");
+  } finally {
+    await guest.close();
+  }
+}, 20_000);
+
+macTest("stops a guest that prints for a command nothing is listening to", async () => {
+  await scriptedHelper([['"exec"', [{ t: "out", data: "aGk=" }, { t: "exit", code: 0 }]]]);
+  const guest = await openGuest("run", "default");
+  try {
+    await expect(guest.exec(["true"])).rejects.toThrow(/invalid guest response/i);
+  } finally {
+    await guest.close();
+  }
+}, 20_000);
+
+macTest("relays the provider CLI only on a guest reserved for it", async () => {
+  const rules: [string, object[]][] = [
+    ['"t":"cli","token":"', [{ t: "cli-started" }]],
+    ['"t":"cli-in","data":"ping\\n"', [{ t: "cli-out", data: "pong\n" }, { t: "cli-exit" }]],
+  ];
+  await scriptedHelper(rules, true);
+  const events = { data: () => {}, end: () => {} };
+  for (const reserve of [
+    async (_guest: Guest) => {},
+    (guest: Guest) => configureGuest(guest, "share"),
+    (guest: Guest) => configureProviderGuest(guest, "share", "claude"),
+  ]) {
+    const other = await openGuest("run", "codex");
+    try {
+      await reserve(other);
+      await expect(startCli(other, events)).rejects.toThrow(/provider|role/i);
+    } finally {
+      await other.close();
+    }
+  }
+  const guest = await openGuest("run", "codex");
+  try {
+    await configureProviderGuest(guest, "share", "codex");
+    let received = "";
+    let ended!: () => void;
+    const end = new Promise<void>((resolve) => { ended = resolve; });
+    const cli = await startCli(guest, { data: (text) => { received += text; }, end: () => ended() });
+    await expect(startCli(guest, events)).rejects.toThrow(/already/i);
+    await cli.write("ping\n");
+    await end;
+    expect(received).toBe("pong\n");
+  } finally {
+    await guest.close();
+  }
+}, 60_000);
+
+macTest("tells the provider CLI its guest is gone when the guest closes", async () => {
+  await scriptedHelper([['"t":"cli"', [{ t: "cli-started" }]]], true);
+  const guest = await openGuest("run", "codex");
+  await configureProviderGuest(guest, "share", "codex");
+  let ended = false;
+  const cli = await startCli(guest, { data: () => {}, end: () => { ended = true; } });
+  await guest.close();
+  expect(ended).toBe(true);
+  await expect(cli.write("late\n")).rejects.toThrow(/closed/i);
+}, 20_000);
+
+macTest("adds the pinned provider CLI only to that provider's boot files and refuses a changed one", async () => {
+  const host = await imageFixture();
+  await expect(prepareImage(host, "arm64", "codex")).rejects.toThrow(/CLI unavailable/i);
+  const manifestPath = join(host.resources, "image-manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  manifest.arm64.cli = { codex: { sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" } };
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  await appendFile(join(host.resources, "build-image.sh"), '\n[ "$3" != codex ] || printf hello > "$2/cli"\n');
+  const plain = await prepareImage(host, "arm64");
+  expect((await readFile(join(plain.boot, "initramfs"), "utf8")).includes("toolchain/cli")).toBe(false);
+  await plain.cleanup();
+  const prepared = await prepareImage(host, "arm64", "codex");
+  const ramdisk = await readFile(join(prepared.boot, "initramfs"));
+  await prepared.cleanup();
+  const listed = execFileSync("/usr/bin/env", ["cpio", "-it"], {
+    input: ramdisk.subarray("hello\0\0\0".length, -"init".length), encoding: "utf8", stdio: "pipe",
+  });
+  expect(listed.trim().split("\n")).toEqual(["toolchain", "toolchain/cli", "toolchain/cli/codex.tar.gz"]);
+  const cached = (await readdir(host.cache)).find((name) => name.startsWith("cli-codex-"))!;
+  await writeFile(join(host.cache, cached, "cli"), "changed");
+  await expect(prepareImage(host, "arm64", "codex")).rejects.toThrow(/integrity/i);
+});
+
+macTest("can close again after a helper that was slow to stop has exited", async () => {
+  await helperFixture();
+  const guest = await openGuest("run", "default");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const closing = expect(guest.close()).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(6_000);
+    await closing;
+  } finally {
+    vi.useRealTimers();
+  }
+  // The fixture leaves on its own two seconds after it started.
+  await new Promise((resolve) => setTimeout(resolve, 3_000));
+  await expect(guest.close()).resolves.toBeUndefined();
+}, 20_000);
+
 describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real Linux guest", () => {
   it("checks both Mac slices and refuses a valid signature without the entitlement", async () => {
     const resources = await testResources();

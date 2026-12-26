@@ -8,6 +8,78 @@ import { expect, it } from "vitest";
 // and anything else ends by powering off the VM that this run owns.
 // This reads sources only. It runs none of them.
 const signalling = /\b(kill|killall5?|pkill|skill|fuser)\b|\.kill\s*\(|cgroup\.kill|killSignal|\bSIG[A-Z]{2,}\b|AbortSignal|AbortController|\btimeout\s*:\s*[0-9]/;
+// A launch option can carry a cancellation received under this name, with no
+// type in sight, and ending a signal then ends the process.
+const carried = /\bsignal\b/;
+
+// A request may be cancelled cooperatively. Only these exact forms, in these
+// files, are taken out of a line before the rules above are applied to the rest.
+// Where a file lists its imports, it may import nothing else.
+const cooperative: Record<string, { forms: RegExp[]; imports?: string[] }> = {
+  "provider.ts": {
+    forms: [
+      /\bsignal: AbortSignal\b/, /\bsignal\.aborted\b/,
+      /\bsignal\.(?:add|remove)EventListener\("abort", cancel\b/,
+    ],
+    // "fs" and "path" belong to the file scripts it runs in the project VM.
+    imports: ["./codex-rpc.js", "./guest.js", "./identity.js", "./login.js", "fs", "path"],
+  },
+  "identity.integration.test.ts": {
+    forms: [
+      /\bnew AbortController\(\)(?:\.signal\b)?/, /\bsignal = never\(\)/, /\bcontroller\.signal\b/,
+      /\brunProvider\(guest, who, "hello", signal\)/,
+    ],
+    imports: ["vitest", "./egress.js", "./guest.js", "./login.js", "./identity.js", "./provider.js"],
+  },
+  // This one starts a container, so its one signal is made inside the call that takes it.
+  "codex.integration.test.ts": {
+    forms: [/\brunProvider\(project, who, "write a file and check it", new Request\("http:\/\/localhost"\)\.signal\)/],
+  },
+};
+const imported = /(?:\bfrom|^\s*import|\bimport\s*\(|\brequire\s*\()\s*["']([^"']+)["']/;
+
+function signalLines(name: string, source: string): string[] {
+  const listed = cooperative[name];
+  return source.split("\n").flatMap((line, index) => {
+    const rest = listed?.forms.reduce((left, form) => left.replace(form, ""), line) ?? line;
+    const module = imported.exec(line)?.[1];
+    const foreign = !!module && !!listed?.imports && !listed.imports.includes(module);
+    return foreign || signalling.test(rest) || carried.test(rest) ? [name + ":" + (index + 1) + " " + line.trim()] : [];
+  });
+}
+
+// This file is left out of the scan, so it can spell the refused forms.
+it("refuses a received cancellation passed on as a launch option, without its type name", () => {
+  for (const line of [
+    'spawn("x", [], { signal });', 'execFile("x", { signal: options.signal }, done);', "  signal,",
+    "const options = { cwd, signal };", "spawn(command, args, { ...rest, signal });",
+  ]) {
+    for (const name of ["other.ts", "provider.ts", "identity.integration.test.ts", "codex.integration.test.ts"]) {
+      expect(signalLines(name, line), name + " " + line).toEqual([name + ":1 " + line.trim()]);
+    }
+  }
+});
+
+it("allows only cooperative cancellation, and only where it is listed", () => {
+  const cooperative = [
+    "prompt: string, signal: AbortSignal,", "if (signal.aborted) return;",
+    'signal.addEventListener("abort", cancel, { once: true });', '() => signal.removeEventListener("abort", cancel),',
+  ];
+  for (const line of cooperative) {
+    expect(signalLines("provider.ts", line), line).toEqual([]);
+    expect(signalLines("login.ts", line), line).toHaveLength(1);
+  }
+  expect(signalLines("provider.ts", 'import { spawn } from "node:child_process";')).toHaveLength(1);
+  expect(signalLines("provider.ts", 'const run = await import("node:child_process");')).toHaveLength(1);
+});
+
+it("keeps every process rule in the files that may cancel", () => {
+  for (const line of ["child." + "kill();", "killSignal: 9,", "timeout: 5000,"]) {
+    for (const name of ["provider.ts", "identity.integration.test.ts", "codex.integration.test.ts"]) {
+      expect(signalLines(name, line), name + " " + line).toHaveLength(1);
+    }
+  }
+});
 
 it("contains no way of signalling processes", async () => {
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -18,11 +90,7 @@ it("contains no way of signalling processes", async () => {
     }
   }
   const found: string[] = [];
-  for (const file of files) {
-    (await readFile(file, "utf8")).split("\n").forEach((line, index) => {
-      if (signalling.test(line)) found.push(basename(file) + ":" + (index + 1) + " " + line.trim());
-    });
-  }
+  for (const file of files) found.push(...signalLines(basename(file), await readFile(file, "utf8")));
   expect(files.length).toBeGreaterThan(10);
   expect(found).toEqual([]);
 });

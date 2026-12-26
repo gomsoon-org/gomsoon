@@ -180,6 +180,11 @@ export class Egress {
     this.role = "project";
   }
 
+  /** The share whose project work this VM holds, while that share lasts. */
+  projectShare(): string | undefined {
+    return !this.ended && this.role === "project" ? this.share : undefined;
+  }
+
   bind(share: string) {
     assertShare(share);
     this.claimProject();

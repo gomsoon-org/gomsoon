@@ -6,6 +6,7 @@ const { constants } = require("node:os");
 
 const user = 65534;
 const argv = process.argv.slice(2);
-const command = spawn(argv[0], argv.slice(1), { cwd: "/work", uid: user, gid: user, stdio: "ignore" });
+// The agent decides what these streams are: nothing, or pipes back to the host.
+const command = spawn(argv[0], argv.slice(1), { cwd: "/work", uid: user, gid: user, stdio: "inherit" });
 command.on("error", () => process.exit(127));
 command.on("exit", (status, name) => process.exit(name ? 128 + constants.signals[name] : status));

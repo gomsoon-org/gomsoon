@@ -16,6 +16,14 @@
       "distribution": "Download directly from the publisher on first use. Do not bundle or redistribute the layer."
     }
   },
+  "cli": {
+    "codex": {
+      "version": "codex-app-server 0.179.0",
+      "source": "https://github.com/openai/codex/releases/tag/rust-v0.179.0",
+      "license": "https://github.com/openai/codex/blob/rust-v0.179.0/LICENSE",
+      "distribution": "Download directly from the publisher on first use, unmodified. Do not bundle or redistribute it."
+    }
+  },
   "arm64": {
     "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-virt-3.25.1-aarch64.iso",
     "sha256": "cf1d3e11b10a910f56c09f5c72209f895ad568cc1bf05518958c3d1675bd4ebd",
@@ -24,6 +32,12 @@
     "toolchain": {
       "url": "https://registry-1.docker.io/v2/library/node/blobs/sha256:3bc3d7e8dc92b92019dc6230ff0e19de1b54e003541ad290cb5f89e00372a10a",
       "sha256": "3bc3d7e8dc92b92019dc6230ff0e19de1b54e003541ad290cb5f89e00372a10a"
+    },
+    "cli": {
+      "codex": {
+        "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "14985dc943510244af525d94217615dbf343669d87d2f234155c1b692a6adf57"
+      }
     }
   },
   "x64": {
@@ -34,6 +48,12 @@
     "toolchain": {
       "url": "https://registry-1.docker.io/v2/library/node/blobs/sha256:bb13f0333d2bfd72be96f30fd646a54050c49a5dd5dfbf7bc34c1dd99df56b64",
       "sha256": "bb13f0333d2bfd72be96f30fd646a54050c49a5dd5dfbf7bc34c1dd99df56b64"
+    },
+    "cli": {
+      "codex": {
+        "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-app-server-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "c1a06842aa3831c2f30ad5bb7412e343aebad5681c77a3396fdee2ee01d9245d"
+      }
     }
   }
 }

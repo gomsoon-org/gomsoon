@@ -4,13 +4,26 @@ import { once } from "node:events";
 import { realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
-import { Egress, type Grant, type StreamMessage } from "./egress.js";
+import { Egress, type Grant, type Network, type StreamMessage } from "./egress.js";
 import { resultWriter, sourceFrames, type FileFrame } from "./guest-files.js";
 import { guestEnv, prepareImage, verifyHelper, type GuestRuntime } from "./guest-image.js";
 
+export interface CommandIo {
+  /** What the command reads on standard input. */
+  input?: Buffer;
+  /** Receives what it prints, standard output and error together. */
+  output?(chunk: Buffer): void;
+}
+
+export interface CliEvents {
+  data(text: string): void;
+  /** The CLI or its guest is gone. Called once. */
+  end(): void;
+}
+
 export interface Guest {
   /** Runs a task command, with command rights only. */
-  exec(argv: string[]): Promise<number>;
+  exec(argv: string[], io?: CommandIo): Promise<number>;
   /** Installs the locked dependencies; their scripts run without registry access. */
   install(): Promise<number>;
   /** Copies a prefiltered private tree into the empty work folder. */
@@ -21,11 +34,22 @@ export interface Guest {
 }
 
 const gateways = new WeakMap<Guest, Egress>();
+const launchers = new WeakMap<Guest, (events: CliEvents) => Promise<{ write(text: string): Promise<void> }>>();
 
 export function guestEgress(guest: Guest): Egress {
   const egress = gateways.get(guest);
   if (!egress) throw new Error("Unknown or closed guest");
   return egress;
+}
+
+/**
+ * Starts the provider's own CLI on a guest reserved for it, relaying its
+ * standard streams. The program and its arguments are fixed inside the guest.
+ */
+export async function startCli(guest: Guest, events: CliEvents) {
+  const launch = launchers.get(guest);
+  if (!launch) throw new Error("Unknown or closed guest");
+  return launch(events);
 }
 
 let runtime: GuestRuntime | undefined;
@@ -50,12 +74,13 @@ function checkCommand(argv: string[]) {
   if (Buffer.byteLength(argv.join("\0")) >= 65536) throw new Error("Guest command too large");
 }
 
+const maxInput = 4 * 1024 * 1024;
 // Comfortably above one frame: 64 KiB of arguments or of relayed bytes.
 const maxLine = 1024 * 1024;
 type Message = { t: string; [key: string]: unknown };
 type Reply<T> = { done: T } | undefined;
 
-async function start(helper: string, boot: string): Promise<Guest> {
+async function start(helper: string, boot: string, network?: Network): Promise<Guest> {
   const child = spawn(helper, [join(boot, "kernel"), join(boot, "initramfs")], {
     env: guestEnv, stdio: ["pipe", "pipe", "ignore", "pipe"],
   });
@@ -65,6 +90,9 @@ async function start(helper: string, boot: string): Promise<Guest> {
   const output = child.stdout!;
   const lifetime = child.stdio[3]!;
   let closed = false;
+  let exited = false;
+  let cli: CliEvents | undefined;
+  let cliEnded = false;
   let ready = false;
   let busy = false;
   let paused = false;
@@ -76,7 +104,7 @@ async function start(helper: string, boot: string): Promise<Guest> {
     if (closed) return reject(new Error("Guest is closed"));
     input.write(JSON.stringify(message) + "\n", (error) => (error ? reject(error) : resolve()));
   });
-  const egress = new Egress(send);
+  const egress = new Egress(send, network);
 
   let finish!: (exited: boolean) => void;
   const stopped = new Promise<boolean>((resolve) => { finish = resolve; });
@@ -98,10 +126,17 @@ async function start(helper: string, boot: string): Promise<Guest> {
     output.resume();
     pending?.reject(error);
     pending = undefined;
+    endCli();
   }
   const invalid = () => stop(new Error("Invalid guest response"));
+  function endCli() {
+    if (!cli || cliEnded) return;
+    cliEnded = true;
+    cli.end();
+  }
 
   child.once("close", () => {
+    exited = true;
     stop(new Error("Linux guest stopped"));
     clearTimeout(deadline);
     finish(true);
@@ -118,6 +153,8 @@ async function start(helper: string, boot: string): Promise<Guest> {
     try {
       const message = JSON.parse(line) as Message;
       if (["open", "data", "eof", "close"].includes(message.t)) return egress.receive(message as unknown as StreamMessage);
+      if (message.t === "cli-out" && cli && typeof message.data === "string") return cli.data(message.data);
+      if (message.t === "cli-exit" && cli) return endCli();
       if (!pending) return invalid();
       return pending.receive(message);
     } catch {
@@ -207,8 +244,9 @@ async function start(helper: string, boot: string): Promise<Guest> {
     }
   }
 
-  async function run(argv: string[], grant: Grant): Promise<number> {
+  async function run(argv: string[], grant: Grant, io: CommandIo = {}): Promise<number> {
     checkCommand(argv);
+    if (io.input && io.input.length > maxInput) throw new Error("Guest input too large");
     const token = egress.grant(grant);
     try {
       return await ask<number>(30 * 60_000, (message) => {
@@ -218,14 +256,32 @@ async function start(helper: string, boot: string): Promise<Guest> {
           stop(error);
           throw error;
         }
+        if (message !== "READY" && message.t === "out" && io.output && typeof message.data === "string") {
+          io.output(Buffer.from(message.data, "base64"));
+          return undefined;
+        }
         if (message === "READY" || message.t !== "exit") return unexpected();
         const code = message.code as number;
         return Number.isInteger(code) && code >= 0 && code <= 255 ? { done: code } : unexpected();
-      }, () => send({ t: "exec", argv, token }));
+      }, () => send({
+        t: "exec", argv, token, input: io.input?.toString("base64"), capture: io.output !== undefined,
+      }));
     } finally {
       // Whatever this step still had open ends with it.
       egress.revoke(token);
     }
+  }
+
+  async function launch(events: CliEvents) {
+    if (closed) throw new Error("Guest is closed");
+    if (cli) throw new Error("The provider CLI has already started");
+    // The role decides: only a guest reserved for this provider gets a token.
+    const token = egress.grant({ kind: "provider", provider: "codex" });
+    cli = events;
+    await ask<true>(60_000, (message) =>
+      message !== "READY" && message.t === "cli-started" ? { done: true } : unexpected(),
+    () => send({ t: "cli", token }));
+    return { write: (data: string) => send({ t: "cli-in", data }) };
   }
 
   try {
@@ -237,7 +293,7 @@ async function start(helper: string, boot: string): Promise<Guest> {
   }
 
   const guest: Guest = {
-    exec: (argv) => exclusive(async () => run(argv, { kind: "command" })),
+    exec: (argv, io) => exclusive(async () => run(argv, { kind: "command" }, io)),
     install: () => exclusive(async () => {
       const npm = [
         "npm", "ci", "--no-audit", "--no-fund", "--registry=http://registry.npmjs.org/",
@@ -292,16 +348,20 @@ async function start(helper: string, boot: string): Promise<Guest> {
     async close() {
       stop(new Error("Guest is closed"));
       gateways.delete(guest);
-      if (!(await stopped)) throw new Error("Guest shutdown timed out");
+      launchers.delete(guest);
+      // A helper that missed the deadline may have left since: closing again then succeeds.
+      if (!(await stopped) && !exited) throw new Error("Guest shutdown timed out");
     },
   };
   gateways.set(guest, egress);
+  launchers.set(guest, launch);
   return guest;
 }
 
-/** The only selectable image is a host-owned, pinned profile. */
+/** The only selectable images are host-owned, pinned profiles. */
 export async function openGuest(runId: string, image: string): Promise<Guest> {
-  if (image !== "default") throw new Error("Unknown guest image");
+  // "codex" is the default image with that provider's pinned CLI added.
+  if (image !== "default" && image !== "codex") throw new Error("Unknown guest image");
   if (typeof runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(runId)) throw new Error("Invalid guest run");
   const host = runtime;
   if (process.platform !== "darwin" || !host) throw new Error("Linux guest unavailable");
@@ -311,13 +371,13 @@ export async function openGuest(runId: string, image: string): Promise<Guest> {
   const check = await promisify(execFile)(helper, ["--check"], { env: guestEnv }).catch(() => undefined);
   const arch = check?.stdout.trim();
   const supported = arch === "arm64" || arch === "x64";
-  const prepared = supported ? await prepareImage(host, arch) : undefined;
+  const prepared = supported ? await prepareImage(host, arch, image === "codex" ? "codex" : undefined) : undefined;
   if (guestAction(supported, signed, !!prepared) === "blocked" || !prepared) {
     throw new Error("Linux guest unavailable");
   }
   let guest: Guest | undefined;
   try {
-    guest = await start(helper, prepared.boot);
+    guest = await start(helper, prepared.boot, host.network);
     return guest;
   } finally {
     await prepared.cleanup().catch(async (error) => {

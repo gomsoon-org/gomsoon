@@ -6,6 +6,18 @@ for archive in /toolchain/*.tar.gz; do
   tar -xzf "$archive" -C / usr
   rm "$archive"
 done
+# A provider image also carries that provider's one program.
+if [ -f /toolchain/cli/codex.tar.gz ]; then
+  # The boot RAM disk holds at most half the memory, too little for it, so it
+  # has a RAM disk of its own, read-only once unpacked.
+  mkdir -p /opt/codex
+  mount -t tmpfs -o size=384m,nodev,nosuid,mode=0755 tmpfs /opt/codex
+  tar -xzf /toolchain/cli/codex.tar.gz -C /opt/codex
+  rm /toolchain/cli/codex.tar.gz
+  mv /opt/codex/codex-app-server-* /opt/codex/codex-app-server
+  chown 0:0 /opt/codex/codex-app-server
+  mount -o remount,ro /opt/codex
+fi
 ifconfig lo 127.0.0.1 netmask 255.0.0.0 up
 chmod 600 /dev/hvc0
 exec </dev/hvc0 >/dev/hvc0 2>/dev/null
