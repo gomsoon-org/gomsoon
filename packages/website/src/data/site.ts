@@ -1,7 +1,7 @@
 export const REPO = "https://github.com/gomsoon-org/gomsoon";
 
 export const DESCRIPTION =
-  "Gomsoon runs Claude Code, Codex, Gemini CLI and Antigravity side by side on your Mac, moves to your next account at a limit, and lets you answer from your phone.";
+  "Gomsoon runs Claude Code, Codex, Antigravity and Gemini CLI side by side on your Mac, moves to your next account at a limit, and lets you answer from your phone.";
 
 export interface Release {
   version: string;
@@ -12,6 +12,16 @@ export interface Release {
 
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
+  {
+    version: "0.1.5",
+    date: "2026-12-26",
+    summary: "Switch between personal Google accounts in Antigravity.",
+    changes: [
+      "Add accounts in Providers & Accounts and choose their order. When a login expires or runs out of quota, the next account gets the recent conversation and work in progress.",
+      "Provider lists now show Claude Code, Codex, Antigravity and Gemini CLI in that order.",
+      "Switch between worktree setup output and a shell. Gomsoon keeps setup errors visible and waits for plugin tools to finish before deleting a worktree.",
+    ],
+  },
   {
     version: "0.1.4",
     date: "2026-12-26",
@@ -87,7 +97,7 @@ export const DOWNLOADS = {
 export const SPECS: [string, string][] = [
   ["Mac", "macOS 13 or later, Apple silicon or Intel"],
   ["Phone", "Android 7 or later"],
-  ["Agents", "Claude Code, Codex, Gemini CLI and Antigravity, with your own accounts"],
+  ["Agents", "Claude Code, Codex, Antigravity and Gemini CLI, with your own accounts"],
   ["Where agents run", "On your Mac, which has to stay awake"],
   ["Phone connection", "End-to-end encrypted, paired with a QR code"],
   ["License", "Apache 2.0, source on GitHub"],
@@ -97,11 +107,11 @@ export const SPECS: [string, string][] = [
 export const FAQ: { q: string; a: string }[] = [
   {
     q: "What is Gomsoon?",
-    a: "Gomsoon is a free, open source app for Mac and Android that runs AI coding agents. Claude Code, Codex, Gemini CLI and Antigravity work side by side on your Mac, and you follow and answer them from the Mac or from your phone.",
+    a: "Gomsoon is a free, open source app for Mac and Android that runs AI coding agents. Claude Code, Codex, Antigravity and Gemini CLI work side by side on your Mac, and you follow and answer them from the Mac or from your phone.",
   },
   {
     q: "What happens when an account reaches its limit?",
-    a: "The chat continues on the next account in the order you set. When every account is used up, Gomsoon waits for the first one to reset and then continues. You can turn off switching and waiting for Claude Code, Codex and Gemini CLI. Antigravity has a single sign-in, so it always waits for the reset.",
+    a: "The chat continues on the next account in the order you set. When every account is used up, Gomsoon waits for the first one to reset and then continues. You can turn switching and waiting on or off separately for each provider.",
   },
   {
     q: "Do I need new accounts or API keys?",
