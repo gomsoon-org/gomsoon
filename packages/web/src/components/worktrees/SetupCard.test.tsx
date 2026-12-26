@@ -1,3 +1,4 @@
+import { setupClipped, workspaceTerminal } from "./setup-view";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { SetupCardView } from "./SetupCard";
@@ -55,4 +56,22 @@ describe("setup commands card", () => {
       "could not be started",
     );
   });
+});
+
+it("warns about horizontal and vertical clipping, allowing a pixel of rounding", () => {
+  const box = { scrollWidth: 101, clientWidth: 100, scrollHeight: 60, clientHeight: 60 };
+  expect(setupClipped(box)).toBe(false);
+  expect(setupClipped({ ...box, scrollWidth: 102 })).toBe(true);
+  expect(setupClipped({ ...box, scrollHeight: 62 })).toBe(true);
+});
+
+it("finds setup output again beside a running shell in each workspace", () => {
+  const shell = { id: "s", workspaceId: "a", status: "running" } as const;
+  const setup = { id: "t", workspaceId: "a", status: "exited", purpose: "setup" } as const;
+  const other = { ...setup, id: "other", workspaceId: "b" };
+  const list = [shell, other, setup];
+  expect(workspaceTerminal(list, "b", "t")).toBe(other);
+  expect(workspaceTerminal(list, "a", null)).toBe(setup);
+  expect(workspaceTerminal([shell, other], "a", null)).toBe(shell);
+  expect(workspaceTerminal(list, "c", null)).toBeNull();
 });

@@ -833,6 +833,7 @@ export const CreateTerminalRequestSchema = z.object({
 export type CreateTerminalRequest = z.infer<typeof CreateTerminalRequestSchema>;
 
 export const TerminalSessionSummarySchema = z.object({
+  purpose: z.literal("setup").optional(),
   id: z.string().min(1),
   workspaceId: z.string().min(1),
   cwd: z.string().min(1),

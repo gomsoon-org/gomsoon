@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RemovingFolders } from "../worktrees/removing.js";
 import { AgentToolRegistry } from "../agent-tools/registry.js";
 import { PluginManager, type PluginManagerOptions } from "./manager.js";
 import { PluginProcess } from "./process.js";
@@ -95,6 +96,23 @@ describe("plugin manager", () => {
     const summary = await plugins.install(await folder("greeter"));
     expect(summary).toMatchObject({ id: "greeter", name: "Plugin greeter", status: "off", enabled: true });
     expect(registry.has("greeter_hello")).toBe(false);
+  });
+
+  it("tracks plugin work until the host replies and rejects calls during archival", async () => {
+    const folders = new RemovingFolders();
+    const { manager: plugins, registry } = manager({ beginTool: (cwd) => folders.beginTool(cwd) });
+    await plugins.start();
+    const delayed = toolSource("greet").replace('run: ({ who }) => "hello " + who',
+      'run: async ({ who }) => { await new Promise(r => setTimeout(r, 150)); return who; }');
+    await plugins.install(await folder("greeter", delayed), true);
+    const result = registry.call("greet", { who: "Ann" }, CONTEXT);
+    await vi.waitFor(() => expect(folders.hasToolIn(AGENT.directory)).toBe(true));
+    await expect(result).resolves.toBe("Ann");
+    expect(folders.hasToolIn(AGENT.directory)).toBe(false);
+    const release = folders.hold(AGENT.directory);
+    await expect(registry.call("greet", { who: "Ann" }, CONTEXT)).rejects.toThrow(/archived/);
+    release();
+    await expect(registry.call("greet", { who: "Ann" }, CONTEXT)).resolves.toBe("Ann");
   });
 
   it("runs an installed plugin when plugins are turned on, and gives agents its tools", async () => {

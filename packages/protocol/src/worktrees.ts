@@ -14,7 +14,11 @@ export const WorkspaceWorktreeSchema = z.object({
     message: z.string().min(1),
   }).optional(),
   /** The repository's setup commands, waiting for the user to allow them. */
-  pendingSetup: z.object({ hash: z.string().min(1), commands: z.array(z.string()) }).optional(),
+  pendingSetup: z.object({
+    hash: z.string().min(1),
+    commands: z.array(z.string()),
+    startError: z.string().optional(),
+  }).optional(),
 });
 export type WorkspaceWorktree = z.infer<typeof WorkspaceWorktreeSchema>;
 

@@ -622,6 +622,9 @@ describe("worktree workspaces", () => {
       run: true,
     });
     expect(allowed.body.setup.status).toBe("running");
+    expect(daemon.listTerminals(id)).toContainEqual(
+      expect.objectContaining({ id: allowed.body.setup.terminalId, purpose: "setup" }),
+    );
     await waitFor(async () => existsSync(join(cwd, "ready")), "the setup command");
 
     const second = await api("POST", `/api/workspaces/${shop}/worktrees`, {

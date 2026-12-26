@@ -55,6 +55,30 @@ describe("removeWorktree", () => {
   /** Every commit that something in the repository still holds on to. */
   const held = () => git(sandbox.repo, "rev-list", "--all").split("\n");
 
+  it("keeps a reftable reflog entry after switching to an unborn branch", async () => {
+    const repo = join(sandbox.dir, "table");
+    // Older Git versions only have the files backend. Run the same retention check there.
+    const format = git(sandbox.repo, "rev-parse", "--show-ref-format").trim();
+    const options = format === "--show-ref-format" ? [] : ["--ref-format=reftable"];
+    git(sandbox.dir, "init", "-q", ...options, "-b", "main", repo);
+    if (options.length) expect(git(repo, "rev-parse", "--show-ref-format").trim()).toBe("reftable");
+    commit(repo, "file", "base");
+    const tree = await createWorktree({
+      cwd: repo, root: sandbox.root, branch: { kind: "new", name: "table-topic" }, ownerId: "owner",
+    });
+    git(tree.path, "checkout", "-q", "--detach");
+    commit(tree.path, "file", "new work");
+    const oid = git(tree.path, "rev-parse", "HEAD").trim();
+    git(tree.path, "switch", "-q", "--orphan", "fresh");
+    commit(repo, "file", "unrelated work");
+    const unrelated = git(repo, "rev-parse", "HEAD").trim();
+    git(repo, "reset", "--keep", "HEAD^");
+    await removeWorktree(tree, { force: true, mayDiscard: () => false });
+    const kept = git(repo, "rev-list", "--all").split("\n");
+    expect(kept).toContain(oid);
+    expect(kept).not.toContain(unrelated);
+  });
+
   it("keeps commits that only the worktree's own reflog and refs hold", async () => {
     git(made.path, "checkout", "-q", "--detach");
     commit(made.path, "cart.ts", "detached\n", "detached work");

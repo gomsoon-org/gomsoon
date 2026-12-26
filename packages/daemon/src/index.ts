@@ -2034,6 +2034,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     timing: options.scheduleTiming,
   });
   plugins = createPlugins({
+    beginTool: (folder) => removing.beginTool(folder),
     homeDir,
     appVersion: options.appVersion ?? daemonVersion(),
     env: options.baseEnv ?? process.env,

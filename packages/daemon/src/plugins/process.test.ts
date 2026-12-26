@@ -54,6 +54,29 @@ function alive(pid: number): boolean {
 }
 
 describe("a plugin's process", () => {
+  it("keeps a timed-out tool tracked through its late reply", async () => {
+    const { process: plugin } = await launch(`
+      import { z } from "zod";
+      import { existsSync } from "node:fs";
+      export default (gomsoon) => {
+        gomsoon.tools.add({
+          name: "slow", description: "Wait for a file", access: "read",
+          input: z.object({ file: z.string() }),
+          run: async ({ file }) => {
+            while (!existsSync(file)) await new Promise(resolve => setTimeout(resolve, 10));
+            return "done";
+          },
+        });
+      };
+    `, { timing: { callMs: 100 } });
+    const release = vi.fn();
+    const file = path.join(root, "finish");
+    await expect(plugin.call("slow", { file }, AGENT, release)).rejects.toThrow(/took longer/);
+    expect(release).not.toHaveBeenCalled();
+    await writeFile(file, "");
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+  });
+
   it("loads tools declared with zod, checks input with them, and runs them", async () => {
     const { process: plugin, tools } = await launch(`
       import { z } from "zod";
