@@ -13,6 +13,15 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.8",
+    date: "2026-12-26",
+    summary: "Drag chats into and out of Pinned.",
+    changes: [
+      "Drag a chat into Pinned to keep it handy. It stays in its project or Recents with a pin next to it.",
+      "Drag a pinned chat to a project or Recents to move it and unpin it in one step.",
+    ],
+  },
+  {
     version: "0.1.7",
     date: "2026-12-26",
     summary: "Delete a chat and keep its files.",
