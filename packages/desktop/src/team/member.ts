@@ -3,6 +3,9 @@
  * return link, sealed, connects and reconnects, hands on history in the host's
  * order without gaps or repeats, and writes downloads where the user chose.
  * Nothing of a share is kept here but that link and those downloads.
+ *
+ * Leaving closes a share here at once. The wish is kept with the link until the
+ * host says the membership is over, and nothing short of that says it is.
  */
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, type FileHandle } from "node:fs/promises";
@@ -14,7 +17,7 @@ import {
   type TeamTyping,
 } from "@gomsoon/protocol";
 import { parseTeamLink, type Vault } from "./invite.js";
-import type { JoinEvents } from "./peer.js";
+import type { Departed, JoinEvents } from "./peer.js";
 import type { TeamChannel } from "./transport.js";
 
 const EVENT_PAGE = 500;
@@ -22,9 +25,11 @@ const EVENT_PAGE = 500;
 const MAX_AHEAD = 5_000;
 const RETRY_MS = 2_000;
 const MAX_RETRY_MS = 5 * 60_000;
+/** How often a host that is there may say nothing before this computer stops asking by itself. */
+const TRIES = 5;
 
 export type MemberState =
-  "connecting" | "waiting" | "connected" | "disconnected" | "stopped" | "left" | "refused";
+  "connecting" | "waiting" | "connected" | "disconnected" | "stopped" | "leaving" | "left" | "refused";
 
 export type MemberUpdate =
   /** `share` is null while joining, before the host has said which it is. `code` is what the owner compares. */
@@ -40,8 +45,11 @@ export interface MemberOptions {
   join(invitation: string, signal: AbortSignal, events: JoinEvents): Promise<TeamChannel>;
   /** Comes back with a saved return link. */
   resume(link: string, signal: AbortSignal, events: JoinEvents): Promise<TeamChannel>;
+  /** Tells the host of a saved return link that this computer has left. */
+  depart(link: string, signal: AbortSignal): Promise<Departed>;
   tell(update: MemberUpdate): void;
   retryMs?: number;
+  tries?: number;
 }
 
 interface Asked {
@@ -63,6 +71,12 @@ interface Joined {
   share: string;
   link: string;
   wanted: boolean;
+  /** Left here, and the host has not said so yet. */
+  leaving: boolean;
+  /** Given up on until the user asks again. */
+  stopped: boolean;
+  /** Silent answers since the last connection. */
+  silent: number;
   pipe?: TeamPipe;
   /** Which connection attempt is the current one; what an earlier one says no longer counts. */
   attempt?: object;
@@ -81,6 +95,8 @@ interface Joined {
 interface Saved {
   share: string;
   link: string;
+  leaving?: true;
+  stopped?: true;
 }
 
 const unavailable = () => new TeamError("unavailable");
@@ -90,7 +106,7 @@ export function teamMember(options: MemberOptions) {
   const { file, vault, tell } = options;
   const firstDelay = options.retryMs ?? RETRY_MS;
   const shares = new Map<string, Joined>();
-  /** Joins and last words under way, to give up on when the app closes. */
+  /** Joins under way, to give up on when the app closes. */
   const passing = new Set<AbortController>();
   let writing = Promise.resolve();
   let closed = false;
@@ -139,9 +155,15 @@ export function teamMember(options: MemberOptions) {
 
   const unsave = (share: string) => keep((list) => list.filter((entry) => entry.share !== share));
 
-  const joined = (share: string, link: string): Joined => ({
-    share, link, wanted: true, delay: firstDelay, seq: 0, ahead: new Map(), asked: new Map(),
-    incoming: new Map(),
+  /** Writes down where one share stands. A leave given up on gets a fresh round at the next start. */
+  const record = ({ share, link, leaving, stopped }: Joined) => keep((list) => [
+    ...list.filter((entry) => entry.share !== share),
+    { share, link, ...(leaving ? { leaving: true as const } : stopped ? { stopped: true as const } : {}) },
+  ]);
+
+  const joined = ({ share, link, leaving, stopped }: Saved): Joined => ({
+    share, link, wanted: !stopped, leaving: !!leaving, stopped: !!stopped, silent: 0, delay: firstDelay, seq: 0,
+    ahead: new Map(), asked: new Map(), incoming: new Map(),
   });
 
   /** Drops the current connection; whatever waited on it fails. */
@@ -219,6 +241,7 @@ export function teamMember(options: MemberOptions) {
 
   function attach(at: Joined, channel: TeamChannel) {
     at.delay = firstDelay;
+    at.silent = 0;
     at.ahead.clear();
     at.catching = undefined;
     at.pipe = teamPipe(channel, {
@@ -230,9 +253,47 @@ export function teamMember(options: MemberOptions) {
     void catchUp(at);
   }
 
+  /** Another silent answer. True when that makes enough of them to stop asking. */
+  const silentEnough = (at: Joined) => ++at.silent >= (options.tries ?? TRIES);
+
+  function giveUp(at: Joined) {
+    at.wanted = false;
+    at.stopped = true;
+  }
+
+  /** Tells the host of a leave. Only the host's own word ends the matter. */
+  async function sayLeft(at: Joined): Promise<void> {
+    const opening = (at.opening = new AbortController());
+    status(at.share, "leaving");
+    try {
+      const { cleared } = await options.depart(at.link, opening.signal);
+      // Unless it was forgotten, or joined anew, meanwhile.
+      if (shares.get(at.share) !== at) return;
+      at.wanted = false;
+      shares.delete(at.share);
+      await unsave(at.share).catch(() => {});
+      status(at.share, "left", cleared ? {} : { reason: "cleanup_pending" });
+    } catch (error) {
+      if (at.opening !== opening) return;
+      at.opening = undefined;
+      const reason = reasonOf(error);
+      // Silence is all a host has for someone who is no member, so it proves nothing either way.
+      if ((reason === "unanswered" || reason === "refused") && silentEnough(at)) {
+        giveUp(at);
+        status(at.share, "leaving", { reason: "unconfirmed" });
+      } else {
+        status(at.share, "leaving", { reason });
+        later(at);
+      }
+    } finally {
+      if (at.opening === opening) at.opening = undefined;
+    }
+  }
+
   async function reach(at: Joined): Promise<void> {
     if (closed || at.pipe || at.opening) return;
     clearTimeout(at.timer);
+    if (at.leaving) return sayLeft(at);
     const opening = (at.opening = new AbortController());
     const attempt = (at.attempt = {});
     let gone = false;
@@ -255,6 +316,11 @@ export function teamMember(options: MemberOptions) {
       if (reason === "refused") {
         at.wanted = false;
         await unsave(at.share).catch(() => {});
+      } else if (reason === "unanswered" && silentEnough(at)) {
+        // The host is there and says nothing, as it does to anyone who is no longer a member.
+        giveUp(at);
+        await record(at).catch(() => {});
+        status(at.share, "stopped", { reason });
       } else later(at);
     } finally {
       if (at.opening === opening) at.opening = undefined;
@@ -317,15 +383,17 @@ export function teamMember(options: MemberOptions) {
     if (known) return known;
     const entry = (await saved()).find((found) => found.share === share);
     if (!entry) throw new TeamError("not_found");
-    const at = shares.get(share) ?? joined(share, entry.link);
+    const at = shares.get(share) ?? joined(entry);
     shares.set(share, at);
     return at;
   }
 
+  /** Tries now, as the user asked. For a share that was left, that is to say so again. */
   async function connect(share: string): Promise<void> {
     const at = await find(share);
-    at.wanted = true;
-    at.delay = firstDelay;
+    const given = at.stopped && !at.leaving;
+    Object.assign(at, { wanted: true, stopped: false, silent: 0, delay: firstDelay });
+    if (given) await record(at).catch(() => {});
     await reach(at);
   }
 
@@ -334,21 +402,6 @@ export function teamMember(options: MemberOptions) {
     if (at) stop(at);
     shares.delete(share);
     await unsave(share);
-  }
-
-  /** In case the host never got the request to leave: comes back once, and if let in, says it again. */
-  async function lastWord(share: string, link: string) {
-    const giving = new AbortController();
-    passing.add(giving);
-    try {
-      const channel = await options.resume(link, giving.signal, {});
-      const pipe = teamPipe(channel, { message: () => {} });
-      await pipe.send({ version: 1, share, request: randomUUID(), action: "leave", body: {} });
-    } catch {
-      // Not let in: there is nothing left to leave.
-    } finally {
-      passing.delete(giving);
-    }
   }
 
   return {
@@ -378,7 +431,7 @@ export function teamMember(options: MemberOptions) {
         }
         const earlier = shares.get(share);
         if (earlier) stop(earlier);
-        at = joined(share, link);
+        at = joined({ share, link });
         at.attempt = attempt;
         shares.set(share, at);
         // Joined either way; without a key store it lasts only as long as the app.
@@ -397,9 +450,14 @@ export function teamMember(options: MemberOptions) {
 
     connect,
 
-    /** Connects every saved share, as when the app starts. */
+    /** Takes up every saved share again, as when the app starts. */
     async resumeAll(): Promise<void> {
-      await Promise.allSettled((await saved()).map(({ share }) => connect(share)));
+      await Promise.allSettled((await saved()).map(async ({ share }) => {
+        const at = await find(share);
+        // Given up on before: whether to try again is the user's to say.
+        if (at.stopped) return status(share, "stopped", { reason: "unanswered" });
+        await reach(at);
+      }));
     },
 
     /** Stops reaching for a share until asked again. Its return link is kept. */
@@ -410,8 +468,15 @@ export function teamMember(options: MemberOptions) {
       status(share, "stopped");
     },
 
-    async shares(): Promise<{ share: string; connected: boolean }[]> {
-      return (await saved()).map(({ share }) => ({ share, connected: !!shares.get(share)?.pipe }));
+    async shares(): Promise<{ share: string; connected: boolean; leaving?: true; stopped?: true }[]> {
+      return (await saved()).map(({ share, leaving, stopped }) => {
+        const at = shares.get(share);
+        return {
+          share, connected: !!at?.pipe,
+          ...(at?.leaving || leaving ? { leaving: true as const } : {}),
+          ...((at ? at.stopped : stopped) ? { stopped: true as const } : {}),
+        };
+      });
     },
 
     /** A repeat of a request under the same `request` ID is carried out once. */
@@ -462,23 +527,21 @@ export function teamMember(options: MemberOptions) {
       }
     },
 
-    /** Gives up the membership. The host has to be reachable; `forget` only drops the link here. */
+    /**
+     * Closes the share here at once and keeps the wish to leave until the host
+     * says it is done, which comes as a `left` status.
+     */
     async leave(share: string): Promise<void> {
-      const at = shares.get(share);
-      if (!at?.pipe) throw unavailable();
-      at.wanted = false;
+      const at = shares.get(share) ?? await find(share);
+      stop(at);
+      Object.assign(at, { wanted: true, leaving: true, stopped: false, silent: 0, delay: firstDelay });
+      status(share, "leaving");
       try {
-        await ask(at, "leave", {});
-      } catch (error) {
-        // The host ends the connection as it takes the membership away: that is the answer.
-        if (at.pipe) {
-          at.wanted = true;
-          throw error;
-        }
+        await record(at);
+      } finally {
+        // Said even when it cannot be written down; the caller hears of that.
+        void reach(at);
       }
-      await forget(share);
-      status(share, "left");
-      void lastWord(share, at.link);
     },
 
     forget,

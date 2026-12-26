@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Network, page } from "./fake-page.test.support.js";
 import { identityOf, type Vault } from "./invite.js";
 import { teamMember, type MemberUpdate, type TeamMember } from "./member.js";
-import { teamPeer, type TeamHost, type TeamPeer } from "./peer.js";
+import { TeamConnectError, teamPeer, type TeamHost, type TeamPeer } from "./peer.js";
 
 const refused = vi.hoisted(() => [] as string[]);
 vi.mock("node:child_process", async (original) => {
@@ -44,6 +44,8 @@ let daemon: RunningDaemon;
 let server: Signaling;
 let net: Network;
 let host: TeamHost;
+/** Starts the host again as it was: the same device on the same route. */
+let serve: () => TeamHost;
 let share = "";
 let tree = "";
 const members: TeamMember[] = [];
@@ -95,14 +97,17 @@ beforeEach(async () => {
   net = new Network();
   server = await startSignaling(0, { connections: 50, perMinute: 500 });
   claimed.length = 0;
-  host = peer().host({
-    routeSecret: generateRelayRouteSecret(),
+  const hosting = peer();
+  const routeSecret = generateRelayRouteSecret();
+  serve = () => hosting.host({
+    routeSecret,
     onMember: (actor, channel, closed) => {
       const close = daemon.team.serve(actor, channel);
       closed.addEventListener("abort", close, { once: true });
     },
     onClaim: (of) => void claimed.push(of),
   });
+  host = serve();
   await host.ready();
 });
 
@@ -115,16 +120,31 @@ afterEach(async () => {
   expect(refused).toEqual([]);
 });
 
+interface Options {
+  /** How many silent answers end the trying. */
+  tries?: number;
+  /** Runs in place of the handshake that tells the host of a leave; `real` is that handshake. */
+  depart?(real: () => Promise<{ cleared: boolean }>): Promise<{ cleared: boolean }>;
+}
+
 /** One member computer. `invitation` is what a link it opens would lead to. */
-function computer(name: string, device = peer()) {
+function computer(name: string, { tries, depart }: Options = {}) {
+  const device = peer();
+  /** How often a saved link was used to reach the host again. */
+  const reached = { again: 0, leaving: 0 };
   const updates: MemberUpdate[] = [];
   let invitation = "";
   const file = join(dir, name, "shares.sealed");
   const make = () => {
     const member = teamMember({
-      file, vault, retryMs: 20,
+      file, vault, retryMs: 20, tries,
       join: (_held, signal, events) => device.connect(invitation, signal, events),
-      resume: (link, signal, events) => device.connect(link, signal, events),
+      resume: (link, signal, events) => (reached.again++, device.connect(link, signal, events)),
+      depart: (link, signal) => {
+        reached.leaving++;
+        const real = () => device.depart(link, signal);
+        return depart ? depart(real) : real();
+      },
       tell: (update) => void updates.push(update),
     });
     members.push(member);
@@ -149,8 +169,11 @@ function computer(name: string, device = peer()) {
     await owner("approve", { op: "approve", invite: id, device: claim.body.device });
     expect(await joined).toBe(share);
   };
-  return { make, updates, events, state, join: join_, file };
+  const reasons = () => updates.flatMap((update) => update.type === "status" && update.reason ? [update.reason] : []);
+  return { make, updates, events, state, reasons, reached, join: join_, file };
 }
+
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 const seqs = (events: Json[]) => events.map((event) => event.seq);
 const inOrder = (from: number, events: Json[]) => expect(seqs(events)).toEqual(events.map((_, at) => from + at));
@@ -226,14 +249,119 @@ describe("a member's computer", () => {
     await owner("revoke", { member: removed });
     await until(() => sam.state() === "disconnected");
     await expect(member.request(share, "files", { tree, cursor: null })).rejects.toMatchObject({ code: "unavailable" });
-    await expect(member.leave(share)).rejects.toMatchObject({ code: "unavailable" });
     await member.forget(share);
     expect(await member.shares()).toEqual([]);
 
     await other.leave(share);
-    expect(kim.state()).toBe("left");
+    // Closed here at once, whatever the host has heard.
+    await expect(other.request(share, "files", { tree, cursor: null })).rejects.toMatchObject({ code: "unavailable" });
+    await until(() => kim.state() === "left");
     expect(await other.shares()).toEqual([]);
     expect(vault.decryptString(await readFile(kim.file))).not.toContain("label=");
     await until(async () => !(await actorFor(share, devices.get("Kim")!)));
+  }, 30_000);
+
+  it("closes a share at once when leaving, and tells the host when it can, across a restart", async () => {
+    const sam = computer("Sam");
+    const member = sam.make();
+    await sam.join(member);
+    await until(() => sam.events().length);
+    host.close();
+    await until(() => sam.state() === "disconnected");
+
+    await member.leave(share);
+    expect(sam.state()).toBe("leaving");
+    const since = sam.updates.length;
+    expect(await member.shares()).toEqual([{ share, connected: false, leaving: true }]);
+    await expect(member.request(share, "files", { tree, cursor: null })).rejects.toMatchObject({ code: "unavailable" });
+    expect(vault.decryptString(await readFile(sam.file))).toContain('"leaving":true');
+
+    member.close();
+    const again = sam.make();
+    const before = sam.reached.again;
+    await again.resumeAll();
+    await until(() => sam.reasons().includes("host_offline"));
+    // Trying again is asking to have left, never to be back in.
+    await again.connect(share);
+    expect(await again.shares()).toEqual([{ share, connected: false, leaving: true }]);
+    expect(await actorFor(share, devices.get("Sam")!)).toBeDefined();
+
+    host = serve();
+    await host.ready();
+    again.wake();
+    await until(() => sam.state() === "left");
+    expect(await actorFor(share, devices.get("Sam")!)).toBeUndefined();
+    expect(await again.shares()).toEqual([]);
+    expect(vault.decryptString(await readFile(sam.file))).not.toContain("label=");
+    expect(sam.reached.again).toBe(before);
+    const after = sam.updates.slice(since);
+    expect(after.filter((update) => update.type === "message")).toEqual([]);
+    expect(after.filter((update) => update.type === "status" && update.state === "connected")).toEqual([]);
+  }, 30_000);
+
+  it("claims nothing when the host's answer is lost, and stops asking until told to", async () => {
+    let lose = true;
+    const sam = computer("Sam", {
+      tries: 2,
+      depart: async (real) => {
+        const answer = await real();
+        if (!lose) return answer;
+        // The host has acted, and the connection went before its word arrived.
+        lose = false;
+        throw new TeamConnectError("closed");
+      },
+    });
+    const member = sam.make();
+    await sam.join(member);
+
+    await member.leave(share);
+    await until(() => sam.reasons().includes("unconfirmed"));
+    expect(await actorFor(share, devices.get("Sam")!)).toBeUndefined();
+    expect(sam.state()).toBe("leaving");
+    // The lost one, and two met with silence.
+    expect(sam.reached.leaving).toBe(3);
+    await sleep(300);
+    expect(sam.reached.leaving).toBe(3);
+    expect(await member.shares()).toEqual([{ share, connected: false, leaving: true, stopped: true }]);
+
+    await member.connect(share);
+    expect(sam.reached.leaving).toBeGreaterThan(3);
+    await member.forget(share);
+    expect(await member.shares()).toEqual([]);
+    expect(sam.updates.filter((update) => update.type === "status" && update.state === "left")).toEqual([]);
+  }, 30_000);
+
+  it("stops reaching for a host that no longer answers, though not for one that is off", async () => {
+    const sam = computer("Sam", { tries: 2 });
+    const member = sam.make();
+    await sam.join(member);
+
+    host.close();
+    await until(() => sam.reached.again > 3);
+    expect(sam.state()).not.toBe("stopped");
+    host = serve();
+    await host.ready();
+    member.wake();
+    await until(() => sam.state() === "connected");
+
+    await owner("revoke", { member: (await actorFor(share, devices.get("Sam")!))!.member });
+    await until(() => sam.state() === "stopped");
+    expect(sam.reasons().at(-1)).toBe("unanswered");
+    const tried = sam.reached.again;
+    await sleep(300);
+    member.wake();
+    expect(sam.reached.again).toBe(tried);
+    expect(await member.shares()).toEqual([{ share, connected: false, stopped: true }]);
+
+    // Still so after a restart, until the user asks.
+    member.close();
+    const again = sam.make();
+    await again.resumeAll();
+    again.wake();
+    expect(sam.reached.again).toBe(tried);
+    expect(sam.state()).toBe("stopped");
+    expect(await again.shares()).toEqual([{ share, connected: false, stopped: true }]);
+    await again.connect(share);
+    expect(sam.reached.again).toBe(tried + 1);
   }, 30_000);
 });

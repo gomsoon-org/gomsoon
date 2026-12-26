@@ -92,6 +92,7 @@ export function startShared(options: SharedOptions): Shared {
     file: join(folder, "shares.sealed"), vault, tell, retryMs,
     join: (link, signal, events) => team.join(link, signal, events),
     resume: (link, signal, events) => team.resume(link, signal, events),
+    depart: (link, signal) => team.depart(link, signal),
   });
   void member?.resumeAll().catch(failed);
 

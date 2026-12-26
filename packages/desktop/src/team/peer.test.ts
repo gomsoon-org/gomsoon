@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { actorFor, createShare, closeTeam, removeMember, endShare } from "@gomsoon/daemon/dist/team/roster.js";
 import { approveInvite, cancelInvite, claimant, createInvite, enroll } from "@gomsoon/daemon/dist/team/enrollment.js";
-import { openTeam, transact } from "@gomsoon/daemon/dist/team/journal.js";
+import { openTeam, TeamError, TeamSaveError, transact } from "@gomsoon/daemon/dist/team/journal.js";
 import type { Actor } from "@gomsoon/protocol";
 import { generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
@@ -24,6 +24,8 @@ import { Network, page } from "./fake-page.test.support.js";
 
 /** Run once, just before the host next asks who a device is: where another change to the roster can land. */
 const meanwhile = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }));
+/** What goes wrong with the next leave: the record is not saved, or clearing up is not confirmed. */
+const leaving = vi.hoisted(() => ({ fails: undefined as "save" | "cleanup" | undefined }));
 vi.mock("@gomsoon/daemon/dist/team/roster.js", async (original) => {
   const real = await original<typeof import("@gomsoon/daemon/dist/team/roster.js")>();
   return {
@@ -33,6 +35,13 @@ vi.mock("@gomsoon/daemon/dist/team/roster.js", async (original) => {
       meanwhile.run = undefined;
       await run?.();
       return real.actorFor(share, device);
+    },
+    leave: async (actor: Parameters<typeof real.leave>[0]) => {
+      const { fails } = leaving;
+      leaving.fails = undefined;
+      if (fails === "save") throw new TeamSaveError("failed", false);
+      await real.leave(actor);
+      if (fails === "cleanup") throw new TeamError("unavailable");
     },
   };
 });
@@ -397,6 +406,37 @@ describe("team connections", () => {
     await expect(attempt(first.guest.peer, first.told.link).done).rejects.toMatchObject({ reason: "unanswered" });
     expect(opened()).toBe(before);
     expect(members).toHaveLength(1);
+  });
+
+  it("takes a leave from the member's own device alone, and opens no team data for it", async () => {
+    const first = await admit();
+    first.channel.close();
+    const stop = new AbortController().signal;
+    const still = () => actorFor(share, first.guest.identity.id);
+
+    await expect(device().peer.depart(first.told.link, stop)).rejects.toMatchObject({ reason: "refused" });
+    await expect(first.guest.peer.depart(first.issued.url, stop)).rejects.toMatchObject({ reason: "invalid" });
+    expect(await still()).toBeDefined();
+
+    await expect(first.guest.peer.depart(first.told.link, stop)).resolves.toEqual({ cleared: true });
+    expect(await still()).toBeUndefined();
+    expect(members).toHaveLength(1);
+    // A second try is met with silence, like any label that no member holds.
+    await expect(first.guest.peer.depart(first.told.link, stop)).rejects.toMatchObject({ reason: "unanswered" });
+  });
+
+  it("says a member has left only once that is saved, and says when clearing up is not confirmed", async () => {
+    const first = await admit();
+    first.channel.close();
+    const stop = new AbortController().signal;
+
+    leaving.fails = "save";
+    await expect(first.guest.peer.depart(first.told.link, stop)).rejects.toMatchObject({ reason: "closed" });
+    expect(await actorFor(share, first.guest.identity.id)).toBeDefined();
+
+    leaving.fails = "cleanup";
+    await expect(first.guest.peer.depart(first.told.link, stop)).resolves.toEqual({ cleared: false });
+    expect(await actorFor(share, first.guest.identity.id)).toBeUndefined();
   });
 
   it("does not answer a link that is unknown, cancelled or of an ended share", async () => {

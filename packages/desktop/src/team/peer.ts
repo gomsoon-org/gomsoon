@@ -7,12 +7,14 @@
  * link or a member it knows. Over the channel the host proves first that it holds
  * the key the link names, so the invite secret reaches that host and nobody else.
  * Team data passes only once the roster has the guest's device as a member.
+ * A member who comes back only to leave is told it has, and gets no team data.
  */
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { claimStatus, enroll } from "@gomsoon/daemon/dist/team/enrollment.js";
-import { transact } from "@gomsoon/daemon/dist/team/journal.js";
-import { actorFor, authorized, track } from "@gomsoon/daemon/dist/team/roster.js";
+import { refreshHistory } from "@gomsoon/daemon/dist/team/history.js";
+import { TeamSaveError, transact } from "@gomsoon/daemon/dist/team/journal.js";
+import { actorFor, authorized, leave, track } from "@gomsoon/daemon/dist/team/roster.js";
 import { TeamRequestSchema, transition, type Actor } from "@gomsoon/protocol";
 import { deriveRelayRouteId, generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import type { SignalingClientMessage, SignalingServerMessage, SignalingSignal } from "@gomsoon/relay/signaling";
@@ -94,8 +96,15 @@ export interface TeamHost {
   close(): void;
 }
 
+/** The host's word that a membership is over. `cleared`: nothing of the member's is left to clear up there. */
+export interface Departed {
+  cleared: boolean;
+}
+
 export interface TeamPeer {
   connect(url: string, signal: AbortSignal, events?: JoinEvents): Promise<TeamChannel>;
+  /** Gives up the membership of a return link. Resolves only on the host's own word. */
+  depart(url: string, signal: AbortSignal): Promise<Departed>;
   host(options: HostOptions): TeamHost;
 }
 
@@ -315,18 +324,19 @@ async function prepare(setup: TeamSetup) {
   }
 }
 
-async function connect(
-  setup: TeamSetup, url: string, signal: AbortSignal, events: JoinEvents = {},
-): Promise<TeamChannel> {
+/** Reaches the host of a link: to get its channel, or, with `leaving`, only to leave. */
+async function dial(
+  setup: TeamSetup, url: string, signal: AbortSignal, events: JoinEvents, leaving: boolean,
+): Promise<TeamChannel | Departed> {
   const link = parseTeamLink(url);
-  if (!link || ("invite" in link && !events.name)) throw new TeamConnectError("invalid");
+  if (!link || ("invite" in link && (leaving || !events.name))) throw new TeamConnectError("invalid");
   signal.throwIfAborted();
   const { identity, engine } = await prepare(setup);
   signal.throwIfAborted();
   const setupMs = setup.setupMs ?? SETUP_MS;
   const { route, share, host } = link;
 
-  return new Promise<TeamChannel>((resolve, reject) => {
+  return new Promise<TeamChannel | Departed>((resolve, reject) => {
     let connection: Connection | undefined;
     let channel: TeamChannel | undefined;
     let proofSeen = false;
@@ -368,8 +378,13 @@ async function connect(
           proof: prove(identity, "guest", share, at.own, at.other),
           ...("invite" in link
             ? { invite: link.invite, secret: link.secret, name: events.name }
-            : { label: link.label }),
+            : { label: link.label, ...(leaving ? { leave: true } : {}) }),
         }));
+      } else if (leaving) {
+        if (message["t"] !== "left") return failed("refused");
+        settle();
+        at.end();
+        resolve({ cleared: message["cleared"] === true });
       } else if (message["t"] === "pending" && /^\d{6}$/.test(text(message["code"])) && !code) {
         code = text(message["code"]);
         clearTimeout(deadline);
@@ -507,13 +522,36 @@ function serve(
     options.onMember(actor, channelOn(connection, () => authorized(actor)), closed.signal);
   };
 
+  /** Ends the membership a returning guest asks to leave, and says so once that is saved. */
+  const depart = async (label: string) => {
+    const actor = await actorFor(share, device!);
+    if (!actor || await returnLabelOf(actor) !== label) return refuse();
+    // Clearing up takes its own time; the guest has its own limit on waiting.
+    clearTimeout(deadline);
+    let cleared = true;
+    try {
+      await leave(actor);
+    } catch (error) {
+      // Not on disk: a restart may give the membership back, so nothing is claimed.
+      if (error instanceof TeamSaveError) return connection.end();
+      cleared = false;
+    }
+    if (await actorFor(share, device!)) return connection.end();
+    await refreshHistory(share).catch(() => {});
+    connection.send(write({ t: "left", cleared }));
+    deadline = setTimeout(() => connection.end(), LINGER_MS);
+  };
+
   const hello = async (message: Fields) => {
     // Signed by the guest: its own certificate comes first.
     device = message["t"] === "hello"
       ? proven(text(message["key"]), text(message["proof"]), "guest", share, connection.other, connection.own)
       : undefined;
     if (!device) return refuse();
-    if ("label" in label) return message["label"] === label.label ? admit() : refuse();
+    if ("label" in label) {
+      if (message["label"] !== label.label) return refuse();
+      return message["leave"] === true ? depart(label.label) : admit();
+    }
     const request = TeamRequestSchema.safeParse({
       version: 1, share, request: "join", action: "claim",
       body: { invite: message["invite"], secret: message["secret"], name: message["name"] },
@@ -688,7 +726,8 @@ function hostRoute(setup: TeamSetup, options: HostOptions): TeamHost {
 
 export function teamPeer(setup: TeamSetup): TeamPeer {
   return {
-    connect: (url, signal, events) => connect(setup, url, signal, events),
+    connect: (url, signal, events = {}) => dial(setup, url, signal, events, false) as Promise<TeamChannel>,
+    depart: (url, signal) => dial(setup, url, signal, {}, true) as Promise<Departed>,
     host: (options) => hostRoute(setup, options),
   };
 }
@@ -721,6 +760,8 @@ export interface TeamApp {
   join(link: string, signal: AbortSignal, events: JoinEvents): Promise<TeamChannel>;
   /** Comes back with a link that `onJoined` gave. An invite link is not one. */
   resume(link: string, signal: AbortSignal, events: JoinEvents): Promise<TeamChannel>;
+  /** Gives up the membership of such a link. */
+  depart(link: string, signal: AbortSignal): Promise<Departed>;
   reconnectNow(): void;
   close(): void;
 }
@@ -770,6 +811,7 @@ export function startTeam(options: TeamAppOptions): TeamApp | undefined {
       const read = parseTeamLink(link);
       return read && "label" in read ? peer.connect(link, signal, events) : Promise.reject(new TeamConnectError("invalid"));
     },
+    depart: (link, signal) => peer.depart(link, signal),
     reconnectNow: () => host?.reconnectNow(),
     close: () => {
       closed = true;

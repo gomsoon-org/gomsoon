@@ -221,6 +221,8 @@ describe("shared projects in the app", () => {
     await value(samSide, { op: "connect", share });
     await value(samSide, { op: "replay", share });
     await value(samSide, { op: "leave", share });
+    // The host's word that it has happened comes as an update of its own.
+    await until(() => sam.updates.find((u) => u.type === "status" && u.state === "left"));
     expect((await value(samSide, { op: "status" })).shares).toEqual([]);
 
     // Neither a return link nor an invite's secret reaches the page or a notification.
