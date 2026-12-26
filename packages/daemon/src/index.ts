@@ -895,6 +895,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       waitForIdle: (sessionId) => chatRuntime.waitForIdle(sessionId),
     },
     automations: () => schedules!.folders(),
+    setups: () => worktrees?.runningSetups() ?? [],
   });
   const sessionImportService = await SessionImportService.create({
     homeDir,
@@ -2075,7 +2076,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     },
     terminals: ptyManager,
     removing,
-    isShared: sharing.blocks,
+    refusesSetup: sharing.blocksSetup,
   });
   await agentTools.attach(chatRuntime, worktrees);
   schedules = createSchedules({

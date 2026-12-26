@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AttachmentIdSchema, MAX_ATTACHMENTS_PER_MESSAGE } from "./attachments.js";
+import { AttachmentIdSchema, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE } from "./attachments.js";
 import type { ChatSessionProvider, PermissionMode } from "./index.js";
 
 /**
@@ -231,6 +231,8 @@ export const TeamRequestSchema = z.discriminatedUnion("action", [
   request("archive", z.object({ ...place, confirmation: TeamIdSchema.optional() }).strict()),
   request("restore", z.object(place).strict()),
   request("download", z.object({ tree: TeamIdSchema, path: TeamPathSchema }).strict()),
+  /** A file sent with a message of that chat, by the reference its history gave. */
+  request("attachment", z.object({ ...place, attachment: TeamIdSchema }).strict()),
   request("createTree", z.object({ name: TitleSchema, from: TeamIdSchema }).strict()),
   /** Acts on a held change only in the revision that was shown. */
   request(
@@ -291,6 +293,16 @@ const TeamErrorCodeSchema = z.enum([
   "failed",
 ]);
 
+/** A file sent with a message. The reference means something in this share only. */
+const TeamAttachmentSchema = z
+  .object({
+    attachment: TeamIdSchema,
+    name: TitleSchema.regex(/^[^/\\]*$/),
+    mimeType: z.string().max(127).regex(/^[a-z0-9][\w!#$&^.+-]*\/[a-z0-9][\w!#$&^.+-]*$/i),
+    size: z.number().int().nonnegative().max(MAX_ATTACHMENT_BYTES),
+  })
+  .strict();
+
 const FileChangesSchema = z
   .array(z.object({ path: TeamPathSchema, change: z.enum(["added", "modified", "deleted"]) }).strict())
   .max(10_000);
@@ -318,6 +330,7 @@ const ChatEventBodySchema = z.discriminatedUnion("of", [
       role: z.enum(["user", "assistant"]),
       text: TextSchema,
       createdAt: z.string().datetime(),
+      attachments: z.array(TeamAttachmentSchema).min(1).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
     })
     .strict(),
   /** More text at the end of a message. */
@@ -624,6 +637,11 @@ export const TeamResponseSchema = z.discriminatedUnion("type", [
         revision: CounterSchema,
       })
       .strict(),
+  ),
+  /** A message's file; its bytes follow separately, under the transfer's ID. */
+  response(
+    "attachment",
+    z.object({ transfer: TeamIdSchema, ...place, attachment: TeamIdSchema, size: CounterSchema }).strict(),
   ),
   /** What archiving would stop. The confirmation is good for exactly these runs. */
   response(

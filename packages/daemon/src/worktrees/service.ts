@@ -55,11 +55,22 @@ export interface WorktreeServiceDeps {
   stopWaiting: (sessionId: string) => Promise<void>;
   /** Archives a chat whose folder is gone. */
   archiveChat: (sessionId: string) => Promise<void>;
-  terminals: Pick<PtyTerminalManager, "list" | "create" | "kill">;
+  terminals: Pick<PtyTerminalManager, "list" | "create" | "kill" | "exited">;
   /** Where the folders being removed are written down, for whatever could start work in one. */
   removing: RemovingFolders;
-  /** Whether a folder is shared, so that its commands do not run with the host's own access. */
-  isShared?: (folder: string) => boolean;
+  /** Whether setup commands could write into a shared project, so must not run as the host. */
+  refusesSetup?: (place: SetupPlace) => boolean;
+}
+
+/** Where setup commands run, and the repository whose main checkout they are handed. */
+export interface SetupPlace {
+  folder: string;
+  repository: string;
+}
+
+/** Setup commands from the moment they are accepted until their shell ends. */
+export interface RunningSetup extends SetupPlace {
+  ended: Promise<void>;
 }
 
 export interface CreatedWorkspace {
@@ -80,6 +91,7 @@ export class WorktreeService {
   private readonly archiving = new Set<string>();
   /** Workspaces still being made, or whose setup question is being answered. */
   private readonly deciding = new Set<string>();
+  private readonly setups = new Set<RunningSetup>();
   private closed = false;
   private readonly naming = new Map<string, AbortController>();
   private readonly watcher: NodeJS.Timeout;
@@ -102,6 +114,26 @@ export class WorktreeService {
     this.closed = true;
     clearInterval(this.watcher);
     for (const job of this.naming.values()) job.abort();
+  }
+
+  runningSetups(): RunningSetup[] {
+    return [...this.setups];
+  }
+
+  /**
+   * Counts the setup commands of a workspace as running, or says they may not. One step, so that
+   * sharing cannot begin in between. Gives back what ends the count.
+   */
+  private claimSetup(record: WorkspaceRecord): (() => void) | undefined {
+    const place = { folder: record.cwd, repository: record.worktree!.commonDir };
+    if (this.deps.refusesSetup?.(place)) return undefined;
+    let ended!: () => void;
+    const setup = { ...place, ended: new Promise<void>((resolve) => (ended = resolve)) };
+    this.setups.add(setup);
+    return () => {
+      this.setups.delete(setup);
+      ended();
+    };
   }
 
   private readBranches(): string {
@@ -184,8 +216,9 @@ export class WorktreeService {
       let state: WorktreeSetup = setup ? { status: "needs_approval", ...setup } : { status: "none" };
       if (setup) {
         try {
-          if (!this.deps.isShared?.(made.path) && (await this.approvals.has(made.commonDir, setup.hash))) {
-            ({ workspace, state } = await this.runSetup(workspace));
+          if (await this.approvals.has(made.commonDir, setup.hash)) {
+            const release = this.claimSetup(workspace);
+            if (release) ({ workspace, state } = await this.runSetup(workspace, release));
           }
         } catch (error) {
           warnings.push(`Setup commands were not started: ${(error as Error).message}`);
@@ -264,13 +297,15 @@ export class WorktreeService {
         await this.deps.workspaces.setWorktree(workspaceId, worktree);
         return { status: "none" };
       }
-      if (this.deps.isShared?.(record.cwd)) {
+      const release = this.claimSetup(record);
+      if (!release) {
         throw new WorktreeRequestError(409, "Setup commands cannot run in a shared project yet");
       }
       try {
         await this.approvals.allow(record.worktree!.commonDir, pending!.hash);
-        return (await this.runSetup(record)).state;
+        return (await this.runSetup(record, release)).state;
       } catch (error) {
+        release();
         throw new WorktreeRequestError(
           409,
           `Setup commands could not be started: ${(error as Error).message}`,
@@ -282,18 +317,25 @@ export class WorktreeService {
   }
 
   /** Cleared before the commands start, so they cannot run twice; put back if they do not. */
-  private async runSetup(record: WorkspaceRecord) {
+  private async runSetup(record: WorkspaceRecord, release: () => void) {
     const { pendingSetup, ...worktree } = record.worktree!;
-    const workspace = (await this.deps.workspaces.setWorktree(record.id, worktree)) ?? record;
     try {
-      return { workspace, state: await this.startSetup(record, pendingSetup!.commands) };
+      const workspace = (await this.deps.workspaces.setWorktree(record.id, worktree)) ?? record;
+      try {
+        const { state, ended } = await this.startSetup(record, pendingSetup!.commands);
+        void ended.then(release);
+        return { workspace, state };
+      } catch (error) {
+        await this.deps.workspaces.setWorktree(record.id, record.worktree);
+        throw error;
+      }
     } catch (error) {
-      await this.deps.workspaces.setWorktree(record.id, record.worktree);
+      release();
       throw error;
     }
   }
 
-  private async startSetup(record: WorkspaceRecord, commands: string[]): Promise<WorktreeSetup> {
+  private async startSetup(record: WorkspaceRecord, commands: string[]) {
     const source = (await listWorktrees(record.cwd))[0]?.path ?? record.cwd;
     const preferred = resolveDefaultShell();
     const terminal = this.deps.terminals.create({
@@ -309,7 +351,9 @@ export class WorktreeService {
         GOMSOON_BRANCH_NAME: describeGit(record.cwd)?.branch ?? "",
       },
     });
-    return { status: "running", terminalId: terminal.id };
+    const state: WorktreeSetup = { status: "running", terminalId: terminal.id };
+    // Asked for at once: a terminal that is closed later can no longer be asked about.
+    return { state, ended: this.deps.terminals.exited(terminal.id) };
   }
 
   /** The workspaces whose folders would go with this one. */

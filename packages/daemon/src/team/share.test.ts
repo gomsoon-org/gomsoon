@@ -28,8 +28,9 @@ import {
 } from "@gomsoon/relay";
 import { startDaemon, type RunningDaemon } from "../index.js";
 import { listAllowed } from "./ignore.js";
-import { chatPage, history, visibleIds } from "./history.js";
+import { attachmentFile, chatPage, history, visibleIds } from "./history.js";
 import { actorFor } from "./roster.js";
+import { createSharing } from "./share.js";
 import { callTeamTool, teamTools } from "./tools.js";
 
 const FAKE_CLAUDE = `#!/usr/bin/env node
@@ -72,7 +73,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     const body = await res.text();
     const data = body.startsWith("{") ? body : body.split("\\n").find((l) => l.startsWith("data: ")).slice(6);
     reply(JSON.stringify(JSON.parse(data).result ?? JSON.parse(data).error));
-  } else if (prompt.includes("PRIVATE-NAME")) {
+  } else if (prompt.includes("notes.pdf")) {
     // Told where an attached file was staged; a real answer need not repeat that.
     reply("read the file");
   } else {
@@ -84,8 +85,11 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
 const roots: string[] = [];
 const daemons: RunningDaemon[] = [];
 const relays: RunningRelay[] = [];
+/** Files that setup commands wait for, written so that none is left waiting. */
+const releases: string[] = [];
 
 afterEach(async () => {
+  while (releases.length) await writeFile(releases.pop()!, "").catch(() => undefined);
   while (daemons.length) await daemons.pop()!.close();
   while (relays.length) await relays.pop()!.close();
   while (roots.length) await rm(roots.pop()!, { recursive: true, force: true });
@@ -261,6 +265,41 @@ async function importChat(h: Harness, nativeId: string, cwd: string, texts: stri
 }
 
 const owner = async (share: string) => (await actorFor(share, "host"))!;
+const ID = (digit: string) => digit.repeat(32);
+
+async function upload(h: Harness, chat: string, uploadId: string, name: string, text: string): Promise<void> {
+  const base = `/api/chat/sessions/${chat}/attachments`;
+  const bytes = Buffer.from(text);
+  const made = await h.api("POST", base, { uploadId, name, mimeType: "application/pdf", size: bytes.length });
+  expect(made.status).toBe(201);
+  await h.api("PUT", `${base}/${uploadId}/chunk`, { offset: 0, data: bytes.toString("base64") });
+}
+
+/** Sends a message with uploaded files and waits for the answer. */
+async function sendFiles(h: Harness, chat: string, prompt: string, attachmentIds: string[]): Promise<void> {
+  const sent = await h.api("POST", `/api/chat/sessions/${chat}/turns`, { prompt, attachmentIds });
+  expect(sent.status).toBe(202);
+  await eventually(async () => !(await h.state(chat)).activeTurnId);
+}
+
+/** Commits setup commands that run until the returned file is written, or for 20 seconds. */
+async function waitingSetup(h: Harness): Promise<string> {
+  const release = join(h.root, "release");
+  releases.push(release);
+  const wait = `i=0; while [ ! -f "$GOMSOON_SOURCE_CHECKOUT_PATH/../release" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done`;
+  await put(join(h.repo, "gomsoon.json"), JSON.stringify({ worktree: { setup: wait } }));
+  git(h.repo, "commit", "-am", "wait for the release");
+  return release;
+}
+
+async function worktree(h: Harness): Promise<{ id: string; hash: string }> {
+  const made = await h.api("POST", `/api/workspaces/${h.workspaceId}/worktrees`, { branch: { kind: "new" } });
+  expect(made.body.setup.status).toBe("needs_approval");
+  return { id: made.body.workspace.id, hash: made.body.setup.hash };
+}
+
+const runSetup = (h: Harness, made: { id: string; hash: string }) =>
+  h.api("POST", `/api/workspaces/${made.id}/setup`, { hash: made.hash, run: true });
 const messages = (events: TeamEvent[]) =>
   events.flatMap((e) => (e.type === "chat" && e.body.of === "message" ? [e.body] : []));
 const chats = (events: TeamEvent[]) =>
@@ -401,6 +440,80 @@ describe("starting to share", () => {
     });
     expect(again.status).toBeGreaterThanOrEqual(400);
     expect(await h.ran()).toEqual(["not shared yet"]);
+  }, 30_000);
+
+  it("waits for setup commands still running there, and starts no other meanwhile", async () => {
+    const h = await start();
+    const release = await waitingSetup(h);
+    const first = await worktree(h);
+    const second = await worktree(h);
+    const chat = await h.chat(h.workspaceId);
+    expect((await runSetup(h, first)).body.setup.status).toBe("running");
+
+    const preview = await h.daemon.previewShare(h.workspaceId);
+    expect(preview.runs).toBe(1);
+    let shared: string | undefined;
+    const sharing = h.daemon.startShare(h.workspaceId, preview.preview).then((id) => (shared = id));
+    await eventually(async () => (await h.api("PATCH", `/api/chat/sessions/${chat}`, { mode: "auto" })).status === 409);
+    expect((await runSetup(h, second)).status).toBe(409);
+    expect(shared).toBeUndefined();
+
+    await writeFile(release, "");
+    await sharing;
+    expect(shared).toBeDefined();
+    expect((await runSetup(h, second)).status).toBe(409);
+  }, 30_000);
+
+  it("waits for setup in another worktree when only a folder of the repository is shared", async () => {
+    const h = await start();
+    const release = await waitingSetup(h);
+    const made = await worktree(h);
+    const below = await h.addWorkspace(join(h.repo, "src"));
+    expect((await runSetup(h, made)).body.setup.status).toBe("running");
+
+    const preview = await h.daemon.previewShare(below);
+    expect(preview.runs).toBe(1);
+    let shared: string | undefined;
+    const sharing = h.daemon.startShare(below, preview.preview).then((id) => (shared = id));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(shared).toBeUndefined();
+
+    await writeFile(release, "");
+    await sharing;
+    expect(shared).toBeDefined();
+  }, 30_000);
+
+  it("gives up waiting on setup commands that have not ended", async () => {
+    const box = await sandbox();
+    const at = new Date().toISOString();
+    const setup = (folder: string) => ({ folder, repository: join(folder, ".git"), ended: new Promise<void>(() => {}) });
+    const sharing = createSharing({
+      homeDir: join(box.root, "home"),
+      workspaces: {
+        allWorkspaces: () => [{ id: "ws-1", name: "repo", cwd: box.repo, createdAt: at, updatedAt: at }],
+        settled: async () => {},
+      },
+      chats: {
+        list: () => [], read: async () => null, isBusy: () => false, isArchived: () => false,
+        waitForIdle: async () => {},
+      },
+      automations: async () => [],
+      // The second runs in a project that has nothing to do with the shared one.
+      setups: () => [setup(box.repo), setup(box.other)],
+    });
+    try {
+      const preview = await sharing.preview("ws-1");
+      expect(preview.runs).toBe(1);
+      const started = expect(sharing.startShare("ws-1", preview.preview)).rejects.toMatchObject({
+        code: "interrupted",
+      });
+      await eventually(async () => sharing.blocks(box.repo));
+      sharing.abandon();
+      await started;
+      expect(sharing.blocks(box.repo)).toBe(false);
+    } finally {
+      await sharing.close();
+    }
   }, 30_000);
 
   it("does not share a project twice or a folder that overlaps a shared one", async () => {
@@ -646,17 +759,8 @@ describe("shared history", () => {
     );
     await h.turn(shared, "USE TOOLS");
     for (const [n, prompt] of [["1", "with a file"], ["2", ""]] as const) {
-      const uploadId = n.repeat(32);
-      const base = `/api/chat/sessions/${shared}/attachments`;
-      const bytes = Buffer.from("PRIVATE-BYTES");
-      const made = await h.api("POST", base, {
-        uploadId, name: "PRIVATE-NAME.pdf", mimeType: "application/pdf", size: bytes.length,
-      });
-      expect(made.status).toBe(201);
-      await h.api("PUT", `${base}/${uploadId}/chunk`, { offset: 0, data: bytes.toString("base64") });
-      const sent = await h.api("POST", `/api/chat/sessions/${shared}/turns`, { prompt, attachmentIds: [uploadId] });
-      expect(sent.status).toBe(202);
-      await eventually(async () => !(await h.state(shared)).activeTurnId);
+      await upload(h, shared, ID(n), "notes.pdf", "PRIVATE-BYTES");
+      await sendFiles(h, shared, prompt, [ID(n)]);
     }
     const share = await h.share();
 
@@ -664,7 +768,9 @@ describe("shared history", () => {
     for (const event of events) expect(TeamEventSchema.safeParse(event).success).toBe(true);
     expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
     const wire = JSON.stringify(events);
-    for (const secret of [h.root, "PRIVATE", "SECRET=1", "s-old", "s-private", "toolu_native", "mcp__", h.otherId]) {
+    for (const secret of [
+      h.root, "PRIVATE", "SECRET=1", "s-old", "s-private", "toolu_native", "mcp__", h.otherId, ID("1"), ID("2"),
+    ]) {
       expect(wire).not.toContain(secret);
     }
     expect(chats(events).map((c) => [c.chat, c.archived, c.truncated]).sort()).toEqual(
@@ -677,10 +783,17 @@ describe("shared history", () => {
         ["user", "USE TOOLS"],
         ["assistant", "done with tools"],
         ["user", "with a file"],
-        // A message that was only a file still shows that something was said.
+        // A message that was only a file is a message still.
         ["user", ""],
       ]),
     );
+    const file = {
+      attachment: expect.stringMatching(/^a-[0-9a-f]{32}$/), name: "notes.pdf", mimeType: "application/pdf", size: 13,
+    };
+    expect(messages(events).flatMap((m) => (m.attachments ? [[m.text, m.attachments]] : []))).toEqual([
+      ["with a file", [file]],
+      ["", [file]],
+    ]);
     expect(tools(events).map((t) => [t.name, t.detail])).toEqual([
       ["Read", "src/app.ts\nexport const a = 1;"],
       ["Read", null],
@@ -692,6 +805,63 @@ describe("shared history", () => {
     ]);
     expect(await history(await owner(share), events.at(-1)!.seq)).toEqual([]);
     await expect(history({ ...(await owner(share)), epoch: 99 }, 0)).rejects.toMatchObject({ code: "not_allowed" });
+  }, 40_000);
+
+  it("hands an attached file out only by its reference, to a member, from its own chat", async () => {
+    const h = await start();
+    const chat = await h.chat(h.workspaceId);
+    const second = await h.chat(h.workspaceId);
+    await upload(h, chat, ID("1"), "notes.pdf", "PRIVATE-BYTES");
+    await sendFiles(h, chat, "", [ID("1")]);
+    await upload(h, second, ID("2"), "other.pdf", "x");
+    await sendFiles(h, second, "another", [ID("2")]);
+    await upload(h, chat, ID("3"), "draft.pdf", "never sent");
+    const share = await h.share();
+
+    const events = await history(await owner(share), 0);
+    const said = messages(events).find((m) => m.chat === chat && m.role === "user")!;
+    const { attachment } = said.attachments![0]!;
+    expect(JSON.stringify(events)).not.toContain("draft.pdf");
+
+    const hand = async (tree: string, from: string, ref: string) => attachmentFile(await owner(share), tree, from, ref);
+    const found = await hand(h.workspaceId, chat, attachment);
+    expect(found).toMatchObject({ name: "notes.pdf", mimeType: "application/pdf", size: 13 });
+    expect(await readFile(found.path, "utf8")).toBe("PRIVATE-BYTES");
+    for (const [tree, from, ref] of [
+      [h.workspaceId, second, attachment],
+      [h.otherId, chat, attachment],
+      [h.workspaceId, chat, ID("1")],
+      [h.workspaceId, chat, `a-${"0".repeat(32)}`],
+    ] as const) {
+      await expect(hand(tree, from, ref)).rejects.toMatchObject({ code: "not_found" });
+    }
+    await expect(
+      attachmentFile({ ...(await owner(share)), epoch: 99 }, h.workspaceId, chat, attachment),
+    ).rejects.toMatchObject({ code: "not_allowed" });
+
+    await h.restart();
+    expect(await hand(h.workspaceId, chat, attachment)).toEqual(found);
+    // Swapped for a link to a private file of the very same size.
+    await rm(found.path);
+    await symlink(join(h.other, "secret.txt"), found.path);
+    await expect(hand(h.workspaceId, chat, attachment)).rejects.toMatchObject({ code: "not_found" });
+  }, 40_000);
+
+  it("keeps a message whose file the host cannot vouch for, without naming the file", async () => {
+    const h = await start();
+    const chat = await h.chat(h.workspaceId);
+    for (const [n, name] of [["1", "gone.pdf"], ["2", "linked.pdf"]] as const) {
+      await upload(h, chat, ID(n), name, "PRIVATE-FILE\n");
+      await sendFiles(h, chat, "", [ID(n)]);
+    }
+    const stored = (n: string, name: string) => join(h.home, "attachments", chat, ID(n), name);
+    await rm(stored("1", "gone.pdf"));
+    await rm(stored("2", "linked.pdf"));
+    await symlink(join(h.other, "secret.txt"), stored("2", "linked.pdf"));
+    const share = await h.share();
+
+    const said = messages(await history(await owner(share), 0)).filter((m) => m.role === "user");
+    expect(said.map((m) => [m.text, m.attachments])).toEqual([["", undefined], ["", undefined]]);
   }, 40_000);
 
   it("marks a chat whose start the host no longer has", async () => {

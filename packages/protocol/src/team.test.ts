@@ -129,6 +129,7 @@ const requests: [action: string, body: Json][] = [
   ["archive", { ...place, confirmation: "confirmation-1" }],
   ["restore", place],
   ["download", { tree: "tree-1", path: "src/app.ts" }],
+  ["attachment", { ...place, attachment: "a-1" }],
   ["createTree", { name: "Login fix", from: "tree-1" }],
   ["resolve", { tree: "tree-1", change: "change-1", revision: 3, resolution: "retry" }],
   ["resolve", { tree: "tree-1", change: "change-1", revision: 3, resolution: "discard" }],
@@ -193,6 +194,7 @@ const responses: [type: string, body: Json][] = [
     items: [{ of: "message", ...place, ...message }],
   }],
   ["download", { transfer: "transfer-1", tree: "tree-1", path: "src/app.ts", size: 12, revision: 4 }],
+  ["attachment", { transfer: "transfer-1", ...place, attachment: "a-1", size: 12 }],
   ["archive", { ...place, confirmation: "confirmation-1", runs: [{ run: "run-1", member: "member-1" }] }],
 ];
 
@@ -265,7 +267,7 @@ describe("team messages", () => {
   it("has every action, and no other", () => {
     const actions = [
       "share", "invite", "claim", "approve", "revoke", "leave", "end", "login", "logout", "history", "send",
-      "typing", "cancel", "consent", "archive", "restore", "download", "createTree", "resolve", "grantFile",
+      "typing", "cancel", "consent", "archive", "restore", "download", "attachment", "createTree", "resolve", "grantFile",
       "grantOrigin", "retry",
     ];
     expect(new Set(requests.map(([action]) => action))).toEqual(new Set(actions));
@@ -403,6 +405,23 @@ describe("team messages", () => {
     expect(page(item)).toBe(true);
     expect(page({ ...item, tree: "tree-2" })).toBe(false);
     expect(page({ ...item, chat: "chat-2" })).toBe(false);
+  });
+
+  it("names a message's file only by reference, name, type and size", () => {
+    const file = { attachment: "a-1", name: "plan.pdf", mimeType: "application/pdf", size: 12 };
+    const sent = (attachments: unknown) => event("chat", { of: "message", ...place, ...message, attachments });
+    expect(sent([file])).toBe(true);
+    for (const extra of [{ id: "u".repeat(32) }, { path: "/Users/dev/a" }, { url: "https://example.com/a" }]) {
+      expect(sent([{ ...file, ...extra }])).toBe(false);
+    }
+    expect(sent([{ ...file, attachment: "../a" }])).toBe(false);
+    expect(sent([{ ...file, mimeType: "/Users/dev/a" }])).toBe(false);
+    expect(sent([{ ...file, mimeType: "text/plain; name=a" }])).toBe(false);
+    expect(sent([{ ...file, name: "a\nb" }])).toBe(false);
+    expect(sent([{ ...file, name: "../a.pdf" }])).toBe(false);
+    expect(sent([{ ...file, size: -1 }])).toBe(false);
+    expect(sent([])).toBe(false);
+    expect(sent(Array.from({ length: 101 }, () => file))).toBe(false);
   });
 
   it("does not link a sign-in to anything but a plain https page", () => {

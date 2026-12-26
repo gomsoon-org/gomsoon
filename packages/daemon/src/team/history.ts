@@ -5,7 +5,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { posix, relative, resolve, sep } from "node:path";
-import type { Actor, ChatMessage, ChatSessionState, ChatToolCall, TeamEvent } from "@gomsoon/protocol";
+import type { Actor, ChatAttachment, ChatMessage, ChatSessionState, ChatToolCall, TeamEvent } from "@gomsoon/protocol";
 import { TeamError } from "./journal.js";
 import { authorized } from "./roster.js";
 
@@ -33,6 +33,8 @@ export interface HistoryChat {
   state: ChatSessionState;
   archived: boolean;
   truncated: boolean;
+  /** The files of its messages that the host still has, by the host's own ID. */
+  files: ReadonlyMap<string, ChatAttachment>;
 }
 
 /** As much as one message or tool result carries. */
@@ -56,6 +58,11 @@ const PLAIN_TOOLS = new Set([
 /** IDs of the host's own, which may be a provider's, are not handed on. */
 const hidden = (prefix: string, ...parts: string[]) =>
   `${prefix}-${createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32)}`;
+
+/** What stands for a chat's uploaded file, in place of the ID its uploader chose. */
+export const attachmentRef = (chat: string, id: string): string => hidden("a", chat, id);
+
+const MIME_TYPE = /^[a-z0-9][\w!#$&^.+-]*\/[a-z0-9][\w!#$&^.+-]*$/i;
 
 /** One line, as titles and names must be. */
 const label = (text: string, fallback: string) =>
@@ -118,7 +125,7 @@ function textOf(message: ChatMessage): string {
 }
 
 
-function itemsOf({ tree: id, state, archived, truncated }: HistoryChat, tree: HistoryTree): ChatItem[] {
+function itemsOf({ tree: id, state, archived, truncated, files }: HistoryChat, tree: HistoryTree): ChatItem[] {
   const chat = state.sessionId;
   const items: ChatItem[] = [
     { of: "chat", tree: id, chat, title: label(state.title, "Chat"), archived, truncated },
@@ -126,13 +133,25 @@ function itemsOf({ tree: id, state, archived, truncated }: HistoryChat, tree: Hi
   state.messages.forEach((message, index) => {
     if (hostNote(message)) return;
     const text = textOf(message);
-    // Attached files are not handed out, but that something was said with them is.
+    const attachments = (message.attachments ?? []).flatMap(({ id: file }) => {
+      const stored = files.get(file);
+      if (!stored) return [];
+      const { name, mimeType, size } = stored;
+      return [{
+        attachment: attachmentRef(chat, file),
+        name: label(name, "file"),
+        mimeType: MIME_TYPE.test(mimeType) ? mimeType : "application/octet-stream",
+        size,
+      }];
+    });
+    // A message that was only a file is one, even when the file can no longer be named.
     const length = text.length || (message.attachments?.length ? 1 : 0);
     for (let at = 0; at < length; at += TEXT_LIMIT) {
       items.push({
         of: "message", tree: id, chat, message: hidden("m", chat, String(index), message.id, String(at)),
         member: null, run: null, role: message.role === "user" ? "user" : "assistant",
         text: text.slice(at, at + TEXT_LIMIT), createdAt: message.timestamp,
+        ...(at === 0 && attachments.length ? { attachments } : {}),
       });
     }
     for (const call of message.toolCalls) {
@@ -175,6 +194,8 @@ export function startingHistory(share: string, name: string, trees: HistoryTree[
 export interface HistorySource {
   /** Every event of one share, in order. */
   read(share: string): Promise<TeamEvent[]>;
+  /** Where the host keeps the file a chat's reference stands for, if it can vouch for it. */
+  file(chat: string, attachment: string): Promise<{ path: string; size: number } | undefined>;
 }
 
 let source: HistorySource | undefined;
@@ -191,6 +212,27 @@ export async function allHistory(actor: Actor): Promise<TeamEvent[]> {
   const events = await source.read(actor.share);
   if (!authorized(actor)) throw new TeamError("not_allowed");
   return events;
+}
+
+/**
+ * A message's file, for an actor who may read the chat it was sent to. The path
+ * is for the daemon to read the bytes from, without following a link, and is
+ * never sent on.
+ */
+export async function attachmentFile(
+  actor: Actor, tree: string, chat: string, attachment: string,
+): Promise<{ path: string; name: string; mimeType: string; size: number }> {
+  const named = (await allHistory(actor))
+    .flatMap((event) =>
+      event.type === "chat" && event.body.of === "message" && event.body.tree === tree && event.body.chat === chat
+        ? (event.body.attachments ?? [])
+        : [],
+    )
+    .find((file) => file.attachment === attachment);
+  const stored = named && (await source?.file(chat, attachment));
+  if (!authorized(actor)) throw new TeamError("not_allowed");
+  if (!named || !stored || stored.size !== named.size) throw new TeamError("not_found");
+  return { path: stored.path, name: named.name, mimeType: named.mimeType, size: named.size };
 }
 
 /** The events after `after`, as many as one answer holds. Ask again from the last one. */

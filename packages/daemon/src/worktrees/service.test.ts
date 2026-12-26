@@ -2,10 +2,11 @@
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatSessionState, ImportedSessionRecord } from "@gomsoon/protocol";
 import { SessionImportService } from "../sessions/session-importer.js";
 import { RemovingFolders } from "./removing.js";
+import { SetupApprovals } from "./setup.js";
 import { WorktreeService, type WorktreeServiceDeps } from "./service.js";
 import { commit, git, makeSandbox, useTestGitConfig, type Sandbox } from "./test-support.js";
 
@@ -22,6 +23,7 @@ beforeEach(() => {
 afterEach(() => {
   service?.close();
   sandbox.remove();
+  vi.restoreAllMocks();
 });
 
 async function setUp(
@@ -31,6 +33,7 @@ async function setUp(
   createTerminal: () => void = () => {},
   isAwaiting: (sessionId: string) => boolean = () => false,
   stopWaiting: (sessionId: string) => Promise<void> = async () => {},
+  extra: { refusesSetup?: WorktreeServiceDeps["refusesSetup"]; exited?: () => Promise<void> } = {},
 ) {
   const homeDir = join(sandbox.dir, "home");
   const workspaces = await SessionImportService.create({ homeDir });
@@ -59,8 +62,10 @@ async function setUp(
         return { id: "t" } as never;
       },
       kill: () => true,
+      exited: extra.exited ?? (async () => {}),
     },
     removing: new RemovingFolders(),
+    refusesSetup: extra.refusesSetup,
   });
   const { workspace } = await service.create(sandbox.repo, {
     branch: { kind: "new", name: "topic" },
@@ -193,5 +198,66 @@ describe("answering the setup question", () => {
     await expect(service.decideSetup(workspace.id, decision)).rejects.toThrow("disk full");
     expect(started).toBe(0);
     workspaces.setWorktree = save;
+  });
+});
+
+describe("setup commands and a project being shared", () => {
+  const ask = async () => {
+    await writeFile(join(sandbox.repo, "gomsoon.json"), JSON.stringify({ worktree: { setup: "true" } }));
+    git(sandbox.repo, "add", "gomsoon.json");
+    git(sandbox.repo, "commit", "-m", "ask for setup");
+  };
+  const none = [() => [], async () => {}, () => []] as const;
+
+  it("starts none when sharing began while the approval was looked up", async () => {
+    let sharing = false;
+    const created = vi.fn();
+    const { service } = await setUp(...none, created, () => false, async () => {}, {
+      refusesSetup: () => sharing,
+    });
+    await ask();
+    vi.spyOn(SetupApprovals.prototype, "has").mockImplementation(async () => {
+      sharing = true;
+      return true;
+    });
+
+    const made = await service.create(sandbox.repo, { branch: { kind: "new" } });
+    expect(made.setup.status).toBe("needs_approval");
+    expect(created).not.toHaveBeenCalled();
+  });
+
+  it("counts commands from the moment they are accepted until their shell ends", async () => {
+    let end = () => {};
+    const ended = new Promise<void>((resolve) => (end = resolve));
+    const { service } = await setUp(...none, () => {}, () => false, async () => {}, { exited: () => ended });
+    await ask();
+    const made = await service.create(sandbox.repo, { branch: { kind: "new" } });
+    let counted = 0;
+    vi.spyOn(SetupApprovals.prototype, "allow").mockImplementation(async () => {
+      counted = service.runningSetups().length;
+    });
+
+    const hash = made.setup.status === "needs_approval" ? made.setup.hash : "";
+    expect((await service.decideSetup(made.workspace.id, { hash, run: true })).status).toBe("running");
+    expect(counted).toBe(1);
+    expect(service.runningSetups()).toMatchObject([
+      { folder: made.workspace.cwd, repository: join(sandbox.repo, ".git") },
+    ]);
+    end();
+    await service.runningSetups()[0]!.ended;
+    expect(service.runningSetups()).toEqual([]);
+  });
+
+  it("forgets commands that could not be started", async () => {
+    let failing = false;
+    const { service } = await setUp(...none, () => {
+      if (failing) throw new Error("no terminal");
+    });
+    await ask();
+    const made = await service.create(sandbox.repo, { branch: { kind: "new" } });
+    failing = true;
+    const hash = made.setup.status === "needs_approval" ? made.setup.hash : "";
+    await expect(service.decideSetup(made.workspace.id, { hash, run: true })).rejects.toThrow("no terminal");
+    expect(service.runningSetups()).toEqual([]);
   });
 });

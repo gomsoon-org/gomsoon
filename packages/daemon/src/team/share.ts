@@ -9,14 +9,18 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import {
-  TeamIdSchema, type ChatSessionState, type TeamEvent, type TeamResponse, type WorkspaceRecord,
+  ChatAttachmentSchema, MAX_ATTACHMENT_BYTES, TeamIdSchema,
+  type ChatAttachment, type ChatSessionState, type TeamEvent, type TeamResponse, type WorkspaceRecord,
 } from "@gomsoon/protocol";
+import { AttachmentError, AttachmentStore, safeFileName } from "../attachments/store.js";
 import { describeGit } from "../worktrees/describe.js";
 import { configureTeamFiles, guarded } from "./files.js";
-import { configureTeamHistory, follow, startingHistory, type HistoryChat, type HistoryTree } from "./history.js";
+import {
+  attachmentRef, configureTeamHistory, follow, startingHistory, type HistoryChat, type HistoryTree,
+} from "./history.js";
 import { insideGit, surveyFolder } from "./ignore.js";
 import { committed, openTeam, recordedShares, TeamError, transact } from "./journal.js";
 import { closeTeam, createShare, finishCleanup } from "./roster.js";
@@ -48,6 +52,8 @@ export interface SharingHost {
   };
   /** The folders of the automations that would still run. */
   automations(): Promise<string[]>;
+  /** The setup commands of new worktrees that have not ended. */
+  setups(): { folder: string; repository: string; ended: Promise<void> }[];
 }
 
 /** One shared project, as the host keeps it. Never leaves the host. */
@@ -119,6 +125,15 @@ function matches(scope: Scope, folder: string): boolean {
   );
 }
 
+/**
+ * Whether setup commands there could write into a scope. They are handed their repository's main
+ * checkout, so those of any worktree of the project's repository can.
+ */
+function reaches(scope: Scope, { folder, repository }: { folder: string; repository: string }): boolean {
+  if (scope.repository !== null && same(scope.repository, repository)) return true;
+  return matches(scope, folder) || matches(scope, repository);
+}
+
 /** Written to disk before it is trusted: losing it would reopen a shared folder. */
 async function save(path: string, value: unknown): Promise<void> {
   const temporary = `${path}.${randomUUID()}.tmp`;
@@ -145,6 +160,7 @@ export function createSharing(host: SharingHost) {
   const scopesFile = join(home, "team-shares.json");
   const historyFile = (share: string) => join(home, "team-history", `${share}.json`);
   const copies = join(home, "team-files");
+  const uploads = new AttachmentStore(home);
 
   let scopes: Scope[] = [];
   /** The list is there and cannot be read, so nothing can be told to be private. */
@@ -153,6 +169,8 @@ export function createSharing(host: SharingHost) {
   let transition: Promise<unknown> | undefined;
   let teamOpen = false;
   let closing = false;
+  let giveUp = () => {};
+  const abandoned = new Promise<void>((resolve) => (giveUp = resolve));
   const reading = new Map<string, Promise<TeamEvent[]>>();
 
   const ended = (scope: Scope) => committed(scope.share)?.ended === true;
@@ -162,6 +180,9 @@ export function createSharing(host: SharingHost) {
   const shared = (folder: string): boolean => lost || active().some((scope) => matches(scope, folder));
   /** The same, or about to be: no new personal work may begin there. */
   const blocks = (folder: string): boolean => shared(folder) || (pending !== undefined && matches(pending, folder));
+  /** The same for setup commands, which can write outside the folder they run in. */
+  const blocksSetup = (place: { folder: string; repository: string }): boolean =>
+    lost || [...active(), ...(pending ? [pending] : [])].some((scope) => reaches(scope, place));
 
   function openJournal(): void {
     if (teamOpen) return;
@@ -173,7 +194,34 @@ export function createSharing(host: SharingHost) {
     teamOpen = true;
     // Only the daemon that holds the team folder answers for what is in it.
     configureTeamFiles({ treeRoot, storage: copies });
-    configureTeamHistory({ read: readInTurn });
+    configureTeamHistory({ read: readInTurn, file: referredFile });
+  }
+
+  /**
+   * A chat's uploaded file, while it is still the plain file the host stored. An
+   * agent can write beside it, and a link would hand out another of the host's files.
+   */
+  async function storedFile(chat: string, id: string): Promise<(ChatAttachment & { path: string }) | undefined> {
+    try {
+      const found = ChatAttachmentSchema.safeParse((await uploads.status(chat, id)).attachment);
+      if (!found.success) return undefined;
+      const { name, size } = found.data;
+      if (safeFileName(name) !== name || size > MAX_ATTACHMENT_BYTES) return undefined;
+      const path = join(uploads.sessionDir(chat), id, name);
+      const info = await lstat(path);
+      if (!info.isFile() || info.nlink !== 1 || info.size !== size) return undefined;
+      if ((await realpath(path)) !== join(await realpath(home), "attachments", chat, id, name)) return undefined;
+      return { ...found.data, path };
+    } catch (error) {
+      const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+      if (missing || error instanceof AttachmentError || error instanceof SyntaxError) return undefined;
+      throw error;
+    }
+  }
+
+  async function referredFile(chat: string, attachment: string) {
+    const id = (await uploads.ids(chat)).find((found) => attachmentRef(chat, found) === attachment);
+    return id === undefined ? undefined : storedFile(chat, id);
   }
 
   async function read(share: string): Promise<TeamEvent[]> {
@@ -312,7 +360,8 @@ export function createSharing(host: SharingHost) {
       files: files.slice(0, FILE_LIMIT),
       omitted: surveys.reduce((sum, found) => sum + found.omitted, Math.max(0, files.length - FILE_LIMIT)),
       unplaced,
-      runs: taken.filter((chat) => host.chats.isBusy(chat.id)).length,
+      runs: taken.filter((chat) => host.chats.isBusy(chat.id)).length +
+        host.setups().filter((setup) => reaches(scope, setup)).length,
       automations,
       notices: NOTICES,
     };
@@ -336,8 +385,13 @@ export function createSharing(host: SharingHost) {
       for (;;) {
         stopped();
         const busy = host.chats.list().filter((chat) => matches(first.scope, chat.cwd) && host.chats.isBusy(chat.id));
-        if (!busy.length) break;
-        await Promise.all(busy.map((chat) => host.chats.waitForIdle(chat.id)));
+        const running = [
+          ...busy.map((chat) => host.chats.waitForIdle(chat.id)),
+          ...host.setups().filter((setup) => reaches(first.scope, setup)).map((setup) => setup.ended),
+        ];
+        if (!running.length) break;
+        // A command may never end, and closing the daemon does not wait for it.
+        await Promise.race([Promise.all(running), abandoned]);
       }
       const found = await inspect(project);
       stopped();
@@ -359,7 +413,12 @@ export function createSharing(host: SharingHost) {
         const recorded = await host.chats.read(chat.id);
         // Sharing some of the chats and not others would not be what was agreed to.
         if (!recorded) throw new TeamError("failed");
-        chats.push({ tree: chat.tree, archived: chat.archived, ...recorded });
+        const files = new Map<string, ChatAttachment>();
+        for (const { id } of recorded.state.messages.flatMap((message) => message.attachments ?? [])) {
+          const stored = await storedFile(chat.id, id);
+          if (stored) files.set(id, stored);
+        }
+        chats.push({ tree: chat.tree, archived: chat.archived, files, ...recorded });
       }
       stopped();
 
@@ -395,6 +454,7 @@ export function createSharing(host: SharingHost) {
   return {
     shared,
     blocks,
+    blocksSetup,
 
     /** Reads what is shared. Has to end before the daemon takes any work. */
     async open(): Promise<void> {
@@ -447,13 +507,15 @@ export function createSharing(host: SharingHost) {
       return started;
     },
 
-    /** Gives up a start that is still waiting. Ending the runs it waits for is the caller's. */
+    /** Gives up a start that is still waiting. Ending the runs it waited for is the caller's. */
     abandon(): void {
       closing = true;
+      giveUp();
     },
 
     async close(): Promise<void> {
       closing = true;
+      giveUp();
       await transition?.catch(() => undefined);
       if (!teamOpen) return;
       configureTeamHistory(undefined);
