@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  Run Claude Code, Codex, Antigravity, and Gemini CLI side by side on your Mac. When an account hits its limit, the chat moves to your next account or waits for the reset, and you answer from your Android phone.
+  Run Claude Code, Codex, Antigravity, and Gemini CLI side by side on your Mac. When you hit a quota limit, Gomsoon tries your next account or waits for the reset. You can follow the chat and approve commands from your Android phone.
 </p>
 
 <p align="center">
@@ -39,8 +39,6 @@
   <img src="packages/website/src/assets/screens/d-seat.webp" alt="Gomsoon desktop app showing a Claude Code chat that switched from the Work account to the Personal account at a quota limit, next to a workspace diff" width="100%">
 </p>
 
-Gomsoon is a free, open source Mac and Android app for running local AI coding agents. It uses the command line tools and accounts you already have on your Mac, keeps chats going across quota limits, and lets you check progress and approve permissions from your phone over an end-to-end encrypted relay.
-
 ## What Gomsoon does
 
 <table>
@@ -48,10 +46,10 @@ Gomsoon is a free, open source Mac and Android app for running local AI coding a
     <td width="45%" valign="middle">
       <h3>Accounts and quota limits</h3>
       <p>
-        Add accounts for Claude Code, Codex, Antigravity, or Gemini CLI in priority order, and set a different order per repository or workspace when you need one. When an account runs out of quota or its login expires, the chat continues on the next account. When every usable account is out of quota, Gomsoon waits for the earliest reset and resumes.
+        Set the account order for each provider. You can override that order for a repository or workspace. If an account hits its limit or its login expires, Gomsoon tries the next one. If all usable accounts are out of quota, the chat resumes at the earliest reset.
       </p>
       <p>
-        You can turn off switching and waiting per provider. For Antigravity, you can add personal Google accounts, and switching starts a new session with recent messages and work in progress. If the next account does not have the model you picked, the turn stops and tells you; it never switches models on its own.
+        You can disable switching or waiting for each provider. In Antigravity, switching between personal Google accounts starts a new session with your recent messages and work in progress. If the next account lacks your chosen model, Gomsoon stops the turn and tells you why without changing models.
       </p>
     </td>
     <td width="55%" align="center">
@@ -65,7 +63,7 @@ Gomsoon is a free, open source Mac and Android app for running local AI coding a
         Give each task its own git worktree so several agents can work on one repository without touching each other's files. Gomsoon copies ignored files listed in <code>.worktreeinclude</code>. With your approval, it runs setup commands from <code>gomsoon.json</code> in a new worktree and cleanup commands before deleting one.
       </p>
       <p>
-        Agents also get built-in MCP tools to create worktrees, start other agents (even on another provider), and hear back when one finishes, fails, or needs input.
+        With the built-in MCP tools, agents can create worktrees and start other agents, even across providers. The parent agent gets a message when a child finishes, fails, or needs input.
       </p>
     </td>
     <td width="55%" align="center">
@@ -76,10 +74,10 @@ Gomsoon is a free, open source Mac and Android app for running local AI coding a
     <td width="45%" valign="middle">
       <h3>Answer from your phone</h3>
       <p>
-        Scan a QR code once in Settings to pair the Android app. From your phone, you can follow chats, read diffs, answer permission prompts, manage schedules and worktrees, and use terminals.
+        Scan the QR code on your Mac to pair your Android phone. Read a diff before approving a command. You can also reply to chats, use terminals, and manage schedules and worktrees.
       </p>
       <p>
-        Relay traffic between your Mac and phone uses end-to-end encryption (Noise_NK X25519 and ChaCha20-Poly1305). The relay only forwards encrypted frames and cannot read them, and push notifications are encrypted separately before passing through Firebase Cloud Messaging. Accounts, API keys, profiles, and pairing stay on the Mac.
+        Your Mac and phone encrypt traffic end to end. The relay cannot read your messages. Your Mac encrypts push notifications separately before sending them through Firebase Cloud Messaging. Manage accounts, API keys, profiles, and pairing on your Mac.
       </p>
     </td>
     <td width="55%" align="center">
@@ -90,7 +88,7 @@ Gomsoon is a free, open source Mac and Android app for running local AI coding a
     <td width="45%" valign="middle">
       <h3>Scheduled runs</h3>
       <p>
-        Save a prompt with a folder, provider, model, effort, access mode, and cron expression in your chosen time zone. Each run starts its own chat, keeps its history, and follows the same account fallback and quota waiting.
+        Choose a folder and save a prompt with a cron schedule and time zone. Set the provider, model, effort, and access mode for the job. Each run has its own chat history and uses your provider settings for account switching and quota resets.
       </p>
       <p>
         You can set the Mac app to open at login so schedules run even when no window is open.
@@ -105,7 +103,7 @@ Gomsoon is a free, open source Mac and Android app for running local AI coding a
 ### Also included
 
 - Read uncommitted or full-branch diffs and use a PTY terminal in the same view as the chat. Terminals keep running when you move between Mac and Android.
-- Pick the model, access mode (Ask, Plan, Auto, or Full access for Codex), and effort (for Claude Code and Codex) in the composer, and attach images or files. Auto runs tools without asking, except Codex runs in a sandbox and Gomsoon asks before its built-in agent tools make changes outside it.
+- Attach files and images in the composer. Choose a model and access mode, and set the effort for Claude Code or Codex. Codex supports Ask, Plan, Auto, and Full access. In Auto, tools usually run without approval. Codex runs commands in a sandbox by default, and Gomsoon asks before its built-in agent tools make changes outside it.
 - Get notifications on macOS and paired Android phones when an agent fails, waits for permission, finishes (optional), or calls `notify_user`.
 - Import open sessions from Claude Code, Codex, and Antigravity in one step and continue them under their project folders.
 - Press `Command+K` to find chats, actions, and settings. Pinned chats and project order stay synced between Mac and Android.
@@ -116,14 +114,14 @@ See [gomsoon.com/features](https://gomsoon.com/features/) for the full list and 
 
 ### Prerequisites
 
-Install and sign in to at least one supported coding agent CLI on your Mac:
+On your Mac, install and sign in to at least one of these command line tools:
 
 - Claude Code (`claude`)
 - Codex (`codex`)
 - Antigravity (`agy`)
 - Gemini CLI (`gemini`)
 
-You do not need new accounts or separate API keys. If you plan to use several accounts with one provider, check that its terms allow it.
+Gomsoon uses your existing accounts without separate API keys. Check your provider's terms before adding multiple accounts.
 
 ### Install on Mac
 
