@@ -1,3 +1,4 @@
+import { ownsPrivateWorkspace } from "../chat/private-folder.js";
 /** Plugins, wired into the daemon. */
 import path from "node:path";
 import type { DaemonConfig, Schedule, ScheduleRun } from "@gomsoon/protocol";
@@ -52,7 +53,7 @@ export function createPlugins(options: PluginsOptions) {
       const state = options.chat.peekSession(sessionId);
       if (!state || state.archivedAt) return null;
       const workspace = options.workspaces.getWorkspace(state.workspaceId);
-      if (!workspace || workspace.archivedAt) return null;
+      if (workspace?.archivedAt || (!workspace && !ownsPrivateWorkspace(state))) return null;
       const { workspaceId, cwd: directory, provider, title } = state;
       return { id: state.sessionId, workspaceId, directory, provider, title };
     },

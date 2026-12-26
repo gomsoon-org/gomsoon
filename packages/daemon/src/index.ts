@@ -133,6 +133,7 @@ import {
   ChatRuntimeManager,
   ChatSessionNotFoundError,
   ChatAccessChangedError,
+  ChatDirectoryError,
   ChatSessionArchivedError,
   ChatSettingsHeldError,
   ChatTurnConflictError,
@@ -1124,6 +1125,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         }
         if (err instanceof ChatSessionArchivedError) {
           return { status: 409, body: { error: "chat_session_archived", message: err.message } };
+        }
+        if (err instanceof ChatDirectoryError) {
+          return { status: 409, body: { error: "chat_directory_unavailable", message: err.message } };
         }
         if (err instanceof ChatAccessChangedError) {
           return { status: 409, body: { error: "access_mode_changed", message: err.message } };

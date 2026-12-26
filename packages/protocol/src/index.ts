@@ -534,7 +534,8 @@ export const CreateWorkspaceRequestSchema = z.object({
 export type CreateWorkspaceRequest = z.infer<typeof CreateWorkspaceRequestSchema>;
 
 export const CreateChatSessionRequestSchema = z.object({
-  workspaceId: z.string().min(1),
+  /** Explicit null starts a private draft. Omission is still invalid. */
+  workspaceId: z.string().min(1).nullable(),
   provider: ChatSessionProviderSchema,
   title: z.string().trim().min(1).max(160).optional(),
   model: z.string().trim().min(1).optional(),
@@ -739,9 +740,26 @@ export const QuotaWaitResumedWsEventSchema = z.object({
 });
 export type QuotaWaitResumedWsEvent = z.infer<typeof QuotaWaitResumedWsEventSchema>;
 
+export const PRIVATE_WORKSPACE_PREFIX = "private-";
+
+export function privateWorkspaceId(sessionId: string) {
+  return PRIVATE_WORKSPACE_PREFIX + sessionId;
+}
+
+export const OriginalChatFolderSchema = z.object({
+  sessionId: z.string().min(1),
+  path: z.string().min(1),
+  device: z.string().min(1),
+  inode: z.string().min(1),
+  birth: z.string().min(1),
+});
+
 export const ChatSessionStateSchema = z.object({
   sessionId: z.string().min(1),
   workspaceId: z.string().min(1),
+  /** Missing in legacy records. Null explicitly means unassigned. */
+  projectId: z.string().min(1).nullable().optional(),
+  originalFolder: OriginalChatFolderSchema.optional(),
   provider: ChatSessionProviderSchema,
   nativeId: z.string().min(1).nullable().optional(),
   /** The account a turn's error is about. Like every account field, it stays on the Mac. */
@@ -749,7 +767,7 @@ export const ChatSessionStateSchema = z.object({
   activeAccountId: AccountIdSchema.nullable().optional(),
   nativeAccountId: AccountIdSchema.nullable().optional(),
   title: z.string().min(1),
-  cwd: z.string().min(1),
+  cwd: z.string(),
   model: z.string().min(1).optional(),
   mode: PermissionModeSchema.default("auto"),
   /** Effort of the latest turn, reused for turns that another agent starts. */
@@ -771,7 +789,9 @@ export const ChatSessionStateSchema = z.object({
   hasOlderMessages: z.boolean().optional(),
   error: z.string().nullable().optional(),
   updatedAt: z.string().datetime(),
-});
+}).refine(s => s.cwd.length > 0 || (
+  s.projectId === null && s.workspaceId === privateWorkspaceId(s.sessionId) && !s.originalFolder
+), { message: "Only a private draft may lack a working directory" });
 export type ChatSessionState = z.infer<typeof ChatSessionStateSchema>;
 
 /**
