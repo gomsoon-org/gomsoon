@@ -13,6 +13,14 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.24",
+    date: "2026-12-27",
+    summary: "Open links in bold and italic chat text.",
+    changes: [
+      "Links in bold or italic text now work in chat. On Mac, you can open local documents from personal chats. Shared chats still show local paths without opening files.",
+    ],
+  },
+  {
     version: "0.1.20",
     date: "2026-12-27",
     summary: "Archive individual chats and remove projects from the sidebar.",
