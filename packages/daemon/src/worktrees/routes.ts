@@ -18,7 +18,7 @@ interface Schema<T> {
   ): { success: true; data: T } | { success: false; error: { issues: { message: string }[] } };
 }
 
-const ROUTE = /^\/api\/workspaces\/([^/]+)\/(worktrees|removal|archive|setup)$/;
+const ROUTE = /^\/api\/workspaces\/([^/]+)\/(worktrees|removal|archive|restore|restore-folder|setup)$/;
 
 export async function handleWorktreeApi(
   service: WorktreeService,
@@ -26,6 +26,9 @@ export async function handleWorktreeApi(
   pathname: string,
   readBody: ReadBody,
 ): Promise<Response | null> {
+  if (method === "GET" && pathname === "/api/archived-workspaces") {
+    return { status: 200, body: { workspaces: service.archivedWorkspaces() } };
+  }
   const match = ROUTE.exec(pathname);
   if (!match) return null;
   const [, encoded, route] = match;
@@ -49,6 +52,10 @@ export async function handleWorktreeApi(
       const { cwd } = service.workspace(id);
       const result = await service.create(cwd, request);
       return ok(result, result.created ? 201 : 200);
+    }
+    if (route === "restore" || route === "restore-folder") {
+      await service.restore(id, route === "restore-folder");
+      return ok({ restored: true });
     }
     if (route === "setup") {
       return ok({ setup: await service.decideSetup(id, await parse(WorkspaceSetupDecisionSchema)) });

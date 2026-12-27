@@ -1,6 +1,9 @@
 import type { PromptDraft } from "./components/prompt-choices";
 import { FolderPicker } from "./components/FolderPicker";
 import { folderPath } from "./components/folder-choices";
+import { ArchivedTasks, groupTasks, type ArchivedChat } from "./sidebar/ArchivedTasks";
+import { fetchArchivedWorkspaces, restoreWorkspace, type ArchivedWorkspace } from "./api";
+import { ChatTimeline } from "./components/ChatTimeline";
 import { RestartRecovery } from "./components/RestartRecovery";
 import {
   PROTOCOL_VERSION,
@@ -171,6 +174,8 @@ export function filterSettings(
 }
 
 export function App() {
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveGroups, setArchiveGroups] = useState<ArchivedWorkspace[]>([]);
   const [activeView, setActiveView] = useState<"workspace" | "settings" | "schedules" | "plugin">("workspace");
   const [pluginScreen, setPluginScreen] = useState<ScreenRef | null>(null);
   const [schedulesRevision, setSchedulesRevision] = useState(0);
@@ -473,6 +478,17 @@ export function App() {
     ? chatSessionsMap[selectedSessionId] ?? null
     : null;
 
+  // A retained external folder hides its conversations without changing their individual flags.
+  const hiddenChats = useMemo(() => {
+    const active = new Set(workspaces.map(w => w.id));
+    const hidden = new Map<string, string>();
+    for (const group of archiveGroups) {
+      if (!active.has(group.id)) for (const id of group.sessionIds) hidden.set(id, group.archivedAt);
+    }
+    return hidden;
+  }, [archiveGroups, workspaces]);
+  const archivedAt = selectedImportedRecord?.archivedAt ?? selectedLiveSession?.archivedAt ??
+    (selectedSessionId ? hiddenChats.get(selectedSessionId) : undefined);
   // An archived chat stays on screen while it is selected, such as a run that just finished.
   const unlistedChatId =
     selectedSessionId &&
@@ -563,6 +579,8 @@ export function App() {
       activeHostKeyRef.current = nextHostKey;
       switchPluginHost();
       hostGenerationRef.current += 1;
+      setArchiveOpen(false);
+      setArchiveGroups([]);
       setAddWsOpen(false);
       setPendingMove(null);
       setAdding(false);
@@ -1233,46 +1251,89 @@ export function App() {
     [loadStateFromHttp, chatSessionsMap],
   );
 
-  const handleRestoreChat = useCallback(async (sessionId: string) => {
-    try {
-      const restored = await restoreChatSession(sessionId);
-      setLastArchived(null);
-      setBanner({ kind: "success", text: `Restored "${restored.title}".` });
-      setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, restored));
-    } catch (err) {
-      setBanner({
-        kind: "error",
-        text: `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
+  const [archiveError, setArchiveError] = useState("");
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const restoreLock = useRef(false);
+  const [archiveRevision, setArchiveRevision] = useState(0);
+  useEffect(() => {
+    if (!archiveOpen) return;
+    let live = true;
+    setArchiveLoading(true);
+    setArchiveError("");
+    fetchArchivedWorkspaces().then(groups => {
+      if (live) setArchiveGroups(groups);
+    }).catch(() => {
+      if (live) setArchiveError("Could not load archived tasks.");
+    }).finally(() => { if (live) setArchiveLoading(false); });
+    return () => { live = false; };
+  }, [archiveOpen, archiveRevision, workspaces]);
+
+  const archiveRows = useMemo(() => {
+    if (!archiveOpen) return [];
+    const chats = new Map<string, ArchivedChat>();
+    for (const c of Object.values(chatSessionsMap)) {
+      const date = c.archivedAt ?? hiddenChats.get(c.sessionId);
+      if (date && !c.importedAt) chats.set(c.sessionId, {
+        id: c.sessionId, title: c.title, workspaceId: c.workspaceId,
+        archivedAt: date, updatedAt: c.updatedAt,
       });
     }
-  }, []);
+    for (const c of importedSessions) {
+      const date = c.archivedAt ?? hiddenChats.get(c.id);
+      if (date) chats.set(c.id, { ...c, archivedAt: date });
+    }
+    const names = new Map(workspaces.map(w => [w.id, w.git?.repository ?? w.name]));
+    for (const group of archiveGroups) names.set(group.id, group.name);
+    return groupTasks([...chats.values()], archiveGroups, names);
+  }, [archiveOpen, archiveGroups, hiddenChats, workspaces, importedSessions, chatSessionsMap]);
 
-  const handleRestoreSession = useCallback(
-    async (sessionId: string) => {
-      if (chatSessionsMap[sessionId] && !chatSessionsMap[sessionId]?.importedAt) {
-        return handleRestoreChat(sessionId);
+  const handleRestoreSession = async (id: string) => {
+    if (restoreLock.current) return;
+    const host = hostGenerationRef.current;
+    restoreLock.current = true;
+    setRestoring(true);
+    try {
+      const groups = await fetchArchivedWorkspaces();
+      if (host !== hostGenerationRef.current) return;
+      const group = groups.find(w => w.sessionIds.includes(id));
+      const chat = chatSessionsMap[id];
+      const imported = importedSessions.find(s => s.id === id);
+      if (group) {
+        await restoreWorkspace(group.id);
+      } else {
+        const owner = groups.find(w => w.id === (chat?.workspaceId ?? imported?.workspaceId));
+        // A separately archived chat needs its folder, but must not resume its siblings.
+        if (owner) await restoreWorkspace(owner.id, true);
+        if (host !== hostGenerationRef.current) return;
+        if (imported) await unarchiveSession(id);
+        else await restoreChatSession(id);
       }
-      try {
-        const restored = await unarchiveSession(sessionId);
-        sidebarController.selectWorkspace(restored.id);
-        handleSelectWorkspace();
-        setLastArchived(null);
-        setBanner({ kind: "success", text: `Restored "${restored.title}".` });
-        await loadStateFromHttp();
-      } catch (err) {
-        setBanner({
-          kind: "error",
-          text: `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-    },
-    [loadStateFromHttp, sidebarController, chatSessionsMap, handleRestoreChat, handleSelectWorkspace],
-  );
+      if (host !== hostGenerationRef.current) return;
+      if (activeHostKeyRef.current) sessionList.restart();
+      else await loadStateFromHttp();
+      if (host !== hostGenerationRef.current) return;
+      setLastArchived(null);
+      setArchiveOpen(false);
+      setMobileOpen(false);
+      sidebarController.selectWorkspace(id);
+      handleSelectWorkspace();
+      setBanner(null);
+    } catch (err) {
+      if (host !== hostGenerationRef.current) return;
+      const message = err instanceof Error ? err.message : String(err);
+      setBanner({ kind: "error", text: "Restore failed: " + message });
+      if (isMobileViewport) setMobileOpen(false);
+    } finally {
+      restoreLock.current = false;
+      setRestoring(false);
+    }
+  };
 
-  const handleUndoArchive = useCallback(async () => {
+  const handleUndoArchive = async () => {
     if (!lastArchived) return;
     await handleRestoreSession(lastArchived.id);
-  }, [lastArchived, handleRestoreSession]);
+  };
 
   const handleCloseMobile = useCallback(() => setMobileOpen(false), []);
 
@@ -1442,6 +1503,12 @@ export function App() {
   const sidebarNode = (
     <Sidebar
       controller={sidebarController}
+      onToggleArchive={() => setArchiveOpen(value => !value)}
+      archivePanel={archiveOpen ? <ArchivedTasks rows={archiveRows} busy={restoring}
+        error={archiveError} loading={archiveLoading || listPartial}
+        retry={() => setArchiveRevision(n => n + 1)} back={() => setArchiveOpen(false)}
+        open={id => { handleOpenRunChat(id); setMobileOpen(false); }}
+        restore={handleRestoreSession} /> : undefined}
       onSelectWorkspace={handleSelectWorkspace}
       onOpenSettings={handleOpenSettings}
       onOpenImport={openBulkImport}
@@ -1645,53 +1712,17 @@ export function App() {
               </div>
             )}
 
-            {activeView === "workspace" && selectedImportedRecord?.archivedAt && (
-              <div
-                className="gm-banner info"
-                role="status"
-                style={{ margin: "10px 14px 0" }}
-              >
-                <span>This imported session is archived.</span>
-                <button
-                  type="button"
-                  className="gm-ghost-btn"
-                  onClick={() => void handleRestoreSession(selectedImportedRecord.id)}
-                >
-                  Restore
+            {activeView === "workspace" && selectedSessionId && archivedAt && (
+              <div className="gm-banner info" style={{ margin: "10px 14px 0" }}>
+                {desktopSidebarCollapsed && !isMobileViewport && <button className="gm-ghost-btn"
+                  onClick={() => setDesktopSidebarCollapsed(false)}>Show sidebar</button>}
+                <span>Archived · {selectedLiveSession?.title ?? selectedImportedRecord?.title}</span>
+                <button type="button" className="gm-ghost-btn" disabled={restoring}
+                  onClick={() => void handleRestoreSession(selectedSessionId)}>
+                  {restoring ? "Restoring…" : "Restore"}
                 </button>
               </div>
             )}
-
-            {activeView === "workspace" &&
-              selectedLiveSession?.archivedAt &&
-              !selectedImportedRecord &&
-              // A chat whose workspace is gone, such as with a deleted worktree, has nowhere to go back to.
-              (selectedLiveSession.projectId === null ||
-                workspaces.some((w) => w.id === selectedLiveSession.workspaceId)) && (
-                <div
-                  className="gm-banner info"
-                  role="status"
-                  style={{ margin: "10px 14px 0" }}
-                >
-                  <span>This chat is archived.</span>
-                  {selectedLiveSession.projectId !== null && (
-                    <button
-                      type="button"
-                      className="gm-ghost-btn"
-                      onClick={() => void openDeletion(selectedLiveSession.sessionId, selectedLiveSession.title)}
-                    >
-                      Delete chat…
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="gm-ghost-btn"
-                    onClick={() => void handleRestoreChat(selectedLiveSession.sessionId)}
-                  >
-                    Restore
-                  </button>
-                </div>
-              )}
 
             {activeView === "plugin" && pluginScreen ? (
               <PluginScreen
@@ -1719,6 +1750,12 @@ export function App() {
                 chats={chatSessionsMap}
                 onOpenChat={handleOpenRunChat}
               />
+            ) : archivedAt && selectedLiveSession ? (
+              <ChatTimeline key={selectedLiveSession.sessionId} session={{ ...selectedLiveSession, archivedAt }}
+                catalogs={providerCatalogs} draft="" onDraftChange={() => {}} loading={sessionLoading}
+                sendError={sendError} onLoadOlder={handleLoadOlder} onFollowUp={async () => false} onSendTurn={async () => {}}
+                onCancelTurn={async () => {}} onChangeSettings={async () => {}}
+                onRetryAccount={async () => null} onRespondPermission={async () => {}} />
             ) : selectedWorkspace && selectedLiveSession ? (
               <WorkspaceWorkbench
                 teamAction={team.trigger}

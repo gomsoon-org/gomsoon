@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { resolveFilterNeutralizationEnv, runGit } from "../git/run-git.js";
 import {
   BranchExistsError,
@@ -31,6 +31,7 @@ export interface CreateWorktreeInput {
   cwd: string;
   /** The folder that holds every worktree Gomsoon makes. */
   root: string;
+  restorePath?: string;
   branch: { kind: "new"; name: string; base?: string } | { kind: "existing"; name: string };
   ownerId: string;
   /** Folders already spoken for, such as by a workspace that was archived. */
@@ -107,6 +108,9 @@ export async function createWorktree(input: CreateWorktreeInput): Promise<Create
   const { cwd, ownerId, isolated } = input;
   const commonDir = await commonDirOf(cwd);
   const worktrees = await listWorktrees(cwd);
+  if (input.restorePath && !(await refExists(cwd, `refs/heads/${input.branch.name}`))) {
+    throw new WorktreeError("The original local branch no longer exists.");
+  }
   const plan = await planBranch(cwd, input.branch, worktrees);
   const filters = await checkoutEnv(cwd, isolated).catch((error: unknown) => {
     throw new WorktreeError(error instanceof Error ? error.message : String(error));
@@ -328,7 +332,7 @@ async function commitOf(cwd: string, revision: string): Promise<string> {
 
 /** An empty folder of its own, `<root>/<repository>-<id>/<branch>`, that nothing else used. */
 async function reserveFolder(
-  { root, isTaken }: CreateWorktreeInput,
+  { root, isTaken, restorePath }: CreateWorktreeInput,
   commonDir: string,
   branch: string,
   worktrees: Worktree[],
@@ -338,6 +342,14 @@ async function reserveFolder(
   await mkdir(parent, { recursive: true, mode: 0o700 });
   const realParent = await realpath(parent);
   const registered = new Set(worktrees.map((worktree) => worktree.path));
+  if (restorePath) {
+    if (join(realParent, basename(restorePath)) !== restorePath || registered.has(restorePath)) {
+      throw new WorktreeError("The original worktree location is unavailable.");
+    }
+    // Reserve the exact old path exclusively, including against empty folders and symlinks.
+    await mkdir(restorePath);
+    return restorePath;
+  }
   for (let n = 1; n <= 100; n++) {
     const name = n === 1 ? folderName(branch) : `${folderName(branch)}-${n}`;
     const path = join(parent, name);

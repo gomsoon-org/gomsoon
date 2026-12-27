@@ -346,6 +346,11 @@ export const WorkspaceRecordSchema = z.object({
   updatedAt: z.string().datetime(),
   archivedAt: z.string().datetime().optional(),
   worktree: WorkspaceWorktreeSchema.optional(),
+  archiveGroup: z.object({
+    sessionIds: z.array(z.string()),
+    removed: z.boolean(),
+    branch: z.string().nullable(),
+  }).optional(),
   /** The original app-generated branch, until the first message claims it. */
   pendingBranch: PlaceholderBranchSchema.optional(),
   git: WorkspaceGitSchema.optional(),

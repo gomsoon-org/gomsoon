@@ -1,5 +1,6 @@
 /** Worktree workspaces: making them, saying what archiving would cost, and archiving them. */
 import { createHash, randomUUID } from "node:crypto";
+import { lstat, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type {
   CreateWorktreeRequest,
@@ -20,14 +21,14 @@ import {
   type CreatedWorktree,
   type CreateWorktreeInput,
 } from "./create.js";
-import { describeGit } from "./describe.js";
+import { describeGit, repositoryName } from "./describe.js";
 import { BranchExistsError, BranchInUseError, NotConfirmedError, WorktreeError } from "./errors.js";
 import { copyIncluded, INCLUDE_FILE, type IncludedFiles } from "./include.js";
 import { holdsWork, repositoriesAtRisk, type Inspection } from "./inspect.js";
 import { renamePlaceholder } from "./auto-name.js";
 import { randomBranchName } from "./names.js";
 import { isWithin, type RemovingFolders } from "./removing.js";
-import { examineWorktree, removeWorktree, type OwnedWorktree } from "./remove.js";
+import { assertOwned, examineWorktree, removeWorktree, type OwnedWorktree } from "./remove.js";
 import { commonDirOf, listBranches, listWorktrees, mainCheckout, mustGit } from "./repository.js";
 import { planCleanup, runCleanup } from "./teardown.js";
 import { commandHash, CONFIG_FILE, readCommands, CommandApprovals, setupScript, type CommandList } from "./setup.js";
@@ -59,6 +60,7 @@ export interface WorktreeServiceDeps {
   isAwaiting: (sessionId: string) => boolean;
   /** Ends what a chat still waits to hear, so that it takes no turn on its own later. */
   stopWaiting: (sessionId: string) => Promise<void>;
+  restoreChat: (id: string) => Promise<void>;
   /** Archives a chat whose folder is gone. */
   archiveChat: (sessionId: string) => Promise<void>;
   terminals: Pick<PtyTerminalManager, "list" | "create" | "kill" | "exited">;
@@ -467,9 +469,12 @@ export class WorktreeService {
     );
     const loaded = this.deps.chat.listSessions().filter(goes);
     const imported = this.deps.workspaces.listImportedSessions().filter(goes);
+    const owners = new Map(imported.map(s => [s.id, s.workspaceId]));
+    for (const session of loaded) owners.set(session.sessionId, session.workspaceId);
     return {
       // An imported chat that was never opened is only in the second list.
-      chats: [...new Set([...loaded.map((s) => s.sessionId), ...imported.map((s) => s.id)])],
+      chats: [...owners.keys()],
+      owners,
       // A chat that waits for agents it started is at work too.
       runningChats: loaded
         .map((s) => s.sessionId)
@@ -636,10 +641,18 @@ export class WorktreeService {
         }
       }
       // Listed until its folder is gone, so that quitting half way does not hide what is left.
-      for (const { id } of gone) await this.deps.workspaces.archiveWorkspace(id);
+      const { chats, owners } = this.activity(gone, remove ? record.cwd : undefined);
+      const members = new Map(gone.map(ws => [ws.id, [] as string[]]));
+      for (const [chat, owner] of owners) (members.get(owner) ?? members.get(record.id)!).push(chat);
+      for (const ws of gone) {
+        await this.deps.workspaces.archiveWorkspace(ws.id, {
+          sessionIds: members.get(ws.id)!,
+          removed: remove,
+          branch: ws.id === record.id ? removal.branch : null,
+        });
+      }
       // The folder is gone by now: one chat that cannot be archived must not stop the others.
       if (remove) {
-        const { chats } = this.activity(gone, record.cwd);
         for (const result of await Promise.allSettled(chats.map(this.deps.archiveChat))) {
           if (result.status === "rejected") console.warn("Could not archive a chat:", result.reason);
         }
@@ -651,9 +664,72 @@ export class WorktreeService {
     }
   }
 
+  archivedWorkspaces() {
+    return this.deps.workspaces.allWorkspaces().filter(w => w.archivedAt).map(w => ({
+      id: w.id,
+      name: w.worktree ? repositoryName(w.worktree.commonDir) + " / " + w.name : w.name,
+      archivedAt: w.archivedAt,
+      sessionIds: w.archiveGroup?.sessionIds ?? [],
+    }));
+  }
+
+  async restore(id: string, folderOnly = false) {
+    const record = this.deps.workspaces.getWorkspace(id);
+    if (!record?.archivedAt || this.archiving.has(id) || this.deps.removing.has(record.cwd)) {
+      throw new WorktreeRequestError(409, "This workspace is active or busy.");
+    }
+    const group = record.archiveGroup;
+    this.archiving.add(id);
+    const release = this.deps.removing.hold(record.cwd);
+    try {
+      await this.requireNoTeamWork(record, true);
+      if (this.deps.refusesSetup?.({ folder: record.cwd, repository: record.worktree?.commonDir ?? record.cwd })) {
+        throw new WorktreeError("Restore shared projects from the team.");
+      }
+      if (group?.removed && record.worktree) {
+        if (!group.branch) throw new WorktreeError("No saved branch for this checkout.");
+        const cwd = await mainCheckout(record.worktree.commonDir);
+        if (!cwd || await commonDirOf(cwd) !== record.worktree.commonDir) {
+          throw new WorktreeError("The original repository is unavailable.");
+        }
+        // An earlier attempt may have created the checkout but failed to save a chat.
+        const present = await lstat(record.cwd).catch((err: NodeJS.ErrnoException) => {
+          if (err.code !== "ENOENT") throw err;
+          return null;
+        });
+        if (present) {
+          if (!present.isDirectory() || describeGit(record.cwd)?.branch !== group.branch) {
+            throw new WorktreeError("Another folder occupies the original worktree path.");
+          }
+          await assertOwned(ownedWorktree(record)!);
+        } else {
+          await createWorktree({
+            cwd, root: this.root, ownerId: id, restorePath: record.cwd,
+            branch: { kind: "existing", name: group.branch }, isolated: true,
+          });
+        }
+      } else if (record.worktree && !group && !describeGit(record.cwd)) {
+        throw new WorktreeError("This older archive has no saved branch. Reopen the original checkout first.");
+      } else if (await realpath(record.cwd) !== record.cwd ||
+          (record.worktree && await commonDirOf(record.cwd) !== record.worktree.commonDir)) {
+        throw new WorktreeError("The original folder is unavailable.");
+      }
+      if (record.worktree && !group?.removed) await assertOwned(ownedWorktree(record)!);
+      if (!folderOnly && group?.removed) {
+        for (const sessionId of group.sessionIds) await this.deps.restoreChat(sessionId);
+      }
+      await this.deps.workspaces.reopenWorkspace(id);
+    } catch (err) {
+      throw new WorktreeRequestError(409, err instanceof Error ? err.message : "Restore failed");
+    } finally {
+      release();
+      this.archiving.delete(id);
+    }
+  }
+
   /** Team work that is going on or waits for a decision keeps its folder, whatever was confirmed. */
   private async requireNoTeamWork(record: WorkspaceRecord, folderGoes: boolean): Promise<void> {
-    const gone = folderGoes ? this.affected(record.id) : [record];
+    const gone = folderGoes && !record.archivedAt ? this.affected(record.id) : [record];
     if (await this.deps.team?.held(gone.map((w) => w.id), folderGoes ? record.cwd : undefined)) {
       throw new WorktreeRequestError(
         409,

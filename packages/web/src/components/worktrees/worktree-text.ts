@@ -95,6 +95,7 @@ export function removalText(removal: WorkspaceRemoval, repository: string) {
 
   const footer: string[] = [];
   if (removesFolder) {
+    if (removal.changed.length || removal.untracked.length) footer.push("Restore cannot recover uncommitted changes or new files.");
     if (branch) footer.push(`The branch ${branch} and its commits stay in ${repository}.`);
     if (chats > 0) footer.push(`${count(chats, "chat is", "chats are")} archived.`);
   } else if (chats > 0) {

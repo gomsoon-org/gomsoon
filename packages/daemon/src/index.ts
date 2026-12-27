@@ -2281,6 +2281,15 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     chat: chatRuntime,
     isAwaiting: (sessionId) => agentTools.isAwaiting(sessionId),
     stopWaiting: (sessionId) => agentTools.stopWaiting(sessionId),
+    restoreChat: async (id) => {
+      refuseSharedChat(id);
+      const chat = chatRuntime.peekSession(id);
+      if (chat && !chat.importedAt) {
+        await chatRuntime.unarchiveSession(id);
+      } else {
+        await agentTools.setImportedArchived(id, false);
+      }
+    },
     // An imported chat that was never opened is only known to the importer.
     archiveChat: async (sessionId) => {
       if (chatRuntime.peekSession(sessionId)) await agentTools.archiveChat(sessionId);

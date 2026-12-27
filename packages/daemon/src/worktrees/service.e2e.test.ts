@@ -556,10 +556,14 @@ describe("worktree workspaces", () => {
     expect(options.worktrees).toEqual([{ path: outside, branch: "by-hand" }]);
 
     const opened = (await api("POST", "/api/workspaces", { cwd: outside })).body.workspace;
+    const archived = await chatIn(opened.id);
     expect(await removal(opened.id)).toMatchObject({ removesFolder: false, needsConfirmation: false });
     expect((await archive(opened.id)).body).toMatchObject({ removedFolder: false });
     expect(existsSync(join(outside, "cart.ts"))).toBe(true);
     expect((await listed()).map((w) => w.id)).toEqual([shop]);
+    expect((await api("GET", "/api/archived-workspaces")).body.workspaces[0].sessionIds).toEqual([archived]);
+    expect((await api("POST", `/api/workspaces/${opened.id}/restore`, {})).status).toBe(200);
+    expect((await listed()).some(w => w.cwd === outside)).toBe(true);
   });
 
   it("opens the folder that already has the branch instead of making another", async () => {
@@ -784,3 +788,49 @@ it("browses folders on this host and offers commands and files only for the chos
   expect((await api("GET", url + "kind=file&q=demo")).body.items).toEqual([{ kind: "file", name: "src/demo file.ts" }]);
   expect((await api("GET", "/api/chat/sessions/missing/suggestions?kind=file")).status).toBe(404);
 });
+
+describe("Archived tasks", () => {
+  it("reopens only the conversations archived with the checkout after restart", async () => {
+    const made = await newWorktree("restore-topic");
+    const separate = await chatIn(made.id);
+    await api("POST", `/api/chat/sessions/${separate}/archive`, {});
+    const first = await chatIn(made.id);
+    await say(first, "hello");
+    await idle(first);
+    const second = await chatIn(made.id);
+    expect((await archive(made.id)).body.removedFolder).toBe(true);
+    await daemon.close();
+    daemon = await boot();
+    const row = (await api("GET", "/api/archived-workspaces")).body.workspaces[0];
+    expect(row.sessionIds.sort()).toEqual([first, second].sort());
+    expect((await session(first)).messages.length).toBeGreaterThan(0);
+    expect(existsSync(made.cwd)).toBe(false);
+    const restore = () => api("POST", `/api/workspaces/${made.id}/restore`, {});
+    mkdirSync(made.cwd, { recursive: true });
+    expect((await restore()).status).toBe(409);
+    expect((await session(first)).archivedAt).toBeTruthy();
+    rmSync(made.cwd, { recursive: true });
+    const restored = await restore();
+    expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+    expect(git(made.cwd, "branch", "--show-current").trim()).toBe("restore-topic");
+    expect((await session(first)).archivedAt).toBeFalsy();
+    expect((await session(second)).archivedAt).toBeFalsy();
+    expect((await session(separate)).archivedAt).toBeTruthy();
+    expect((await restore()).status).toBe(409);
+  }, 30000);
+});
+
+it("keeps a missing branch archived and restores the folder alone for an independent chat", async () => {
+  const made = await newWorktree("missing-topic");
+  const chat = await chatIn(made.id);
+  expect((await archive(made.id)).body.removedFolder).toBe(true);
+  git(sandbox.repo, "branch", "-D", "missing-topic");
+  const path = `/api/workspaces/${made.id}/restore`;
+  expect((await api("POST", path, {})).status).toBe(409);
+  expect(existsSync(made.cwd)).toBe(false);
+  expect((await session(chat)).archivedAt).toBeTruthy();
+  git(sandbox.repo, "branch", "missing-topic", "main");
+  expect((await api("POST", path + "-folder", {})).status).toBe(200);
+  expect((await session(chat)).archivedAt).toBeTruthy();
+  expect(existsSync(join(made.cwd, "cart.ts"))).toBe(true);
+}, 30000);
