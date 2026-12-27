@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.20",
+    date: "2026-12-27",
+    summary: "Archive individual chats and remove projects from the sidebar.",
+    changes: [
+      "Choose Archive in any chat menu. On a Mac, hover over the chat and click the arrow beside the menu.",
+      "Undo for ten seconds or restore a chat later from Show archived. Restoring a chat does not restart a stopped task.",
+      "Review affected chats and worktrees before removing a project. Gomsoon keeps your original folder and branches.",
+    ],
+  },
+  {
     version: "0.1.19",
     date: "2026-12-27",
     summary: "Find your prompts faster in long chats.",
