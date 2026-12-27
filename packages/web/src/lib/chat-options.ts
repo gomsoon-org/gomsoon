@@ -3,6 +3,8 @@ import {
   ACCESS_RANK,
   accessModesFor,
   defaultMode,
+  isUnrestricted,
+  modeText,
   offeredModes,
   type ChatSessionProvider,
   type ModelDescriptor,
@@ -192,54 +194,4 @@ export function switchMode(
   return widestWithin(modes, current) ?? usedMode(modes, defaultMode(provider));
 }
 
-/** Whether nothing holds the agent back: no questions, no reviewer and no sandbox. */
-export function isUnrestricted(provider: ChatSessionProvider, mode: PermissionMode): boolean {
-  return mode === "full" || (mode === "auto" && provider !== "codex");
-}
-
-const PLAN = { label: "Plan", detail: "Reads and plans, changes nothing" };
-const BEFORE_CHANGES = "Asks before edits and commands";
-const EDITS = "Edits files without asking; asks before other actions";
-const NEVER_ASKS = "Runs everything without asking";
-
-/** Each CLI's own names for the modes. */
-const MODES: Record<
-  ChatSessionProvider,
-  Partial<Record<PermissionMode, { label: string; detail: string }>>
-> = {
-  claude: {
-    ask: { label: "Manual", detail: BEFORE_CHANGES },
-    edits: { label: "Accept edits", detail: EDITS },
-    plan: PLAN,
-    review: { label: "Auto", detail: "A safety check reviews each action instead of you" },
-    auto: { label: "Bypass permissions", detail: NEVER_ASKS },
-  },
-  codex: {
-    edits: { label: "Default permissions", detail: "Works in the project; asks before it goes outside it" },
-    review: { label: "Auto-review", detail: "Works in the project; a reviewer answers for you beyond it" },
-    full: { label: "Full access", detail: "No sandbox: uses the network and any file without asking" },
-    plan: PLAN,
-    ask: { label: "Ask first", detail: "Asks before commands that Codex does not trust" },
-    auto: { label: "Project only", detail: "Works in the project without asking. No network" },
-  },
-  antigravity: {
-    ask: { label: "Default", detail: BEFORE_CHANGES },
-    edits: { label: "Accept edits", detail: EDITS },
-    review: { label: "Auto", detail: "A safety check reviews actions instead of you" },
-    plan: PLAN,
-    auto: { label: "Skip permissions", detail: NEVER_ASKS },
-  },
-  gemini: {
-    ask: { label: "Default", detail: BEFORE_CHANGES },
-    edits: { label: "Auto edit", detail: EDITS },
-    plan: PLAN,
-    auto: { label: "YOLO", detail: NEVER_ASKS },
-  },
-};
-
-export function modeText(
-  provider: ChatSessionProvider,
-  mode: PermissionMode,
-): { label: string; detail: string } {
-  return MODES[provider][mode] ?? { label: mode, detail: "" };
-}
+export { isUnrestricted, modeText };

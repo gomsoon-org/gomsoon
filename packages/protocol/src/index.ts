@@ -169,6 +169,73 @@ export function supportedMode(provider: AccessProvider, mode: PermissionMode): P
   return ACCEPTED_MODES[provider].find((own) => ACCESS_RANK[own] <= ACCESS_RANK[mode]) ?? "plan";
 }
 
+/** Whether nothing holds the agent back: no questions, no reviewer and no sandbox. */
+export function isUnrestricted(provider: AccessProvider, mode: PermissionMode): boolean {
+  return mode === "full" || (mode === "auto" && provider !== "codex");
+}
+
+const MODE_PLAN = { label: "Plan", detail: "Reads and plans, changes nothing" };
+const MODE_BEFORE_CHANGES = "Asks before edits and commands";
+const MODE_EDITS = "Edits files without asking; asks before other actions";
+const MODE_NEVER_ASKS = "Runs everything without asking";
+
+/** Each CLI's own names for the modes. */
+const MODE_TEXT: Record<
+  AccessProvider,
+  Partial<Record<PermissionMode, { label: string; detail: string }>>
+> = {
+  claude: {
+    ask: { label: "Manual", detail: MODE_BEFORE_CHANGES },
+    edits: { label: "Accept edits", detail: MODE_EDITS },
+    plan: MODE_PLAN,
+    review: { label: "Auto", detail: "A safety check reviews each action instead of you" },
+    auto: { label: "Bypass permissions", detail: MODE_NEVER_ASKS },
+  },
+  codex: {
+    edits: { label: "Default permissions", detail: "Works in the project; asks before it goes outside it" },
+    review: { label: "Auto-review", detail: "Works in the project; a reviewer answers for you beyond it" },
+    full: { label: "Full access", detail: "No sandbox: uses the network and any file without asking" },
+    plan: MODE_PLAN,
+    ask: { label: "Ask first", detail: "Asks before commands that Codex does not trust" },
+    auto: { label: "Project only", detail: "Works in the project without asking. No network" },
+  },
+  antigravity: {
+    ask: { label: "Default", detail: MODE_BEFORE_CHANGES },
+    edits: { label: "Accept edits", detail: MODE_EDITS },
+    review: { label: "Auto", detail: "A safety check reviews actions instead of you" },
+    plan: MODE_PLAN,
+    auto: { label: "Skip permissions", detail: MODE_NEVER_ASKS },
+  },
+  gemini: {
+    ask: { label: "Default", detail: MODE_BEFORE_CHANGES },
+    edits: { label: "Auto edit", detail: MODE_EDITS },
+    plan: MODE_PLAN,
+    auto: { label: "YOLO", detail: MODE_NEVER_ASKS },
+  },
+};
+
+export function modeText(
+  provider: AccessProvider,
+  mode: PermissionMode,
+): { label: string; detail: string } {
+  return MODE_TEXT[provider][mode] ?? { label: mode, detail: "" };
+}
+
+export interface PermissionModeDetail {
+  id: PermissionMode;
+  name: string;
+  detail: string;
+  unrestricted: boolean;
+}
+
+/** The modes a provider offers for new chats, with each CLI's own label and risk flag. */
+export function offeredModeDetails(provider: AccessProvider): PermissionModeDetail[] {
+  return OFFERED_MODES[provider].map((id) => {
+    const { label, detail } = modeText(provider, id);
+    return { id, name: label, detail, unrestricted: isUnrestricted(provider, id) };
+  });
+}
+
 export const ProviderCatalogSnapshotSchema = z.object({
   provider: ChatSessionProviderSchema,
   enabled: z.boolean(),
