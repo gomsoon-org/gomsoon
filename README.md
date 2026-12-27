@@ -127,7 +127,7 @@ You do not need new accounts or separate API keys. Check your provider's terms b
 
 ### Install on Mac
 
-1. Download the DMG (Apple silicon or Intel) from [gomsoon.com/download](https://gomsoon.com/download/) or the [latest GitHub release](https://github.com/gomsoon-org/gomsoon/releases/latest).
+1. Download the DMG from [gomsoon.com/download](https://gomsoon.com/download/) or the [latest GitHub release](https://github.com/gomsoon-org/gomsoon/releases/latest).
 2. Open the DMG and drag Gomsoon to Applications.
 3. Open Gomsoon and add a workspace folder to start a chat.
 
@@ -139,7 +139,7 @@ You do not need new accounts or separate API keys. Check your provider's terms b
 
 ## Requirements
 
-- Mac: macOS 13 or later (Apple silicon or Intel). Agents run locally on your Mac, so it needs to stay awake while they run.
+- Mac: Apple silicon and macOS 13 or later. Agents run locally on your Mac, so it needs to stay awake while they run.
 - Android: Android 7 or later.
 
 ## Plugins

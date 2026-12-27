@@ -20,7 +20,7 @@ function random(seed: number): () => number {
 const CRONS = ["*/20 * * * *", "0 * * * *", "30 2 * * *", "15,45 1-3 * * *"];
 const ZONES = ["UTC", "Australia/Melbourne", "America/New_York"];
 
-// 700 histories take about 17 s on a laptop and more than a minute on the Intel release runner.
+// 700 histories take about 17 s on a laptop and more than a minute on slower CI runners.
 it("keeps its rules through random histories", { timeout: 300_000 }, async () => {
   const totals = { scheduled: 0, manual: 0, crashed: 0 };
   for (let seed = 1; seed <= 700; seed += 1) {
