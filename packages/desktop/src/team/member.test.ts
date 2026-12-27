@@ -48,6 +48,8 @@ const marks = vi.hoisted(() => ({
   stuck: false,
   /** The next save of the list waits for this, and fails when it rejects. */
   hold: undefined as undefined | Promise<void>,
+  /** The saved list cannot be read from the disk. */
+  unreadable: false,
 }));
 vi.mock("node:fs", async (original) => {
   const real = await original<typeof import("node:fs")>();
@@ -86,7 +88,13 @@ vi.mock("node:fs/promises", async (original) => {
     }
     return real.open(...args);
   };
-  return { ...real, lstat, rm, open };
+  const readFile = async (...args: Parameters<typeof real.readFile>) => {
+    if (marks.unreadable && String(args[0]).endsWith("shares.sealed")) {
+      throw Object.assign(new Error("EIO"), { code: "EIO" });
+    }
+    return real.readFile(...args);
+  };
+  return { ...real, lstat, rm, open, readFile };
 });
 
 type Json = Record<string, any>;
@@ -174,6 +182,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
   expect(refused).toEqual([]);
   [marks.fails, marks.during, marks.stuck, marks.hold] = [undefined, undefined, false, undefined];
+  marks.unreadable = false;
 });
 
 interface Options {
@@ -183,11 +192,17 @@ interface Options {
   depart?(real: () => Promise<{ cleared: boolean }>): Promise<{ cleared: boolean }>;
   /** Sees what is about to be sealed into the saved list; throwing fails the save. */
   onSave?(text: string): void;
+  /** Runs as the saved list is about to be opened; throwing fails the opening. */
+  onOpen?(): void;
 }
 
 /** One member computer. `invitation` is what a link it opens would lead to. */
-function computer(name: string, { tries, depart, onSave }: Options = {}) {
-  const sealing: Vault = { ...vault, encryptString: (text) => (onSave?.(text), vault.encryptString(text)) };
+function computer(name: string, { tries, depart, onSave, onOpen }: Options = {}) {
+  const sealing: Vault = {
+    ...vault,
+    encryptString: (text) => (onSave?.(text), vault.encryptString(text)),
+    decryptString: (bytes) => (onOpen?.(), vault.decryptString(bytes)),
+  };
   const device = peer();
   /** How often a saved link was used to reach the host again. */
   const reached = { again: 0, leaving: 0 };
@@ -638,6 +653,112 @@ describe("a member's computer", () => {
     await sleep(100);
     await expect(member.request(share, "files", { tree, cursor: null })).rejects.toMatchObject({ code: "unavailable" });
     expect(await member.shares()).toEqual([{ share, connected: false, leaving: true }]);
+  }, 30_000);
+
+  /** Joined and left, the leave written down in the list or, when that failed, by its mark alone. */
+  async function leftBy(record: "the list" | "its mark") {
+    const faults = { save: false, open: false };
+    const sam = computer("Sam", {
+      onSave: () => { if (faults.save) throw new Error("No room"); },
+      onOpen: () => { if (faults.open) throw new Error("No key"); },
+      depart: () => new Promise(() => {}),
+    });
+    const member = sam.make();
+    await sam.join(member);
+    faults.save = record === "its mark";
+    await member.leave(share).catch(() => {});
+    faults.save = false;
+    return { sam, member, faults };
+  }
+
+  it.each([
+    ["the list", "cannot be read"], ["the list", "cannot be opened"], ["the list", "cannot be written"],
+    ["its mark", "cannot be read"], ["its mark", "cannot be opened"], ["its mark", "cannot be written"],
+  ] as const)(
+    "holds a rejoin and keeps the leave that %s records, when the list %s", async (record, fault) => {
+      const { sam, member, faults } = await leftBy(record);
+      sam.updates.length = 0;
+      marks.unreadable = fault === "cannot be read";
+      faults.open = fault === "cannot be opened";
+      faults.save = fault === "cannot be written";
+      await expect(member.join("held-link", "Sam")).rejects.toMatchObject({ code: "unavailable" });
+      expect(sam.state()).toBe("refused");
+      await expect(member.request(share, "files", { tree, cursor: null })).rejects.toMatchObject({ code: "unavailable" });
+      member.close();
+
+      marks.unreadable = faults.open = faults.save = false;
+      const before = sam.reached.leaving;
+      const later = sam.make();
+      // Not awaited: the leave is never answered here.
+      void later.resumeAll();
+      await until(() => sam.reached.leaving > before || sam.state() === "connected");
+      expect(sam.reached.leaving).toBeGreaterThan(before);
+      expect(await later.shares()).toEqual([{ share, connected: false, leaving: true }]);
+      expect(sam.reached.again).toBe(0);
+    }, 30_000);
+
+  it("joins for as long as the app runs when the save fails and no leave is written down", async () => {
+    const sam = computer("Sam", { onSave: () => { throw new Error("No room"); } });
+    const member = sam.make();
+    await sam.join(member);
+    expect(sam.reasons()).toContain("unsaved");
+    expect(await member.request(share, "files", { tree, cursor: null })).toMatchObject({ type: "files" });
+  }, 30_000);
+
+  it.each(["cannot be read", "cannot be written"])(
+    "keeps a leave whose save fails during a rejoin, when the list then %s", async (fault) => {
+      const faults = { save: false };
+      const sam = computer("Sam", {
+        onSave: () => { if (faults.save) throw new Error("No room"); },
+        depart: () => new Promise(() => {}),
+      });
+      const member = sam.make();
+      await sam.join(member);
+      let fail!: (error: Error) => void;
+      marks.hold = new Promise<void>((_, reject) => { fail = reject; });
+      const leaving = member.leave(share);
+      leaving.catch(() => {});
+      await until(() => !marks.hold);
+      const joining = member.join("held-link", "Sam");
+      joining.catch(() => {});
+      await until(() => sam.admissions.count === 2);
+      await sleep(20);
+      marks.unreadable = fault === "cannot be read";
+      faults.save = fault === "cannot be written";
+      fail(new Error("No room"));
+      await expect(leaving).rejects.toThrow("No room");
+      await expect(joining).rejects.toMatchObject({ code: "unavailable" });
+      member.close();
+
+      marks.unreadable = faults.save = false;
+      const later = sam.make();
+      void later.resumeAll();
+      await until(() => sam.reached.leaving > 0 || sam.state() === "connected");
+      expect(sam.reached.leaving).toBeGreaterThan(0);
+      expect(sam.reached.again).toBe(0);
+    }, 30_000);
+
+  it("keeps a leave written down that is asked for while a rejoin is being saved", async () => {
+    const { sam, member, faults } = await leftBy("its mark");
+    const written = async () => (await readdir(join(dir, "Sam"))).filter((name) => name.includes(".left-")).length;
+    let save!: () => void;
+    let fail!: (error: Error) => void;
+    marks.hold = new Promise<void>((resolve) => { save = resolve; });
+    const joining = member.join("held-link", "Sam");
+    await until(() => !marks.hold);
+    // Its own save waits behind the rejoin's.
+    marks.hold = new Promise<void>((_, reject) => { fail = reject; });
+    const leaving = member.leave(share);
+    leaving.catch(() => {});
+    save();
+    expect(await joining).toBe(share);
+    // Not for a moment without it.
+    expect(await written()).toBe(1);
+    await until(() => !marks.hold);
+    fail(new Error("No room"));
+    await expect(leaving).rejects.toThrow("No room");
+    expect(await written()).toBe(1);
+    expect(faults.save).toBe(false);
   }, 30_000);
 
   it.each(["fails", "succeeds"])(

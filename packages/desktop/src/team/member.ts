@@ -153,11 +153,7 @@ export function teamMember(options: MemberOptions) {
     if (error.code === "ENOENT") return false;
     throw error;
   });
-  /**
-   * Takes the mark away, and says whether it is surely gone. Marks are written and
-   * removed with nothing awaited, so that what a join removes cannot come back
-   * from a leave that was still under way.
-   */
+  /** Takes the mark away, and says whether it is surely gone. */
   function unmark(link: string): boolean {
     try {
       rmSync(leftMark(link), { force: true });
@@ -551,10 +547,7 @@ export function teamMember(options: MemberOptions) {
           },
         });
         const share = parseTeamLink(link)?.share;
-        // A leave of this very membership has to be gone before it is taken up
-        // again, or a later start would carry it out. Nothing is awaited from here
-        // until the new one has its place.
-        if (!share || closed || !unmark(link)) {
+        if (!share || closed) {
           channel.close();
           throw unavailable();
         }
@@ -563,21 +556,27 @@ export function teamMember(options: MemberOptions) {
         at = joined({ share, link });
         at.attempt = attempt;
         shares.set(share, at);
+        /** Not taken up: what was written down about this membership stays as it was. */
+        const held = (cause?: unknown) => {
+          channel.close();
+          if (shares.get(share) === at) shares.delete(share);
+          status(share, "refused", { reason: "unsaved" });
+          return new TeamError("unavailable", { cause });
+        };
         // Joined either way; without a key store it lasts only as long as the app.
-        // Except where the list still asks to leave this membership: a later start would.
-        let leaving = false;
+        // Except where a leave of this membership is written down, or may be: a
+        // later start would carry it out.
+        /** Whether the saved list asks to leave it. Unknown until the list is read. */
+        let asked: boolean | undefined;
         await keep((list) => {
-          leaving = list.some((entry) => entry.link === link && entry.leaving);
+          asked = list.some((entry) => entry.link === link && entry.leaving);
           return [...list.filter((entry) => entry.share !== share), { share, link }];
-        }).catch((error: unknown) => {
-          if (leaving) {
-            channel.close();
-            if (shares.get(share) === at) shares.delete(share);
-            status(share, "refused", { reason: "unsaved" });
-            throw new TeamError("unavailable", { cause: error });
-          }
+        }).catch(async (error: unknown) => {
+          if (asked !== false || await marked(link).catch(() => true)) throw held(error);
           if (at?.attempt === attempt) status(share, "connecting", { reason: "unsaved" });
         });
+        // The mark goes only now that the list says joined, and stays for a leave asked for since.
+        if (!at.leaving && !unmark(link)) throw held();
         // Left, disconnected, joined again or closed while the link was being saved.
         if (at.attempt !== attempt) channel.close();
         else if (gone) lost(at);
@@ -667,14 +666,12 @@ export function teamMember(options: MemberOptions) {
         await record(at);
       } catch (error) {
         // The saved list still says joined, and must not be taken at that after a
-        // restart. Not so where the same membership was taken up again meanwhile.
-        const now = shares.get(share);
-        if (now === at || now?.link !== at.link) {
-          try {
-            writeFileSync(leftMark(at.link), "", { mode: 0o600 });
-          } catch {
-            // The caller hears that the leave was not written down.
-          }
+        // restart. A rejoin saves behind this one, so it takes the mark away only
+        // once it has written the list.
+        try {
+          writeFileSync(leftMark(at.link), "", { mode: 0o600 });
+        } catch {
+          // The caller hears that the leave was not written down.
         }
         throw error;
       } finally {
