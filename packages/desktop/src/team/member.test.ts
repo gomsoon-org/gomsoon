@@ -9,9 +9,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDaemon, type RunningDaemon } from "@gomsoon/daemon";
 import { actorFor } from "@gomsoon/daemon/dist/team/roster.js";
+import { ask as question } from "@gomsoon/daemon/dist/team/timeline.js";
 import { teamPipe } from "@gomsoon/daemon/dist/team/wire.js";
 import { generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
+import { TeamResponseSchema } from "@gomsoon/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Network, page } from "./fake-page.test.support.js";
 import { identityOf, type Vault } from "./invite.js";
@@ -129,10 +131,13 @@ interface Options {
   tries?: number;
   /** Runs in place of the handshake that tells the host of a leave; `real` is that handshake. */
   depart?(real: () => Promise<{ cleared: boolean }>): Promise<{ cleared: boolean }>;
+  /** Sees what is about to be sealed into the saved list; throwing fails the save. */
+  onSave?(text: string): void;
 }
 
 /** One member computer. `invitation` is what a link it opens would lead to. */
-function computer(name: string, { tries, depart }: Options = {}) {
+function computer(name: string, { tries, depart, onSave }: Options = {}) {
+  const sealing: Vault = { ...vault, encryptString: (text) => (onSave?.(text), vault.encryptString(text)) };
   const device = peer();
   /** How often a saved link was used to reach the host again. */
   const reached = { again: 0, leaving: 0 };
@@ -141,7 +146,7 @@ function computer(name: string, { tries, depart }: Options = {}) {
   const file = join(dir, name, "shares.sealed");
   const make = () => {
     const member = teamMember({
-      file, vault, retryMs: 20, tries,
+      file, vault: sealing, retryMs: 20, tries,
       join: (_held, signal, events) => device.connect(invitation, signal, events),
       resume: (link, signal, events) => (reached.again++, device.connect(link, signal, events)),
       depart: (link, signal) => {
@@ -440,5 +445,125 @@ describe("a member's computer", () => {
     expect(await again.shares()).toEqual([{ share, connected: false, stopped: true }]);
     await again.connect(share);
     expect(sam.reached.again).toBe(tried + 1);
+  }, 30_000);
+
+  it("opens nothing that was given up while its link was being saved", async () => {
+    /** Runs once, in the middle of the next save. */
+    let during: (() => unknown) | undefined;
+    const onSave = () => {
+      const then = during;
+      during = undefined;
+      if (then) queueMicrotask(then);
+    };
+    const sam = computer("Sam", { onSave });
+    const member = sam.make();
+    during = () => member.disconnect(share);
+    await sam.join(member);
+    await sleep(200);
+    expect(sam.state()).toBe("stopped");
+    expect(sam.events()).toEqual([]);
+    await expect(member.request(share, "files", { tree, cursor: null })).rejects.toMatchObject({ code: "unavailable" });
+    expect(await member.shares()).toEqual([{ share, connected: false }]);
+
+    const kim = computer("Kim", { onSave, depart: () => new Promise(() => {}) });
+    const other = kim.make();
+    during = () => void other.leave(share);
+    await kim.join(other);
+    await sleep(200);
+    expect(kim.state()).toBe("leaving");
+    expect(kim.events()).toEqual([]);
+    expect(await other.shares()).toEqual([{ share, connected: false, leaving: true }]);
+  }, 30_000);
+
+  it("does not connect again after a leave that could not be written down", async () => {
+    let broken = false;
+    const sam = computer("Sam", { onSave: () => { if (broken) throw new Error("No room"); } });
+    const member = sam.make();
+    await sam.join(member);
+    host.close();
+    await until(() => sam.state() === "disconnected");
+    broken = true;
+    await expect(member.leave(share)).rejects.toThrow("No room");
+    member.close();
+    broken = false;
+
+    const before = sam.reached.again;
+    const again = sam.make();
+    await again.resumeAll();
+    expect(await again.shares()).toEqual([{ share, connected: false, leaving: true }]);
+    host = serve();
+    await host.ready();
+    again.wake();
+    await until(() => sam.state() === "left");
+    expect(sam.reached.again).toBe(before);
+    expect(await again.shares()).toEqual([]);
+    expect(await readdir(join(dir, "Sam"))).toEqual(["shares.sealed"]);
+  }, 30_000);
+
+  it("takes a share it joins anew for joined, whatever an earlier leave left behind", async () => {
+    const sam = computer("Sam");
+    await mkdir(join(dir, "Sam"), { recursive: true });
+    await writeFile(`${sam.file}.left-${share}`, "");
+    const member = sam.make();
+    await sam.join(member);
+    member.close();
+    const again = sam.make();
+    await again.resumeAll();
+    await until(() => sam.state() === "connected");
+    expect(await again.shares()).toEqual([{ share, connected: true }]);
+    expect(sam.reached.leaving).toBe(0);
+  }, 30_000);
+
+  it("tells a page loaded again what still waits for this member, and not what has ended", async () => {
+    const sam = computer("Sam");
+    const member = sam.make();
+    await sam.join(member);
+    const id = (await actorFor(share, devices.get("Sam")!))!.member;
+    const waiting = TeamResponseSchema.parse({
+      version: 1, share, request: "run-request", type: "permission",
+      body: { run: "run-1", permission: "perm-1", tool: "Command", detail: "[\"ls\"]" },
+    });
+    const told = () => sam.updates.filter((u) => u.type === "message" && "type" in u.message &&
+      u.message.type === "permission").map((u) => (u as { message: unknown }).message);
+
+    const withdraw = question(share, id, waiting);
+    await until(() => told().length);
+    sam.updates.length = 0;
+    await member.replay(share);
+    expect(told()).toEqual([waiting]);
+
+    withdraw();
+    sam.updates.length = 0;
+    await member.replay(share);
+    expect(told()).toEqual([]);
+  }, 30_000);
+
+  it("goes on when more live events arrive ahead of their turn than it keeps", async () => {
+    const total = 5_600;
+    standIn = (_actor, channel) => {
+      const pipe = teamPipe(channel, {
+        message: async (value) => {
+          const { request, body } = value as { request: string; body: Json };
+          const event = (seq: number) => void pipe.send({
+            version: 1, share, request: `e-${seq}`, seq, type: "state", body: { of: "share", state: "ended" },
+          }).catch(() => {});
+          const reply = (seq: number) =>
+            pipe.send({ version: 1, share, request, type: "accepted", body: { seq, run: null } });
+          if (body["of"] !== "events") return void await reply(0);
+          const after = body["after"] as number;
+          // What happens while the first page is on its way.
+          if (after === 0) for (let seq = 2; seq <= total; seq++) event(seq);
+          const upTo = Math.min(after + 500, total);
+          for (let seq = after + 1; seq <= upTo; seq++) event(seq);
+          await reply(upTo);
+        },
+      });
+      return () => {};
+    };
+    const sam = computer("Sam");
+    const member = sam.make();
+    await sam.join(member);
+    await vi.waitFor(() => expect(sam.events()).toHaveLength(total), { timeout: 15_000, interval: 100 });
+    inOrder(1, sam.events());
   }, 30_000);
 });

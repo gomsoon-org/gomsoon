@@ -8,7 +8,7 @@
  * host says the membership is over, and nothing short of that says it is.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
 import { TeamError } from "@gomsoon/daemon/dist/team/journal.js";
 import { teamPipe, type TeamPipe } from "@gomsoon/daemon/dist/team/wire.js";
@@ -141,6 +141,12 @@ export function teamMember(options: MemberOptions) {
   const status = (share: string | null, state: MemberState, more: { code?: string; reason?: string } = {}) =>
     tell({ type: "status", share, state, ...more });
 
+  /**
+   * Says by being there that a share was left, for when the sealed list cannot
+   * be written. It holds nothing, and needs no key store.
+   */
+  const leftMark = (share: string) => `${file}.left-${share}`;
+
   async function saved(): Promise<Saved[]> {
     let bytes: Buffer;
     try {
@@ -152,10 +158,14 @@ export function teamMember(options: MemberOptions) {
     // One that cannot be read is an error, so that it is never written over.
     if (!vault.isEncryptionAvailable()) throw unavailable();
     const list = JSON.parse(vault.decryptString(bytes)) as Saved[];
-    return list.filter(({ share, link }) => {
+    return Promise.all(list.filter(({ share, link }) => {
       const read = parseTeamLink(link);
       return read && "label" in read && read.share === share;
-    });
+    }).map((entry) => lstat(leftMark(entry.share)).then(
+      () => ({ ...entry, leaving: true as const }),
+      // Only a mark that is surely not there lets the share connect.
+      (error: NodeJS.ErrnoException) => error.code === "ENOENT" ? entry : { ...entry, leaving: true as const },
+    )));
   }
 
   function keep(change: (list: Saved[]) => Saved[]): Promise<void> {
@@ -180,7 +190,11 @@ export function teamMember(options: MemberOptions) {
     return next;
   }
 
-  const unsave = (share: string) => keep((list) => list.filter((entry) => entry.share !== share));
+  const unmark = (share: string) => rm(leftMark(share), { force: true });
+  const unsave = async (share: string) => {
+    await keep((list) => list.filter((entry) => entry.share !== share));
+    await unmark(share);
+  };
 
   /** Writes down where one share stands. A leave given up on gets a fresh round at the next start. */
   const record = ({ share, link, leaving, stopped }: Joined) => keep((list) => [
@@ -227,7 +241,9 @@ export function teamMember(options: MemberOptions) {
 
   function handOn(at: Joined, event: TeamEvent) {
     if (event.seq <= at.seq) return;
-    if (at.ahead.size < MAX_AHEAD) at.ahead.set(event.seq, event);
+    // The next in turn is always taken, so that what waits can move on. One further
+    // ahead than there is room for is dropped here and asked for again.
+    if (event.seq === at.seq + 1 || at.ahead.size < MAX_AHEAD) at.ahead.set(event.seq, event);
     for (let next; (next = at.ahead.get(at.seq + 1));) {
       at.ahead.delete(++at.seq);
       tell({ type: "message", share: at.share, message: next });
@@ -501,6 +517,8 @@ export function teamMember(options: MemberOptions) {
           },
         });
         const share = parseTeamLink(link)?.share;
+        // Before the link is saved: an earlier leave says nothing about this membership.
+        if (share) await unmark(share).catch(() => {});
         if (!share || closed) {
           channel.close();
           throw unavailable();
@@ -512,8 +530,10 @@ export function teamMember(options: MemberOptions) {
         shares.set(share, at);
         // Joined either way; without a key store it lasts only as long as the app.
         await keep((list) => [...list.filter((entry) => entry.share !== share), { share, link }])
-          .catch(() => status(share, "connecting", { reason: "unsaved" }));
-        if (gone) lost(at);
+          .catch(() => at?.attempt === attempt && status(share, "connecting", { reason: "unsaved" }));
+        // Left, disconnected, joined again or closed while the link was being saved.
+        if (at.attempt !== attempt) channel.close();
+        else if (gone) lost(at);
         else attach(at, channel);
         return share;
       } catch (error) {
@@ -597,6 +617,10 @@ export function teamMember(options: MemberOptions) {
       status(share, "leaving");
       try {
         await record(at);
+      } catch (error) {
+        // The saved list still says joined, and must not be taken at that after a restart.
+        await writeFile(leftMark(share), "", { mode: 0o600 }).catch(() => {});
+        throw error;
       } finally {
         // Said even when it cannot be written down; the caller hears of that.
         void reach(at);
@@ -605,7 +629,7 @@ export function teamMember(options: MemberOptions) {
 
     forget,
 
-    /** Hands the whole history on again, for a page that has just been loaded. */
+    /** Hands the whole history and what still waits on again, for a page that has just been loaded. */
     async replay(share: string): Promise<void> {
       const at = shares.get(share);
       if (!at?.pipe) throw unavailable();
@@ -614,6 +638,8 @@ export function teamMember(options: MemberOptions) {
       at.seq = 0;
       at.ahead.clear();
       await catchUp(at);
+      // Questions are no part of the history. A connection made meanwhile is told them by itself.
+      await ask(at, "history", { of: "pending" }, randomUUID(), true).catch(() => {});
     },
 
     /** After sleep: what is waiting to reconnect tries now. */

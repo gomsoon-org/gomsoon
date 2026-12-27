@@ -544,6 +544,53 @@ describe("team connections", () => {
       expect(members).toHaveLength(0);
     });
 
+  it.each(["waits for approval", "has been refused"])(
+    "tells a guest that %s nothing of the workspace, whatever it asks", async (when) => {
+      // A workspace whose every private word is marked, with someone already in it.
+      const marked = await createShare("share-2", {
+        project: "SECRET-MARKER-project", device: hostIdentity.id, name: "SECRET-MARKER-owner",
+      });
+      const earlier = await createInvite(marked);
+      await enroll("share-2", earlier.invite, "SECRET-MARKER-device", "SECRET-MARKER-member", earlier.secret);
+      await approveInvite(marked, earlier.invite, "SECRET-MARKER-device");
+      const issued = await createInvite(marked);
+      const url = await host.link("share-2", issued.invite, issued.secret);
+
+      const guest = device();
+      /** Every message the host sent this guest, as its page took it. */
+      const heard: Record<string, unknown>[] = [];
+      guest.page.engine.onEvent((event) => {
+        if (event.ev === "frame") heard.push(JSON.parse(Buffer.from(event.data).toString()));
+      });
+      const joining = attempt(guest.peer, url);
+      await vi.waitFor(() => expect(joining.told.code).toMatch(/^\d{6}$/));
+      if (when === "has been refused") {
+        await cancelInvite(marked, issued.invite);
+        await expect(joining.done).rejects.toMatchObject({ reason: "refused" });
+      }
+
+      // A guest that does not keep to the handshake, and asks as a member would.
+      const id = guest.page.commands.flatMap((command) => command.op === "open" ? [command.id] : [])[0]!;
+      for (const [action, body] of [
+        ["history", { of: "events", after: 0, limit: 500 }], ["history", { of: "pending" }],
+        ["files", { tree: "tree-1", cursor: null }], ["download", { tree: "tree-1", path: "app.ts" }],
+      ] as const) {
+        guest.page.engine.send({ op: "send", id, data: Buffer.from(JSON.stringify(
+          { version: 1, share: "share-2", request: "asked-anyway", action, body })) });
+      }
+      await expect(joining.done).rejects.toMatchObject({ reason: "refused" });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      // The handshake's own messages, field for field, and no event, answer or error of the team's.
+      const fields: Record<string, string[]> = { host: ["key", "proof", "t"], pending: ["code", "t"], refused: ["t"] };
+      for (const message of heard) expect(Object.keys(message).sort()).toEqual(fields[String(message["t"])]);
+      expect(heard.map((message) => message["t"])).toEqual(expect.arrayContaining(["host", "pending", "refused"]));
+      expect(carried()).not.toContain("SECRET-MARKER");
+      expect(String(joining.told.error)).not.toContain("SECRET-MARKER");
+      expect(joining.told.link).toBe("");
+      expect(members).toHaveLength(0);
+    });
+
   it("tells a guest the owner refused", async () => {
     const issued = await invite();
     const joining = attempt(device().peer, issued.url);
