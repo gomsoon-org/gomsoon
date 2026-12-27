@@ -54,6 +54,8 @@ export function readTeamConfig(env: Record<string, string | undefined>): TeamCon
 
 
 export interface TeamSetup extends TeamConfig {
+  /** The setup server alone knows whether this proof earns an exception. */
+  operatorProof?(): string | undefined;
   identity(): Promise<DeviceIdentity>;
   engine(): Promise<PeerEngine>;
   /** How long one step of setting up may take. */
@@ -429,7 +431,7 @@ async function dial(
       },
     );
     server.send({
-      type: "join", route, share,
+      type: "join", route, share, operator: setup.operatorProof?.(),
       // The setup server calls a returning guest's label `member`, and reads nothing into it.
       ...("invite" in link ? { invite: link.invite } : { member: link.label }),
     });
@@ -696,7 +698,7 @@ function hostRoute(setup: TeamSetup, options: HostOptions): TeamHost {
       () => later(),
     );
     server = current;
-    current.send({ type: "wait", secret: options.routeSecret });
+    current.send({ type: "wait", secret: options.routeSecret, operator: setup.operatorProof?.() });
   }
 
   wait();
@@ -744,6 +746,8 @@ export function connectTeam(url: string, signal: AbortSignal, events?: JoinEvent
 }
 
 export interface TeamApp {
+  ordinary(): boolean | undefined;
+  useOrdinary(enabled: boolean): void;
   /** Ends once the host is reaching for the setup server, or says why it cannot. */
   hosting: Promise<void>;
   link(share: string, invite: string, secret: string): Promise<string>;
@@ -781,16 +785,27 @@ export function startTeam(options: TeamAppOptions): TeamApp | undefined {
   const { folder, vault, engine, onMember, onClaim } = options;
   let loaded: Promise<DeviceIdentity> | undefined;
   const identity = () => (loaded ??= loadIdentity(join(folder, "device.key"), vault));
-  const peer = teamPeer({ ...config, identity, engine });
+  // Only the route already entrusted to this setup server can prove operator status.
+  // The setting is a public route ID. The page never sees the sealed route secret.
+  let operator: string | undefined;
+  let ordinary = true;
+  const peer = teamPeer({ ...config, identity, engine, operatorProof: () => ordinary ? undefined : operator });
   useTeamPeer(peer);
   let host: TeamHost | undefined;
   let held: { id: string; url: string } | undefined;
   let closed = false;
   const hosting = sealed(join(folder, "route.key"), vault, generateRelayRouteSecret).then((routeSecret) => {
+    if (options.env["GOMSOON_TEAM_OPERATOR_ROUTE"] === deriveRelayRouteId(routeSecret)) operator = routeSecret;
     if (!closed) host = peer.host({ routeSecret, onMember, onClaim });
   });
   return {
     hosting,
+    ordinary: () => operator ? ordinary : undefined,
+    useOrdinary(enabled) {
+      if (!operator || enabled === ordinary) return;
+      ordinary = enabled;
+      host?.reconnectNow();
+    },
     link: async (share, invite, secret) => {
       await hosting;
       if (!host) throw new TeamConnectError("unavailable");

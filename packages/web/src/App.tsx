@@ -65,6 +65,7 @@ import { usePresence } from "./notifications/use-presence";
 import { CommandCenterModal } from "./command-center/CommandCenterModal";
 import type { CommandCenterSessionSummary } from "./command-center/search";
 import { BulkImportDialog } from "./components/BulkImportDialog";
+import { useTeam } from "./team/SharePanel";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
@@ -421,6 +422,12 @@ export function App() {
         ? sidebarController.catalog.workspaces.find((w) => w.id === selectedSessionId) ?? null
         : null,
     [sidebarController.catalog.workspaces, selectedSessionId],
+  );
+
+  const team = useTeam(
+    workspaces.filter(w => !w.archivedAt),
+    selectedWorkspace ?? workspaces.find(w => w.id === activeCatalogWorkspace?.id) ?? null,
+    !nativeMobile && activeRemoteHost === null && activeView === "workspace",
   );
 
   const loadStateFromHttp = useCallback(async () => {
@@ -1365,6 +1372,10 @@ export function App() {
           )}
 
           <main className="app-main">
+            {team.panel}
+            {team.trigger && !(selectedWorkspace && selectedLiveSession) && (
+              <div className="team-launch">{team.trigger}</div>
+            )}
             {banner && (
               <div
                 className={`gm-banner ${banner.kind}`}
@@ -1458,6 +1469,7 @@ export function App() {
               />
             ) : selectedWorkspace && selectedLiveSession ? (
               <WorkspaceWorkbench
+                teamAction={team.trigger}
                 workspace={selectedWorkspace}
                 isMobileViewport={isMobileViewport}
                 session={selectedLiveSession}

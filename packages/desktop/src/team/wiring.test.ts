@@ -10,11 +10,18 @@ import { join } from "node:path";
 import { startDaemon, type RunningDaemon } from "@gomsoon/daemon";
 import { actorFor } from "@gomsoon/daemon/dist/team/roster.js";
 import { ask } from "@gomsoon/daemon/dist/team/timeline.js";
+import { deriveRelayRouteId, generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
+import { formatTeamLink } from "./invite.js";
 import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Network, page } from "./fake-page.test.support.js";
 import type { Vault } from "./invite.js";
 import { startShared, type Shared, type SharedOptions, type SharedUpdate } from "./wiring.js";
+
+const guest = vi.hoisted(() => vi.fn());
+vi.mock("@gomsoon/daemon/dist/team/guest.js", async (original) => ({
+  ...await original<typeof import("@gomsoon/daemon/dist/team/guest.js")>(), openGuest: guest,
+}));
 
 const refused = vi.hoisted(() => [] as string[]);
 vi.mock("node:child_process", async (original) => {
@@ -308,6 +315,80 @@ describe("shared projects in the app", () => {
     ask(share, owning.member, question)();
     expect(host.notified).toHaveLength(1);
   }, 30_000);
+
+  it("lets a provisioned operator take ordinary setup limits without exposing a key", async () => {
+    const secret = generateRelayRouteSecret();
+    const operator = deriveRelayRouteId(secret);
+    const limited = await startSignaling(0, { connections: 1, perMinute: 1 }, { operators: [operator], maxSockets: 10 });
+    const folder = join(dir, "operator", "team-keys");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "route.key"), vault.encryptString(secret));
+    const side = computer("operator", otherDaemon, {
+      GOMSOON_TEAM_SIGNALING_URL: `ws://127.0.0.1:${limited.port}/signal`,
+      GOMSOON_TEAM_OPERATOR_ROUTE: operator,
+    }).make();
+    try {
+      const status = await value(side, { op: "status" });
+      expect(status.ordinary).toBe(true);
+      expect(JSON.stringify(status)).not.toContain(secret);
+      side.openLink(formatTeamLink({
+        route: deriveRelayRouteId(generateRelayRouteSecret()), host: "a".repeat(64),
+        share: "project", invite: "invitation", secret: generateRelayRouteSecret(),
+      }));
+      const link = (await value(side, { op: "status" })).invitation;
+      const attempt = () => call(side, { op: "join", link, name: "Sam" });
+      await until(async () => (await attempt()).code === "rate");
+      await value(side, { op: "ordinary", enabled: false });
+      expect((await attempt()).code).toBe("host_offline");
+      await value(side, { op: "ordinary", enabled: true });
+      expect((await attempt()).code).toBe("rate");
+    } finally {
+      side.close();
+      await limited.close();
+    }
+  });
+
+  it("lets a reloaded owner cancel outstanding invitations without recovering a link", async () => {
+    const host = computer("host", daemon.team);
+    const side = host.make();
+    const share = await shareProject(side);
+    const { body: { invite, expiresAt } } = await owner(side, share, "invite", { op: "create" });
+    side.close();
+    const reopened = host.make();
+    expect(await value(reopened, { op: "owner.invites", share })).toEqual([{ invite, expiresAt }]);
+    await owner(reopened, share, "invite", { op: "cancel", invite });
+    expect(await value(reopened, { op: "owner.invites", share })).toEqual([]);
+    expect((await call(computer("guest", otherDaemon).make(), { op: "owner.invites", share })).ok).toBe(false);
+  });
+
+  it("reports isolation only after a guest starts and closes", async () => {
+    const side = computer("host", daemon.team).make();
+    guest.mockRejectedValueOnce(new Error("private failure"))
+      .mockResolvedValueOnce({ close: async () => { throw new Error("still running"); } })
+      .mockResolvedValueOnce({ close: async () => {} });
+    expect(await side.handle({ op: "owner.prepare" })).toEqual({ ok: false, code: "isolation_failed" });
+    expect(await side.handle({ op: "owner.prepare" })).toEqual({ ok: false, code: "isolation_failed" });
+    expect(await value(side, { op: "owner.prepare" })).toEqual({ ready: true });
+  });
+
+  it("cancels the pending handshake without admitting a member", async () => {
+    const host = computer("host", daemon.team).make();
+    const person = computer("person", otherDaemon);
+    const side = person.make();
+    const share = await shareProject(host);
+    const invite = await owner(host, share, "invite", { op: "create" });
+    side.openLink(invite.body.link);
+    const { invitation: link } = await value(side, { op: "status" });
+    let joined!: Promise<Json>;
+    await until(async () => {
+      joined = call(side, { op: "join", link, name: "Sam" });
+      return !(await Promise.race([joined, new Promise<undefined>((done) => setTimeout(done, 150))]));
+    });
+    await until(() => person.updates.find(u => u.type === "status" && u.state === "waiting"));
+    await value(side, { op: "cancelJoin", link });
+    expect((await joined).ok).toBe(false);
+    expect((await value(side, { op: "status" })).shares).toEqual([]);
+  });
 
   it("answers with a code alone for what it does not understand or cannot do", async () => {
     const host = computer("host", daemon.team);

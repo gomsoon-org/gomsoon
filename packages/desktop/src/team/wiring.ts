@@ -6,7 +6,8 @@
  */
 import { basename, join } from "node:path";
 import type { RunningDaemon } from "@gomsoon/daemon";
-import { TeamError } from "@gomsoon/daemon/dist/team/journal.js";
+import { openGuest } from "@gomsoon/daemon/dist/team/guest.js";
+import { committed, TeamError } from "@gomsoon/daemon/dist/team/journal.js";
 import { TeamRequestSchema, type TeamEvent, type TeamResponse, type TeamTyping } from "@gomsoon/protocol";
 import { teamMember, writeWhole, type FileAction, type MemberUpdate } from "./member.js";
 import { startTeam, type TeamApp, type TeamAppOptions } from "./peer.js";
@@ -110,9 +111,14 @@ export function startShared(options: SharedOptions): Shared {
   } catch {
     failed();
   }
+  // Status updates for a pending join name no project. Only one may be in flight.
+  let joining: { link: string; controller: AbortController } | undefined;
   const member = team && teamMember({
     file: join(folder, "shares.sealed"), vault, tell, retryMs,
-    join: (link, signal, events) => team.join(link, signal, events),
+    join: (link, signal, events) => {
+      if (!joining || joining.link !== link) throw new TeamError("invalid");
+      return team.join(link, AbortSignal.any([signal, joining.controller.signal]), events);
+    },
     resume: (link, signal, events) => team.resume(link, signal, events),
     depart: (link, signal) => team.depart(link, signal),
   });
@@ -178,12 +184,37 @@ export function startShared(options: SharedOptions): Shared {
 
     switch (asked["op"]) {
       case "status":
-        return { configured: true, invitation, shares: await member.shares(), owned: daemon.owner.shares() };
+        if (env["GOMSOON_TEAM_OPERATOR_ROUTE"]) await team.hosting.catch(() => {});
+        return { configured: true, invitation, shares: await member.shares(), owned: daemon.owner.shares(),
+          ...(team.ordinary() === undefined ? {} : { ordinary: team.ordinary() }) };
+      case "ordinary":
+        if (typeof asked["enabled"] !== "boolean" || team.ordinary() === undefined) throw new TeamError("invalid");
+        team.useOrdinary(asked["enabled"]);
+        return;
+      case "owner.prepare": {
+        await team.hosting;
+        try {
+          const guest = await openGuest("share-check", "codex");
+          await guest.close();
+          return { ready: true };
+        } catch {
+          throw new TeamError("isolation_failed");
+        }
+      }
+      case "cancelJoin":
+        if (joining && joining.link === text("link")) joining.controller.abort();
+        return;
       case "join": {
         const link = text("link");
-        const share = await member.join(link, text("name"));
-        if (invitation === link) invitation = null;
-        return { share };
+        if (joining) throw new TeamError("unavailable");
+        joining = { link, controller: new AbortController() };
+        try {
+          const share = await member.join(link, text("name"));
+          if (invitation === link) invitation = null;
+          return { share };
+        } finally {
+          joining = undefined;
+        }
       }
       case "connect":
         return member.connect(text("share"));
@@ -220,6 +251,16 @@ export function startShared(options: SharedOptions): Shared {
           const link = await team.link(answer.share, invite, secret);
           return { ...answer, body: { invite, expiresAt, link } };
         }));
+      }
+      case "owner.invites": {
+        const share = text("share");
+        if (!daemon.owner.shares().some(item => item.share === share && !item.ended)) throw new TeamError("not_allowed");
+        // A reload cannot recover the link. Its owner can still cancel it.
+        const now = Date.now();
+        return (committed(share)?.invites ?? []).flatMap(({ id, issued, state }) => {
+          const expires = issued + 24 * 60 * 60 * 1000;
+          return state !== "closed" && now < expires ? [{ invite: id, expiresAt: new Date(expires).toISOString() }] : [];
+        });
       }
       case "owner.claims":
         return daemon.owner.claims(text("share"));

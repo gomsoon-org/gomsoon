@@ -35,6 +35,7 @@ import { workspaceTerminal } from "./worktrees/setup-view";
 import { SetupCard } from "./worktrees/SetupCard";
 
 export interface WorkspaceWorkbenchProps {
+  teamAction?: React.ReactNode;
   workspace: WorkspaceRecord;
   isMobileViewport: boolean;
   session: ChatSessionState;
@@ -73,6 +74,7 @@ export interface WorkspaceWorkbenchProps {
 }
 
 export function WorkspaceWorkbench({
+  teamAction,
   workspace,
   isMobileViewport,
   session,
@@ -325,6 +327,7 @@ export function WorkspaceWorkbench({
         </div>
 
         <div className="ws-header-actions">
+          {teamAction}
           <button
             type="button"
             className={`ws-btn va-desktop-only${showDiffDesktop ? " active" : ""}`}
