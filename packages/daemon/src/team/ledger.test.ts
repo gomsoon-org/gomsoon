@@ -93,7 +93,7 @@ async function as(actor: Actor, action: string, body: Json, request?: string): P
   const sink = {
     event: () => {},
     answer: (answer: TeamResponse) => void answers.push(answer as Json),
-    live: { typing: () => {}, signIn: () => {}, transfer: () => {} },
+    live: { typing: () => {}, pending: () => {}, signIn: () => {}, transfer: () => {} },
   };
   await perform(actor, teamRequest(actor, message(actor.share, action, body, request)), sink);
   return answers;

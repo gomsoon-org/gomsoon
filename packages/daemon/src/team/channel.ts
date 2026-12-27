@@ -118,7 +118,12 @@ function session(actor: Actor, outlet: Outlet): { take(value: unknown): void; cl
   const sink: Sink = {
     event: send,
     answer: send,
-    live: { typing: (tree, chat, active) => watcher!.typing(tree, chat, active), signIn, transfer },
+    live: {
+      typing: (tree, chat, active) => watcher!.typing(tree, chat, active),
+      pending: () => watcher!.pending(),
+      signIn,
+      transfer,
+    },
   };
 
   function take(value: unknown) {

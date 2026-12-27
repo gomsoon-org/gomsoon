@@ -88,17 +88,22 @@ export function replay(actor: Actor, cursor: number): Promise<TeamEvent[]> {
 /** One connection of a member. It is dropped by `close`, or when the member loses access. */
 export function watch(actor: Actor, listener: Listener): {
   typing(tree: string, chat: string, active: boolean): void;
+  /** Tells again what still waits for this member; what has ended is not among it. */
+  pending(): void;
   close(): void;
 } {
   const watcher: Watcher = { actor, listener, typing: new Map() };
   const own = watchers.get(actor.share) ?? new Set();
   const forget = track(actor, close);
   watchers.set(actor.share, own.add(watcher));
-  const asked = questions.get(actor.share);
-  for (const question of asked ?? []) {
-    if (question.stands && !question.stands()) asked!.delete(question);
-    else if (question.member === actor.member) tell(watcher, question.message);
+  function pending() {
+    const asked = questions.get(actor.share);
+    for (const question of asked ?? []) {
+      if (question.stands && !question.stands()) asked!.delete(question);
+      else if (question.member === actor.member) tell(watcher, question.message);
+    }
   }
+  pending();
 
   function show(tree: string, chat: string, active: boolean) {
     const message = TeamTypingSchema.safeParse({
@@ -116,6 +121,10 @@ export function watch(actor: Actor, listener: Listener): {
   }
 
   return {
+    pending() {
+      if (!own.has(watcher) || !authorized(actor)) throw new TeamError("not_allowed");
+      pending();
+    },
     typing(tree, chat, active) {
       if (!own.has(watcher) || !authorized(actor)) throw new TeamError("not_allowed");
       show(tree, chat, active);

@@ -176,6 +176,11 @@ export const TeamRequestSchema = z.discriminatedUnion("action", [
           limit: z.number().int().min(1).max(500),
         })
         .strict(),
+      /**
+       * What still waits for this member alone, told again on this connection:
+       * for a page that was not there when it was first said.
+       */
+      z.object({ of: z.literal("pending") }).strict(),
       /** Older messages of one chat; a null cursor starts at the newest. */
       z
         .object({

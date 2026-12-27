@@ -35,9 +35,11 @@ const REMEMBERED = 1_000;
 
 const ownerOnly = new Set<TeamRequest["action"]>(["invite", "approve", "revoke", "end", "grantFile", "grantOrigin"]);
 
-/** Only a live connection can type, sign in or be sent a file's bytes. */
+/** Only a live connection can type, sign in, be sent a file's bytes or be told what waits. */
 export interface Live {
   typing(tree: string, chat: string, active: boolean): void;
+  /** Tells this connection again what still waits for its member. */
+  pending(): void;
   signIn(provider: ChatSessionProvider, request: string): void;
   transfer(id: string, request: string, file: Download): void;
 }
@@ -151,6 +153,10 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
       if (body.of === "chat") {
         return void await reply("history",
           await chatPage(actor, body.tree, body.chat, body.cursor, body.limit, PAGE_CHARS));
+      }
+      if (body.of === "pending") {
+        live().pending();
+        return void await reply("accepted", { seq: 0, run: null });
       }
       const events = (await replay(actor, body.after)).slice(0, body.limit);
       for (const event of events) await sink.event(event);

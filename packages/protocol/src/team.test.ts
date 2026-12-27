@@ -118,6 +118,7 @@ const requests: [action: string, body: Json][] = [
   ["logout", { provider: "antigravity" }],
   ["history", { of: "events", after: 0, limit: 200 }],
   ["history", { of: "chat", ...place, cursor: null, limit: 50 }],
+  ["history", { of: "pending" }],
   ["history", { of: "chat", ...place, cursor: "cursor-1", limit: 50 }],
   ["send", send],
   ["send", { tree: "tree-1", chat: null, provider: "claude", text: "Start a new chat" }],

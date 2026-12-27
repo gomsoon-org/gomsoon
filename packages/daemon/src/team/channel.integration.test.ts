@@ -595,10 +595,7 @@ describe("a part of a file that is waiting for room", () => {
   it("is not sent once the permission for the file or the held change is gone", async () => {
     const base = await realpath(await mkdtemp(join(root, "waiting-")));
     const project = join(base, "project");
-    // Names long enough that a few listings fill the window.
-    const folder = join("a".repeat(200), "b".repeat(200));
-    await mkdir(join(project, folder), { recursive: true });
-    for (let at = 0; at < 1_000; at++) await writeFile(join(project, folder, "f" + at), "");
+    await mkdir(project, { recursive: true });
     await writeFile(join(project, ".gitignore"), "local.bin\n");
     await writeFile(join(project, "local.bin"), Buffer.alloc(900_000, "l"));
     await writeFile(join(project, "big.txt"), "one\n");
@@ -615,6 +612,22 @@ describe("a part of a file that is waiting for room", () => {
       .toBe("accepted");
     const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
 
+    const author = connect(daemon, sam);
+    await signIn(author, "login-waiting");
+    const run = (await author.ask("send", { tree, chat: null, provider: "codex", text: "Big", mode: "auto" }))
+      .body.run as string;
+    const turn = await until(() => turns.find((t) => t.prompt === "Big"), "the turn");
+    await turn.write("big.txt", "x".repeat(600_000));
+    await writeFile(join(project, "big.txt"), "mine\n");
+    turn.finish("Done");
+    await until(() => author.events().find((e) => e.body.run === run && e.body.state === "held"), "the held change");
+    const held = await author.ask("held", { tree, change: run });
+    author.close();
+
+    // Names long enough that a few listings fill the window.
+    const folder = join("a".repeat(200), "b".repeat(200));
+    await mkdir(join(project, folder), { recursive: true });
+    for (let at = 0; at < 1_000; at++) await writeFile(join(project, folder, "f" + at), "");
     /** Takes one part, fills the window, lets that part go, and only then takes away what allowed it. */
     async function takenAway(action: string, body: Json, request: string, take: () => Promise<Json[]>) {
       const member = connect(daemon!, sam, { holding: true });
@@ -643,18 +656,6 @@ describe("a part of a file that is waiting for room", () => {
 
     await takenAway("download", { tree, path: "local.bin" }, "granted", () =>
       owner("grantFile", { op: "withdraw", tree, path: "local.bin", policy: 1 }, share));
-
-    const author = connect(daemon, sam);
-    await signIn(author, "login-waiting");
-    const run = (await author.ask("send", { tree, chat: null, provider: "codex", text: "Big", mode: "auto" }))
-      .body.run as string;
-    const turn = await until(() => turns.find((t) => t.prompt === "Big"), "the turn");
-    await turn.write("big.txt", "x".repeat(600_000));
-    await writeFile(join(project, "big.txt"), "mine\n");
-    turn.finish("Done");
-    await until(() => author.events().find((e) => e.body.run === run && e.body.state === "held"), "the held change");
-    const held = await author.ask("held", { tree, change: run });
-    author.close();
 
     const revision = held.body.revision as number;
     await takenAway("heldFile", { tree, change: run, revision, path: "big.txt" }, "held", () =>
