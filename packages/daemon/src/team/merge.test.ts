@@ -35,7 +35,34 @@ import { accept, archive, collected, prepare } from "./turns.js";
 const hooks = vi.hoisted(() => ({
   /** Runs once a survey is done with the files, before its caller goes on. */
   surveyed: undefined as undefined | (() => Promise<void>),
+  /** Names are looked up as they are spelled. */
+  exact: false,
 }));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  const { basename, dirname } = await import("node:path");
+  /**
+   * A volume that tells case apart: a name is found only as it is spelled. This
+   * stands in for one where the machine's own does not.
+   */
+  const spelled = async (path: unknown) => {
+    if (!hooks.exact) return;
+    const name = basename(String(path));
+    const names = await real.readdir(dirname(String(path))).catch(() => [] as string[]);
+    if (!names.includes(name) && names.some((found) => found.toLowerCase() === name.toLowerCase())) {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    }
+  };
+  const open = async (...args: Parameters<typeof real.open>) => {
+    await spelled(args[0]);
+    return real.open(...args);
+  };
+  const lstat = async (...args: Parameters<typeof real.lstat>) => {
+    await spelled(args[0]);
+    return real.lstat(...args);
+  };
+  return { ...real, open, lstat };
+});
 vi.mock("./ignore.js", async (original) => {
   const real = await original<typeof import("./ignore.js")>();
   const survey = async (...args: Parameters<typeof real.survey>) => {
@@ -171,6 +198,7 @@ afterEach(async () => {
   sharing = undefined;
   scripts.clear();
   hooks.surveyed = undefined;
+  hooks.exact = false;
   [nudged, uncollectable] = [[], false];
   vi.unstubAllEnvs();
   while (temporary.length) await rm(temporary.pop()!, { recursive: true, force: true });
@@ -994,6 +1022,20 @@ describe("the content of a held change", () => {
     const run = await conflicted();
     hooks.surveyed = () => write(repo, { ".gomsoonignore": "notes.txt\n" });
     await expect(read(member, run)).rejects.toMatchObject({ code: "stale" });
+  });
+
+  it("is not given when a rules file in other letters appears on a volume that tells case apart", async () => {
+    const run = await conflicted();
+    hooks.exact = true;
+    hooks.surveyed = () => write(repo, { ".GOMSOONIGNORE": "notes.txt\n" });
+    await expect(read(member, run)).rejects.toMatchObject({ code: "stale" });
+  });
+
+  it("stops before the next part when such a rules file appears on the way", async () => {
+    const { parts } = await started();
+    hooks.exact = true;
+    await write(repo, { ".GOMSOONIGNORE": "big.txt\n" });
+    await expect(parts.next()).rejects.toMatchObject({ code: "stale" });
   });
 
   it("is not given for a file that is not shared now, or that the run deleted", async () => {

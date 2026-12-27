@@ -4,7 +4,7 @@
  * access, the version and the rules that let the path through are looked at
  * again. A part that was read is not handed over if any of that has changed.
  */
-import { lstat, readlink, realpath } from "node:fs/promises";
+import { lstat, readdir, readlink, realpath } from "node:fs/promises";
 import { basename, dirname, join, posix } from "node:path";
 import type { Actor } from "@gomsoon/protocol";
 import { endedRun, nameable, resultOf, reviewHeld, stillEnded, stillHeld } from "./conflicts.js";
@@ -12,7 +12,7 @@ import { resultLinks } from "./merge.js";
 import { guarded, openSeen, reading, sameStamp, stillCurrent, treeView, type Stamp } from "./files.js";
 import { attachmentFile } from "./history.js";
 import { readRepositoryFile } from "../worktrees/repository-file.js";
-import { survey, type Survey } from "./ignore.js";
+import { isRulesFile, survey, type Survey } from "./ignore.js";
 import { TeamError } from "./journal.js";
 import { authorized } from "./roster.js";
 import { changedFiles, gitIgnores, type Snapshot } from "./snapshot.js";
@@ -69,27 +69,43 @@ async function rulesOver(paths: string[], also: string[]): Promise<string> {
   return found.join();
 }
 
+/** The names in a folder that `survey` would take for a rules file. None where there is no folder. */
+async function rulesNamed(folder: string): Promise<string[]> {
+  const names = await readdir(folder).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    throw new TeamError("stale", { cause: error });
+  });
+  return names.filter(isRulesFile).sort();
+}
+
 /**
- * Stamps the rules files of `paths`, then asks whether those of Gomsoon still
- * read as `found` went by them: they may have changed while it looked. Anything
- * later shows in the stamps, which `unchanged` compares.
+ * Stamps the rules files of `paths`, then asks whether those of Gomsoon are still
+ * the ones `found` went by, and read the same: they may have changed while it
+ * looked. Anything later shows to `unchanged`.
  */
 async function pinRules(root: string, found: Survey, paths: string[]) {
   const folders = new Set([""]);
   for (const path of paths) {
     for (let folder = posix.dirname(path); folder !== "."; folder = posix.dirname(folder)) folders.add(folder);
   }
-  const own = [...folders].map((folder) => ({ folder, name: found.ruleNames.get(folder) ?? ".gomsoonignore" }));
   const full = paths.map((path) => join(root, path));
-  const also = own.map(({ folder, name }) => join(root, folder, name));
-  const stamps = await rulesOver(full, also);
-  for (const { folder, name } of own) {
-    // A file where a folder would be holds no rules.
-    const text = await readRepositoryFile(join(root, folder), name).catch((error: NodeJS.ErrnoException) =>
-      error.code === "ENOTDIR" ? undefined : null);
+  /** The names are asked for each time: a new one can be spelled in any way. */
+  const look = async () => {
+    const own = await Promise.all([...folders].map(async (folder) => (
+      { folder, names: await rulesNamed(join(root, folder)) })));
+    const files = own.flatMap(({ folder, names }) => names.map((name) => join(root, folder, name)));
+    return { own, stamps: JSON.stringify([own, await rulesOver(full, files)]) };
+  };
+  const pinned = await look();
+  for (const { folder, names } of pinned.own) {
+    const read = found.ruleNames.get(folder) ?? [];
+    if (String(names) !== String([...read].sort())) throw new TeamError("stale");
+    const inForce = read.at(-1);
+    if (inForce === undefined) continue;
+    const text = await readRepositoryFile(join(root, folder), inForce).catch(() => null);
     if (text !== found.rules.get(folder)) throw new TeamError("stale");
   }
-  return { unchanged: async () => (await rulesOver(full, also)) === stamps };
+  return { unchanged: async () => (await look()).stamps === pinned.stamps };
 }
 
 export function openDownload(actor: Actor, tree: string, relative: string): Promise<Download> {

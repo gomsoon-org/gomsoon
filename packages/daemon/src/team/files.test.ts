@@ -27,6 +27,10 @@ const hooks = vi.hoisted(() => ({
   open: undefined as undefined | ((path: string) => Promise<void>),
   /** Runs once a survey is done with the files, before its caller goes on. */
   surveyed: undefined as undefined | (() => Promise<void>),
+  /** Names are looked up as they are spelled. */
+  exact: false,
+  /** A folder that answers with a second spelling of its rules file. */
+  twin: undefined as undefined | string,
 }));
 vi.mock("./ignore.js", async (original) => {
   const real = await original<typeof import("./ignore.js")>();
@@ -41,11 +45,39 @@ vi.mock("./ignore.js", async (original) => {
 });
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
+  const { basename, dirname, join } = await import("node:path");
+  /**
+   * A volume that tells case apart: a name is found only as it is spelled. This
+   * stands in for one where the machine's own does not.
+   */
+  const spelled = async (path: unknown) => {
+    if (!hooks.exact) return;
+    const name = basename(String(path));
+    const names = await real.readdir(dirname(String(path))).catch(() => [] as string[]);
+    if (!names.includes(name) && names.some((found) => found.toLowerCase() === name.toLowerCase())) {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    }
+  };
+  /** The second spelling is only a name: what is under it is the first one's file. */
+  const behind = (path: unknown) => hooks.twin && String(path) === join(hooks.twin, ".GOMSOONIGNORE")
+    ? join(hooks.twin, ".gomsoonignore") : path as string;
   const open = async (...args: Parameters<typeof real.open>) => {
     await hooks.open?.(String(args[0]));
+    args[0] = behind(args[0]);
+    await spelled(args[0]);
     return real.open(...args);
   };
-  return { ...real, open };
+  const lstat = async (...args: Parameters<typeof real.lstat>) => {
+    args[0] = behind(args[0]);
+    await spelled(args[0]);
+    return real.lstat(...args);
+  };
+  const readdir = async (path: string, options?: { encoding?: string }) => {
+    const names: unknown[] = await real.readdir(path, options as never);
+    if (path.replace(/\/$/, "") !== hooks.twin) return names;
+    return [...names, options?.encoding === "buffer" ? Buffer.from(".GOMSOONIGNORE") : ".GOMSOONIGNORE"];
+  };
+  return { ...real, open, lstat, readdir };
 });
 
 const temporary: string[] = [];
@@ -119,6 +151,8 @@ beforeEach(async () => {
 afterEach(async () => {
   hooks.open = undefined;
   hooks.surveyed = undefined;
+  hooks.exact = false;
+  hooks.twin = undefined;
   await closeTeam();
   vi.unstubAllEnvs();
   while (temporary.length) {
@@ -977,5 +1011,63 @@ describe("a download whose rules change while the tree is being looked at", () =
     let size = 0;
     for await (const bytes of file.chunks()) size += bytes.byteLength;
     expect(size).toBe(1024);
+  });
+});
+
+describe("a rules file spelled in other letters, on a volume that tells case apart", () => {
+  beforeEach(() => { hooks.exact = true; });
+  const size = 600 * 1024;
+  const data = () => ({ "kept/data.bin": randomBytes(size) });
+  /** A download with its first part already handed over. */
+  async function started() {
+    const file = await openDownload(member, "main", "kept/data.bin");
+    const parts = file.chunks()[Symbol.asyncIterator]();
+    expect((await parts.next()).done).toBe(false);
+    return parts;
+  }
+
+  it("is a rules file to the survey", async () => {
+    const root = await tree({ ...data(), ".GOMSOONIGNORE": "data.bin\n" });
+    await expect(lstat(join(root, ".gomsoonignore"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(openDownload(member, "main", "kept/data.bin")).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it.each([".GOMSOONIGNORE", "kept/.GomsoonIgnore"])(
+    "stops a download when %s appears while the tree is being looked at", async (rules) => {
+      const root = await tree(data());
+      hooks.surveyed = () => write(root, { [rules]: "data.bin\n" });
+      await expect(openDownload(member, "main", "kept/data.bin")).rejects.toMatchObject({ code: "stale" });
+    });
+
+  it.each([".GOMSOONIGNORE", "kept/.GomsoonIgnore"])("stops before the next part when %s appears", async (rules) => {
+    const root = await tree(data());
+    const parts = await started();
+    await write(root, { [rules]: "data.bin\n" });
+    await expect(parts.next()).rejects.toMatchObject({ code: "stale" });
+  });
+
+  it.each([
+    ["rewritten", (path: string) => writeFile(path, "data.bin\n")],
+    ["removed", (path: string) => unlink(path)],
+    ["renamed", (path: string) => rename(path, join(dirname(path), ".gomsoonignore"))],
+  ])("stops before the next part when one that was there is %s", async (_, change) => {
+    const root = await tree({ ...data(), ".GOMSOONIGNORE": "other\n" });
+    const parts = await started();
+    await change(join(root, ".GOMSOONIGNORE"));
+    await expect(parts.next()).rejects.toMatchObject({ code: "stale" });
+  });
+
+  it("goes on while one that was there stays as it was", async () => {
+    await tree({ ...data(), ".GOMSOONIGNORE": "other\n" });
+    const parts = await started();
+    expect((await parts.next()).done).toBe(false);
+    expect((await parts.next()).done).toBe(false);
+    expect((await parts.next()).done).toBe(true);
+  });
+
+  it("goes on where two spellings stood from the start", async () => {
+    hooks.twin = await tree({ ...data(), ".gomsoonignore": "other\n" });
+    const parts = await started();
+    expect((await parts.next()).done).toBe(false);
   });
 });

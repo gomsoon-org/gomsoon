@@ -38,11 +38,16 @@ export interface Survey {
   repositories: Map<string, Set<string>>;
   /** The `.gomsoonignore` files in force, by folder. */
   rules: Map<string, string>;
-  /** The name each of them goes by on disk. */
-  ruleNames: Map<string, string>;
+  /**
+   * The names they go by on disk, by folder. A volume that tells case apart can
+   * hold more than one in a folder; the last one is in force.
+   */
+  ruleNames: Map<string, string[]>;
 }
 
 const rulesName = ".gomsoonignore";
+/** Whether a name is a rules file's, in whatever letters it is spelled. */
+export const isRulesFile = (name: string) => name.toLowerCase() === rulesName;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const list = (output: string) => output.split("\0").filter(Boolean);
 
@@ -246,13 +251,13 @@ export async function survey({ root, storage, grants }: TreeView): Promise<Surve
           excluded.set(path, "protected");
           continue;
         }
-        if (name.toLowerCase() === rulesName) {
+        if (isRulesFile(name)) {
           const text = await readRepositoryFile(full, name).catch((error: Error) => {
             throw new TeamError("failed", { cause: error });
           });
           if (text !== undefined) {
             rules.set(folder.path, text);
-            result.ruleNames.set(folder.path, name);
+            result.ruleNames.set(folder.path, [...(result.ruleNames.get(folder.path) ?? []), name]);
           }
         }
         found.push({ path, folder, info: await stampOf(join(root, path)) });
