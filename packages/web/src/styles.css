@@ -782,6 +782,45 @@ dialog.gm-dialog[open] {
   padding: 2px;
 }
 
+.ws-copy {
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  margin: -14px 0 -8px -8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--gm-ink-soft);
+  cursor: pointer;
+}
+
+.ws-copy-user {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+  margin-inline: 0 -8px;
+}
+
+.ws-copy:hover,
+.ws-copy:focus-visible {
+  background: var(--gm-border);
+  color: var(--gm-ink);
+}
+
+.ws-copy span:not(:empty) {
+  margin-inline: 6px;
+}
+
+@media (pointer: coarse) {
+  .ws-copy {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .ws-msg-head {
   display: flex;
   align-items: center;

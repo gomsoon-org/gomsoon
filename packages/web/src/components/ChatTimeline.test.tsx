@@ -484,3 +484,19 @@ it("keeps archived history readable without a composer", () => {
   expect(html).not.toContain("ws-composer-wrap");
   expect(html).not.toContain("<textarea");
 });
+
+it("places one copy action after each prompt and finished response with text", () => {
+  const html = render();
+  expect(html.match(/aria-label="Copy (prompt|response)"/g)).toEqual([
+    'aria-label="Copy prompt"',
+    'aria-label="Copy response"',
+    'aria-label="Copy prompt"',
+  ]);
+  expect(html.indexOf("First question")).toBeLessThan(html.indexOf("Copy prompt"));
+  expect(html.indexOf("First answer")).toBeLessThan(html.indexOf("Copy response"));
+  const message = { timestamp: T(1), toolCalls: [], interrupted: false };
+  expect(render({ messages: [
+    { ...message, id: "u", role: "user", text: "  ", streaming: false },
+    { ...message, id: "a", role: "assistant", text: "Partial", streaming: true },
+  ] })).not.toContain("ws-copy");
+});
