@@ -13,6 +13,15 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.31",
+    date: "2026-12-27",
+    summary: "Set your message defaults in Settings.",
+    changes: [
+      "Choose Steer or Queue and your send key in Settings → Workspace → Messages, even before your first chat.",
+      "The Follow-ups settings button is gone from the composer. You can still choose Steer or Queue for each message while the agent works.",
+    ],
+  },
+  {
     version: "0.1.29",
     date: "2026-12-27",
     summary: "Compare account limits before you pick a model.",
