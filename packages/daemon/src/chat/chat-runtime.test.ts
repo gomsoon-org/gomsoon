@@ -124,6 +124,7 @@ rl.on("line", (line) => {
     expect(resumedState?.messages).toHaveLength(3); // old-1 + user + assistant
     expect(resumedState?.messages[2]?.text).toBe("Hello resumed:native-abc-123");
     expect(resumedState?.messages[2]?.toolCalls[0]?.name).toBe("Read");
+    expect(resumedState?.messages[2]?.toolCalls[0]?.textOffset).toBe("Hello resumed:native-abc-123".length);
     expect(resumedState?.messages[2]?.toolCalls[0]?.status).toBe("done");
     expect(events.some((e) => e.type === "chat_turn_delta")).toBe(true);
     expect(workDir).toBeTruthy();
