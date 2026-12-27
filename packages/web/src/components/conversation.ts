@@ -146,6 +146,6 @@ export function workLabel(calls: ChatToolCall[], notes: number) {
     const suffix = count === 1 ? "" : name === "search" ? "es" : "s";
     return count + " " + name + suffix;
   });
-  const text = active ? "Running " + label(active.name) + " · " + calls.length + " total" : summary.join(" · ");
+  const text = active ? "Running " + label(active.name) : summary.join(" · ");
   return { failed, text };
 }

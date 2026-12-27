@@ -213,7 +213,7 @@ export function ChatTimeline({
   }, []);
 
   const composing = useRef(false);
-  composing.current = Boolean(draft.trim());
+  composing.current = typeof draft === "string" ? Boolean(draft.trim()) : Boolean(draft.text.trim() || draft.tags.length);
 
   // Auto-follow streaming output only while user is anchored near bottom
   const lastMsgTextLen = replyLength(session.messages);

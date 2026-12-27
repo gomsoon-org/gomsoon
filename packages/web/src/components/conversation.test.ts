@@ -46,6 +46,6 @@ describe("conversation", () => {
   });
 
   it("summarizes failures even during another command", () => {
-    expect(workLabel([call, { ...call, status: "running" }], 0)).toEqual({ text: "Running command · 2 total", failed: 1 });
+    expect(workLabel([call, { ...call, status: "running" }], 0)).toEqual({ text: "Running command", failed: 1 });
   });
 });
