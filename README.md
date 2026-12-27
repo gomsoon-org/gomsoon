@@ -105,6 +105,7 @@
 - Read uncommitted or full-branch diffs and use a PTY terminal in the same view as the chat. Terminals keep running when you move between Mac and Android.
 - Attach files and images in the composer. Pick the AI, its model and effort in one panel, and switch to another AI in the middle of a chat: it gets the conversation so far.
 - Gomsoon automatically resumes chats that were running when it stopped. To choose which chats to resume, turn off **Settings → Daemon config → Resume chats on restart**. Reopen the list from **Chats to resume** in the sidebar.
+- Check the sidebar for **Running**, **Waiting** (background work or quota), **Needs you** (approval or a likely question), and **Failed**. Opening a **Done** chat clears its unread result across connected devices. Chats you have read or stopped show **Idle**.
 - Get notifications on macOS and paired Android phones when an agent fails, waits for permission, finishes (optional), or calls `notify_user`.
 - Import open sessions from Claude Code, Codex, and Antigravity in one step and continue them under their project folders.
 - Press `Command+K` to find chats, actions, and settings. Pinned chats and project order stay synced between Mac and Android.
