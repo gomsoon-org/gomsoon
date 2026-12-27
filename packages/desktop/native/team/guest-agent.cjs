@@ -89,7 +89,33 @@ function proxied(token) {
   return { HTTP_PROXY: url, HTTPS_PROXY: url, NO_PROXY: local, http_proxy: url, https_proxy: url, no_proxy: local };
 }
 
-async function exec({ argv, token, input: given, capture, step: number }) {
+// The host and guest both know the staging order. Never send a guest-supplied
+// file name or metadata. Only check original files after the namespace has ended.
+const staged = [];
+let fileCount = 0;
+function accessed() {
+  const directories = new Set([""]);
+  const reads = [];
+  for (const item of staged) {
+    if (item.seen || !directories.has(item.parent)) continue;
+    let info;
+    try {
+      info = fs.lstatSync(target(item.path), { bigint: true });
+    } catch {
+      continue;
+    }
+    if (info.ino !== item.ino) continue;
+    if (item.index === undefined) {
+      if (info.isDirectory()) directories.add(item.path);
+    } else if (info.isFile() && info.atimeNs !== item.atime) {
+      reads.push(item.index);
+      item.seen = true;
+    }
+  }
+  return reads;
+}
+
+async function exec({ argv, token, input: given, capture, step: number, observe }) {
   // Stopped before it began: nothing of it runs.
   if (number === stopped) return send({ t: "exit", code: 130 });
   const home = fs.mkdtempSync("/tmp/home-");
@@ -135,7 +161,7 @@ async function exec({ argv, token, input: given, capture, step: number }) {
   if (survivors()) return send({ t: "survivors" });
   for (const socket of sockets.values()) socket.destroy();
   fs.rmSync(home, { recursive: true, force: true });
-  await send({ t: "exit", code });
+  await send({ t: "exit", code, ...(observe ? { reads: accessed() } : {}) });
 }
 
 // The provider's official CLI, unmodified. No argument comes from the host or a
@@ -181,6 +207,10 @@ function target(path) {
 function stage(message) {
   if (message.t === "stage-start") {
     failure = fs.readdirSync(work).length ? "The work folder is not empty" : undefined;
+    if (!failure) {
+      staged.length = 0;
+      fileCount = 0;
+    }
     return;
   }
   if (message.t === "stage-end") {
@@ -207,6 +237,13 @@ function stage(message) {
     else staging = fs.openSync(path, "wx");
     fs.chownSync(path, user, user);
     fs.chmodSync(path, message.mode);
+    // On relatime mounts the old access time makes the first ordinary read observable.
+    if (staging !== undefined) fs.futimesSync(staging, 1, fs.fstatSync(staging).mtime);
+    const info = fs.lstatSync(path, { bigint: true });
+    staged.push({
+      path: message.path, parent: message.path.substring(0, message.path.lastIndexOf("/")),
+      ino: info.ino, atime: info.atimeNs, index: staging === undefined ? undefined : fileCount++,
+    });
   } catch {
     failure = "Could not stage the work files";
   }

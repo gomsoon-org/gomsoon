@@ -653,6 +653,35 @@ macTest("can close again after a helper that was slow to stop has exited", async
   await expect(guest.close()).resolves.toBeUndefined();
 }, 20_000);
 
+// This check requires an already cached image. No download recipe is available in its resource folder.
+it.runIf(process.env.GOMSOON_TEST_CACHED_GUEST)("reports only staged files accessed by a command in a real guest", async () => {
+  const original = await testResources();
+  const resources = await folder();
+  for (const file of ["TeamGuest", "boot.cpio", "image-manifest.json"]) {
+    await copyFile(join(original, file), join(resources, file));
+  }
+  const cache = process.env.GOMSOON_TEST_CACHED_GUEST!;
+  configureGuestRuntime({ resources, cache, packaged: false });
+  const source = await folder();
+  await mkdir(join(source, "src"));
+  await writeFile(join(source, "src/app.txt"), "test");
+  await writeFile(join(source, "unrelated"), "not read");
+  const guest = await openGuest("reads", "default");
+  try {
+    await guest.stage(source);
+    const reads: string[] = [];
+    const io = { readFiles: (paths: string[]) => reads.push(...paths) };
+    expect(await guest.exec(["sh", "-c", "test -f unrelated && printf plain > new && cat new"], io)).toBe(0);
+    expect(reads).toEqual([]);
+    expect(await guest.exec(["sh", "-c", "cat src/app.txt >/dev/null"], io)).toBe(0);
+    expect(reads).toEqual(["src/app.txt"]);
+    expect(await guest.exec(["sh", "-c", "mv src renamed && ln -s /tmp src && test ! -r /dev/hvc0"], io)).toBe(0);
+    expect(reads).toEqual(["src/app.txt"]);
+  } finally {
+    await guest.close();
+  }
+}, 30_000);
+
 describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real Linux guest", () => {
   // Speaks the guest's protocol itself, to fix which port the guest hears first.
   it("starts nothing for a step whose stop arrived before it", async () => {

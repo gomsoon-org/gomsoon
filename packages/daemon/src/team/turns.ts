@@ -239,7 +239,19 @@ export async function chatContext(actor: Actor, tree?: string, chat?: string, ev
   openChat(events, tree, chat);
   const runs = new Map(committed(actor.share)?.runs?.filter(r => r.tree === tree && r.chat === chat).map(r => [r.id, r]));
   const before = new Map<string, string>();
+  const commands = new Map<string, [string, string][]>();
+  for (const run of runs.values()) {
+    for (const [path, version, call] of run.used ?? []) {
+      if (!call) continue;
+      if (!commands.has(call)) commands.set(call, []);
+      commands.get(call)!.push([path, version]);
+    }
+  }
   for (const event of events) {
+    if (event.type === "chat" && event.body.of === "tool" && event.body.name === "Command" &&
+        event.body.status === "done" && event.body.tree === tree && event.body.chat === chat) {
+      for (const [path, version] of commands.get(event.body.call) ?? []) before.set(path, version);
+    }
     if (event.type === "chat" && event.body.of === "tool" && event.body.run && event.body.detail &&
         event.body.tree === tree && event.body.chat === chat && event.body.status === "done" &&
         (event.body.name === "Read" || event.body.name === "Write")) {
@@ -406,8 +418,10 @@ interface Writer {
   written(): Promise<boolean>;
 }
 
+type Used = Map<string, NonNullable<TeamRun["used"]>[number]>;
+
 /** Puts one run's reply and tool calls into the history, in the order they happen. */
-function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live, used: Map<string, string>): Writer {
+function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live, used: Used): Writer {
   const queue: Entry[] = [];
   let writing: Promise<void> | undefined;
   let message: string | undefined;
@@ -418,8 +432,8 @@ function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live, 
       // Nothing a member without access has asked for is added to what others read.
       const batch = queue.splice(0);
       const saveUsed = used.size && batch.some(e => e.type === "chat" && e.body.of === "tool" &&
-        e.body.status === "done" && e.body.detail && used.has(e.body.detail))
-        ? update(actor.share, run.id, record => void (record.used = [...used])) : Promise.resolve();
+        e.body.status === "done" && (e.body.name === "Command" || (e.body.detail && used.has(e.body.detail))))
+        ? update(actor.share, run.id, record => void (record.used = [...used.values()])) : Promise.resolve();
       await saveUsed.then(() => host.append(actor.share, run.request, batch, () => authorized(actor)))
         .catch((error: unknown) => {
           // A reply that cannot be kept is not paid for any further.
@@ -719,7 +733,7 @@ export function createTurns(host: TurnsHost) {
   }
 
   async function execute(actor: Actor, run: TeamRun, prompt: string, live: Live) {
-    const used = new Map<string, string>();
+    const used: Used = new Map();
     const writer = historyWriter(host, actor, run, live, used);
     const who = { share: actor.share, member: actor.member, provider: run.provider };
     const bound: (() => void)[] = [];
@@ -760,7 +774,14 @@ export function createTurns(host: TurnsHost) {
             if (entry) {
               const { name, status, detail } = entry.body;
               if (status === "done" && detail && (name === "Read" || name === "Write") && base.has(detail)) {
-                used.set(detail, base.get(detail)!);
+                used.set(detail, [detail, base.get(detail)!]);
+              }
+              if (name === "Command" && status === "done") {
+                for (const path of step.reads ?? []) {
+                  if (shared.has(path) && base.has(path) && !used.has(path)) {
+                    used.set(path, [path, base.get(path)!, entry.body.call]);
+                  }
+                }
               }
               writer.say(entry);
             }

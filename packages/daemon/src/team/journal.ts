@@ -102,7 +102,7 @@ export interface TeamRun {
   /** Chosen for this run alone. */
   mode: PermissionMode;
   /** Host-only fingerprints at the time of use and after a successful publication. */
-  used?: [string, string][];
+  used?: [path: string, version: string, command?: string][];
   applied?: [string, string][];
   /** The question its author has not answered yet. */
   permission?: string;

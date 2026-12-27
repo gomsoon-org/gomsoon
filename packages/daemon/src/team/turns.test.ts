@@ -77,6 +77,7 @@ class FakeVm {
   async exec(argv: string[], io?: CommandIo) {
     this.log.push("exec");
     if (argv[0] !== "node") {
+      if (argv[0] === "read-project") io?.readFiles?.(["src/app.ts", ".env", "../outside"]);
       io?.output?.(Buffer.from("ran " + argv.join(" ")));
       return 0;
     }
@@ -328,6 +329,25 @@ const connect = (actor: Actor) => {
 };
 const waits = async (actor: Actor) => eventTypes(await history(actor, 0), "permission")
   .map((event) => (event.body as { state: string }).state);
+
+it("keeps command reads private and scoped to actual staged files rather than argument text", async () => {
+  const h = await shared();
+  await writeFile(join(h.repo, "unrelated"), "not read");
+  const run = await accept(h.member, send(h.member, "Check this"));
+  const chat = await chatOf(h.member, run);
+  const only = await turn(0);
+  expect(await only.tool("run_command", { argv: ["read-project", "unrelated"] })).toMatchObject({ success: true });
+  only.finish();
+  await ended(h.share, run);
+  expect(JSON.stringify(await history(h.owner, 0))).not.toContain("src/app.ts");
+  await writeFile(join(h.repo, "unrelated"), "changed");
+  expect((await chatContext(h.member, "ws-1", chat)).paths).toEqual([]);
+  await writeFile(join(h.repo, "src/app.ts"), "changed");
+  expect((await chatContext(h.member, "ws-1", chat)).paths).toEqual(["src/app.ts"]);
+  expect((await runOf(h.share, run)).used?.map(([name]) => name)).toEqual(["src/app.ts"]);
+  await writeFile(join(h.repo, ".gomsoonignore"), "src/app.ts\n");
+  expect((await chatContext(h.member, "ws-1", chat)).paths).toEqual([]);
+});
 
 it("compares only successful file tools against the copy they saw, even during a live turn", async () => {
   const h = await shared();

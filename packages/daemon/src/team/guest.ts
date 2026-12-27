@@ -10,6 +10,8 @@ import { resultWriter, sourceFrames, type FileFrame, type ResultLink } from "./g
 import { guestEnv, prepareImage, verifyHelper, type GuestRuntime } from "./guest-image.js";
 
 export interface CommandIo {
+  /** Newly observed reads of regular files from the staged project, never command output. */
+  readFiles?(paths: string[]): void;
   /** What the command reads on standard input. */
   input?: Buffer;
   /** Receives what it prints, standard output and error together. */
@@ -111,6 +113,7 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
   let paused = false;
   let buffer = "";
   const sources = new Set<string>();
+  let staged: string[] = [];
   let pending: { receive(message: Message | "READY"): Promise<void> | void; reject(error: Error): void } | undefined;
 
   const send = (message: StreamMessage | FileFrame | Message) => new Promise<void>((resolve, reject) => {
@@ -277,11 +280,18 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
           return undefined;
         }
         if (message === "READY" || message.t !== "exit") return unexpected();
+        if (message.reads !== undefined) {
+          const reads = message.reads;
+          if (!io.readFiles || !Array.isArray(reads) || reads.length > staged.length ||
+              reads.some((index, at) => !Number.isInteger(index) || index < 0 || index >= staged.length ||
+                (at > 0 && index <= reads[at - 1]))) return unexpected();
+          io.readFiles(reads.map(index => staged[index]!));
+        }
         const code = message.code as number;
         return Number.isInteger(code) && code >= 0 && code <= 255 ? { done: code } : unexpected();
       }, () => {
         const sent = send({
-          t: "exec", step, argv, token, input: io.input?.toString("base64"), capture: io.output !== undefined,
+          t: "exec", step, argv, token, input: io.input?.toString("base64"), capture: io.output !== undefined, observe: !!io.readFiles,
         });
         // Only ever for this step, and not once it has ended.
         void io.cancel?.then(() => {
@@ -333,6 +343,7 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
     }),
     stage: (root) => exclusive(async () => {
       const frames = await sourceFrames(root);
+      const paths: string[] = [];
       // Remembered before anything is sent: results must never land on any of them.
       sources.add(await realpath(root));
       await ask<true>(10 * 60_000, (message) => {
@@ -341,9 +352,13 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
         return unexpected();
       }, async () => {
         await send({ t: "stage-start" });
-        for await (const frame of frames) await send(frame);
+        for await (const frame of frames) {
+          if (frame.t === "file") paths.push(frame.path);
+          await send(frame);
+        }
         await send({ t: "stage-end" });
       });
+      staged = paths;
     }),
     collect: (root) => exclusive(async () => {
       const writer = await resultWriter(root, ...sources);

@@ -2,7 +2,7 @@ import { createChatMemory } from "./state";
 import { Sheet } from "./Sheet";
 import { TeamChat } from "./TeamChat";
 import { Changes } from "./Changes";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { WorkspaceRecord } from "@gomsoon/protocol";
 import { Account, Connection, JoinPanel } from "./JoinPanel";
 import { MemberPanel } from "./MemberPanel";
@@ -282,6 +282,10 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   const [memory] = useState(createChatMemory);
   const [accountRevision, changeAccount] = useState(0);
   const [room, setRoom] = useState<{ share: string; owner: boolean }>();
+  const leaveRoom = useCallback(() => {
+    setRoom(undefined);
+    setView(undefined);
+  }, []);
   const ownerId = room?.owner ? room.share : view?.kind === "owner" ? view.share : undefined;
   const enter = (share: string, owner: boolean) => {
     setRoom({ share, owner });
@@ -490,6 +494,11 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       key={room.owner + ":" + room.share + ":" + accountRevision}
       memory={memory}
       session={room}
+      pending={room.owner && !!(claims[room.share]?.length || origins[room.share]?.length)}
+      manage={() => {
+        refresh();
+        setView({ kind: room.owner ? "owner" : "member", share: room.share });
+      }}
       connected={
         !statusError &&
         (room.owner
@@ -504,7 +513,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       refresh={refresh}
     />
   );
-  if (!view) return { trigger, chat };
+  if (!view) return { trigger, chat, leaveRoom };
 
   const menu = () => {
     refresh();
@@ -712,6 +721,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   return {
     trigger,
     chat,
+    leaveRoom,
     panel: (
       <Sheet title={title} close={close}>
         {warning}

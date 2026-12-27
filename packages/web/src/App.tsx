@@ -65,6 +65,7 @@ import { usePresence } from "./notifications/use-presence";
 import { CommandCenterModal } from "./command-center/CommandCenterModal";
 import type { CommandCenterSessionSummary } from "./command-center/search";
 import { BulkImportDialog } from "./components/BulkImportDialog";
+import { selectPersonal } from "./team/state";
 import { useTeam } from "./team/SharePanel";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
@@ -428,6 +429,11 @@ export function App() {
     workspaces.filter(w => !w.archivedAt),
     selectedWorkspace ?? workspaces.find(w => w.id === activeCatalogWorkspace?.id) ?? null,
     !nativeMobile && activeRemoteHost === null && activeView === "workspace",
+  );
+
+  const handleSelectWorkspace = useCallback(
+    () => selectPersonal(team.leaveRoom, setActiveView),
+    [team.leaveRoom],
   );
 
   const loadStateFromHttp = useCallback(async () => {
@@ -888,7 +894,7 @@ export function App() {
       await loadStateFromHttp();
       if (result.importedSessions[0]) {
         sidebarController.selectWorkspace(result.importedSessions[0].id);
-        setActiveView("workspace");
+        handleSelectWorkspace();
       }
       const summaryText = buildBulkImportSummary({
         importedCount: result.importedCount,
@@ -917,7 +923,7 @@ export function App() {
     } finally {
       setImporting(false);
     }
-  }, [loadStateFromHttp, sidebarController]);
+  }, [loadStateFromHttp, sidebarController, handleSelectWorkspace]);
 
   const handleAddWorkspace = useCallback(async () => {
     const cwd = newWsPath.trim();
@@ -932,14 +938,14 @@ export function App() {
       });
       setChatSessionsMap((prev) => ({ ...prev, [createdChat.sessionId]: createdChat }));
       sidebarController.selectWorkspace(createdChat.sessionId);
-      setActiveView("workspace");
+      handleSelectWorkspace();
       setNewWsPath("");
       setAddWsOpen(false);
       await loadStateFromHttp();
     } catch (err) {
       setNewWsError(err instanceof Error ? err.message : String(err));
     }
-  }, [newWsPath, chatProvider, catalogModels, loadStateFromHttp, sidebarController]);
+  }, [newWsPath, chatProvider, catalogModels, loadStateFromHttp, sidebarController, handleSelectWorkspace]);
 
   const handleNewChatInWorkspace = useCallback(
     async (workspaceId: string) => {
@@ -951,7 +957,7 @@ export function App() {
         });
         setChatSessionsMap((prev) => ({ ...prev, [created.sessionId]: created }));
         sidebarController.selectWorkspace(created.sessionId);
-        setActiveView("workspace");
+        handleSelectWorkspace();
       } catch (err) {
         setBanner({
           kind: "error",
@@ -959,7 +965,7 @@ export function App() {
         });
       }
     },
-    [chatProvider, catalogModels, sidebarController],
+    [chatProvider, catalogModels, sidebarController, handleSelectWorkspace],
   );
 
   // One request per chat at a time, so an earlier change cannot arrive after a later one.
@@ -1081,7 +1087,7 @@ export function App() {
       try {
         const restored = await unarchiveSession(sessionId);
         sidebarController.selectWorkspace(restored.id);
-        setActiveView("workspace");
+        handleSelectWorkspace();
         setLastArchived(null);
         setBanner({ kind: "success", text: `Restored "${restored.title}".` });
         await loadStateFromHttp();
@@ -1092,7 +1098,7 @@ export function App() {
         });
       }
     },
-    [loadStateFromHttp, sidebarController],
+    [loadStateFromHttp, sidebarController, handleSelectWorkspace],
   );
 
   const handleUndoArchive = useCallback(async () => {
@@ -1101,7 +1107,7 @@ export function App() {
   }, [lastArchived, handleRestoreSession]);
 
   const handleCloseMobile = useCallback(() => setMobileOpen(false), []);
-  const handleSelectWorkspace = useCallback(() => setActiveView("workspace"), []);
+
 
   const handleOpenSchedules = useCallback(() => {
     setMobileOpen(false);
@@ -1112,9 +1118,9 @@ export function App() {
     (sessionId: string) => {
       setOpenedRunChatId(sessionId);
       sidebarController.selectWorkspace(sessionId);
-      setActiveView("workspace");
+      handleSelectWorkspace();
     },
-    [sidebarController],
+    [sidebarController, handleSelectWorkspace],
   );
 
   const openPluginScreen = useCallback((screen: ScreenRef) => {
@@ -1678,7 +1684,7 @@ export function App() {
         onClose={() => setCommandCenterOpen(false)}
         onSelectSession={(sessionId) => {
           sidebarController.selectWorkspace(sessionId);
-          setActiveView("workspace");
+          handleSelectWorkspace();
         }}
         onSelectSetting={handleJumpToSetting}
         onRunAction={handleCommandAction}

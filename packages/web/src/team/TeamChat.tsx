@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect, useMemo, useLayoutEffect } from "react";
+import { MarkdownContent } from "../components/MarkdownContent";
+import { type ReactNode, useState, useRef, useEffect, useMemo, useLayoutEffect } from "react";
 import type { TeamEvent, TeamRequest, TeamTyping } from "@gomsoon/protocol";
 import { Changes, Downloads, FileActions } from "./Changes";
 import { Sheet } from "./Sheet";
@@ -20,6 +21,7 @@ import {
   reduceTeam,
   shouldWarn,
   type Run,
+  type Item,
   type ChatMemory,
 } from "./state";
 
@@ -85,10 +87,12 @@ type Props = {
   connected: boolean;
   close: () => void;
   account: () => void;
+  manage: () => void;
+  pending: boolean;
   refresh: () => void;
 };
 type Panel = "tasks" | "files" | "create" | "archive" | "warning" | { run: string };
-export function TeamChat({ session, memory, connected, close, account, refresh }: Props) {
+export function TeamChat({ session, memory, connected, close, account, refresh, manage, pending }: Props) {
   const { share, owner } = session;
   const [events, setEvents] = useState<TeamEvent[]>([]);
   const [author, setAuthor] = useState<ReturnType<ChatMemory["open"]>>();
@@ -316,6 +320,9 @@ export function TeamChat({ session, memory, connected, close, account, refresh }
           Back to project
         </button>
         <strong>{view.name || "Team chat"}</strong>
+        <button className={pending ? "ws-btn active" : "ws-btn"} onClick={manage}>
+          {pending ? "Team · Needs approval" : "Team"}
+        </button>
         {live && (
           <>
             <select
@@ -404,54 +411,28 @@ export function TeamChat({ session, memory, connected, close, account, refresh }
           >
             {current?.truncated && <p>Earlier messages are unavailable.</p>}
             {!chat && <p>Start a shared chat in {selectedTree?.name}.</p>}
-            {items.map((i) =>
-              i.of === "message" ? (
-                <article className={i.role} key={i.message}>
-                  <header>
-                    <b>
-                      {i.role === "assistant" ? (i.run ? "Codex · " : "Assistant · ") : ""}
-                      {name(i.member)}
-                    </b>
-                    <time>{new Date(i.createdAt).toLocaleString()}</time>
-                  </header>
-                  {i.text}
-                  {i.attachments?.map((a) => (
-                    <div key={a.attachment}>
-                      {a.name}
-                      <FileActions
-                        session={session}
-                        kind="attachment"
-                        name={a.name}
-                        body={{ tree, chat, attachment: a.attachment }}
-                      />
-                    </div>
-                  ))}
-                </article>
-              ) : (
-                <details key={i.call}>
-                  <summary>
-                    {name(i.run ? (view.runs.get(i.run)?.member ?? null) : null)} · {i.name} · {i.status}
-                  </summary>
-                  <pre className="team-preview">{i.detail}</pre>
-                </details>
-              )
-            )}
-            {runs.map((r) => (
-              <div className="team-result" key={r.run}>
-                {name(r.member)} · {status(r)} {r.completion && " · #" + r.completion}{" "}
-                {r.change && " · " + r.change.state} {r.error && issue(r.error)}
-                {canReview(r, member, owner) && (
-                  <button className="ws-btn active" onClick={() => setPanel({ run: r.run })}>
-                    Review held changes
-                  </button>
-                )}
-                {(active(r) || r.error) && (
-                  <button className="team-link" onClick={() => setPanel("tasks")}>
-                    View task
-                  </button>
-                )}
-              </div>
-            ))}
+            <TeamConversation
+              items={items}
+              runs={runs}
+              session={session}
+              name={name}
+              result={(r) => (
+                <div className="team-result" key={r.run}>
+                  {name(r.member)} · {status(r)} {r.completion && " · #" + r.completion}{" "}
+                  {r.change && " · " + r.change.state} {r.error && issue(r.error)}
+                  {canReview(r, member, owner) && (
+                    <button className="ws-btn active" onClick={() => setPanel({ run: r.run })}>
+                      Review held changes
+                    </button>
+                  )}
+                  {(active(r) || r.error) && (
+                    <button className="team-link" onClick={() => setPanel("tasks")}>
+                      View task
+                    </button>
+                  )}
+                </div>
+              )}
+            />
           </div>
           <div role="status">
             {typing
@@ -636,5 +617,82 @@ export function TeamChat({ session, memory, connected, close, account, refresh }
         </>
       )}
     </section>
+  );
+}
+
+/** A reply belongs beside its request even when a later request finishes first. */
+export function TeamConversation({
+  items,
+  runs,
+  session,
+  name,
+  result,
+}: {
+  items: Item[];
+  runs: Run[];
+  session: Session;
+  name: (id: string | null) => string;
+  result: (run: Run) => ReactNode;
+}) {
+  const byRun = new Map(runs.map((run) => [run.run, run]));
+  const groups = new Map<string, Item[]>();
+  const order: (string | Item)[] = [];
+  for (const item of items) {
+    if (!item.run) {
+      order.push(item);
+      continue;
+    }
+    if (!groups.has(item.run)) {
+      groups.set(item.run, []);
+      order.push(item.run);
+    }
+    groups.get(item.run)!.push(item);
+  }
+  // A retry has a run but no duplicate user message.
+  for (const run of runs) if (!groups.has(run.run)) order.push(run.run);
+  const item = (i: Item) =>
+    i.of === "message" ? (
+      <article className={i.role} key={i.message}>
+        <header>
+          <b>
+            {i.role === "assistant" ? (i.run ? "Codex · " : "Assistant · ") : ""}
+            {name(i.member)}
+          </b>
+          <time>{new Date(i.createdAt).toLocaleString()}</time>
+        </header>
+        {i.role === "assistant" ? <MarkdownContent text={i.text} /> : i.text}
+        {i.attachments?.map((a) => (
+          <div key={a.attachment}>
+            {a.name}
+            <FileActions
+              session={session}
+              kind="attachment"
+              name={a.name}
+              body={{ tree: i.tree, chat: i.chat, attachment: a.attachment }}
+            />
+          </div>
+        ))}
+      </article>
+    ) : (
+      <details key={i.call}>
+        <summary>
+          {name(i.run ? (byRun.get(i.run)?.member ?? null) : null)} · {i.name} · {i.status}
+        </summary>
+        <pre className="team-preview">{i.detail}</pre>
+      </details>
+    );
+  return (
+    <>
+      {order.map((entry) => {
+        if (typeof entry !== "string") return item(entry);
+        const run = byRun.get(entry);
+        return (
+          <section key={"run:" + entry}>
+            {groups.get(entry)?.map(item)}
+            {run && result(run)}
+          </section>
+        );
+      })}
+    </>
   );
 }

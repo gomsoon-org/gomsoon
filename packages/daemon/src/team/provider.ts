@@ -57,6 +57,7 @@ export interface ToolStep {
   args: any;
   status: "running" | "done" | "error";
   output: string;
+  reads?: string[];
 }
 
 /** What the caller adds to a run. It decides what the run's author may see of it. */
@@ -100,7 +101,7 @@ const isWrite = (args: any) => relative(args?.path) && typeof args.content === "
 const changes = (name: unknown, args: unknown) =>
   (name === "run_command" && isCommand(args)) || (name === "write_file" && isWrite(args));
 
-async function useTool(guest: Guest, name: unknown, args: any, cancel: Promise<void>) {
+async function useTool(guest: Guest, name: unknown, args: any, cancel: Promise<void>, reads: string[]) {
   let printed = Buffer.alloc(0);
   let cut = false;
   const output = (chunk: Buffer) => {
@@ -114,7 +115,9 @@ async function useTool(guest: Guest, name: unknown, args: any, cancel: Promise<v
     printed.subarray(-limit).toString();
   try {
     if (name === "run_command" && isCommand(args)) {
-      const code = await guest.exec(args.argv, { output, cancel });
+      const code = await guest.exec(args.argv, {
+        output, cancel, readFiles: paths => { for (const path of paths) reads.push(path); },
+      });
       return reply(true, "exit " + code + "\n" + shown(maxOutput));
     }
     if (name === "read_file" && relative(args?.path)) {
@@ -273,10 +276,14 @@ export async function* runProvider(
           }
         }
         shared.progress?.({ ...call, status: "running", output: "" });
-        const result = await useTool(guest, params.tool, params.arguments, over);
+        const reads: string[] = [];
+        const result = await useTool(guest, params.tool, params.arguments, over, reads);
         // What a stopped command printed is not sent on.
         if (outcome && outcome !== "completed") return gone();
-        shared.progress?.({ ...call, status: result.success ? "done" : "error", output: result.contentItems[0]!.text });
+        shared.progress?.({
+          ...call, ...(reads.length ? { reads } : {}), status: result.success ? "done" : "error",
+          output: result.contentItems[0]!.text,
+        });
         return result;
       });
       queue = next;

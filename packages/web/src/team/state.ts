@@ -157,3 +157,8 @@ export function createChatMemory() {
   return { open, forget };
 }
 export type ChatMemory = ReturnType<typeof createChatMemory>;
+
+export function selectPersonal(leave: (() => void) | undefined, navigate: (view: "workspace") => void) {
+  leave?.();
+  navigate("workspace");
+}

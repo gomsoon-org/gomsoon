@@ -224,3 +224,72 @@ it("keeps checks in memory when storage fails and rejects stale draft writes aft
   app.forget(room);
   expect(app.open(room, "sam").draft("main", null)).toBeUndefined();
 });
+
+import { TeamChat, TeamConversation } from "./TeamChat";
+import { selectPersonal } from "./state";
+it("leaves the active team room when opening or creating a private chat", () => {
+  const leave = vi.fn(),
+    navigate = vi.fn();
+  selectPersonal(leave, navigate);
+  expect(leave).toHaveBeenCalledOnce();
+  expect(navigate).toHaveBeenCalledWith("workspace");
+});
+it("shows current owner approval requests inside the chat header", () => {
+  const html = render(
+    <TeamChat
+      session={{ share: "one", owner: true }}
+      memory={createChatMemory()}
+      connected
+      close={() => {}}
+      refresh={() => {}}
+      account={() => {}}
+      manage={() => {}}
+      pending
+    />
+  );
+  expect(html).toContain("Team · Needs approval");
+});
+it("keeps interleaved answers, tools and results with each request and renders assistant Markdown", () => {
+  const place = { tree: "main", chat: "topic", member: "sam", createdAt: "2026-01-01T00:00:00Z" };
+  const message = (seq: number, run: string | null, role: string, text: string) =>
+    event(seq, "chat", { ...place, of: "message", run, message: "m" + seq, role, text });
+  const view = reduceTeam([
+    message(1, null, "user", "Earlier first"),
+    message(2, null, "assistant", "Earlier next"),
+    message(3, "one", "user", "Question A"),
+    message(4, "two", "user", "Question B"),
+    message(5, "two", "assistant", "**Answer B**"),
+    event(6, "chat", {
+      of: "tool",
+      tree: "main",
+      chat: "topic",
+      run: "one",
+      call: "read1",
+      name: "Read",
+      status: "done",
+      detail: "a.txt",
+    }),
+    message(7, "one", "assistant", "**Answer A**"),
+    event(8, "state", {
+      of: "run",
+      tree: "main",
+      chat: "topic",
+      run: "one",
+      member: "sam",
+      provider: "codex",
+      state: "completed",
+    }),
+  ]);
+  const html = render(
+    <TeamConversation
+      items={[...view.items.values()]}
+      runs={[...view.runs.values()]}
+      session={room}
+      name={() => "Sam"}
+      result={(r) => <span>{r.state}</span>}
+    />
+  );
+  expect(html).toMatch(
+    /Earlier first.*Earlier next.*Question A.*a.txt.*<strong>Answer A<\/strong>.*completed.*Question B.*<strong>Answer B<\/strong>/s
+  );
+});
