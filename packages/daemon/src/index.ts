@@ -2074,6 +2074,13 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     accountManager,
     turnRouterOptions: options.turnRouterOptions,
     modelsWithout: (provider, account, model) => providerRegistry.modelsWithout(provider, account, model),
+    createChatWorktree: async (workspaceId) => {
+      const service = worktrees!;
+      const { cwd } = service.workspace(workspaceId);
+      const made = await service.create(cwd, { branch: { kind: "new" } });
+      if (!made.created) throw new Error("Expected a new worktree");
+      return made.workspace;
+    },
     prepareBranchNaming: (workspaceId) => worktrees!.prepareBranchNaming(workspaceId),
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
     isRemoving: removing.has,

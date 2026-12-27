@@ -1047,9 +1047,10 @@ export function App() {
   }, [pendingMove, moveChat, adding, newWsPath, chatProvider, catalogOf, loadStateFromHttp, sidebarController]);
 
   const handleNewChatInWorkspace = useCallback(
-    async (workspaceId: string | null) => {
+    async (workspaceId: string | null, newWorktreeOnSend?: true) => {
       try {
         const created = await createChatSession({
+          newWorktreeOnSend,
           workspaceId,
           provider: chatProvider,
           ...newChatSettings(chatProvider, catalogOf(chatProvider)),
@@ -1437,7 +1438,7 @@ export function App() {
       onDeleteChat={openDeletion}
       onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
       places={worktrees.places}
-      onNewWorktreeChat={worktrees.startInNewWorktree}
+      onNewWorktreeChat={(id) => void handleNewChatInWorkspace(id, true)}
       onNewWorktree={worktrees.openNewWorktree}
       onArchiveWorkspace={(workspaceId) => void worktrees.archive(workspaceId)}
       onRestoreWorkspace={(id) => void handleRestoreSession(id)}

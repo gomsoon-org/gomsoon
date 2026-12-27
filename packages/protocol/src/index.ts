@@ -588,6 +588,7 @@ export const CreateWorkspaceRequestSchema = z.object({
 export type CreateWorkspaceRequest = z.infer<typeof CreateWorkspaceRequestSchema>;
 
 export const CreateChatSessionRequestSchema = z.object({
+  newWorktreeOnSend: z.literal(true).optional(),
   /** Explicit null starts a private draft. Omission is still invalid. */
   workspaceId: z.string().min(1).nullable(),
   provider: ChatSessionProviderSchema,
@@ -832,6 +833,7 @@ export const OriginalChatFolderSchema = z.object({
 });
 
 export const ChatSessionStateSchema = z.object({
+  newWorktreeOnSend: z.literal(true).optional(),
   sessionId: z.string().min(1),
   workspaceId: z.string().min(1),
   /** Missing in legacy records. Null explicitly means unassigned. */

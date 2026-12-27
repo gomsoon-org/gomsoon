@@ -306,6 +306,7 @@ export async function fetchChatSessions(): Promise<ChatSessionState[]> {
 }
 
 export async function createChatSession(input: {
+  newWorktreeOnSend?: true;
   workspaceId: string | null;
   provider: ChatSessionProvider;
   title?: string;
