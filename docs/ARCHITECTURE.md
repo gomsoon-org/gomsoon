@@ -36,6 +36,12 @@ Which chat waits for which turn, and the messages not yet sent, are saved in `ag
 
 Only `create_agent` and `send_agent_message` make one chat wait for another. A turn that a delivered message started can finish a task that is still open, but it adds no wait of its own, which is why two agents cannot keep waking each other without one of them sending something. A task that is still open survives a failed turn, so such a failure is reported only when the turn was not started by a delivered message.
 
+#### Chat titles
+
+The first task in each chat starts one background naming request using the chat launch account. It sends up to 8,000 characters of the first task without attachments or conversation history. If a new worktree also needs a branch, the same request returns both names. A provider title can replace a prompt preview if generation fails. The caller-only `set_session_title` tool sets an exact ticket title or a manual name. Manual names take precedence over tickets, and neither can be replaced by automatic naming.
+
+On upgrade the daemon processes legacy prompt previews one at a time using the stored provider and account. It skips archived chats, imports, scheduled runs and titles that differ from the old preview. The local `.chat-title-migration-v1` file records attempted session IDs and completion. A failed request leaves the original title intact.
+
 #### Worktrees
 
 `src/worktrees` makes and removes git worktrees. Every git call goes through `src/git/run-git.ts`, which turns off the hooks, fsmonitor and diff tool that a repository configures; a call that reads or writes file content also turns off its filters and merge drivers, as far as the repository's own config names them; a populated submodule's config is not looked at. A git that does not exit on its own is an error, never an answer.
