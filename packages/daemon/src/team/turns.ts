@@ -29,7 +29,7 @@ import {
 import { ProviderRunError, runProvider, type ProviderRunFailure, type RunSharing, type ToolStep } from "./provider.js";
 import { createPublisher } from "./publish.js";
 import { authorized, bindGuest, lapsed, permits, track } from "./roster.js";
-import { releaseSnapshot, snapshot, snapshotChanges, type Snapshot, type SnapshotChanges } from "./snapshot.js";
+import { fileVersion, readSnapshot, relatedVersion, releaseSnapshot, snapshot, snapshotChanges, type Snapshot, type SnapshotChanges } from "./snapshot.js";
 import { callTeamTool } from "./tools.js";
 
 type Request<Action extends TeamRequest["action"]> = Extract<TeamRequest, { action: Action }>;
@@ -231,6 +231,31 @@ function related(events: TeamEvent[], chat: string): TeamEvent[] {
   });
 }
 
+/** Only the authenticated caller learns what changed. Fingerprints never enter public history. */
+export async function chatContext(actor: Actor, tree?: string, chat?: string, events?: TeamEvent[]) {
+  if (!tree && !chat) return { member: actor.member, paths: [], version: null };
+  if (!tree || !chat) throw new TeamError("invalid");
+  events ??= await allHistory(actor);
+  openChat(events, tree, chat);
+  const runs = new Map(committed(actor.share)?.runs?.filter(r => r.tree === tree && r.chat === chat).map(r => [r.id, r]));
+  const before = new Map<string, string>();
+  for (const event of events) {
+    if (event.type === "chat" && event.body.of === "tool" && event.body.run && event.body.detail &&
+        event.body.tree === tree && event.body.chat === chat && event.body.status === "done" &&
+        (event.body.name === "Read" || event.body.name === "Write")) {
+      const path = event.body.detail;
+      const version = runs.get(event.body.run)?.used?.find(([name]) => name === path)?.[1];
+      if (version) before.set(path, version);
+    }
+    if (event.type === "file" && event.body.of === "change" && event.body.state === "applied") {
+      for (const [path, version] of runs.get(event.body.run)?.applied ?? []) before.set(path, version);
+    }
+  }
+  const paths: string[] = [];
+  const version = before.size ? await relatedVersion(actor, tree, [...before.keys()], { before, changed: paths }) : null;
+  return { member: actor.member, paths, version };
+}
+
 /** Everything a run is told, fixed when it is accepted. */
 function compose(events: TeamEvent[], run: TeamRun, files: Attached[]): string {
   const asked = [
@@ -382,7 +407,7 @@ interface Writer {
 }
 
 /** Puts one run's reply and tool calls into the history, in the order they happen. */
-function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live): Writer {
+function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live, used: Map<string, string>): Writer {
   const queue: Entry[] = [];
   let writing: Promise<void> | undefined;
   let message: string | undefined;
@@ -391,7 +416,11 @@ function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live):
   async function drain() {
     while (queue.length) {
       // Nothing a member without access has asked for is added to what others read.
-      await host.append(actor.share, run.request, queue.splice(0), () => authorized(actor))
+      const batch = queue.splice(0);
+      const saveUsed = used.size && batch.some(e => e.type === "chat" && e.body.of === "tool" &&
+        e.body.status === "done" && e.body.detail && used.has(e.body.detail))
+        ? update(actor.share, run.id, record => void (record.used = [...used])) : Promise.resolve();
+      await saveUsed.then(() => host.append(actor.share, run.request, batch, () => authorized(actor)))
         .catch((error: unknown) => {
           // A reply that cannot be kept is not paid for any further.
           broken = true;
@@ -690,7 +719,8 @@ export function createTurns(host: TurnsHost) {
   }
 
   async function execute(actor: Actor, run: TeamRun, prompt: string, live: Live) {
-    const writer = historyWriter(host, actor, run, live);
+    const used = new Map<string, string>();
+    const writer = historyWriter(host, actor, run, live, used);
     const who = { share: actor.share, member: actor.member, provider: run.provider };
     const bound: (() => void)[] = [];
     let untrack = () => {};
@@ -720,13 +750,20 @@ export function createTurns(host: TurnsHost) {
       }
       if (guest && staged && !stopped()) {
         const shared = new Set(await listAllowed(actor, run.tree));
+        const base = new Map((await readSnapshot(taken!)).record.entries.map(file => [file.path, fileVersion(file)]));
         writer.say(runState(run, "running"));
         await update(actor.share, run.id, (record) => void (record.state = "running"));
         const sharing: RunSharing = {
           read: (name, args) => callTeamTool(actor, name, args),
           progress: (step) => {
             const entry = toolEntry(run, shared, step);
-            if (entry) writer.say(entry);
+            if (entry) {
+              const { name, status, detail } = entry.body;
+              if (status === "done" && detail && (name === "Read" || name === "Write") && base.has(detail)) {
+                used.set(detail, base.get(detail)!);
+              }
+              writer.say(entry);
+            }
           },
           readOnly: run.mode === "plan",
           // Every mode stays inside the run's own VM; only this one stops to ask.
@@ -819,6 +856,9 @@ export function createTurns(host: TurnsHost) {
     actor: Actor, request: Request<"send" | "retry">, run: TeamRun, files: Attached[], events: TeamEvent[],
     retried?: TeamRun,
   ): Promise<string> {
+    const context = run.title ? null : await chatContext(actor, run.tree, run.chat, events);
+    if (request.action === "send" && request.body.checked !== undefined &&
+        request.body.checked !== (context?.version ?? null)) throw new TeamError("stale");
     const hold = run.attachments?.length ? await host.hold(run.chat, run.attachments) : undefined;
     try {
       await transact(actor.share, (state) => {
@@ -850,7 +890,8 @@ export function createTurns(host: TurnsHost) {
       throw error;
     }
     await hold?.commit().catch(note("Sent files could not be marked:"));
-    launch(actor, run, compose(events, run, files));
+    const reminder = context?.paths.length ? "\n\nRe-read these changed files before working: " + JSON.stringify(context.paths) : "";
+    launch(actor, run, compose(events, run, files) + reminder);
     return run.id;
   }
 

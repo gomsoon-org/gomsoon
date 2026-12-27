@@ -30,7 +30,7 @@ import { decide } from "./conflicts.js";
 import { writing } from "./files.js";
 import { contentPath, copyTo, own, read, type LiveState, type ReadyPlan } from "./merge.js";
 import { owe, recordedShares, save, transact, type Application, type TeamState } from "./journal.js";
-import { folded, parents, releaseSnapshot, type FileChange, type Snapshot } from "./snapshot.js";
+import { fileVersion, folded, parents, releaseSnapshot, type FileChange, type Snapshot } from "./snapshot.js";
 
 export { readable } from "./files.js";
 
@@ -716,11 +716,16 @@ async function release(share: string, run: string): Promise<void> {
 }
 
 /** Records, in one step, that the changes are in and that the history is owed it. */
-async function finish(share: string, run: string, files: FileChange[]): Promise<void> {
+async function finish(share: string, run: string, { files, steps, kept }: Manifest): Promise<void> {
   await transact(share, (state) => {
     const found = applying(state, run)!;
     found.phase = "done";
     delete found.undo;
+    const author = state.runs?.find((item) => item.id === run);
+    if (author) author.applied = [
+      ...steps.map(({ path, after }): [string, string] => [path, fileVersion(after)]),
+      ...kept.map(({ path, state }): [string, string] => [path, fileVersion(state)]),
+    ];
     const revision = decide(state, run, "applied");
     owe(state, `host-${run}-${revision}`, 0, [{
       type: "file",
@@ -766,10 +771,10 @@ export async function advance(share: string, run: string): Promise<Advanced> {
 
   const job = await writingOf(root, run, snapshot!);
   if (!job) return block();
-  const { steps, files } = job.manifest;
+  const { steps } = job.manifest;
   const done = async () => {
     if (!(await lasts(job))) return block();
-    await finish(share, run, files);
+    await finish(share, run, job.manifest);
     return "done" as const;
   };
   try {

@@ -1373,6 +1373,7 @@ export function App() {
 
           <main className="app-main">
             {team.panel}
+            {team.chat ?? (<>
             {team.trigger && !(selectedWorkspace && selectedLiveSession) && (
               <div className="team-launch">{team.trigger}</div>
             )}
@@ -1603,6 +1604,7 @@ export function App() {
                 </div>
               </section>
             )}
+            </>)}
           </main>
         </div>
       )}

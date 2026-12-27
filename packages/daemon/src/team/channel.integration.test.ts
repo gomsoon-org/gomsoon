@@ -420,9 +420,23 @@ describe("a shared project over team channels", () => {
 
     // Kim goes on in Sam's chat and the result is applied.
     const chat = s.events().find((e) => e.type === "state" && e.body.run === samRun)!.body.chat as string;
-    const kimNext = (await k.ask("send", { ...request, chat, text: "Now go on" })).body.run as string;
+    const identity = await s.ask("history", { of: "context" });
+    expect(identity.body.member).toBe(sam.member);
+    expect(identity.body.latest).toBeGreaterThan(0);
+    expect((await s.ask("history", { of: "context", tree: "other", chat })).body.code).toBe("not_found");
+    const context = { of: "context", tree, chat };
+    expect((await s.ask("history", context)).body).toEqual({ member: sam.member, paths: [], version: null });
+    await writeFile(join(project, ".gitignore"), ".env\n# unrelated\n");
+    expect((await k.ask("history", context)).body).toEqual({ member: kim.member, paths: [], version: null });
+    await writeFile(join(project, "src/app.ts"), "external change\n");
+    const warning = (await k.ask("history", context)).body;
+    expect(warning.paths).toEqual(["src/app.ts"]);
+    expect(warning.version).toBeTruthy();
+    expect((await k.ask("send", { ...request, chat, checked: null })).body.code).toBe("stale");
+    const kimNext = (await k.ask("send", { ...request, chat, checked: warning.version, text: "Now go on" })).body.run as string;
     const next = await until(() => turns[2], "the third turn");
     expect(next.prompt).toContain("Change both files");
+    expect(next.prompt).toContain('Re-read these changed files before working: ["src/app.ts"]');
     await next.write("src/app.ts", "app by Kim later\n");
     next.finish("Went on");
     await change(k, kimNext, "applied");
@@ -434,6 +448,33 @@ describe("a shared project over team channels", () => {
     await until(() => s.answers("download-1").find((m) => m.type === "transfer"), "the download");
     expect(Buffer.concat(s.files.get(download.body.transfer)!).toString()).toBe("app by Kim later\n");
     expect((await s.ask("download", { tree, path: ".env" })).body).toEqual({ code: "not_found" });
+
+    // Both work in the same chat. Only one path conflicts. The entire second set waits.
+    const pair = turns.length;
+    const a = (await s.ask("send", { ...request, chat })).body.run;
+    const earlier = await until(() => turns[pair], "first in the shared chat");
+    const b = (await k.ask("send", { ...request, chat })).body.run;
+    const second = await until(() => turns[pair + 1], "second in the shared chat");
+    await earlier.write("src/other.ts", "first edit\n");
+    await second.write("src/app.ts", "held with the other file\n");
+    await second.write("src/other.ts", "second edit\n");
+    earlier.finish("First");
+    await change(s, a, "applied");
+    second.finish("Second");
+    await change(k, b, "held");
+    const review = (await k.ask("held", { tree, change: b })).body;
+    expect(review.files).toEqual([
+      { path: "src/app.ts", change: "modified", conflict: false },
+      { path: "src/other.ts", change: "modified", conflict: true },
+    ]);
+    expect((await s.ask("held", { tree, change: b })).body.code).toBe("not_allowed");
+    expect(await readFile(join(project, "src/app.ts"), "utf8")).toBe("app by Kim later\n");
+    expect(await readFile(join(project, "src/other.ts"), "utf8")).toBe("first edit\n");
+    await writeFile(join(project, ".gomsoonignore"), "src/other.ts\n");
+    expect(JSON.stringify((await k.ask("held", { tree, change: b })).body)).not.toContain("src/other.ts");
+    await rm(join(project, ".gomsoonignore"));
+    expect((await k.ask("resolve", { tree, change: b, revision: review.revision, resolution: "discard" })).type)
+      .toBe("accepted");
 
     // Kim is removed: the connection goes, and nothing Kim kept works.
     const [removed] = await owner("revoke", { member: kim.member }, share);

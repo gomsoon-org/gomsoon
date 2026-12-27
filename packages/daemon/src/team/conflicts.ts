@@ -82,9 +82,10 @@ export function decide(state: TeamState, run: string, to: Publication["state"], 
   return revision;
 }
 
-function hold(state: TeamState, run: TeamRun, reason: HeldReason, request?: string): void {
+function hold(state: TeamState, run: TeamRun, reason: HeldReason, request?: string, conflicts?: string[]): void {
   run.held = reason;
   const revision = decide(state, run.id, "held");
+  if (reason === "conflict" && conflicts) published(state, run.id)!.conflicts = conflicts;
   owe(state, request ?? `host-${run.id}-${revision}`, 0, [{
     type: "file",
     body: { of: "change", tree: run.tree, change: run.id, run: run.id, revision, state: "held", reason },
@@ -164,7 +165,7 @@ export async function resolveHeld(
       run.held = null;
       decide(state, runId, "ready", actor);
       state.completed = [...state.completed.filter((id) => id !== runId), runId];
-    } else hold(state, run, plan.reason, seen.request);
+    } else hold(state, run, plan.reason, seen.request, plan.conflicts);
     answer(state, actor, asked(run), runId);
   });
 }
@@ -325,7 +326,7 @@ export async function preparePublication(
     const reason: HeldReason | undefined = lapsed(state, { member, epoch }) ? "requester_removed"
       : !plan ? "unsupported" : plan.status === "hold" ? plan.reason : undefined;
     if (!reason) return { ...(plan as ReadyPlan), authority: { member, epoch } };
-    hold(state, now.run, reason);
+    hold(state, now.run, reason, undefined, plan?.conflicts);
     return undefined;
   });
 }

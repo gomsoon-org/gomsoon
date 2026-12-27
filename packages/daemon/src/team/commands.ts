@@ -22,7 +22,7 @@ import { actorFor, authorized, endShare, leave, removeMember } from "./roster.js
 import type { SharePreview, StartCancellation } from "./share.js";
 import { replay, onQuestion } from "./timeline.js";
 import { createTree } from "./trees.js";
-import { accept, archive, restore } from "./turns.js";
+import { accept, archive, chatContext, restore } from "./turns.js";
 
 /** The version of the text about trusting the host that a member has to have agreed to before signing in. */
 export const HOST_TRUST_NOTICE = 1;
@@ -150,6 +150,10 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
   switch (request.action) {
     case "history": {
       const { body } = request;
+      if (body.of === "context") {
+        const context = await chatContext(actor, body.tree, body.chat);
+        return void await reply("context", body.chat ? context : { ...context, latest: await lastSeq(actor) });
+      }
       if (body.of === "chat") {
         return void await reply("history",
           await chatPage(actor, body.tree, body.chat, body.cursor, body.limit, PAGE_CHARS));
@@ -217,7 +221,11 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
       const found = await heldChange(actor, change);
       if (found.tree !== tree) throw new TeamError("not_found");
       const rest = found.files.filter((file) => cursor === null || file.path > cursor);
-      const files = rest.slice(0, HELD_FILES);
+      const publication = committed(actor.share)?.publications.find(item => item.run === change);
+      if (publication && publication.revision !== found.revision) throw new TeamError("stale");
+      const conflicts = publication?.conflicts && new Set(publication.conflicts);
+      const files = rest.slice(0, HELD_FILES).map(file =>
+        conflicts ? { ...file, conflict: conflicts.has(file.path) } : file);
       return void await reply("held", { ...found, files, next: rest.length > files.length ? files.at(-1)!.path : null });
     }
     case "heldFile": {

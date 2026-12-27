@@ -101,6 +101,9 @@ export interface TeamRun {
   attachments?: string[];
   /** Chosen for this run alone. */
   mode: PermissionMode;
+  /** Host-only fingerprints at the time of use and after a successful publication. */
+  used?: [string, string][];
+  applied?: [string, string][];
   /** The question its author has not answered yet. */
   permission?: string;
   state: RunState;
@@ -141,6 +144,8 @@ export interface Publication {
   state: "held" | "ready" | "discarded" | "applied";
   /** The version a member has to name to act on it. */
   revision: number;
+  /** Paths in conflict at this revision. They still need filtering before disclosure. */
+  conflicts?: string[];
   /** On whose word it is ready, when someone asked for it again. */
   by?: { member: string; epoch: number };
 }

@@ -2488,3 +2488,89 @@ dialog.gm-dialog[open] {
   .team-sheet::backdrop { background: transparent; }
 }
 .team-sheet a { color: var(--gm-accent-ink); text-underline-offset: 3px; }
+
+/* Shared work stays in its own conversation and never invokes the personal composer. */
+.team-chat {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--gm-canvas);
+  font-size: 14px;
+}
+.team-chat > header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--gm-border);
+  background: var(--gm-surface);
+}
+.team-chat select {
+  max-width: min(100%, 180px);
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 7px;
+  padding: 6px;
+  font-size: 12px;
+}
+.team-timeline {
+  min-height: 0;
+  overflow: auto;
+  flex: 1;
+  padding: 20px clamp(12px, 3vw, 28px);
+  line-height: 1.65;
+}
+.team-timeline article {
+  white-space: pre-wrap;
+  margin-bottom: 16px;
+  padding: 4px;
+}
+.team-timeline article header {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: var(--gm-accent-ink);
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.team-timeline .user {
+  background: var(--gm-elevated);
+  border: 1px solid var(--gm-border);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+.team-timeline .user header { color: #99caff; }
+.team-timeline time, .team-result, .team-timeline summary { color: var(--gm-muted); font-size: 12px; }
+.team-result { margin-top: 8px; }
+.team-result button { margin-left: 10px; }
+.team-chat > form {
+  padding: 12px;
+  margin: 10px 14px 14px;
+  background: var(--gm-surface-deep);
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 14px;
+}
+.team-chat textarea {
+  background: transparent;
+  width: 100%;
+  color: inherit;
+  border: none;
+  resize: vertical;
+  min-height: 54px;
+  max-height: 28vh;
+}
+.team-chat > form .team-actions { font-size: 12px; color: var(--gm-ink-soft); }
+.team-chat > form button { margin-left: auto; color: var(--gm-bg); background: var(--gm-success); }
+.team-chat > p, .team-chat > [role="status"] { margin: 0 16px; }
+.team-chat > [role="alert"] { color: #f5c47a; }
+.team-preview { white-space: pre-wrap; background: var(--gm-surface-deep); padding: 12px; max-height: 40vh; overflow: auto; }
+.team-file { text-align: left; padding: 16px; color: inherit; border: none; background: transparent; border-top: 1px solid var(--gm-border-strong); }
+.team-file:hover { background: var(--gm-elevated); }
+.team-file[aria-pressed="true"] { color: var(--gm-accent-ink); background: var(--gm-accent-soft); }
+.team-file + p { margin-top: 20px; }

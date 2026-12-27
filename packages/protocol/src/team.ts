@@ -168,6 +168,7 @@ export const TeamRequestSchema = z.discriminatedUnion("action", [
   request(
     "history",
     z.discriminatedUnion("of", [
+      z.object({ of: z.literal("context"), tree: TeamIdSchema.optional(), chat: TeamIdSchema.optional() }).strict(),
       /** Events after the last sequence number this client has. */
       z
         .object({
@@ -203,6 +204,7 @@ export const TeamRequestSchema = z.discriminatedUnion("action", [
         provider: TeamProviderSchema,
         text: TextSchema,
         mode: TeamModeSchema.optional(),
+        checked: TeamIdSchema.nullable().optional(),
         model: TitleSchema.optional(),
         reasoningEffort: TitleSchema.optional(),
         attachments: z.array(AttachmentIdSchema).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
@@ -323,9 +325,8 @@ const TeamAttachmentSchema = z
   })
   .strict();
 
-const FileChangesSchema = z
-  .array(z.object({ path: TeamPathSchema, change: z.enum(["added", "modified", "deleted"]) }).strict())
-  .max(10_000);
+const FileChangeSchema = z.object({ path: TeamPathSchema, change: z.enum(["added", "modified", "deleted"]) }).strict();
+const FileChangesSchema = z.array(FileChangeSchema).max(10_000);
 const HeldReasonSchema = z.enum(["conflict", "excluded", "unsupported", "interrupted", "requester_removed"]);
 
 const ChatEventBodySchema = z.discriminatedUnion("of", [
@@ -502,6 +503,9 @@ const response = <Type extends string, Body extends z.ZodTypeAny>(type: Type, bo
  */
 export const TeamResponseSchema = z.discriminatedUnion("type", [
   /** `seq` is the last event the request caused so far. */
+  response("context", z.object({
+    member: TeamIdSchema, paths: z.array(TeamPathSchema), version: TeamIdSchema.nullable(), latest: CounterSchema.optional(),
+  }).strict()),
   response("accepted", z.object({ seq: CounterSchema, run: TeamIdSchema.nullable() }).strict()),
   response("error", z.object({ code: TeamErrorCodeSchema }).strict()),
   /** For the owner, before sharing starts. */
@@ -620,7 +624,7 @@ export const TeamResponseSchema = z.discriminatedUnion("type", [
         change: TeamIdSchema,
         revision: CounterSchema,
         reason: HeldReasonSchema,
-        files: FileChangesSchema,
+        files: z.array(FileChangeSchema.extend({ conflict: z.boolean().optional() })).max(10_000),
         /** Null on the last page. */
         next: TeamPathSchema.nullable(),
         /** The host could not tell which of the names are shared, so none is given. */

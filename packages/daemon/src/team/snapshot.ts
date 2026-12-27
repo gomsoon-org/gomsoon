@@ -409,24 +409,51 @@ export async function judge(
   return { files: kept, held, record, view, current, made, barred, unfit, rules, unnamed, strange };
 }
 
+export function fileVersion(file: { type: string; mode?: number; sha256?: string; target?: string; original?: string }) {
+  return file.type === "file" ? [file.mode! & 0o111 ? 1 : 0, file.sha256].join(":") :
+    file.type === "link" ? "link:" + (file.original ?? file.target) : "missing";
+}
+
 /**
  * An identifier of how these files of a tree are now, for the files a
  * conversation used: it changes when one of them does and at no other time. What
  * is not shared counts as absent, so nothing can be learnt of it from this.
  * Null when there are no files to speak of.
  */
-export function relatedVersion(actor: Actor, tree: string, paths: string[]): Promise<string | null> {
+export function relatedVersion(
+  actor: Actor, tree: string, paths: string[], comparison?: { before: Map<string, string>; changed: string[] },
+): Promise<string | null> {
   return guarded(async () => {
     const view = await treeView(actor, tree);
     return reading(view.root, async () => {
       const found = await survey(view);
       const shared = new Map(found.entries.map((entry) => [entry.path, entry]));
       const states: unknown[] = [];
+      const absent = comparison ? paths.filter(path => !shared.has(path)) : [];
+      const excluded = new Set([...found.excluded.keys()].map(folded));
+      const ruled = await ruledOut(view.storage, found.rules, absent.flatMap(path =>
+        parents(path).map(at => ({ path: at, folder: at !== path }))));
+      const { ignored, unknown } = await gitIgnores(view, found, absent.filter(path => !view.grants.has(path)));
       for (const path of [...new Set(paths)].sort()) {
         const entry = shared.get(path);
         if (entry?.type === "file") {
-          states.push([path, "file", Number(entry.stamp.mode) & 0o111 ? 1 : 0, await copySeen(view, entry, [])]);
-        } else states.push([path, entry?.type === "link" ? entry.target : null]);
+          const sha256 = await copySeen(view, entry, []);
+          const mode = Number(entry.stamp.mode);
+          if (comparison?.before.get(path) === fileVersion({ type: "file", mode, sha256 })) continue;
+          states.push([path, "file", mode & 0o111 ? 1 : 0, sha256]);
+        } else if (entry?.type === "link") {
+          if (comparison?.before.get(path) === fileVersion(entry)) continue;
+          states.push([path, entry.target]);
+        } else {
+          // Only name deletions that would still be shared under the current rules.
+          if (comparison && (comparison.before.get(path) === "missing" || isProtected(path) ||
+              ignored.has(path) || unknown.has(path) ||
+              parents(path).some(at => excluded.has(folded(at)) || ruled.has(at) || shared.get(at)?.type === "link"))) {
+            continue;
+          }
+          states.push([path, null]);
+        }
+        comparison?.changed.push(path);
       }
       stillCurrent(actor, view);
       return states.length ? createHash("sha256").update(JSON.stringify([tree, states])).digest("hex") : null;

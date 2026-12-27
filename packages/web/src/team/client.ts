@@ -10,7 +10,14 @@ import { useEffect, useRef, useState } from "react";
 export type Body<T extends TeamResponse["type"]> = Extract<TeamResponse, { type: T }>["body"];
 export type Preview = Body<"preview">;
 export type Owned = { share: string; project: string; covered?: string[]; ended: boolean; policy: number };
-export type Entry = { share: string; connected: boolean; unsaved?: boolean; stopped?: boolean; leaving?: boolean; reason?: string };
+export type Entry = {
+  share: string;
+  connected: boolean;
+  unsaved?: boolean;
+  stopped?: boolean;
+  leaving?: boolean;
+  reason?: string;
+};
 export type TeamStatus = {
   configured: true;
   ordinary?: boolean;
@@ -40,7 +47,7 @@ export async function call<T = void>(op: string, args: object = {}): Promise<T> 
 
 export async function teamStatus() {
   if (!teamBridge()) return null;
-  const status = await call<TeamStatus | { configured: false }>("status").catch(error => {
+  const status = await call<TeamStatus | { configured: false }>("status").catch((error) => {
     if (error instanceof Error && error.message === "unsupported") return null;
     throw error;
   });
@@ -101,7 +108,12 @@ export function issue(error: unknown): string {
   }
 }
 
-export function request(share: string, action: TeamRequest["action"], body: object, id?: string): TeamRequest {
+export function request(
+  share: string,
+  action: TeamRequest["action"],
+  body: object,
+  id?: string
+): TeamRequest {
   return TeamRequestSchema.parse({ version: 1, share, request: id ?? crypto.randomUUID(), action, body });
 }
 
@@ -176,4 +188,48 @@ export function useAction(describe = issue) {
     }
   }
   return { run, busy, error };
+}
+
+export type Session = { share: string; owner: boolean };
+export async function teamRequest(
+  session: Session,
+  action: TeamRequest["action"],
+  body: object,
+  id?: string
+) {
+  const { share } = session;
+  const message = request(share, action, body, id);
+  const answer = session.owner
+    ? (await answers(message)).at(-1)
+    : await call<TeamResponse>("request", { share, action, body, request: message.request });
+  if (!answer || "seq" in answer || answer.share !== share || answer.request !== message.request)
+    throw new Error("invalid");
+  if (answer.type === "error") throw new Error(answer.body.code);
+  return answer;
+}
+
+export function liveRequest(session: Session, action: "history" | "typing", body: object) {
+  const { share } = session;
+  const message = request(share, action, body);
+  return session.owner
+    ? call("owner.send", { share, message })
+    : call("request", { share, action, body, request: message.request });
+}
+
+export async function replay(
+  session: Session,
+  receive: (events: TeamEvent[]) => void,
+  current: () => boolean
+) {
+  const { share } = session;
+  if (!session.owner) return call("replay", { share });
+  let after = 0;
+  while (current()) {
+    const page = await sendTeam(request(share, "history", { of: "events", after, limit: 500 }));
+    if (!current()) return;
+    for (const event of page) if (event.seq !== ++after) throw new Error("stale");
+    receive(page);
+    if (page.length < 500) break;
+  }
+  if (current()) await liveRequest(session, "history", { of: "pending" });
 }

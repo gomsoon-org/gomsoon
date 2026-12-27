@@ -1,3 +1,6 @@
+import { Sheet } from "./Sheet";
+import { TeamChat } from "./TeamChat";
+import { Changes } from "./Changes";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { WorkspaceRecord } from "@gomsoon/protocol";
 import { Account, Connection, JoinPanel } from "./JoinPanel";
@@ -25,9 +28,14 @@ export function canInvite(consent: boolean, ready: boolean) {
 }
 
 export async function startSharing(
-  project: string, preview: Preview, consent: boolean, current: () => boolean, signal?: AbortSignal
+  project: string,
+  preview: Preview,
+  consent: boolean,
+  current: () => boolean,
+  signal?: AbortSignal
 ) {
-  if (!consent || preview.runs || preview.automations || !preview.trees.length) throw new Error("not_allowed");
+  if (!consent || preview.runs || preview.automations || !preview.trees.length)
+    throw new Error("not_allowed");
   await prepare();
   if (!canInvite(consent, current()) || signal?.aborted) throw new Error("interrupted");
   const id = crypto.randomUUID();
@@ -39,7 +47,13 @@ export async function startSharing(
   };
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const result = await owner("unshared", "share", { op: "start", project, preview: preview.preview }, "accepted", id);
+    const result = await owner(
+      "unshared",
+      "share",
+      { op: "start", project, preview: preview.preview },
+      "accepted",
+      id
+    );
     return result.share;
   } finally {
     signal?.removeEventListener("abort", cancel);
@@ -114,7 +128,9 @@ export function SharePanel({ project, preview, close, started, checkStatus }: Pr
         ))}
       </details>
       {!!preview.omitted && (
-        <p className="team-warning">{preview.omitted} entries aren’t listed. Sharing rules still apply to them.</p>
+        <p className="team-warning">
+          {preview.omitted} entries aren’t listed. Sharing rules still apply to them.
+        </p>
       )}
       {!!preview.unplaced && <p>{preview.unplaced} workspaces could not be placed.</p>}
       <p className="team-warning">
@@ -127,8 +143,8 @@ export function SharePanel({ project, preview, close, started, checkStatus }: Pr
         <p role="alert">Pause {count(preview.automations, "automation")}, then refresh.</p>
       )}
       <label>
-        <input type="checkbox" disabled={busy} checked={agree} onChange={(e) => setAgree(e.target.checked)} />I
-        agree to share this history and these files, including future worktrees.
+        <input type="checkbox" disabled={busy} checked={agree} onChange={(e) => setAgree(e.target.checked)} />
+        I agree to share this history and these files, including future worktrees.
       </label>
       {busy && <p role="status">Preparing isolated Linux. The first setup may download an image.</p>}
       {error && <p role="alert">{error}</p>}
@@ -202,60 +218,6 @@ function Review(props: Props) {
   );
 }
 
-function Sheet({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const node = dialog.current!;
-    const previous = document.activeElement;
-    node.showModal();
-    return () => {
-      node.close();
-      if (previous instanceof HTMLElement) previous.focus();
-    };
-  }, []);
-  return (
-    <dialog
-      className="team-sheet"
-      ref={dialog}
-      aria-labelledby="team-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        close();
-      }}
-      onKeyDown={(e) => e.stopPropagation()}
-    >
-      <header>
-        <svg
-          viewBox="0 0 24 24"
-          width="21"
-          height="21"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.7"
-          aria-hidden="true"
-        >
-          <circle cx="9" cy="8" r="4" />
-          <path d="M2 21c0-8 14-8 14 0M19 5v8m-4-4h8" />
-        </svg>
-        <h2 id="team-title">{title}</h2>
-        <button aria-label="Close" onClick={close}>
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 18 18"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            aria-hidden="true"
-          >
-            <path d="M3 3l12 12M3 15L15 3" />
-          </svg>
-        </button>
-      </header>
-      {children}
-    </dialog>
-  );
-}
-
 function Ended({ share }: { share: string }) {
   const [items, setItems] = useState<Omit<Body<"held">, "next">[]>();
   const [error, setError] = useState("");
@@ -276,6 +238,11 @@ function Ended({ share }: { share: string }) {
           <div className="team-row" key={item.change}>
             {item.reason.replaceAll("_", " ")}
             <small>{item.unlisted ? "Files unavailable" : count(item.files.length, "file")}</small>
+            <Changes
+              session={{ share, owner: true }}
+              ended={item}
+              close={() => setItems((prev) => prev?.filter((i) => i.change !== item.change))}
+            />
           </div>
         ))
       )}
@@ -310,12 +277,18 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
     refresh();
   };
   const shown = useRef<string | null>(null);
-  const workspaceIds = JSON.stringify(projects.map(p => p.id));
-  const ownerId = view?.kind === "owner" ? view.share : undefined;
+  const workspaceIds = JSON.stringify(projects.map((p) => p.id));
+  const [room, setRoom] = useState<{ share: string; owner: boolean }>();
+  const ownerId = room?.owner ? room.share : view?.kind === "owner" ? view.share : undefined;
+  const enter = (share: string, owner: boolean) => {
+    setRoom({ share, owner });
+    setView(undefined);
+  };
 
   useEffect(() => {
     if (!enabled) {
       setView(undefined);
+      setRoom(undefined);
       setStatus(null);
       setStatusError(false);
       return;
@@ -357,6 +330,9 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
           setNames((prev) => ({ ...prev, [u.share]: name }));
         }
       } else if (u.type === "status" && u.share) {
+        if (u.state !== "connected") setLimits((prev) => ({ ...prev, ["message:" + u.share]: [] }));
+        if (u.state === "left" || u.state === "refused")
+          setRoom((r) => (!r?.owner && r?.share === u.share ? undefined : r));
         setReasons((prev) => ({ ...prev, [u.share!]: u.reason }));
         if (u.state === "left" || u.state === "refused") {
           setNames((prev) => ({ ...prev, [u.share!]: "" }));
@@ -372,45 +348,49 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   useEffect(() => {
     if (!enabled || !teamBridge()) return;
     let live = true;
-    void teamStatus().then((next) => {
-      if (!live) return;
-      setStatusError(false);
-      setStatus(next);
-      if (!next) {
-        setView(undefined);
-        return;
-      }
-      if (next.invitation && shown.current !== next.invitation) {
-        shown.current = next.invitation;
-        setView({ kind: "join", link: next.invitation });
-      }
-      for (const { share, ended } of next.owned)
-        if (!ended) {
-          void call<Invite[]>("owner.invites", { share })
-            .then((items) => {
-              if (live && Array.isArray(items))
-                setInvites((prev) => ({
-                  ...prev,
-                  [share]: [
-                    ...(prev[share] ?? []).filter((i) => i.link),
-                    ...items.filter((i) => !prev[share]?.some((old) => old.link && old.invite === i.invite)),
-                  ],
-                }));
-            })
-            .catch(() => {
-              if (live) setNotice("Couldn’t refresh outstanding invitations.");
-            });
-          void call<{ body: Body<"claimant"> }[]>("owner.claims", { share })
-            .then((list) => {
-              if (live) setClaims((prev) => ({ ...prev, [share]: list.map((c) => c.body) }));
-            })
-            .catch(() => {
-              if (live) setNotice("Couldn’t refresh requests. Try again.");
-            });
+    void teamStatus()
+      .then((next) => {
+        if (!live) return;
+        setStatusError(false);
+        setStatus(next);
+        if (!next) {
+          setView(undefined);
+          return;
         }
-    }).catch(() => {
-      if (live) setStatusError(true);
-    });
+        if (next.invitation && shown.current !== next.invitation) {
+          shown.current = next.invitation;
+          setView({ kind: "join", link: next.invitation });
+        }
+        for (const { share, ended } of next.owned)
+          if (!ended) {
+            void call<Invite[]>("owner.invites", { share })
+              .then((items) => {
+                if (live && Array.isArray(items))
+                  setInvites((prev) => ({
+                    ...prev,
+                    [share]: [
+                      ...(prev[share] ?? []).filter((i) => i.link),
+                      ...items.filter(
+                        (i) => !prev[share]?.some((old) => old.link && old.invite === i.invite)
+                      ),
+                    ],
+                  }));
+              })
+              .catch(() => {
+                if (live) setNotice("Couldn’t refresh outstanding invitations.");
+              });
+            void call<{ body: Body<"claimant"> }[]>("owner.claims", { share })
+              .then((list) => {
+                if (live) setClaims((prev) => ({ ...prev, [share]: list.map((c) => c.body) }));
+              })
+              .catch(() => {
+                if (live) setNotice("Couldn’t refresh requests. Try again.");
+              });
+          }
+      })
+      .catch(() => {
+        if (live) setStatusError(true);
+      });
     return () => {
       live = false;
     };
@@ -430,7 +410,9 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
     return () => {
       live = false;
       setOpened("");
-      void call("owner.close", { share: ownerId }).catch(() => setNotice("Couldn’t close the owner connection."));
+      void call("owner.close", { share: ownerId }).catch(() =>
+        setNotice("Couldn’t close the owner connection.")
+      );
     };
   }, [enabled, ownerId]);
 
@@ -446,12 +428,17 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   }, [enabled, connected]);
 
   if (!enabled) return {};
-  const warning = statusError || status?.storageError ? (
-    <div className="team-actions" role="alert">
-      {statusError ? "Couldn’t refresh team access." : "Couldn’t read saved memberships. Check the key store."}
-      <button className="ws-btn" onClick={refresh}>Retry</button>
-    </div>
-  ) : null;
+  const warning =
+    statusError || status?.storageError ? (
+      <div className="team-actions" role="alert">
+        {statusError
+          ? "Couldn’t refresh team access."
+          : "Couldn’t read saved memberships. Check the key store."}
+        <button className="ws-btn" onClick={refresh}>
+          Retry
+        </button>
+      </div>
+    ) : null;
   if (!status) return { trigger: warning };
   const name = (id: string) => projects.find((p) => p.id === id)?.name ?? id;
   const current = status.owned.find((o) => covers(o, selected?.id));
@@ -488,7 +475,25 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       )}
     </div>
   );
-  if (!view) return { trigger };
+  const chat = room && (
+    <TeamChat
+      key={room.owner + ":" + room.share}
+      session={room}
+      connected={
+        !statusError &&
+        (room.owner
+          ? opened === room.share && status.owned.some((o) => o.share === room.share && !o.ended)
+          : status.shares.some((e) => e.share === room.share && e.connected && !e.leaving))
+      }
+      close={() => {
+        setRoom(undefined);
+        setView({ kind: room.owner ? "owner" : "member", share: room.share });
+      }}
+      account={() => setView({ kind: room.owner ? "owner" : "member", share: room.share, account: true })}
+      refresh={refresh}
+    />
+  );
+  if (!view) return { trigger, chat };
 
   const menu = () => {
     refresh();
@@ -514,13 +519,16 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
               Use ordinary connection limits
             </label>
             <small>
-              Off asks the setup server for the operator exception on new connections. Project permissions stay the
-              same.
+              Off asks the setup server for the operator exception on new connections. Project permissions
+              stay the same.
             </small>
           </>
         )}
         {status.invitation && (
-          <button className="ws-btn active" onClick={() => setView({ kind: "join", link: status.invitation })}>
+          <button
+            className="ws-btn active"
+            onClick={() => setView({ kind: "join", link: status.invitation })}
+          >
             Open invitation
           </button>
         )}
@@ -536,8 +544,13 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
           </button>
         ))}
         {status.shares.map((e) => (
-          <button className="team-link" key={e.share} onClick={() => setView({ kind: "member", share: e.share })}>
-            {names[e.share] || e.share} · {e.unsaved && !e.leaving && "Temporary · "}{e.leaving ? "Leaving" : e.connected ? "Connected" : "Disconnected"}
+          <button
+            className="team-link"
+            key={e.share}
+            onClick={() => setView({ kind: "member", share: e.share })}
+          >
+            {names[e.share] || e.share} · {e.unsaved && !e.leaving && "Temporary · "}
+            {e.leaving ? "Leaving" : e.connected ? "Connected" : "Disconnected"}
           </button>
         ))}
         {!other && <p>Open an invitation on this Mac to join a workspace.</p>}
@@ -580,7 +593,9 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
           setPreviews((prev) => ({ ...prev, [share]: preview }));
           refresh();
           if (late) {
-            setLateNotice("Sharing is on for " + view.project.name + ". The start completed before cancellation.");
+            setLateNotice(
+              "Sharing is on for " + view.project.name + ". The start completed before cancellation."
+            );
           } else {
             setView({ kind: "owner", share });
           }
@@ -591,7 +606,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
     const { share, kind } = view;
     const entry = status.shares.find((e) => e.share === share);
     const project = status.owned.find((o) => o.share === share);
-    const back = () => setView({ kind, share });
+    const back = () => setView(room ? undefined : { kind, share });
     const account = () => setView({ kind, share, account: true });
     if (kind === "ended") {
       title = "Held changes";
@@ -616,6 +631,9 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       body = (
         <>
           <b>{name(project.project)}</b>
+          <button className="ws-btn primary" disabled={opened !== share} onClick={() => enter(share, true)}>
+            Open team chat
+          </button>
           <MemberPanel
             key={share}
             share={share}
@@ -632,7 +650,10 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
               setView({ kind: "ended", share });
             }}
             resolveOrigin={(origin) =>
-              setOrigins((prev) => ({ ...prev, [share]: prev[share]?.filter((o) => o.origin !== origin) ?? [] }))
+              setOrigins((prev) => ({
+                ...prev,
+                [share]: prev[share]?.filter((o) => o.origin !== origin) ?? [],
+              }))
             }
           />
         </>
@@ -641,11 +662,16 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       title = entry.leaving
         ? "Leaving project"
         : entry.connected
-        ? names[share] || "Shared workspace"
-        : "Host unavailable";
+          ? names[share] || "Shared workspace"
+          : "Host unavailable";
       body = (
         <>
           <Connection key={share} entry={{ ...entry, reason: reasons[share] }} refresh={refresh} />
+          {entry.connected && !entry.leaving && (
+            <button className="ws-btn primary" onClick={() => enter(share, false)}>
+              Open team chat
+            </button>
+          )}
           {entry.connected && !entry.leaving && (
             <button className="team-link" onClick={account}>
               Your account
@@ -670,12 +696,18 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   }
   return {
     trigger,
+    chat,
     panel: (
       <Sheet title={title} close={close}>
         {warning}
-        {lateNotice && view.kind !== "join" && <div role="status">{lateNotice}
-          <button className="team-link" onClick={() => setLateNotice("")}>Dismiss</button>
-        </div>}
+        {lateNotice && view.kind !== "join" && (
+          <div role="status">
+            {lateNotice}
+            <button className="team-link" onClick={() => setLateNotice("")}>
+              Dismiss
+            </button>
+          </div>
+        )}
         {notice && view.kind !== "join" && <p role="status">{notice}</p>}
         {body}
       </Sheet>

@@ -23,7 +23,7 @@ import { closeTeam, actorFor, leave, memberLogin, removeMember } from "./roster.
 import { openTeam, transact } from "./journal.js";
 import { createSharing, type Sharing, type SharingHost } from "./share.js";
 import { replay, watch } from "./timeline.js";
-import { accept, archive, canStop, collected, createTurns, restore, type TurnsHost } from "./turns.js";
+import { accept, archive, chatContext, canStop, collected, createTurns, restore, type TurnsHost } from "./turns.js";
 
 const host = vi.hoisted(() => ({
   openGuest: undefined as unknown as (run: string, image: string) => Promise<unknown>,
@@ -328,6 +328,29 @@ const connect = (actor: Actor) => {
 };
 const waits = async (actor: Actor) => eventTypes(await history(actor, 0), "permission")
   .map((event) => (event.body as { state: string }).state);
+
+it("compares only successful file tools against the copy they saw, even during a live turn", async () => {
+  const h = await shared();
+  const run = await accept(h.member, send(h.member, "Read it"));
+  const chat = await chatOf(h.member, run);
+  const only = await turn(0);
+  expect(await only.tool("read_file", { path: "src/app.ts" })).toMatchObject({ success: true });
+  await until(async () => (await history(h.owner, 0)).some(e =>
+    e.type === "chat" && e.body.of === "tool" && e.body.status === "done"));
+  const context = () => chatContext(h.member, "ws-1", chat);
+  expect((await context()).version).toBeNull();
+  await writeFile(join(h.repo, "src/app.ts"), "external edit");
+  const changed = await context();
+  expect(changed.paths).toEqual(["src/app.ts"]);
+  only.finish();
+  await ended(h.share, run);
+  expect(await context()).toEqual(changed);
+  await writeFile(join(h.repo, ".gomsoonignore"), "src/app.ts\n");
+  expect((await context()).paths).toEqual([]);
+  await rm(join(h.repo, ".gomsoonignore"));
+  await rm(join(h.repo, "src/app.ts"));
+  expect((await context()).paths).toEqual(["src/app.ts"]);
+});
 
 describe("who may stop a run", () => {
   it("does not transfer approval to a different member", () => {
