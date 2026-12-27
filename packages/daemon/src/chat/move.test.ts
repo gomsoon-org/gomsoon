@@ -127,7 +127,15 @@ it.each(["claude", "codex", "gemini", "antigravity"] as const)(
     const cwd = join(root, "b");
     const moved = await move(id, "b");
     expect(updates).toEqual([moved.revision]);
-    expect(moved).toMatchObject({ ...binding, sessionId: id, nativeId: native, messages: first.messages, mode: "ask", cwd });
+    // This fixture retained the visible transcript but omitted private provider anchors.
+    // Keep every message field except the action that no longer has a restore point.
+    const messages = first.messages.map(({ rewind, ...message }) => {
+      expect(rewind).toBe(provider === "codex" && message.role === "user" ? "conversation" : undefined);
+      return message;
+    });
+    expect(moved).toMatchObject({ ...binding, sessionId: id, nativeId: native, mode: "ask", cwd });
+    expect(moved.messages).toEqual(messages);
+    expect(moved.messages.some(m => m.rewind)).toBe(false);
     const resumed = await send(id);
     expect(resumed.status).toBe("idle");
     expect(resumed.pendingDirectoryChange).toBeUndefined();
