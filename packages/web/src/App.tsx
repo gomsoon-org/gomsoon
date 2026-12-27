@@ -1782,6 +1782,9 @@ export function App() {
           onBackToWorkspace={() => setActiveView("workspace")}
           onOpenCommandCenter={openSearch}
           onPairingLink={offerPairing}
+          onSessionsImported={async () => {
+            await loadStateFromHttp();
+          }}
         />
       ) : (
         <div
