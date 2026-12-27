@@ -28,6 +28,8 @@ import type {
 const DEFAULT_CLAUDE_DISCOVERY_TIMEOUT_MS = 10_000;
 // Give Claude Code time to finish any OAuth refresh after stdin closes.
 const CLAUDE_EXIT_GRACE_MS = 60_000;
+// Each answer takes milliseconds. A CLI that stays silent must not hold up the model list.
+const DEFAULTS_TIMEOUT_MS = 2_000;
 const DISCOVERY_CWD_PREFIX = "gomsoon-claude-discovery-";
 const PLACEHOLDER_MODEL_IDS = new Set(["<synthetic>"]);
 
@@ -47,6 +49,7 @@ interface RawClaudeModel {
   description?: string;
   supportsEffort?: boolean;
   supportedEffortLevels?: string[];
+  supportsAutoMode?: boolean;
 }
 
 function parseRawClaudeModels(rawModels: unknown): RawClaudeModel[] {
@@ -94,8 +97,19 @@ function parseRawClaudeModels(rawModels: unknown): RawClaudeModel[] {
       supportsEffort:
         typeof item["supportsEffort"] === "boolean" ? item["supportsEffort"] : undefined,
       supportedEffortLevels: supportedEffortLevels as string[] | undefined,
+      supportsAutoMode:
+        typeof item["supportsAutoMode"] === "boolean" ? item["supportsAutoMode"] : undefined,
     };
   });
+}
+
+/** The short name with its version, which Claude Code gives at the start of the description. */
+function modelName({ displayName, description }: RawClaudeModel): string | undefined {
+  const name = displayName?.trim();
+  const versioned = description?.split(" · ")[0]?.trim();
+  return name && versioned && versioned.startsWith(`${name} `) && /^[\d.]+$/.test(versioned.slice(name.length + 1))
+    ? versioned
+    : name;
 }
 
 export function parseClaudeControlModels(rawModels: unknown): ModelDescriptor[] {
@@ -118,7 +132,8 @@ export function parseClaudeControlModels(rawModels: unknown): ModelDescriptor[] 
     const reasoningLevels = entry.supportedEffortLevels ?? [];
     const supportsReasoningEffort =
       entry.supportsEffort ?? reasoningLevels.length > 0;
-    const label = entry.displayName?.trim() || id;
+    const label = modelName(entry) || id;
+    const aliases = isDefaultEntry || entry.value === id ? undefined : [entry.value];
 
     const existing = byId.get(id);
     if (!existing) {
@@ -132,6 +147,8 @@ export function parseClaudeControlModels(rawModels: unknown): ModelDescriptor[] 
           isDefault: isDefaultEntry,
           supportsReasoningEffort,
           reasoningLevels,
+          aliases,
+          supportsAutoMode: entry.supportsAutoMode,
         }),
       );
       continue;
@@ -155,6 +172,8 @@ export function parseClaudeControlModels(rawModels: unknown): ModelDescriptor[] 
         isDefault: existing.isDefault || defaultAliasTarget.has(id),
         supportsReasoningEffort: existing.supportsReasoningEffort || supportsReasoningEffort,
         reasoningLevels: nextLevels,
+        aliases: aliases ? [...(existing.aliases ?? []), ...aliases] : existing.aliases,
+        supportsAutoMode: existing.supportsAutoMode ?? entry.supportsAutoMode,
       }),
     );
   }
@@ -224,6 +243,57 @@ function mergeClaudeSettingsModels(
     }
   }
   return merged;
+}
+
+/**
+ * Marks the model Claude Code starts with and the effort it runs each model at, which its catalog
+ * leaves out. A CLI that cannot say leaves the catalog as it is.
+ */
+async function readClaudeDefaults(
+  client: NdjsonProcessClient,
+  models: ModelDescriptor[],
+  signal: AbortSignal,
+): Promise<ModelDescriptor[]> {
+  const limited = AbortSignal.any([signal, AbortSignal.timeout(DEFAULTS_TIMEOUT_MS)]);
+  let sent = 0;
+  const ask = async (request: Record<string, unknown>): Promise<Record<string, unknown> | null> => {
+    const id = `gomsoon-defaults-${++sent}`;
+    client.sendRaw({ type: "control_request", request_id: id, request });
+    const answer = await client.waitForMessage(
+      (msg) =>
+        msg["type"] === "control_response" &&
+        isRecord(msg["response"]) &&
+        msg["response"]["request_id"] === id,
+      limited,
+    );
+    const body = answer["response"];
+    if (!isRecord(body) || body["subtype"] === "error") return null;
+    return isRecord(body["response"]) ? body["response"] : {};
+  };
+  const applied = async (): Promise<Record<string, unknown> | null> => {
+    const settings = await ask({ subtype: "get_settings" });
+    return settings && isRecord(settings["applied"]) ? settings["applied"] : null;
+  };
+  try {
+    const start = await applied();
+    if (!start) return models;
+    const known = models.some((model) => model.id === start["model"]);
+    const result: ModelDescriptor[] = [];
+    for (const model of models) {
+      const switched = await ask({ subtype: "set_model", model: model.id });
+      const effort = switched && (await applied())?.["effort"];
+      result.push({
+        ...model,
+        isDefault: known ? model.id === start["model"] : model.isDefault,
+        ...(typeof effort === "string" && model.reasoningLevels.includes(effort)
+          ? { defaultReasoningLevel: effort }
+          : {}),
+      });
+    }
+    return result;
+  } catch {
+    return models;
+  }
 }
 
 async function removeDiscoveryDir(dirPath: string | undefined): Promise<void> {
@@ -349,7 +419,11 @@ export class ClaudeProviderAdapter implements ProviderAdapter {
 
       return {
         binaryPath,
-        models: mergeClaudeSettingsModels(discoveredModels, settingsModels),
+        models: await readClaudeDefaults(
+          client,
+          mergeClaudeSettingsModels(discoveredModels, settingsModels),
+          signal,
+        ),
       };
     } finally {
       cleanup();

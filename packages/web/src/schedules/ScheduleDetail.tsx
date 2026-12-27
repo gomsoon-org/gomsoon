@@ -7,7 +7,6 @@ import type {
   ScheduleRun,
   WorkspaceRecord,
 } from "@gomsoon/protocol";
-import { AUTO_MODE_META } from "../components/ChatTimeline";
 import { modeText } from "../lib/chat-options";
 import { PROVIDER_LABELS } from "../lib/provider-labels";
 import { modelOptions } from "../lib/providers";
@@ -43,16 +42,13 @@ function chips(
   const listed = modelOptions(schedule.provider, models, schedule.model ?? undefined);
   const model = listed.find((m) => m.id === schedule.model)?.label ?? schedule.model;
   const provider = PROVIDER_LABELS[schedule.provider];
-  const mode =
-    schedule.mode === "auto"
-      ? AUTO_MODE_META[schedule.provider].label
-      : modeText(schedule.provider, schedule.mode).label;
+  const mode = `Permissions: ${modeText(schedule.provider, schedule.mode).label}`;
   const limit = schedule.maxRuns;
   return [
     workspaces.find((w) => w.cwd === schedule.cwd)?.name ?? schedule.cwd,
     model ? `${provider} · ${model}` : provider,
     ...(schedule.reasoningEffort ? [`${schedule.reasoningEffort} effort`] : []),
-    `${mode} mode`,
+    mode,
     schedule.timeZone,
     ...(limit === null ? [] : [`${schedule.runCount} of ${limit} runs used`]),
     ...(schedule.endDate

@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import {
   ACCESS_RANK,
   CreateScheduleRequestSchema,
+  defaultScheduleMode,
   type PermissionMode,
   localDate,
   nextRunAfter,
@@ -231,7 +232,10 @@ export class ScheduleService {
       const schedule: Schedule = {
         ...input,
         name: input.name || null,
-        mode: supportedMode(input.provider, input.mode),
+        mode: supportedMode(
+          input.provider,
+          input.mode ?? defaultScheduleMode(input.provider),
+        ),
         id: `sch-${randomUUID().replaceAll("-", "").slice(0, 12)}`,
         status: "active",
         nextRunAt: null,

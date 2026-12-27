@@ -1,4 +1,5 @@
 import {
+  accessModesFor,
   CHAT_PROVIDER_IDS,
   ProviderCatalogSnapshotSchema,
   type AgentProfile,
@@ -126,6 +127,7 @@ export class ProviderRegistry {
         available: false,
         binaryPath: null,
         models: [],
+        accessModes: accessModesFor(provider),
         discoveredAt,
         error: {
           code: "disabled",
@@ -173,6 +175,7 @@ export class ProviderRegistry {
         binaryPath: result.binaryPath,
         models,
         discoveredAt,
+        accessModes: accessModesFor(provider),
       });
       return snapshot;
     } catch (error) {
@@ -185,6 +188,7 @@ export class ProviderRegistry {
         available: false,
         binaryPath: null,
         models: [],
+        accessModes: accessModesFor(provider),
         discoveredAt,
         error: toProviderStatusError(provider, error, secretValues),
       });

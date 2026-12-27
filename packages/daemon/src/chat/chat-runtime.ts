@@ -24,6 +24,7 @@ import {
   type ImportedSessionRecord,
   type PermissionDecision,
   type PermissionMode,
+  defaultMode,
   supportedMode,
   type UpdateChatSettingsRequest,
   type PermissionRequest,
@@ -53,6 +54,7 @@ import { generateBranchName, type NamingLaunch, type StartBranchNaming } from ".
 import { nestedRepositories } from "../worktrees/inspect.js";
 import { describeGit } from "../worktrees/describe.js";
 import {
+  buildProviderHandoff,
   buildStructuredContextHandoff,
   classifyProviderError,
   findClaudeSessionJsonl,
@@ -97,6 +99,7 @@ import {
   type StoredAttachment,
 } from "../attachments/store.js";
 import {
+  collectAllSecretValues,
   collectProviderSecretValues,
   createProviderEnv,
   isRecord,
@@ -199,6 +202,15 @@ export class ChatAccessChangedError extends Error {
   }
 }
 
+/** The chat runs on another provider or mode than the device that wrote the message saw. */
+export class ChatMovedError extends ChatAccessChangedError {
+  constructor(current: PermissionMode, requested: PermissionMode) {
+    super(current, requested);
+    this.message =
+      "This chat was changed on another device, so the message was not sent. Check its AI and permission and send again.";
+  }
+}
+
 /** A reply that is not finished keeps what it started with, so that is not changed under it. */
 export class ChatSettingsHeldError extends Error {
   constructor(message: string) {
@@ -281,6 +293,16 @@ interface PendingPermissionEntry {
   resolve: (decision: PermissionDecision) => void;
 }
 
+interface TurnInput {
+  /** What the provider is sent, which begins with the conversation so far after a switch. */
+  prompt: string;
+  /** The user's own message, when that is not the whole prompt. */
+  request?: string;
+  mode: PermissionMode;
+  model?: string;
+  reasoningEffort?: string;
+}
+
 interface ActiveTurnRun {
   /** Bound to the first launch, never to a quota retry or a different account. */
   onFirstLaunch?: (launch: NamingLaunch) => void;
@@ -334,6 +356,36 @@ async function codexWebSearchSetting(env: Record<string, string>): Promise<"cach
   return /^\s*web_search\s*=\s*["']disabled["']/m.test(topLevel) ? "disabled" : "cached";
 }
 
+/** What Claude Code calls each mode. `full` is Codex's own. */
+const CLAUDE_MODES: Record<PermissionMode, string> = {
+  plan: "plan",
+  ask: "manual",
+  edits: "acceptEdits",
+  review: "auto",
+  auto: "bypassPermissions",
+  full: "bypassPermissions",
+};
+
+/** What each ACP agent calls each mode. Antigravity skips permissions through a flag instead. */
+const ACP_MODES: Record<"gemini" | "antigravity", Record<PermissionMode, string>> = {
+  gemini: {
+    plan: "plan",
+    ask: "default",
+    edits: "autoEdit",
+    review: "default",
+    auto: "yolo",
+    full: "yolo",
+  },
+  antigravity: {
+    plan: "plan",
+    ask: "default",
+    edits: "accept-edits",
+    review: "auto",
+    auto: "auto",
+    full: "auto",
+  },
+};
+
 /** Whether the sandbox Codex reports allows more than the mode does. */
 async function opensSandbox(sandbox: unknown, cwd: string, mode: PermissionMode): Promise<boolean> {
   if (!isRecord(sandbox)) return false;
@@ -350,8 +402,16 @@ async function opensSandbox(sandbox: unknown, cwd: string, mode: PermissionMode)
 /** What a request leaves a chat's model, effort and access mode at. */
 function resolveSettings(
   state: ChatSessionState,
-  request: UpdateChatSettingsRequest,
+  request: UpdateChatSettingsRequest & { provider?: ChatSessionProvider },
 ): { mode: PermissionMode; model?: string; reasoningEffort?: string } {
+  if (request.provider && request.provider !== state.provider) {
+    // Another provider knows neither the model nor the effort. Its mode is never a wider one.
+    return {
+      mode: supportedMode(request.provider, request.mode ?? state.mode ?? "auto"),
+      model: request.model ?? undefined,
+      reasoningEffort: request.reasoningEffort ?? undefined,
+    };
+  }
   const model = request.model === null ? undefined : (request.model ?? state.model);
   // An effort belongs to the model it was chosen for.
   const reasoningEffort =
@@ -1003,6 +1063,11 @@ export class ChatRuntimeManager {
     return collectProviderSecretValues(provider, this.options.getConfig(), this.options.baseEnv);
   }
 
+  /** For text that can come from a time when the chat ran on another provider. */
+  private allSecrets(): string[] {
+    return collectAllSecretValues(this.options.getConfig(), this.options.baseEnv);
+  }
+
   private sanitizeErrorText(provider: ChatSessionProvider, message: string): string {
     const redacted = redactOnboardingText(message, this.getSecretsForProvider(provider)).trim();
     return redacted.length <= 512 ? redacted : `${redacted.slice(0, 509)}...`;
@@ -1066,6 +1131,46 @@ export class ChatRuntimeManager {
         ? agyModelId(settings.model, settings.reasoningEffort)
         : settings.model;
     state.reasoningEffort = settings.reasoningEffort;
+  }
+
+  /**
+   * Moves a chat to another provider, which starts a session of its own. Until it finishes a reply,
+   * every turn starts over and hands it the conversation again.
+   */
+  private switchProvider(
+    state: ChatSessionState,
+    provider: ChatSessionProvider | undefined,
+  ): (() => void) | undefined {
+    if (!provider || provider === state.provider) {
+      if (state.pendingProviderHandoff) {
+        state.nativeId = null;
+        state.nativeAccountId = null;
+      }
+      return undefined;
+    }
+    const { mode, model, reasoningEffort, nativeId, nativeAccountId, activeAccountId } = state;
+    const before = {
+      provider: state.provider,
+      mode,
+      model,
+      reasoningEffort,
+      nativeId,
+      nativeAccountId,
+      activeAccountId,
+      pendingProviderHandoff: state.pendingProviderHandoff,
+    };
+    for (const message of state.messages) {
+      if (message.role === "assistant") message.provider ??= state.provider;
+    }
+    this.allowedGrantsBySession.delete(state.sessionId);
+    state.provider = provider;
+    state.nativeId = null;
+    state.nativeAccountId = null;
+    state.activeAccountId = null;
+    if (state.messages.some((message) => message.role !== "system")) state.pendingProviderHandoff = true;
+    return () => {
+      Object.assign(state, before);
+    };
   }
 
   /**
@@ -1447,7 +1552,7 @@ export class ChatRuntimeManager {
       nativeId: imported.nativeId,
       title: imported.title,
       cwd: imported.cwd,
-      mode: "auto",
+      mode: defaultMode(imported.provider),
       status: "idle",
       revision: 1,
       activeTurnId: null,
@@ -1504,7 +1609,7 @@ export class ChatRuntimeManager {
           ? agyModelId(request.model, request.reasoningEffort)
           : request.model,
       reasoningEffort: request.reasoningEffort,
-      mode: supportedMode(request.provider, request.mode ?? "auto"),
+      mode: supportedMode(request.provider, request.mode ?? defaultMode(request.provider)),
       status: "idle",
       revision: 1,
       activeTurnId: null,
@@ -1554,9 +1659,17 @@ export class ChatRuntimeManager {
     }
     const chat = state;
     const refuseWiderAccess = (): void => {
-      if (!options.noWiderAccess) return;
       const current = chat.mode ?? "auto";
       const { mode } = resolveSettings(chat, request);
+      const { seen } = request;
+      const moves = Boolean(request.provider && request.provider !== chat.provider);
+      if (seen && (seen.provider !== chat.provider || (moves && seen.mode !== current))) {
+        throw new ChatMovedError(current, mode);
+      }
+      if (!options.noWiderAccess) return;
+      // Modes of two providers do not match up, so the one picked along with the new provider
+      // counts, as long as it was picked for the access the chat still has.
+      if (moves && seen && request.mode) return;
       if (ACCESS_RANK[mode] > ACCESS_RANK[current]) throw new ChatAccessChangedError(current, mode);
     };
     // Checked before anything a refused message must leave alone, such as a quota wait.
@@ -1651,12 +1764,14 @@ export class ChatRuntimeManager {
       toolCalls: [],
       ...(files.length ? { attachments: files.map(toChatAttachment) } : {}),
     };
+    const undoSwitch = this.switchProvider(state, request.provider);
     const assistantMessage: ChatMessage = {
       id: `msg-${randomUUID()}`,
       role: "assistant",
       text: "",
       timestamp: now,
       streaming: true,
+      provider: state.provider,
       toolCalls: [],
     };
 
@@ -1705,6 +1820,7 @@ export class ChatRuntimeManager {
       state.activeTurnId = null;
       state.quotaWait = null;
       state.messages = state.messages.filter((m) => m !== userMessage && m !== assistantMessage);
+      undoSwitch?.();
       this.bumpRevision(state);
       hold?.release();
     };
@@ -2084,7 +2200,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
   ): Promise<void> {
     run.agentTools = this.options.agentTools?.open({
       callerSessionId: state.sessionId,
@@ -2092,6 +2208,17 @@ export class ChatRuntimeManager {
       mode: input.mode,
     });
     try {
+      if (state.pendingProviderHandoff) {
+        input = {
+          ...input,
+          request: input.prompt,
+          prompt: buildProviderHandoff({
+            priorMessages: this.priorTurnMessages(state, assistantMessage),
+            currentUserPrompt: input.prompt,
+            secretValues: this.allSecrets(),
+          }),
+        };
+      }
       const useRoutedAccounts =
         this.turnRouter !== undefined &&
         this.accountManager !== undefined &&
@@ -2140,6 +2267,7 @@ export class ChatRuntimeManager {
         });
       } else {
         delete state.pendingDirectoryChange;
+        delete state.pendingProviderHandoff;
         state.status = "idle";
         state.quotaWait = null;
         const rev = this.bumpRevision(state);
@@ -2210,7 +2338,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
   ): Promise<void> {
     const accountManager = this.accountManager!;
     const turnRouter = this.turnRouter!;
@@ -2309,15 +2437,21 @@ export class ChatRuntimeManager {
           (isMidTurnFailover && state.nativeAccountId === null);
 
         const handoffReason = switchReason ?? "priority_recovery";
-        const buildHandoffPrompt = (): string =>
-          buildStructuredContextHandoff({
-            priorMessages: priorMessagesSnapshot,
-            currentUserPrompt: input.prompt,
+        const startsOver = Boolean(state.pendingProviderHandoff);
+        const buildHandoffPrompt = (): string => {
+          // The prompt already has the conversation in it, with what its tools returned.
+          if (startsOver && !assistantMessage.text.trim() && assistantMessage.toolCalls.length === 0) {
+            return input.prompt;
+          }
+          return buildStructuredContextHandoff({
+            priorMessages: startsOver ? [] : priorMessagesSnapshot,
+            currentUserPrompt: startsOver ? input.prompt : (input.request ?? input.prompt),
             partialAssistantText: assistantMessage.text,
             currentTurnToolCalls: assistantMessage.toolCalls,
             reason: handoffReason,
-            secretValues,
+            secretValues: this.allSecrets(),
           });
+        };
 
         const ctx = {
           state,
@@ -2434,7 +2568,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
   ): Promise<void> {
     const model = agyModelId(input.model, input.reasoningEffort);
     return runAntigravityTurn({
@@ -2458,7 +2592,7 @@ export class ChatRuntimeManager {
             quotaGate: new AgyQuotaGate(),
             ...(isRetry && madeProgress
               ? {
-                  promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
+                  promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.request ?? input.prompt}`,
                 }
               : {}),
           },
@@ -2472,7 +2606,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState;
     assistantMessage: ChatMessage;
     run: ActiveTurnRun;
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
+    input: TurnInput;
     account: { id: string; kind: string };
     accountOverride: ProviderAccountLaunchOverride;
     binaryPath: string;
@@ -2507,13 +2641,12 @@ export class ChatRuntimeManager {
       assistantMessage.text.trim().length > 0 || assistantMessage.toolCalls.length > 0;
     // Redact prompt text when crossing account boundaries so credentials in user prompts
     // never leak to a lower-priority account via native_resume continuationPrompt.
-    const promptForAccount = isCrossAccountSwitch
-      ? redactOnboardingText(input.prompt, secretValues)
-      : input.prompt;
+    const forAccount = (prompt: string): string =>
+      isCrossAccountSwitch ? redactOnboardingText(prompt, secretValues) : prompt;
     const continuationPrompt =
       (isMidTurnFailover || resumedFromWait) && hasPartialProgress
-        ? `Continue fulfilling the previous user request seamlessly from where the interrupted turn left off.\n\nOriginal request:\n${promptForAccount}`
-        : promptForAccount;
+        ? `Continue fulfilling the previous user request seamlessly from where the interrupted turn left off.\n\nOriginal request:\n${forAccount(input.request ?? input.prompt)}`
+        : forAccount(input.prompt);
 
     if (!isCrossAccountSwitch) {
       await this.runClaudeTurn(state, assistantMessage, run, input, {
@@ -2653,7 +2786,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState;
     assistantMessage: ChatMessage;
     run: ActiveTurnRun;
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
+    input: TurnInput;
     account: { id: string };
     accountOverride: ProviderAccountLaunchOverride;
     isCrossAccountSwitch: boolean;
@@ -2694,7 +2827,7 @@ export class ChatRuntimeManager {
       accountId: account.id,
       ...(resumedFromWait && hasPartialProgress
         ? {
-            promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
+            promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.request ?? input.prompt}`,
           }
         : {}),
     });
@@ -2706,7 +2839,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState;
     assistantMessage: ChatMessage;
     run: ActiveTurnRun;
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
+    input: TurnInput;
     account: { id: string; kind: string; label: string };
     accountOverride: ProviderAccountLaunchOverride;
     isCrossAccountSwitch: boolean;
@@ -2742,7 +2875,7 @@ export class ChatRuntimeManager {
         noOtherModelOn,
         ...((resumedFromWait || (provider === "antigravity" && ctx.isMidTurnFailover)) && hasPartialProgress
           ? {
-              promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
+              promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.request ?? input.prompt}`,
             }
           : {}),
       });
@@ -2786,7 +2919,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
@@ -2806,13 +2939,11 @@ export class ChatRuntimeManager {
       "--verbose",
       "--include-partial-messages",
     ];
-    if (input.mode === "auto") {
-      args.push("--permission-mode", "bypassPermissions");
-    } else if (input.mode === "plan") {
-      // Restrict setting sources to user so an untrusted repo cannot bypass Plan via project hooks/allow rules.
-      args.push("--permission-mode", "plan", "--permission-prompt-tool", "stdio", "--setting-sources", "user");
-    } else {
-      args.push("--permission-mode", "manual", "--permission-prompt-tool", "stdio", "--setting-sources", "user");
+    const permissionMode = CLAUDE_MODES[input.mode];
+    args.push("--permission-mode", permissionMode);
+    if (permissionMode !== "bypassPermissions") {
+      // Restrict setting sources to user so an untrusted repo cannot widen a mode via project hooks/allow rules.
+      args.push("--permission-prompt-tool", "stdio", "--setting-sources", "user");
     }
 
     // Isolated accounts have their own config folder, so hand them the user's servers.
@@ -2820,7 +2951,7 @@ export class ChatRuntimeManager {
       execOpts.accountOverride?.kind === "isolated" && this.accountManager
         ? await readUserClaudeMcpServers(this.accountManager.getUserClaudeConfigPath(), state.cwd)
         : {};
-    args.push(...claudeMcpArgs(run.agentTools, userMcpServers));
+    args.push(...claudeMcpArgs(run.agentTools, userMcpServers, input.mode));
 
     if (input.model) {
       args.push("--model", input.model);
@@ -2932,6 +3063,19 @@ export class ChatRuntimeManager {
             child.stdin.end();
             finishErr(new Error("Claude opened a different working directory"));
             return;
+          }
+          if (msg["type"] === "system" && msg["subtype"] === "init" && typeof msg["permissionMode"] === "string") {
+            const started = msg["permissionMode"] === "default" ? "manual" : msg["permissionMode"];
+            if (started !== permissionMode) {
+              run.cancelHook?.();
+              child.stdin.end();
+              finishErr(
+                new Error(
+                  `Claude started in its ${started} mode instead of ${permissionMode}, so the message was stopped. Choose another permission or model and send it again.`,
+                ),
+              );
+              return;
+            }
           }
           const type = msg["type"];
           if (type === "system") {
@@ -3242,7 +3386,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
@@ -3605,9 +3749,10 @@ export class ChatRuntimeManager {
       const approvalPolicy =
         input.mode === "auto" || input.mode === "full"
           ? "never"
-          : input.mode === "plan"
-            ? "on-request"
-            : "untrusted";
+          : input.mode === "ask"
+            ? "untrusted"
+            : "on-request";
+      const approvalsReviewer = input.mode === "review" ? "auto_review" : "user";
       const sandbox =
         input.mode === "full"
           ? "danger-full-access"
@@ -3634,8 +3779,8 @@ export class ChatRuntimeManager {
         sandbox,
         // A thread keeps the writable folders of earlier turns unless they are named again.
         ...(input.mode === "full" ? {} : { runtimeWorkspaceRoots: [state.cwd] }),
-        // The person approves, never Codex's own reviewer.
-        ...(approvalPolicy === "never" ? {} : { approvalsReviewer: "user" }),
+        // The person approves, unless the chat is in the mode where Codex's own reviewer does.
+        ...(approvalPolicy === "never" ? {} : { approvalsReviewer }),
       };
 
       let threadRes: unknown;
@@ -3662,6 +3807,15 @@ export class ChatRuntimeManager {
       if (input.mode !== "full" && isRecord(threadRes) && (await opensSandbox(threadRes["sandbox"], state.cwd, input.mode))) {
         throw new Error(
           "Codex did not close its sandbox for this chat, so the message was not sent. Update Codex and try again.",
+        );
+      }
+      const { approvalPolicy: policy, approvalsReviewer: reviewer } = isRecord(threadRes) ? threadRes : {};
+      if (
+        (typeof policy === "string" && policy !== approvalPolicy) ||
+        (approvalPolicy !== "never" && typeof reviewer === "string" && reviewer !== approvalsReviewer)
+      ) {
+        throw new Error(
+          "Codex did not use the permission this chat is set to, so the message was not sent. Choose another permission and send it again.",
         );
       }
 
@@ -3725,7 +3879,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
     execOpts: ProviderTurnExecutionOptions,
   ): Promise<void> {
     const args = [...prefixArgs];
@@ -3741,8 +3895,9 @@ export class ChatRuntimeManager {
         args.push("-c", `projects.${JSON.stringify(projectPath)}.trust_level="untrusted"`);
       }
     }
-    if ((input.mode === "plan" || input.mode === "ask") && !args.includes("--sandbox") && !args.includes("-s")) {
-      // `codex exec` is non-interactive, so enforce read-only sandbox in both plan and ask modes,
+    const asks = input.mode !== "auto" && input.mode !== "full";
+    if (asks && !args.includes("--sandbox") && !args.includes("-s")) {
+      // `codex exec` is non-interactive, so enforce a read-only sandbox in every mode that may ask,
       // and ask for nothing that Codex's own reviewer could allow.
       args.push("--sandbox", "read-only", "-c", 'approval_policy="never"');
     } else if (!args.includes("--sandbox") && !args.includes("-s")) {
@@ -3973,7 +4128,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string },
+    input: TurnInput,
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
@@ -4399,11 +4554,11 @@ export class ChatRuntimeManager {
           if (provider === "antigravity" || state.pendingDirectoryChange) {
             recoveredPrompt = buildStructuredContextHandoff({
               priorMessages: this.priorTurnMessages(state, assistantMessage),
-              currentUserPrompt: input.prompt,
+              currentUserPrompt: input.request ?? input.prompt,
               partialAssistantText: assistantMessage.text,
               currentTurnToolCalls: assistantMessage.toolCalls,
               reason: "session_unavailable",
-              secretValues: this.getSecretsForProvider(provider),
+              secretValues: this.allSecrets(),
             });
           }
           // Fall back cleanly to a fresh session and inform the user.
@@ -4432,30 +4587,30 @@ export class ChatRuntimeManager {
         }
       }
 
-      let modeConfirmed = input.mode !== "plan";
-      if (supportsSetMode && !run.cancelled && !closedError) {
-        const acpMode = input.mode === "plan" ? "plan" : input.mode === "auto" ? "auto" : "default";
-        try {
-          await sendRpc("session/set_mode", {
-            sessionId: acpSessionId,
-            modeId: acpMode,
-          });
-          modeConfirmed = true;
-        } catch (err) {
-          if (run.cancelled || closedError) throw err;
-          if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
+      if (!run.cancelled && !closedError) {
+        // In `auto` this client answers every request itself, and `ask` is how a session without
+        // modes behaves. Anything else must be confirmed, or the chat would not run as it says.
+        let confirmed = !supportsSetMode && (input.mode === "auto" || input.mode === "ask");
+        if (supportsSetMode) {
+          try {
+            await sendRpc("session/set_mode", {
+              sessionId: acpSessionId,
+              modeId: ACP_MODES[provider][input.mode],
+            });
+            confirmed = true;
+          } catch (err) {
+            if (run.cancelled || closedError) throw err;
+            if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
+            if (provider === "gemini" && classifyProviderFailureForFallback("gemini", err) !== "other") throw err;
+          }
+        }
+        if (!confirmed) {
+          throw new Error(
+            `${provider === "gemini" ? "Gemini" : "Antigravity"} did not switch to the permission this chat is set to, so the message was not sent. Choose another permission and send it again.`,
+          );
         }
       }
-      if (input.mode === "plan" && !modeConfirmed && !run.cancelled && !closedError) {
-        this.appendDelta(
-          state,
-          assistantMessage,
-          run.turnId,
-          `[Note: ${provider} did not confirm Plan mode; review actions carefully]\n\n`,
-        );
-      }
 
-      let modelRefused = false;
       if (input.model && !run.cancelled && !closedError) {
         await sendRpc("session/set_model", {
           sessionId: acpSessionId,
@@ -4463,11 +4618,14 @@ export class ChatRuntimeManager {
         }).catch((err) => {
           if (run.cancelled || closedError) throw err;
           if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
-          modelRefused = true;
+          if (provider === "gemini" && classifyProviderFailureForFallback("gemini", err) !== "other") throw err;
+          if (execOpts.noOtherModelOn) {
+            throw new ModelNotOnAccountError(input.model!, execOpts.noOtherModelOn.accountLabel);
+          }
+          throw new Error(
+            `${provider === "gemini" ? "Gemini" : "Antigravity"} did not accept the model ${input.model}, so the message was not sent. Choose another model and send it again.`,
+          );
         });
-      }
-      if (modelRefused && execOpts.noOtherModelOn) {
-        throw new ModelNotOnAccountError(input.model!, execOpts.noOtherModelOn.accountLabel);
       }
 
       await sendRpc("session/prompt", {
@@ -4478,15 +4636,6 @@ export class ChatRuntimeManager {
           caps,
         ),
       });
-      // At the end, where a clipped reply still shows it.
-      if (modelRefused) {
-        this.appendDelta(
-          state,
-          assistantMessage,
-          run.turnId,
-          `\n\n[Note: ${provider} did not accept the model ${input.model}; it used its default]`,
-        );
-      }
       commitAcpNativeId();
       const refused = execOpts.quotaGate?.take();
       if (refused) throw new AgyQuotaError(refused);

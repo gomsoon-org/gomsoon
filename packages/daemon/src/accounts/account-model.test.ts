@@ -20,6 +20,8 @@ afterEach(async () => {
   while (dirs.length) await rm(dirs.pop()!, { recursive: true, force: true });
 });
 
+const CLAUDE_SECRET = "fake-fake-fake-fake";
+
 /** A Codex CLI whose second account has only the small model. The first one hits its limit. */
 const fakeCodex = (turnLog: string) => `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
@@ -31,6 +33,17 @@ const models = account === "codex-2" ? ["small"] : ["big", "small"];
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
+  if (process.argv.includes("--print")) {
+    if (msg.type !== "user") return;
+    say({ type: "system", subtype: "init", session_id: "claude-1" });
+    say({ type: "assistant", message: { content: [
+      { type: "tool_use", id: "t1", name: "Bash", input: { command: "cat notes.txt" } },
+      { type: "text", text: "claude answer" },
+    ] } });
+    say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "PINEAPPLE ${CLAUDE_SECRET}" }] } });
+    say({ type: "result", subtype: "success", is_error: false, session_id: "claude-1" });
+    process.exit(0);
+  }
   if (msg.method === "initialize") return say({ id: msg.id, result: {} });
   if (msg.method === "model/list") {
     return say({ id: msg.id, result: { data: models.map((id) => ({ id, displayName: id, isDefault: id === models[0] })) } });
@@ -40,7 +53,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     return say({ id: msg.id, result: { thread: { id: "thread-" + account }, model: msg.params.model ?? models[0] } });
   }
   if (msg.method === "turn/start") {
-    appendFileSync(${JSON.stringify(turnLog)}, JSON.stringify({ account }) + "\\n");
+    appendFileSync(${JSON.stringify(turnLog)}, JSON.stringify({ account, prompt: msg.params.input.map((i) => i.text ?? "").join("") }) + "\\n");
     say({ id: msg.id, result: { turn: { id: "t-1" } } });
     if (account === "codex-1") {
       say({ method: "item/agentMessage/delta", params: { delta: "Half an answer. " } });
@@ -54,7 +67,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `;
 
-async function setup(chosen: { model?: string } = { model: "big" }, logins = ["codex-1", "codex-2"]) {
+async function setup(chosen: { model?: string; provider?: string } = { model: "big" }, logins = ["codex-1", "codex-2"]) {
   const dir = await mkdtemp(join(tmpdir(), "gomsoon-account-model-"));
   dirs.push(dir);
   const home = join(dir, "home");
@@ -108,7 +121,14 @@ async function setup(chosen: { model?: string } = { model: "big" }, logins = ["c
   const daemon = await startDaemon({
     homeDir: home,
     autoDiscoverDefaultAccounts: false,
-    config: { port: 0, providers: { codex: ProviderConfigSchema.parse({ command: cli }) } },
+    config: {
+      port: 0,
+      providers: {
+        codex: ProviderConfigSchema.parse({ command: cli }),
+        claude: ProviderConfigSchema.parse({ command: cli }),
+      },
+      providerEnv: { claude: { ANTHROPIC_API_KEY: CLAUDE_SECRET } },
+    },
   });
   daemons.push(daemon);
 
@@ -135,11 +155,12 @@ async function setup(chosen: { model?: string } = { model: "big" }, logins = ["c
     }
     throw new Error("The turn did not finish");
   };
-  const turnsBy = async () =>
+  const turns = async () =>
     (await readFile(turnLog, "utf8").catch(() => ""))
       .split("\n")
       .filter(Boolean)
-      .map((line) => (JSON.parse(line) as { account: string }).account);
+      .map((line) => JSON.parse(line) as { account: string; prompt: string });
+  const turnsBy = async () => (await turns()).map((turn) => turn.account);
   const patch = async (change: Record<string, unknown>) =>
     (
       await fetch(`http://${daemon.host}:${daemon.port}/api/chat/sessions/${session.sessionId}`, {
@@ -151,7 +172,7 @@ async function setup(chosen: { model?: string } = { model: "big" }, logins = ["c
   const start = (prompt: string) => api(`/api/chat/sessions/${session.sessionId}/turns`, { prompt });
   const current = async () =>
     (await api<{ session: ChatSessionState }>(`/api/chat/sessions/${session.sessionId}`)).session;
-  return { send, turnsBy, patch, start, current };
+  return { send, turns, turnsBy, patch, start, current };
 }
 
 describe("a model the switched-to account does not have", () => {
@@ -192,6 +213,22 @@ describe("a model the switched-to account does not have", () => {
   });
 });
 
+describe("a chat that moved to another AI whose first account runs out", () => {
+  it("hands the next account the old conversation too, without the old AI's secrets", async () => {
+    const { send, turns } = await setup({ provider: "claude" });
+    await send("read my notes");
+    const done = await send("and now?", { provider: "codex", model: "small", mode: "edits", seen: { provider: "claude", mode: "review" } });
+    expect(done).toMatchObject({ status: "idle", provider: "codex" });
+    const sent = await turns();
+    expect(sent.map((turn) => turn.account)).toEqual(["codex-1", "codex-2"]);
+    for (const { prompt } of sent) {
+      for (const part of ["read my notes", "claude answer", "PINEAPPLE", "and now?"]) expect(prompt).toContain(part);
+      expect(prompt).not.toContain(CLAUDE_SECRET);
+    }
+    expect(sent[1]!.prompt).toContain("Half an answer.");
+  });
+});
+
 describe("a chat that never picked a model", () => {
   it("does not finish on another account with another model", async () => {
     const { send, turnsBy } = await setup({});
@@ -213,12 +250,12 @@ describe("a reply that waits for quota", () => {
     }
     expect((await current()).status).toBe("waiting_for_quota");
     expect(await patch({ mode: "plan" })).toBe(409);
-    expect((await current()).mode).toBe("auto");
+    expect((await current()).mode).toBe("edits");
   });
 });
 
 /** A Gemini CLI that names no models and refuses the one it is asked for. */
-const fakeGemini = (promptLog: string) => `#!/usr/bin/env node
+const fakeGemini = (promptLog: string, refusal: { code: number; message: string }) => `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 import readline from "node:readline";
 const say = (message) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
@@ -227,7 +264,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "initialize") return say({ id: msg.id, result: { protocolVersion: 1 } });
   if (msg.method === "session/new") return say({ id: msg.id, result: { sessionId: "gem-1" } });
-  if (msg.method === "session/set_model") return say({ id: msg.id, error: { code: -32602, message: "unknown model" } });
+  if (msg.method === "session/set_model") return say({ id: msg.id, error: ${JSON.stringify(refusal)} });
   if (msg.method === "session/prompt") {
     appendFileSync(${JSON.stringify(promptLog)}, "prompt\\n");
     say({ method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } } } });
@@ -238,7 +275,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 `;
 
 describe("a Gemini CLI that refuses the model", () => {
-  const run = async (accounts: boolean) => {
+  const run = async (accounts: boolean, refusal = { code: -32602, message: "unknown model" }) => {
     const dir = await mkdtemp(join(tmpdir(), "gomsoon-account-model-"));
     dirs.push(dir);
     const home = join(dir, "home");
@@ -246,7 +283,7 @@ describe("a Gemini CLI that refuses the model", () => {
     const promptLog = join(dir, "prompts.log");
     const cli = join(dir, "fake-gemini.mjs");
     await mkdir(repo, { recursive: true });
-    await writeFile(cli, fakeGemini(promptLog), "utf8");
+    await writeFile(cli, fakeGemini(promptLog, refusal), "utf8");
     await chmod(cli, 0o755);
     if (accounts) {
       const at = "2026-12-23T00:00:00.000Z";
@@ -307,10 +344,17 @@ describe("a Gemini CLI that refuses the model", () => {
     expect(session.errorAccountLabel).toBe("Spare login");
   });
 
-  it("still uses the CLI default, with a note, when no account was switched", async () => {
+  it("does not blame the model when the login has expired", async () => {
+    const { session, prompted } = await run(false, { code: 401, message: "Unauthorized" });
+    expect(prompted).toBe(false);
+    expect(session.status).toBe("error");
+    expect(session.error).not.toContain("did not accept the model");
+  });
+
+  it("stops before sending the message when no account was switched", async () => {
     const { session, prompted } = await run(false);
-    expect(prompted).toBe(true);
-    expect(session.status).toBe("idle");
-    expect(session.messages.at(-1)?.text).toContain("did not accept the model wanted");
+    expect(prompted).toBe(false);
+    expect(session.status).toBe("error");
+    expect(session.error).toContain("did not accept the model wanted");
   });
 });

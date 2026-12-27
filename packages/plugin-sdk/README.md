@@ -73,9 +73,10 @@ curl -X POST http://127.0.0.1:7420/api/plugins/ask-over-socket/requests/answer \
   -H 'content-type: application/json' -d '{"input":{"id":"<id from questions>","answer":"yes"}}'
 ```
 
-A tool is `write` unless it says `access: "read"`. Gomsoon asks before a `write` tool in ask mode
-and in Codex auto mode. An agent in plan mode cannot call it. An agent a plugin starts uses the
-access mode the plugin gives, `auto` by default.
+A tool is `write` unless it says `access: "read"`. Gomsoon asks before a `write` tool in ask and
+edits mode, in every Codex mode but full, and in Antigravity's review mode. An agent in plan mode
+cannot call it. An agent a plugin starts uses the access mode the plugin gives, by default the one
+the provider starts in.
 
 The entry may return a function. It runs when the plugin is turned off, reloaded or removed, and has
 two seconds; it can still use `storage` there. Await those saves: one that has not reached Gomsoon
@@ -233,7 +234,7 @@ prints, so do not print secrets.
 
 ## Versions
 
-The SDK's version is the version of the contract in `src/index.ts` and `src/app.ts`; this is 0.1.0. A new method or
+The SDK's version is the version of the contract in `src/index.ts` and `src/app.ts`; this is 0.2.0. A new method or
 event raises it, and so does a release that changes one. Set `requirements.gomsoon` to the first
 Gomsoon version that has what the plugin uses.
 

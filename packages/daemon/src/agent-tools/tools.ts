@@ -53,6 +53,16 @@ export interface AgentToolDeps {
 const ACCESS_MODES = [
   { id: "full", description: "Codex only: no sandbox, so it uses the network and any file" },
   { id: "auto", description: "Runs tools without asking, except that Codex asks before agent tools make changes" },
+  {
+    id: "review",
+    description:
+      "The provider's own reviewer decides in place of the user, except that Codex asks before agent tools make changes",
+  },
+  {
+    id: "edits",
+    description:
+      "Edits files without asking and asks before other actions. In Codex, works in its folder and asks before it goes outside it",
+  },
   { id: "ask", description: "Asks before it changes anything" },
   { id: "plan", description: "Reads and plans, changes nothing" },
 ];

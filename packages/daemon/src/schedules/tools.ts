@@ -1,6 +1,7 @@
 /** The schedule tools agents get, next to the built-in ones. */
 import {
   CHAT_PROVIDER_IDS,
+  PermissionModeSchema,
   supportedMode,
   type ChatSessionProvider,
   type PermissionMode,
@@ -37,12 +38,7 @@ const FIELDS: Record<string, JsonSchema> = {
   provider: text("Provider to run on. Defaults to yours", CHAT_PROVIDER_IDS),
   model: text("Model ID. Leave out for the provider's default"),
   effort: text("Reasoning effort. Gemini takes none, and Antigravity only with a model"),
-  mode: text("Access mode of the runs, at most your own. Defaults to yours. Only Codex has full", [
-    "full",
-    "auto",
-    "ask",
-    "plan",
-  ]),
+  mode: text("Access mode of the runs, at most your own. Defaults to yours. Only Codex has full", PermissionModeSchema.options),
   workspaceId: text("Workspace the runs work in. Defaults to yours"),
   maxRuns: { type: "integer", description: "End after this many runs" },
   endDate: text("Last date a scheduled run may fall on, as YYYY-MM-DD"),

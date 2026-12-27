@@ -2,7 +2,7 @@
 import {
   ACCESS_RANK,
   CHAT_PROVIDER_IDS,
-  supportedMode,
+  defaultScheduleMode,
   type ChatSessionProvider,
   type CreateScheduleRequest,
   type ProviderCatalogSnapshot,
@@ -11,6 +11,7 @@ import {
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import { PROVIDER_LABELS } from "../lib/provider-labels";
+import { modeChoices, switchMode, usedMode } from "../lib/chat-options";
 import { modelOptions } from "../lib/providers";
 
 export interface ScheduleFormState {
@@ -68,16 +69,20 @@ export function initialForm(
   const usable = CHAT_PROVIDER_IDS.find((id) =>
     catalogs.some((c) => c.provider === id && c.enabled && c.available),
   );
+  const provider = usable ?? "claude";
   return {
     name: "",
     prompt: "",
     cron: "0 9 * * *",
     timeZone,
     cwd: workspaces[0]?.cwd ?? "",
-    provider: usable ?? "claude",
+    provider,
     model: "",
     reasoningEffort: "",
-    mode: "auto",
+    mode: usedMode(
+      modeChoices(provider, catalogs.find((c) => c.provider === provider)),
+      defaultScheduleMode(provider),
+    ),
     endDate: "",
     maxRuns: "",
     archiveOnFinish: true,
@@ -123,15 +128,27 @@ export function toUpdate(
 }
 
 /** What choosing an entry of the model list changes. */
-export function pickModel(form: ScheduleFormState, value: string) {
+export function pickModel(
+  form: ScheduleFormState,
+  value: string,
+  catalogs: readonly ProviderCatalogSnapshot[],
+) {
   const picked = parseModelValue(value);
   // Antigravity's model IDs name their effort, and another provider has other efforts.
   const keeps = picked.provider === form.provider && picked.provider !== "antigravity";
-  const mode = supportedMode(picked.provider, form.mode);
+  const mode =
+    picked.provider === form.provider
+      ? form.mode
+      : switchMode(
+          picked.provider,
+          modeChoices(picked.provider, catalogs.find((c) => c.provider === picked.provider)),
+          form.mode,
+        );
+  const levels = effortLevels(catalogs, { ...picked, reasoningEffort: "" });
   return {
     ...picked,
-    reasoningEffort: keeps ? form.reasoningEffort : "",
-    // Full access stays with Codex: another provider's model brings the form back to auto.
+    reasoningEffort: keeps && levels.includes(form.reasoningEffort) ? form.reasoningEffort : "",
+    // Another provider has other modes, and gets none that allows more where it has the choice.
     ...(mode === form.mode ? {} : { mode }),
   };
 }
@@ -169,7 +186,11 @@ export function modelChoices(
     const usable = Boolean(catalog?.enabled && catalog.available);
     if (!usable && provider !== current.provider) continue;
     const label = PROVIDER_LABELS[provider];
-    choices.push({ value: modelValue(provider, ""), label: `${label} · Default model` });
+    const usual = catalog?.models.find((m) => m.isDefault)?.label;
+    choices.push({
+      value: modelValue(provider, ""),
+      label: `${label} · ${usual ? `Default (${usual})` : "Default model"}`,
+    });
     for (const model of modelOptions(provider, catalog?.models ?? [], current.model)) {
       choices.push({ value: modelValue(provider, model.id), label: `${label} · ${model.label}` });
     }
@@ -179,6 +200,16 @@ export function modelChoices(
     choices.push({ value: wanted, label: `${PROVIDER_LABELS[current.provider]} · ${current.model}` });
   }
   return choices;
+}
+
+/** The effort a run gets when the schedule names none, where the CLI says so. */
+export function usualEffort(
+  catalogs: readonly ProviderCatalogSnapshot[],
+  current: { provider: ChatSessionProvider; model: string },
+): string | undefined {
+  const models = catalogs.find((c) => c.provider === current.provider)?.models ?? [];
+  const model = models.find((m) => (current.model ? m.id === current.model : m.isDefault));
+  return model?.defaultReasoningLevel;
 }
 
 export function effortLevels(

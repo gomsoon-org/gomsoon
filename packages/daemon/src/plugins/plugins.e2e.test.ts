@@ -336,7 +336,7 @@ describe("what a plugin can do", () => {
     expect(done.status).toBe(200);
     expect(done.body.output).toMatchObject({
       same: true,
-      agent: { mode: "auto" },
+      agent: { mode: "review" },
       listed: true,
       saved: true,
     });

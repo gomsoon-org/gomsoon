@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACCESS_RANK,
+  CHAT_PROVIDER_IDS,
+  defaultMode,
+  defaultScheduleMode,
+  offeredModes,
+  supportedMode,
   DeleteChatRequestSchema,
   ApplyPluginUpdateRequestSchema,
   accessModesFor,
@@ -278,7 +284,7 @@ describe("@gomsoon/protocol schemas", () => {
       workspaceId: "ws-1",
       provider: "claude",
     });
-    expect(createChat.mode).toBe("auto");
+    expect(createChat.mode).toBeUndefined();
 
     const sendTurn = SendTurnRequestSchema.parse({
       prompt: "Run unit tests",
@@ -999,10 +1005,44 @@ describe("@gomsoon/protocol sidebar ordering helpers", () => {
 
 describe("access modes and chat settings", () => {
   it("offers full access for Codex only", () => {
-    expect(accessModesFor("codex")).toEqual(["full", "auto", "ask", "plan"]);
+    expect(accessModesFor("codex")).toContain("full");
     for (const provider of ["claude", "gemini", "antigravity"] as const) {
-      expect(accessModesFor(provider)).toEqual(["auto", "ask", "plan"]);
+      expect(accessModesFor(provider)).not.toContain("full");
     }
+  });
+
+  it("offers the modes of each CLI and starts in one of them", () => {
+    expect(offeredModes("claude")).toEqual(["ask", "edits", "plan", "review", "auto"]);
+    expect(offeredModes("codex")).toEqual(["edits", "review", "full", "plan"]);
+    for (const provider of CHAT_PROVIDER_IDS) {
+      expect(accessModesFor(provider)).toEqual(expect.arrayContaining(offeredModes(provider)));
+      expect(offeredModes(provider)).toContain(defaultMode(provider));
+      expect(offeredModes(provider)).toContain(defaultScheduleMode(provider));
+    }
+    // A new chat must never start in a mode that asks for nothing.
+    expect(CHAT_PROVIDER_IDS.map(defaultMode)).toEqual(
+      CHAT_PROVIDER_IDS.map((id) => (id === "claude" ? "review" : id === "codex" ? "edits" : "ask")),
+    );
+  });
+
+  it("never falls back to a mode that lets an agent do more", () => {
+    for (const provider of CHAT_PROVIDER_IDS) {
+      for (const mode of PermissionModeSchema.options) {
+        const used = supportedMode(provider, mode);
+        expect(accessModesFor(provider)).toContain(used);
+        expect(ACCESS_RANK[used]).toBeLessThanOrEqual(ACCESS_RANK[mode]);
+        if (accessModesFor(provider).includes(mode)) expect(used).toBe(mode);
+      }
+    }
+    expect(supportedMode("gemini", "review")).toBe("edits");
+  });
+
+  it("reads chats and requests saved before modes and providers could change", () => {
+    const old = { sessionId: "c", workspaceId: "w", provider: "claude", title: "t", cwd: "/r", updatedAt: "2026-01-01T00:00:00.000Z" };
+    expect(ChatSessionStateSchema.parse(old).mode).toBe("auto");
+    expect(CreateChatSessionRequestSchema.parse({ workspaceId: "w", provider: "codex" }).mode).toBeUndefined();
+    expect(SendTurnRequestSchema.parse({ prompt: "a", provider: "codex" }).provider).toBe("codex");
+    expect(SendTurnRequestSchema.safeParse({ prompt: "a", provider: "nope" }).success).toBe(false);
   });
 
   it("accepts a cleared effort and rejects an empty settings change", () => {

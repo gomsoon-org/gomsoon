@@ -103,7 +103,7 @@
 ### Also included
 
 - Read uncommitted or full-branch diffs and use a PTY terminal in the same view as the chat. Terminals keep running when you move between Mac and Android.
-- Attach files and images in the composer. Pick a model and an access mode (Ask, Plan, Auto, or Full access for Codex only). Claude Code and Codex also let you set the effort. In Codex Auto, Codex uses a sandbox by default and Gomsoon asks before agent tools make changes outside it. With other providers, Auto runs tools without asking.
+- Attach files and images in the composer. Pick the AI, its model and effort in one panel, and switch to another AI in the middle of a chat: it gets the conversation so far.
 - Get notifications on macOS and paired Android phones when an agent fails, waits for permission, finishes (optional), or calls `notify_user`.
 - Import open sessions from Claude Code, Codex, and Antigravity in one step and continue them under their project folders.
 - Press `Command+K` to find chats, actions, and settings. Pinned chats and project order stay synced between Mac and Android.
