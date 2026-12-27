@@ -98,7 +98,7 @@ describe("removalText", () => {
       },
       { title: "1 agent is still running here and will be stopped", lines: [] },
     ]);
-    expect(text.footer).toBe("The branch fix/total and its commits stay in shop. 2 chats are archived.");
+    expect(text.footer).toBe("Restore cannot recover uncommitted changes or new files. The branch fix/total and its commits stay in shop. 2 chats are archived.");
     expect(text.action).toBe("Delete folder");
   });
 

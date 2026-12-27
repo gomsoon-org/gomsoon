@@ -1168,3 +1168,19 @@ export async function promptSuggestions(
   );
   return response.items;
 }
+
+export interface ArchivedWorkspace {
+  id: string;
+  name: string;
+  archivedAt: string;
+  sessionIds: string[];
+}
+
+export async function fetchArchivedWorkspaces() {
+  return (await requestJson<{ workspaces: ArchivedWorkspace[] }>("/api/archived-workspaces")).workspaces;
+}
+
+export function restoreWorkspace(id: string, folderOnly = false) {
+  const action = folderOnly ? "restore-folder" : "restore";
+  return requestJson(`${workspacePath(id)}/${action}`, { method: "POST", body: "{}" }, 120_000);
+}

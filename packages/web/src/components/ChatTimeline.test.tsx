@@ -475,3 +475,12 @@ it("keeps reporting progress after the last tool and shows the count when all to
   expect(failed).toContain('1 failed');
   expect(failed).toContain('<details class="ws-activity">');
 });
+
+it("keeps archived history readable without a composer", () => {
+  const html = render({ archivedAt: T(7), hasOlderMessages: true });
+  expect(html).toContain("First question");
+  expect(html).toContain("First answer");
+  expect(html).toContain("ws-older");
+  expect(html).not.toContain("ws-composer-wrap");
+  expect(html).not.toContain("<textarea");
+});

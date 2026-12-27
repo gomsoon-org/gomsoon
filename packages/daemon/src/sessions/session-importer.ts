@@ -331,7 +331,7 @@ export class SessionImportService {
 
   private async updateWorkspace(
     workspaceId: string,
-    patch: Partial<Pick<WorkspaceRecord, "name" | "archivedAt" | "worktree" | "pendingBranch" | "restoreBranch" | "releaseAfter">>,
+    patch: Partial<Pick<WorkspaceRecord, "name" | "archivedAt" | "archiveGroup" | "worktree" | "pendingBranch" | "restoreBranch" | "releaseAfter">>,
   ): Promise<WorkspaceRecord | null> {
     const idx = this.workspaces.findIndex((w) => w.id === workspaceId);
     if (idx === -1) return null;
@@ -362,10 +362,14 @@ export class SessionImportService {
   }
 
   /** Hides the workspace from the lists. Its folder and chats stay as they are. */
-  archiveWorkspace(workspaceId: string): Promise<WorkspaceRecord | null> {
+  archiveWorkspace(workspaceId: string, archiveGroup?: WorkspaceRecord["archiveGroup"]): Promise<WorkspaceRecord | null> {
     return this.enqueueMutation(() =>
-      this.updateWorkspace(workspaceId, { archivedAt: new Date().toISOString(), releaseAfter: undefined }),
+      this.updateWorkspace(workspaceId, { archivedAt: new Date().toISOString(), archiveGroup, releaseAfter: undefined }),
     );
+  }
+
+  reopenWorkspace(id: string) {
+    return this.enqueueMutation(() => this.updateWorkspace(id, { archivedAt: undefined, archiveGroup: undefined, restoreBranch: undefined }));
   }
 
   /** Also covers archived projects and registrations not yet published. */
