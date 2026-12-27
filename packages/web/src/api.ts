@@ -54,7 +54,7 @@ import type {
   WsClientMessage,
   AttachmentStatus,
 } from "@gomsoon/protocol";
-import { UsageSnapshotSchema, DeleteChatResultSchema, OlderChatMessagesSchema } from "@gomsoon/protocol";
+import { UsageSnapshotSchema, DeleteChatResultSchema, FollowUpSettingsSchema, OlderChatMessagesSchema } from "@gomsoon/protocol";
 import { olderMessagesPath } from "./older-messages";
 import { checkRemoteMessage, readChat, readSessionPage } from "./remote-messages";
 import {
@@ -66,7 +66,7 @@ import type { AccountsApi } from "./accounts/accounts-store";
 import { markPairingLinkUsed } from "./pairing-deeplink";
 import type { UploadApi } from "./attachments/upload";
 import type { ChatWsEvent } from "./workspace-state";
-import type { FollowUpAction } from "./lib/follow-ups";
+import type { FollowUpAction, FollowUpSettings } from "./lib/follow-ups";
 
 export type { StoredRemoteHost } from "./remote-client";
 
@@ -414,6 +414,16 @@ export async function sendChatTurn(
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+const followUpSettingsPath = "/api/chat/follow-up-settings";
+
+export async function getFollowUpSettings(): Promise<FollowUpSettings> {
+  return FollowUpSettingsSchema.parse(await requestJson(followUpSettingsPath));
+}
+
+export async function updateFollowUpSettings(change: Partial<FollowUpSettings>): Promise<FollowUpSettings> {
+  return FollowUpSettingsSchema.parse(await requestJson(followUpSettingsPath, sending("PATCH", change)));
 }
 
 /** Changes what waits to be sent in a chat, or how follow-ups are sent in every chat. */

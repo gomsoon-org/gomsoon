@@ -39,6 +39,7 @@ import { NotificationSettings } from "../notifications/NotificationSettings";
 import { PhoneNotificationSettings } from "../notifications/PhoneNotificationSettings";
 import { thisPhone } from "../notifications/this-phone";
 import { PluginsSettings } from "../plugins/PluginsSettings";
+import { MessageSettings } from "./MessageSettings";
 import { ShortcutsSettings } from "../shortcuts/ShortcutsSettings";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./catalog";
@@ -1913,6 +1914,12 @@ export function SettingsScreen({
                   </div>
                   <ToggleSwitch label="Resume chats on restart" checked={resumeOnStartup} onChange={setResumeOnStartup} />
                 </div>
+              </div>
+            )}
+
+            {section === "messages" && (
+              <div className={rowClass("ctrl-messages", { col: true })} data-control-id="ctrl-messages" tabIndex={-1}>
+                <MessageSettings />
               </div>
             )}
 

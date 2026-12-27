@@ -39,7 +39,7 @@ import {
   type FollowUpAction,
   type FollowUpBehavior,
 } from "../lib/follow-ups";
-import { FollowUpQueue, FollowUpSettingsPanel } from "./FollowUps";
+import { FollowUpQueue } from "./FollowUps";
 import { PluginCards, PluginControls } from "../plugins/app/surfaces";
 import { ComposerAttachments } from "./attachments/ComposerAttachments";
 import { SentAttachments } from "./attachments/SentAttachments";
@@ -187,7 +187,6 @@ export function ChatTimeline({
   const [cancelling, setCancelling] = useState(false);
   const [permBusyId, setPermBusyId] = useState<string | null>(null);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
-  const [followUpSettingsFor, setFollowUpSettingsFor] = useState<string | null>(null);
 
   // Kept per chat, so the list does not stay open after switching to another one.
   const [listOpenFor, setListOpenFor] = useState<string | null>(null);
@@ -335,7 +334,6 @@ export function ChatTimeline({
   const followUps = session.followUpSettings ?? DEFAULT_FOLLOW_UP_SETTINGS;
   const shortcutKeys = sendShortcuts(followUps.sendKey);
   const queue = session.queue ?? [];
-  const followUpSettingsOpen = followUpSettingsFor === session.sessionId;
   const switching = held !== null && held.provider !== session.provider;
   const provider = held?.provider ?? session.provider;
   const catalog = catalogs.find((c) => c.provider === provider);
@@ -778,13 +776,6 @@ export function ChatTimeline({
           />
         )}
 
-        {followUpSettingsOpen && (
-          <FollowUpSettingsPanel
-            settings={followUps}
-            onChange={(next) => void onFollowUp({ action: "settings", ...next })}
-          />
-        )}
-
         {session.newWorktreeOnSend && (
           <div className="ws-first-folder">
             <BranchIcon />
@@ -851,14 +842,6 @@ export function ChatTimeline({
                 }}
               />
               <PluginControls agentId={session.sessionId} />
-              <button
-                type="button"
-                className="ws-btn"
-                aria-expanded={followUpSettingsOpen}
-                onClick={() => setFollowUpSettingsFor(followUpSettingsOpen ? null : session.sessionId)}
-              >
-                Follow-ups: {BEHAVIOR_LABELS[followUps.behavior]}
-              </button>
             </div>
 
             <div className="ws-composer-actions">
