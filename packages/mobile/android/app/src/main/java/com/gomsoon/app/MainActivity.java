@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         // Android brings the app back with the tap that first started it, which was handled then.
         if (savedInstanceState != null) setIntent(new Intent(this, MainActivity.class));
         registerPlugin(AppUpdatePlugin.class);
+        registerPlugin(ClipboardImagePlugin.class);
         registerPlugin(PushPlugin.class);
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {

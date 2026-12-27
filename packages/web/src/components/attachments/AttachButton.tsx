@@ -1,15 +1,24 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isNativeMobileRuntime } from "../../api";
+import { readClipboardImage, type ClipboardImageOutcome } from "../../attachments/clipboard";
 import { useBackHandler } from "../../lib/back-stack";
 import { PluginSourceDialog, usePluginSources, type SourceRef } from "../../plugins/app/surfaces";
 import { menuPosition } from "./menu-position";
 import "./attachments.css";
 
 /**
- * A file picker on the desktop; a menu on the phone, for photos, the camera and files, and anywhere
- * once a plugin has something to attach.
+ * A file picker on the desktop; a menu on the phone, for photos, pasting an image from the
+ * clipboard, the camera and files, and anywhere once a plugin has something to attach.
  */
-export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) {
+export function AttachButton({
+  onFiles,
+  onNotice,
+  pasteFromClipboard = readClipboardImage,
+}: {
+  onFiles: (files: File[]) => void;
+  onNotice?: (message: string | null) => void;
+  pasteFromClipboard?: () => Promise<ClipboardImageOutcome>;
+}) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [picking, setPicking] = useState<SourceRef | null>(null);
   const sources = usePluginSources();
@@ -19,6 +28,7 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
   const files = useRef<HTMLInputElement | null>(null);
   const button = useRef<HTMLButtonElement | null>(null);
   const menu = useRef<HTMLSpanElement | null>(null);
+  const pasting = useRef(false);
   useLayoutEffect(() => {
     const panel = menu.current;
     const trigger = button.current;
@@ -63,6 +73,18 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
     setMenuOpen(false);
     input?.click();
   };
+  const pasteImage = async () => {
+    setMenuOpen(false);
+    if (pasting.current) return;
+    pasting.current = true;
+    try {
+      const outcome = await pasteFromClipboard();
+      if (outcome.ok) onFiles([outcome.file]);
+      else onNotice?.(outcome.message);
+    } finally {
+      pasting.current = false;
+    }
+  };
 
   return (
     <span className="att-add-wrap">
@@ -96,6 +118,9 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
               <>
                 <button type="button" onClick={() => choose(photos.current)}>
                   Photos
+                </button>
+                <button type="button" onClick={() => void pasteImage()}>
+                  Paste image
                 </button>
                 <button type="button" onClick={() => choose(camera.current)}>
                   Camera

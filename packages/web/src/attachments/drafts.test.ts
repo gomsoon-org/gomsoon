@@ -268,3 +268,23 @@ it("stages files locally for unsent drafts and uploads them when the session is 
   expect(drafts.items("draft:ws-1:worktree")).toEqual([]);
   expect(states(drafts, "real-session-1")).toEqual(["b.pdf:done"]);
 });
+
+it("stores and notifies per-session notices until cleared or replaced by an upload", async () => {
+  const { drafts } = setup();
+  let notifications = 0;
+  drafts.subscribe(() => {
+    notifications += 1;
+  });
+
+  drafts.setNotice("s1", "No image in clipboard.");
+  expect(drafts.notice("s1")).toBe("No image in clipboard.");
+  expect(drafts.notice("s2")).toBeNull();
+  expect(notifications).toBe(1);
+
+  drafts.setNotice("s1", "No image in clipboard.");
+  expect(notifications).toBe(1);
+
+  drafts.add("s1", [file("pasted.png")]);
+  expect(drafts.notice("s1")).toBeNull();
+  await drafts.idle();
+});

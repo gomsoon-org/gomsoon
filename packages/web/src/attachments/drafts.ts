@@ -74,6 +74,14 @@ export class AttachmentDrafts {
     return this.notices.get(sessionId) ?? null;
   }
 
+  setNotice(sessionId: string, message: string | null): void {
+    const prev = this.notices.get(sessionId) ?? null;
+    if (prev === message) return;
+    if (message === null) this.notices.delete(sessionId);
+    else this.notices.set(sessionId, message);
+    for (const listener of this.listeners) listener();
+  }
+
   add(sessionId: string, files: readonly File[], options?: { deferUpload?: boolean }): void {
     const deferUpload = options?.deferUpload === true;
     const room = Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - this.items(sessionId).length);
