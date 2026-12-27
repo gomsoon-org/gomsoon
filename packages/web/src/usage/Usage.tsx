@@ -225,6 +225,38 @@ export function UsageStrip() {
   );
 }
 
+export function AccountStatusNote({ account }: { account: UsageAccount }) {
+  if (account.status === "ready") return null;
+  if (account.status === "reauth_required") {
+    const canRefreshRecover = account.provider === "antigravity";
+    return (
+      <>
+        <small className="usage-status-warn">
+          {canRefreshRecover ? "Re-login or verification needed" : "Re-login needed"}
+        </small>
+        <small className="usage-status-detail">
+          {canRefreshRecover
+            ? account.error
+              ? `${account.error} Press Refresh after verifying.`
+              : "Press Refresh after verifying."
+            : account.error || "Reconnect in Settings → Accounts."}
+        </small>
+      </>
+    );
+  }
+  return (
+    <small>
+      {
+        {
+          stale: "Stale · Last known usage",
+          disconnected: "Not connected · No usage data",
+          unavailable: "Usage unavailable",
+        }[account.status]
+      }
+    </small>
+  );
+}
+
 function Panel({
   busy,
   update,
@@ -355,17 +387,7 @@ function Panel({
                     ↓
                   </button>
                 </div>
-                {a.status !== "ready" && (
-                  <small>
-                    {
-                      {
-                        stale: "Stale · Last known usage",
-                        disconnected: "Not connected · No usage data",
-                        unavailable: "Usage unavailable",
-                      }[a.status]
-                    }
-                  </small>
-                )}
+                <AccountStatusNote account={a} />
                 {a.windows.map((w) => {
                   const id = itemKey(a, w),
                     on = pins.includes(id);

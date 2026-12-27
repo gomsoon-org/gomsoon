@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { UsageSnapshotSchema, type ProviderAccount } from "@gomsoon/protocol";
 import { agyLimits, claudeLimits, codexLimits, terminalLimits } from "./readings.js";
-import { probe } from "./probe.js";
+import { probe, UsageProbeAuthError } from "./probe.js";
 import { forecast, UsageService } from "./service.js";
 
 const homes: string[] = [];
@@ -164,4 +164,88 @@ it("runs Antigravity usage with the isolated home and no ACP-only flags", async 
     AbortSignal.timeout(5000),
   );
   expect(result).toMatchObject([{ id: "gemini-5h", remaining: 55 }]);
+});
+
+it("throws UsageProbeAuthError on Antigravity eligibility failure without leaking verification URLs", async () => {
+  const dir = await home();
+  const script = `
+    console.error("Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\\nhttps://accounts.google.com/v3/signin/continue?plt=SENSITIVE");
+    process.exit(1);
+  `;
+  await expect(
+    probe(
+      {
+        provider: "antigravity",
+        command: process.execPath,
+        args: ["-e", script, "--", "--no-server", "acp", "--stdio"],
+        env: { HOME: dir },
+        supportsAppendSystemPrompt: false,
+        systemPromptDelivery: "prepend_first_prompt",
+      },
+      AbortSignal.timeout(5000),
+    ),
+  ).rejects.toThrowError(new UsageProbeAuthError("Verify your account to continue."));
+});
+
+it("marks Antigravity reauth_required on verification error, strips error in anonymous mode, and recovers on manual refresh", async () => {
+  const dir = await home();
+  const agy: ProviderAccount = {
+    ...account("agy-bear"),
+    provider: "antigravity",
+    label: "bear",
+    accountHint: "bear@example.com",
+  };
+  let verified = false;
+  const onAuthChange = vi.fn((a: ProviderAccount, next: { status: "ready" | "reauth_required"; error: string | null }) => {
+    a.status = next.status;
+    a.lastError = next.error;
+  });
+  const load = vi.fn(async () => {
+    if (!verified) throw new UsageProbeAuthError("Verify your account to continue.");
+    return agyLimits({
+      command: { data: { groups: [{ buckets: [{ id: "gemini-5h", window: "5h", remaining_fraction: 1 }] }] } },
+    });
+  });
+  let clock = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => clock);
+  const service = new UsageService(dir, () => [agy], load, onAuthChange);
+
+  const first = await service.snapshot();
+  expect(onAuthChange).toHaveBeenCalledWith(agy, {
+    status: "reauth_required",
+    error: "Verify your account to continue.",
+  });
+  expect(UsageSnapshotSchema.parse(first).accounts[0]).toMatchObject({
+    status: "reauth_required",
+    error: "Verify your account to continue.",
+    windows: [],
+  });
+
+  const anon = await service.snapshot(false, true);
+  expect(anon.accounts[0]?.status).toBe("reauth_required");
+  expect(anon.accounts[0]?.error).toBeUndefined();
+  expect(JSON.stringify(anon)).not.toContain("Verify your account");
+
+  // Strips raw URLs from lastError before returning to UI.
+  agy.lastError = "Sign in at https://accounts.google.com/v3/signin?plt=SECRET_TOKEN to continue.";
+  const sanitized = await service.snapshot(false, false);
+  expect(sanitized.accounts[0]?.error).toBe("Sign in at to continue.");
+  expect(sanitized.accounts[0]?.error).not.toContain("SECRET_TOKEN");
+  agy.lastError = "Verify your account to continue.";
+
+  // Auto-poll does not re-probe a reauth_required account.
+  clock += 20 * 60_000;
+  await service.snapshot(false);
+  expect(load).toHaveBeenCalledTimes(1);
+
+  // Manual refresh re-probes enabled reauth_required Antigravity account and restores ready.
+  verified = true;
+  const recovered = await service.snapshot(true);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(onAuthChange).toHaveBeenLastCalledWith(agy, { status: "ready", error: null });
+  expect(recovered.accounts[0]).toMatchObject({
+    status: "ready",
+    windows: [{ id: "gemini-5h", remaining: 100 }],
+  });
+  await service.close();
 });

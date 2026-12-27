@@ -1,5 +1,11 @@
 import type { ProviderId } from "@gomsoon/protocol";
-import { AGY_RESET_SLACK_MS, isAgySignedOut, readAgyQuota } from "../providers/antigravity.js";
+import {
+  AGY_RESET_SLACK_MS,
+  formatAgyVerificationError,
+  isAgySignedOut,
+  isAgyVerificationRequired,
+  readAgyQuota,
+} from "../providers/antigravity.js";
 import { isRecord } from "../providers/launch-config.js";
 
 export const DEFAULT_COOLDOWN_MS = 60 * 60 * 1000; // Fixed 1-hour fallback when reset time is missing
@@ -561,6 +567,13 @@ export function classifyProviderError(signal: ProviderFailureSignal): Classified
   const defaultMessage = combinedRaw || `${signal.provider} turn failed`;
 
   if (signal.provider === "antigravity") {
+    if (isAgyVerificationRequired(combined)) {
+      return {
+        kind: "auth_expired",
+        message: formatAgyVerificationError(combined),
+        source: "agy:auth",
+      };
+    }
     if (isAgySignedOut(combined) || AUTH_EXPIRED_RE.test(combined)) {
       return { kind: "auth_expired", message: defaultMessage, source: "agy:auth" };
     }

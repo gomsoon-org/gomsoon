@@ -741,4 +741,117 @@ rl.on("line", (line) => {
       "refreshed@gmail.com",
     );
   });
+
+  it("marks a newly added Antigravity account reauth_required when login succeeds but usage fails eligibility", async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "gomsoon-acc-agy-elig-"));
+    const gomsoonHome = join(tempDir, "gomsoon");
+    const hostHome = join(tempDir, "host-home");
+    const agyBin = join(tempDir, "fake-agy");
+    await writeFile(
+      agyBin,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes("--login")) {
+  console.log("Open https://accounts.google.com/o/oauth2/v2/auth?state=test");
+  process.exit(0);
+}
+if (args.includes("login") && args.includes("--status")) {
+  console.log("Signed in as bear@example.com (Google OAuth).");
+  process.exit(0);
+}
+if (args.includes("usage") && args.includes("--json")) {
+  console.error("Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\\nhttps://accounts.google.com/v3/signin/continue?plt=SECRET");
+  process.exit(1);
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const config = DaemonConfigSchema.parse({
+      providers: {
+        antigravity: { command: agyBin },
+      },
+    });
+    manager = await AccountManager.create({
+      homeDir: gomsoonHome,
+      getConfig: () => config,
+      baseEnv: { PATH: process.env.PATH },
+      roots: {
+        homeDir: hostHome,
+        claudeDir: join(hostHome, ".claude"),
+        codexDir: join(hostHome, ".codex"),
+        geminiDir: join(hostHome, ".gemini"),
+        agentsDir: join(hostHome, ".agents"),
+      },
+    });
+
+    const session = await manager.startOnboarding({
+      provider: "antigravity",
+      label: "bear",
+      timeoutMs: 5000,
+    });
+    const done = await waitFor(() => {
+      const s = manager!.getOnboardingSession(session.sessionId);
+      return s && (s.status === "succeeded" || s.status === "failed" || s.status === "timed_out" || s.status === "cancelled")
+        ? s
+        : undefined;
+    }, 5000);
+    expect(done.status).toBe("succeeded");
+    const saved = manager.getAccount("antigravity", done.accountId);
+    expect(saved).toMatchObject({
+      label: "bear",
+      accountHint: "bear@example.com",
+      status: "reauth_required",
+      lastError: "Verify your account to continue.",
+    });
+
+    // Transient non-verification usage error must keep the account ready.
+    const transientBin = join(tempDir, "fake-agy-transient");
+    await writeFile(
+      transientBin,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes("--login")) {
+  console.log("Open https://accounts.google.com/o/oauth2/v2/auth?state=test2");
+  process.exit(0);
+}
+if (args.includes("login") && args.includes("--status")) {
+  console.log("Signed in as ok@example.com (Google OAuth).");
+  process.exit(0);
+}
+if (args.includes("usage") && args.includes("--json")) {
+  console.error("Error: temporary network timeout");
+  process.exit(1);
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+    config.providers.antigravity = {
+      command: transientBin,
+      env: {},
+      unsetEnv: [],
+      enabled: true,
+      additionalModels: [],
+    };
+    const okSession = await manager.startOnboarding({
+      provider: "antigravity",
+      label: "ok",
+      timeoutMs: 5000,
+    });
+    const okDone = await waitFor(() => {
+      const s = manager!.getOnboardingSession(okSession.sessionId);
+      return s && (s.status === "succeeded" || s.status === "failed" || s.status === "timed_out" || s.status === "cancelled")
+        ? s
+        : undefined;
+    }, 5000);
+    expect(okDone.status).toBe("succeeded");
+    expect(manager.getAccount("antigravity", okDone.accountId)).toMatchObject({
+      label: "ok",
+      accountHint: "ok@example.com",
+      status: "ready",
+      lastError: null,
+    });
+  });
 });

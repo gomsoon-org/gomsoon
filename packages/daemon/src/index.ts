@@ -2362,6 +2362,21 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     Object.values(accountManager.getState().providers).flatMap(pool =>
       config.providers?.[pool.provider]?.enabled === false ? [] : pool.accounts),
     async (account, signal) => probeUsage(await buildAccountLaunch(account.provider, account.id), signal),
+    async (account, next) => {
+      const current = accountManager.getAccount(account.provider, account.id);
+      if (!current || current.updatedAt !== account.updatedAt || current.status !== account.status) {
+        return;
+      }
+      const activeCooldown =
+        next.status === "ready" &&
+        current.cooldownUntil !== null &&
+        Date.parse(current.cooldownUntil) > Date.now();
+      await accountManager.setAccountRuntimeStatus(account.provider, account.id, {
+        status: activeCooldown ? "cooldown" : next.status,
+        lastError: next.error,
+        ...(next.status === "ready" && !activeCooldown ? { cooldownUntil: null } : {}),
+      });
+    },
   );
   await usage.restore();
 

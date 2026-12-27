@@ -1754,7 +1754,8 @@ export const UsageAccountSchema = z.object({
   provider: ProviderIdSchema,
   accountId: z.string(),
   label: z.string(),
-  status: z.enum(["ready", "stale", "unavailable", "disconnected"]),
+  status: z.enum(["ready", "stale", "unavailable", "disconnected", "reauth_required"]),
+  error: z.string().nullable().optional(),
   windows: z.array(UsageWindowSchema),
 });
 export type UsageAccount = z.infer<typeof UsageAccountSchema>;

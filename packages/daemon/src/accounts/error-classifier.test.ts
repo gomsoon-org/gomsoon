@@ -15,6 +15,14 @@ describe("classifyProviderError", () => {
     expect(classify("Context window token limit exceeded").kind).toBe("fatal_error");
     expect(classify("Individual quota reached. Resets in 1m2s.").resetAt)
       .toBe(new Date(NOW.getTime() + 64_000).toISOString());
+
+    const eligibility = classify(
+      "Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\nhttps://accounts.google.com/v3/signin/continue?plt=SECRET_TOKEN",
+    );
+    expect(eligibility.kind).toBe("auth_expired");
+    expect(eligibility.message).toBe("Verify your account to continue.");
+    expect(eligibility.message).not.toContain("SECRET_TOKEN");
+    expect(classify("PERMISSION_DENIED (code 403): VALIDATION_REQUIRED").kind).toBe("auth_expired");
   });
 
   describe("Claude Code signals", () => {
