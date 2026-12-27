@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDaemon, type RunningDaemon } from "@gomsoon/daemon";
 import { actorFor } from "@gomsoon/daemon/dist/team/roster.js";
+import { teamPipe } from "@gomsoon/daemon/dist/team/wire.js";
 import { generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -52,6 +53,8 @@ const members: TeamMember[] = [];
 /** The device each named computer was approved as. */
 const devices = new Map<string, string>();
 const claimed: string[] = [];
+/** Answers the next connections in the daemon's place, when a test needs what only a VM could make. */
+let standIn: RunningDaemon["team"]["serve"] | undefined;
 
 const peer = (identity = identityOf(generateKeyPairSync("ed25519").privateKey)): TeamPeer => {
   const through = page(net);
@@ -97,12 +100,13 @@ beforeEach(async () => {
   net = new Network();
   server = await startSignaling(0, { connections: 50, perMinute: 500 });
   claimed.length = 0;
+  standIn = undefined;
   const hosting = peer();
   const routeSecret = generateRelayRouteSecret();
   serve = () => hosting.host({
     routeSecret,
     onMember: (actor, channel, closed) => {
-      const close = daemon.team.serve(actor, channel);
+      const close = (standIn ?? daemon.team.serve)(actor, channel);
       closed.addEventListener("abort", close, { once: true });
     },
     onClaim: (of) => void claimed.push(of),
@@ -235,6 +239,55 @@ describe("a member's computer", () => {
     await restarted.resumeAll();
     await until(() => sam.state() === "connected");
     expect(await restarted.shares()).toEqual([{ share, connected: true }]);
+  }, 30_000);
+
+  it("shows a file's bytes without writing them down, up to a stated size", async () => {
+    const sam = computer("Sam");
+    const member = sam.make();
+    await sam.join(member);
+    const source = await readFile(join(dir, "project", "app.ts"));
+    const file = { tree, path: "app.ts" };
+
+    const shown = await member.view(share, "download", file, source.length);
+    expect(shown.size).toBe(source.length);
+    expect(shown.bytes?.equals(source)).toBe(true);
+    // Too large is said, with the size, and nothing of the content is kept.
+    expect(await member.view(share, "download", file, source.length - 1)).toEqual({ size: source.length });
+    await expect(member.view(share, "download", { tree, path: "gone.ts" }, 10)).rejects.toMatchObject({ code: "not_found" });
+    expect(await member.request(share, "files", { tree, cursor: null })).toMatchObject({ type: "files" });
+    // What this computer asked for itself is not handed to the page.
+    const told = sam.updates.flatMap((u) => u.type === "message" && "type" in u.message ? [u.message.type] : []);
+    expect(told).not.toContain("transfer");
+    expect(await readdir(join(dir, "Sam"))).toEqual(["shares.sealed"]);
+  }, 30_000);
+
+  it("saves and shows one file of a held change in the version it names", async () => {
+    const held = Buffer.from("as the run left it\n");
+    const asked: unknown[] = [];
+    // A stand-in for the host: making a held change takes a VM.
+    standIn = (_actor, channel) => {
+      const pipe = teamPipe(channel, {
+        message: async (value) => {
+          const { request, action, body } = value as { request: string; action: string; body: Json };
+          const reply = (type: string, answer: object) => pipe.send({ version: 1, share, request, type, body: answer });
+          if (action !== "heldFile") return void await reply("accepted", { seq: 0, run: null });
+          asked.push(body);
+          await reply("heldFile", { transfer: "held-1", ...body, size: held.length });
+          await pipe.chunk("held-1", held);
+          await reply("transfer", { transfer: "held-1", state: "done" });
+        },
+      });
+      return () => {};
+    };
+    const sam = computer("Sam");
+    const member = sam.make();
+    await sam.join(member);
+    const file = { tree, change: "run-1", revision: 1, path: "app.ts" };
+
+    await member.save(share, "heldFile", file, join(dir, "Sam", "held.ts"));
+    expect(await readFile(join(dir, "Sam", "held.ts"))).toEqual(held);
+    expect((await member.view(share, "heldFile", file, 100)).bytes).toEqual(held);
+    expect(asked).toEqual([file, file]);
   }, 30_000);
 
   it("reaches nothing after removal, and forgets a share it left", async () => {

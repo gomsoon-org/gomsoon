@@ -8,6 +8,8 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDaemon, type RunningDaemon } from "@gomsoon/daemon";
+import { actorFor } from "@gomsoon/daemon/dist/team/roster.js";
+import { ask } from "@gomsoon/daemon/dist/team/timeline.js";
 import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Network, page } from "./fake-page.test.support.js";
@@ -83,7 +85,7 @@ afterEach(async () => {
 const otherDaemon = {
   serve: () => expect.unreachable(),
   connectOwner: () => expect.unreachable(),
-  owner: { shares: () => [] },
+  owner: { shares: () => [], onDestination: () => () => {} },
 } as unknown as RunningDaemon["team"];
 
 function computer(name: string, own: RunningDaemon["team"], env?: Record<string, string>) {
@@ -229,6 +231,82 @@ describe("shared projects in the app", () => {
     const secret = new URLSearchParams(invited.split("#")[1]).get("secret")!;
     const told = JSON.stringify([sam.updates, host.updates, host.notified]);
     for (const held of ["label=", secret, dir]) expect(told).not.toContain(held);
+  }, 30_000);
+
+  it("saves and shows files for the owner and a member, each within what they may see", async () => {
+    await writeFile(join(project, ".env"), "SECRET=1\n");
+    await writeFile(join(project, "blob.bin"), Buffer.from([1, 0, 2]));
+    await writeFile(join(project, "big.txt"), "x".repeat(1024 * 1024 + 1));
+    const host = computer("host", daemon.team);
+    const sam = computer("sam", otherDaemon);
+    const hostSide = host.make();
+    const samSide = sam.make();
+    const share = await shareProject(hostSide);
+    await join_(host, hostSide, sam, samSide, share, "Sam");
+    const text = "export const a = 1;\n";
+
+    for (const [side, view] of [[hostSide, "owner.view"], [samSide, "view"]] as const) {
+      const look = (path: string) => call(side, { op: view, share, kind: "download", body: { tree, path } });
+      expect(await look("app.ts")).toEqual({ ok: true, value: { size: text.length, text } });
+      expect(await look("blob.bin")).toEqual({ ok: true, value: { size: 3, text: null, reason: "not_text" } });
+      expect(await look("big.txt")).toEqual({ ok: true, value: { size: 1024 * 1024 + 1, text: null, reason: "too_large" } });
+      expect(await look(".env")).toEqual({ ok: false, code: "not_found" });
+      expect(await call(side, { op: view, share, kind: "send", body: {} })).toEqual({ ok: false, code: "invalid" });
+      expect(await call(side, {
+        op: view, share, kind: "heldFile", body: { tree, change: "run-1", revision: 1, path: "app.ts" },
+      })).toEqual({ ok: false, code: "not_found" });
+    }
+
+    // The owner's copy goes where the owner says, and nowhere the page names.
+    const save = { op: "owner.save", share, kind: "download", body: { tree, path: "app.ts" } };
+    expect(await value(hostSide, save)).toEqual({ saved: false });
+    await mkdir(join(dir, "mine"));
+    host.saveTo(join(dir, "mine", "copy.ts"));
+    expect(await value(hostSide, { ...save, destination: join(dir, "elsewhere.ts") })).toEqual({ saved: true });
+    expect(await readFile(join(dir, "mine", "copy.ts"), "utf8")).toBe(text);
+    expect(await readdir(join(dir, "mine"))).toEqual(["copy.ts"]);
+    expect(host.suggested).toEqual(["app.ts", "app.ts"]);
+    expect(await call(hostSide, { ...save, body: { tree, path: ".env" } })).toEqual({ ok: false, code: "not_found" });
+    expect(await readdir(join(dir, "mine"))).toEqual(["copy.ts"]);
+
+    // Held content has calls of its own, like any file's bytes.
+    const held = { tree, change: "run-1", revision: 1, path: "app.ts" };
+    await value(hostSide, { op: "owner.open", share });
+    expect(await call(hostSide, { op: "owner.send", share, message: teamRequest(share, "heldFile", held) }))
+      .toEqual({ ok: false, code: "unsupported" });
+    expect(await call(samSide, { op: "request", share, action: "heldFile", body: held }))
+      .toEqual({ ok: false, code: "unsupported" });
+    await value(hostSide, { op: "owner.close", share });
+
+    await value(hostSide, { op: "owner.request", message: teamRequest(share, "end", {}) });
+    expect(await call(hostSide, save)).toEqual({ ok: false, code: "not_allowed" });
+  }, 30_000);
+
+  it("tells the owner of an address a run was refused, and lists what is allowed", async () => {
+    const host = computer("host", daemon.team);
+    const side = host.make();
+    const share = await shareProject(side);
+    const origin = "https://api.example.com";
+    const owning = (await actorFor(share, "host"))!;
+    // Raised here as a run would raise it; refusing a connection takes a VM.
+    const question = {
+      version: 1, share, request: "run-request", type: "origin",
+      body: { origin, run: "run-1", member: "member-1", policy: 0 },
+    } as const;
+    const withdraw = ask(share, owning.member, question);
+    expect(host.notified).toEqual([expect.stringContaining(origin)]);
+    expect(host.updates).toContainEqual({ type: "owner", share, message: question });
+    // With the owner's connection open the page hears it from there, once.
+    await value(side, { op: "owner.open", share });
+    expect(host.updates.filter((u) => u.type === "owner" && (u.message as Json).type === "origin")).toHaveLength(2);
+    withdraw();
+
+    expect(await value(side, { op: "owner.destinations", share })).toEqual({ policy: 0, allowed: [] });
+    await owner(side, share, "grantOrigin", { op: "grant", origin, purpose: "Test data", policy: 0 });
+    expect(await value(side, { op: "owner.destinations", share })).toEqual({ policy: 0, allowed: [origin] });
+    side.close();
+    ask(share, owning.member, question)();
+    expect(host.notified).toHaveLength(1);
   }, 30_000);
 
   it("answers with a code alone for what it does not understand or cannot do", async () => {

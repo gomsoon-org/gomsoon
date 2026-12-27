@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import type { RunningDaemon } from "@gomsoon/daemon";
 import { TeamError } from "@gomsoon/daemon/dist/team/journal.js";
 import { TeamRequestSchema, type TeamEvent, type TeamResponse, type TeamTyping } from "@gomsoon/protocol";
-import { teamMember, type MemberUpdate } from "./member.js";
+import { teamMember, writeWhole, type FileAction, type MemberUpdate } from "./member.js";
 import { startTeam, type TeamApp, type TeamAppOptions } from "./peer.js";
 
 type Claimant = Extract<TeamResponse, { type: "claimant" }>;
@@ -45,10 +45,24 @@ export interface Shared {
 type OwnerConnection = Awaited<ReturnType<RunningDaemon["team"]["connectOwner"]>>;
 
 /** What an owner's connection does not carry: it would hand on a secret, or lose a file's bytes. */
-const ownCallOnly = new Set(["invite", "download", "attachment"]);
+const ownCallOnly = new Set(["invite", "download", "attachment", "heldFile"]);
 
 /** Nor a request of a member's: these have calls of their own, which also write the file or forget the link. */
-const namedCallOnly = new Set(["download", "attachment", "leave"]);
+const namedCallOnly = new Set(["download", "attachment", "heldFile", "leave"]);
+
+/** The longest file the page is given to show; a longer one can only be saved. */
+const VIEW_BYTES = 1024 * 1024;
+
+/** What the page is shown of a file: its text, or why there is none. */
+function shown({ size, bytes }: { size: number; bytes?: Uint8Array }) {
+  if (!bytes) return { size, text: null, reason: "too_large" };
+  try {
+    if (!bytes.includes(0)) return { size, text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };
+  } catch {
+    // Not UTF-8.
+  }
+  return { size, text: null, reason: "not_text" };
+}
 
 const codeOf = (error: unknown) => {
   if (error instanceof TeamError) return error.code;
@@ -74,6 +88,14 @@ export function startShared(options: SharedOptions): Shared {
       notify("Someone is waiting to join", `${body.name} asks to join a shared project.`);
     }
   }
+
+  // Heard from the daemon itself, so that the owner is told with no connection open.
+  const stopHearing = daemon.owner.onDestination((share, message) => {
+    if (message.type !== "origin") return;
+    notify("A shared run needs your approval", `A command in a shared project asks to reach ${message.body.origin}`);
+    // An open connection of the owner's brings the page the same message.
+    if (!owned.has(share)) tell({ type: "owner", share, message });
+  });
 
   let team: TeamApp | undefined;
   try {
@@ -109,7 +131,18 @@ export function startShared(options: SharedOptions): Shared {
       return value as Record<string, unknown>;
     };
 
-    // Clearing up after a share that ended needs no team connection.
+    const kind = (): FileAction => {
+      const value = asked["kind"];
+      if (value !== "download" && value !== "attachment" && value !== "heldFile") throw new TeamError("invalid");
+      return value;
+    };
+    /** Asks where a file goes, under the name it has. */
+    const destination = (of: FileAction, wanted: Record<string, unknown>) => {
+      const suggested = basename(String((of === "attachment" ? asked["name"] : wanted["path"]) ?? ""));
+      return chooseSave(/^\.{0,2}$/.test(suggested) ? "file" : suggested);
+    };
+
+    // The owner's own files and clearing up after a share that ended need no team connection.
     switch (asked["op"]) {
       case "owner.shares":
         return daemon.owner.shares();
@@ -119,6 +152,26 @@ export function startShared(options: SharedOptions): Shared {
         const revision = asked["revision"];
         if (!Number.isInteger(revision)) throw new TeamError("invalid");
         return daemon.owner.discard(text("share"), text("change"), revision as number);
+      }
+      case "owner.destinations":
+        return daemon.owner.destinations(text("share"));
+      case "owner.view": {
+        const file = await daemon.owner.file(text("share"), kind(), body());
+        if (file.size > VIEW_BYTES) return shown(file);
+        const parts: Uint8Array[] = [];
+        for await (const part of file.chunks()) parts.push(part);
+        return shown({ size: file.size, bytes: Buffer.concat(parts) });
+      }
+      case "owner.save": {
+        const [share, of, wanted] = [text("share"), kind(), body()];
+        const chosen = await destination(of, wanted);
+        if (!chosen) return { saved: false };
+        // Opened after the dialog, so that what is checked is how things are now.
+        const file = await daemon.owner.file(share, of, wanted);
+        await writeWhole(chosen, async (handle) => {
+          for await (const part of file.chunks()) await handle.writeFile(part);
+        });
+        return { saved: true };
       }
     }
     if (!team || !member) throw new TeamError("unsupported");
@@ -150,16 +203,14 @@ export function startShared(options: SharedOptions): Shared {
         );
       }
       case "save": {
-        const kind = text("kind");
-        if (kind !== "download" && kind !== "attachment") throw new TeamError("invalid");
-        const share = text("share");
-        const wanted = body();
-        const suggested = basename(String((kind === "download" ? wanted["path"] : asked["name"]) ?? ""));
-        const destination = await chooseSave(/^\.{0,2}$/.test(suggested) ? "file" : suggested);
-        if (!destination) return { saved: false };
-        await member.save(share, kind, wanted, destination);
+        const [share, of, wanted] = [text("share"), kind(), body()];
+        const chosen = await destination(of, wanted);
+        if (!chosen) return { saved: false };
+        await member.save(share, of, wanted, chosen);
         return { saved: true };
       }
+      case "view":
+        return shown(await member.view(text("share"), kind(), body(), VIEW_BYTES));
       case "owner.request": {
         const answers = await daemon.owner.request(asked["message"]);
         return Promise.all(answers.map(async (answer) => {
@@ -221,6 +272,7 @@ export function startShared(options: SharedOptions): Shared {
       member?.wake();
     },
     close: () => {
+      stopHearing();
       for (const connection of owned.values()) connection.close();
       owned.clear();
       member?.close();

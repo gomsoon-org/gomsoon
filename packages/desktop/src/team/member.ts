@@ -60,8 +60,13 @@ interface Asked {
   fail(error: Error): void;
 }
 
+/** Where the parts of one file go: a file being written, or memory. */
+interface Into {
+  write(bytes: Uint8Array, offset: number, length: number, position: number): Promise<{ bytesWritten: number }>;
+}
+
 interface Incoming {
-  handle: FileHandle;
+  handle: Into;
   size: number;
   got: number;
   broken: boolean;
@@ -90,6 +95,28 @@ interface Joined {
   catching?: Promise<void>;
   asked: Map<string, Asked>;
   incoming: Map<string, Incoming>;
+}
+
+/** A file of a tree, of a message or of a held change. */
+export type FileAction = "download" | "attachment" | "heldFile";
+
+/**
+ * Writes a file whole or not at all: beside its place first, and put there only
+ * once `fill` has finished.
+ */
+export async function writeWhole(destination: string, fill: (handle: FileHandle) => Promise<void>): Promise<void> {
+  const temporary = `${destination}.${randomUUID()}.part`;
+  const handle = await open(temporary, "wx");
+  try {
+    await fill(handle);
+    await handle.sync();
+    await handle.close();
+    await rename(temporary, destination);
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await rm(temporary, { force: true });
+    throw error;
+  }
 }
 
 interface Saved {
@@ -404,6 +431,53 @@ export function teamMember(options: MemberOptions) {
     await unsave(share);
   }
 
+  /**
+   * Asks for one file and hands its parts to what `into` gives for its size.
+   * When it gives nothing this is done at once, and the parts that still come
+   * are taken and dropped.
+   */
+  async function receive(
+    share: string, action: FileAction, body: object, into: (size: number) => Into | undefined,
+  ): Promise<void> {
+    const at = shares.get(share);
+    if (!at?.pipe) throw unavailable();
+    const request = randomUUID();
+    const sent = message(at, request, action, body);
+    let transfer: string | undefined;
+    let dropped = false;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (!at.pipe) return reject(unavailable());
+        at.asked.set(request, {
+          quiet: true,
+          fail: reject,
+          answer: (answer) => {
+            if ((answer.type === "download" || answer.type === "attachment" || answer.type === "heldFile") && !transfer) {
+              transfer = answer.body.transfer;
+              const handle = into(answer.body.size);
+              if (handle) at.incoming.set(transfer, { handle, size: answer.body.size, got: 0, broken: false });
+              else {
+                dropped = true;
+                resolve();
+              }
+              return false;
+            }
+            const file = transfer ? at.incoming.get(transfer) : undefined;
+            if (answer.type === "error") reject(new TeamError(answer.body.code));
+            else if (answer.type !== "transfer") reject(new TeamError("failed"));
+            else if (answer.body.state === "failed") reject(new TeamError(answer.body.code));
+            else if (dropped || (file && !file.broken && file.got === file.size)) resolve();
+            else reject(new TeamError("failed"));
+            return true;
+          },
+        });
+        at.pipe.send(sent).catch(() => reject(unavailable()));
+      });
+    } finally {
+      if (transfer) at.incoming.delete(transfer);
+    }
+  }
+
   return {
     async join(invitation: string, name: string): Promise<string> {
       if (closed) throw unavailable();
@@ -483,48 +557,31 @@ export function teamMember(options: MemberOptions) {
     request: (share: string, action: string, body: object, request?: string) =>
       ask(shares.get(share), action, body, request),
 
-    /** Asks for a file of a tree or of a message and puts it at `destination`, whole or not at all. */
-    async save(share: string, action: "download" | "attachment", body: object, destination: string): Promise<void> {
-      const at = shares.get(share);
-      if (!at?.pipe) throw unavailable();
-      const request = randomUUID();
-      const sent = message(at, request, action, body);
-      const temporary = `${destination}.${request}.part`;
-      const handle = await open(temporary, "wx");
-      let transfer: string | undefined;
-      try {
-        await new Promise<void>((resolve, reject) => {
-          if (!at.pipe) return reject(unavailable());
-          at.asked.set(request, {
-            quiet: true,
-            fail: reject,
-            answer: (answer) => {
-              if ((answer.type === "download" || answer.type === "attachment") && !transfer) {
-                transfer = answer.body.transfer;
-                at.incoming.set(transfer, { handle, size: answer.body.size, got: 0, broken: false });
-                return false;
-              }
-              const file = transfer ? at.incoming.get(transfer) : undefined;
-              if (answer.type === "error") reject(new TeamError(answer.body.code));
-              else if (answer.type !== "transfer") reject(new TeamError("failed"));
-              else if (answer.body.state === "failed") reject(new TeamError(answer.body.code));
-              else if (file && !file.broken && file.got === file.size) resolve();
-              else reject(new TeamError("failed"));
-              return true;
-            },
-          });
-          at.pipe.send(sent).catch(() => reject(unavailable()));
-        });
-        await handle.sync();
-        await handle.close();
-        await rename(temporary, destination);
-      } catch (error) {
-        await handle.close().catch(() => {});
-        await rm(temporary, { force: true });
-        throw error;
-      } finally {
-        if (transfer) at.incoming.delete(transfer);
-      }
+    /** Asks for a file of a tree, message or held change and puts it at `destination`, whole or not at all. */
+    async save(share: string, action: FileAction, body: object, destination: string): Promise<void> {
+      if (!shares.get(share)?.pipe) throw unavailable();
+      await writeWhole(destination, (handle) => receive(share, action, body, () => handle));
+    },
+
+    /**
+     * The same file for this computer to show, kept in memory alone. One longer
+     * than `limit` gives its size and no bytes.
+     */
+    async view(share: string, action: FileAction, body: object, limit: number): Promise<{ size: number; bytes?: Buffer }> {
+      let size = 0;
+      let bytes: Buffer | undefined;
+      await receive(share, action, body, (length) => {
+        size = length;
+        if (length > limit) return undefined;
+        const into = bytes = Buffer.alloc(length);
+        return {
+          write: async (part, offset, count, position) => {
+            into.set(part.subarray(offset, offset + count), position);
+            return { bytesWritten: count };
+          },
+        };
+      });
+      return { size, ...(bytes ? { bytes } : {}) };
     },
 
     /**

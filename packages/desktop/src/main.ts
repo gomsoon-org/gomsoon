@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, shell } from "electron";
 import { resolveGomsoonHome, startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
 import { configureGuestRuntime } from "@gomsoon/daemon/dist/team/guest.js";
@@ -57,6 +58,18 @@ function setWindowFragment(window: BrowserWindow, fragment: string): void {
     .catch(() => {
       // ignore if window is closing
     });
+}
+
+let sender: ReturnType<typeof macNotificationSender> | undefined;
+
+/** One way to the system's notifications, so that what it allows counts for all of them. */
+function notifications(): ReturnType<typeof macNotificationSender> {
+  return (sender ??= macNotificationSender({
+    isSupported: () => Notification.isSupported(),
+    permission: systemPermission(),
+    create: (content) => new Notification(content),
+    open: openTarget,
+  }));
 }
 
 /** Brings the app forward, on what the notification was about if it names something. */
@@ -149,12 +162,7 @@ app.whenReady().then(async () => {
       // What plugins' version requirements are checked against.
       appVersion: app.getVersion(),
       loginItem: loginItemFor(app),
-      notificationSender: macNotificationSender({
-        isSupported: () => Notification.isSupported(),
-        permission: systemPermission(),
-        create: (content) => new Notification(content),
-        open: openTarget,
-      }),
+      notificationSender: notifications(),
       userIsHere: () => powerMonitor.getSystemIdleState(AWAY_SECONDS) === "active",
     });
   } catch (error) {
@@ -202,10 +210,7 @@ function tellPage(appOrigin: string, update: SharedUpdate): void {
 }
 
 function notifyTeam(title: string, body: string): void {
-  if (!Notification.isSupported()) return;
-  const notification = new Notification({ title, body });
-  notification.on("click", () => openTarget(undefined));
-  notification.show();
+  void notifications().send({ id: randomUUID(), kind: "agent_message", title, body });
 }
 
 async function chooseSave(name: string): Promise<string | undefined> {

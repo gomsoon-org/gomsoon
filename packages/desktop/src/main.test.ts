@@ -24,6 +24,7 @@ afterEach(() => {
 });
 
 interface Launch {
+  permission?: "allowed" | "denied";
   atLogin?: boolean;
   /** What starting the team side does; by default there is one. */
   team?: "off" | "throws" | "cannot host";
@@ -75,7 +76,7 @@ async function launch(options: Launch = {}) {
   const sharing = {
     serve: vi.fn(() => stopServing),
     connectOwner: () => expect.unreachable(),
-    owner: { shares: () => [], claims: async () => [claim] },
+    owner: { shares: () => [], claims: async () => [claim], onDestination: () => () => {} },
   };
   const daemon = {
     port: 4100, team: sharing, close: vi.fn(async () => {}), reconnectRelayNow: vi.fn(), userLeftMac: vi.fn(),
@@ -86,7 +87,10 @@ async function launch(options: Launch = {}) {
   class Notification extends EventEmitter {
     static isSupported = () => true;
     constructor(private readonly content: { title: string; body: string }) { super(); }
-    show() { shown.push({ ...this.content, click: () => void this.emit("click") }); }
+    show() {
+      shown.push({ ...this.content, click: () => void this.emit("click") });
+      this.emit("show");
+    }
   }
   const team = {
     hosting: options.team === "cannot host" ? Promise.reject(new Error(teamLink)) : Promise.resolve(),
@@ -114,7 +118,7 @@ async function launch(options: Launch = {}) {
   vi.doMock("./log-file.js", () => ({ logToFile: () => {} }));
   vi.doMock("./path-hydrate.js", () => ({ hydrateGuiProcessPath: () => {} }));
   vi.doMock("./login-item.js", () => ({ loginItemFor: () => ({}), startedAtLogin: () => !!options.atLogin }));
-  vi.doMock("./notification-permission.js", () => ({ systemPermission: () => ({}) }));
+  vi.doMock("./notification-permission.js", () => ({ systemPermission: () => () => options.permission ?? "allowed" }));
   vi.doMock("./update-wiring.js", () => ({ startMacUpdates: () => expect.unreachable() }));
   vi.doMock("./team/peer.js", () => ({ startTeam }));
   vi.doMock("./team/peer-window.js", () => ({ peerWindow: () => engine }));
@@ -326,6 +330,14 @@ describe("shared projects in the app", () => {
     app.windows[0]!.close();
     app.shown[0]!.click();
     await vi.waitFor(() => expect(app.windows).toHaveLength(2));
+  });
+
+  it("shows no team notification that macOS does not allow", async () => {
+    const app = await launch({ permission: "denied" });
+    await app.ready();
+    app.startTeam.mock.calls[0]![0].onClaim("share-1");
+    await vi.waitFor(() => expect(app.windows[0]!.sent).toHaveLength(1));
+    expect(app.shown).toEqual([]);
   });
 
   it("asks where a download goes with the system's own dialog", async () => {
