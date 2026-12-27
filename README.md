@@ -137,6 +137,15 @@ You do not need new accounts or separate API keys. Check your provider's terms b
 2. On your Mac, open Settings and then Remote access to show the pairing QR code.
 3. In the Android app, choose Pair with Mac, scan the QR code, and confirm. After pairing, the phone reconnects on its own.
 
+## Rewind a chat
+
+Hover over your message and choose **Rewind to here**. On a phone, the arrow appears below the message. The dialog shows what will change. The selected prompt returns to the composer with its attachments.
+
+- Codex app-server rewinds the conversation only. Choose **Undo rewind** before sending another message to return to the previous conversation.
+- Claude Code also restores files covered by its checkpoint. This can overwrite manual edits and cannot be undone in Gomsoon.
+
+The arrow appears only when the chat is idle and Gomsoon recorded a supported restore point. Older messages without one cannot be rewound.
+
 ## Requirements
 
 - Mac: Apple silicon and macOS 13 or later. Agents run locally on your Mac, so it needs to stay awake while they run.

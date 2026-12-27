@@ -770,13 +770,95 @@ dialog.gm-dialog[open] {
 }
 
 .ws-msg-user {
+  --action-height: 34px;
+  position: relative;
   align-self: flex-end;
   max-width: 86%;
-  background: #374b68;
-  border: 1px solid #486183;
-  border-radius: 16px 16px 4px 16px;
-  padding: 12px 14px;
+  background: #303030;
+  border-radius: 20px;
+  padding: 12px 18px;
+  margin-bottom: var(--action-height);
 }
+
+.ws-user-actions {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  height: var(--action-height);
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  white-space: nowrap;
+  font: 12px system-ui;
+  color: #aaa;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .1s;
+}
+
+.ws-user-actions button {
+  display: grid;
+  place-items: center;
+  width: var(--action-height);
+  height: var(--action-height);
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: #bbb;
+  cursor: pointer;
+  border-radius: 9px;
+}
+
+.ws-user-actions button:is(:hover, :focus-visible) {
+  color: white;
+  background: #404040;
+}
+
+.ws-msg-user:is(:hover, :focus-within) .ws-user-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .ws-msg-user { --action-height: 44px; }
+  .ws-user-actions { opacity: 1; pointer-events: auto; }
+}
+
+.ws-rewind {
+  margin: auto;
+  background: #29292d;
+  color: #eee;
+  padding: 21px;
+  width: min(420px, 93%);
+  border: 1px solid #48484a;
+  border-radius: 16px;
+  font: 14px/1.5 system-ui;
+}
+
+.ws-rewind::backdrop { background: #0009; }
+.ws-rewind strong { font-size: 17px; }
+.ws-rewind-scope { color: #f1c27d; }
+.ws-rewind-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 24dvh;
+  overflow: auto;
+}
+
+.ws-rewind-preview span { display: block; }
+.ws-rewind > div { display: flex; gap: 9px; justify-content: end; }
+.ws-rewind button {
+  cursor: pointer;
+  padding: 12px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 8px;
+  color: white;
+  background: #414146;
+}
+
+.ws-rewind button + button { color: #102c23; background: #a7f3d0; }
+.ws-rewind button:disabled { opacity: .5; cursor: default; }
 
 .ws-msg-assistant {
   padding: 2px;
@@ -803,6 +885,8 @@ dialog.gm-dialog[open] {
   flex-direction: row-reverse;
   margin-inline: 0 -8px;
 }
+
+.ws-user-actions .ws-copy-user { margin: 0; display: flex; align-self: center; width: auto; min-width: var(--action-height); }
 
 .ws-copy:hover,
 .ws-copy:focus-visible {
