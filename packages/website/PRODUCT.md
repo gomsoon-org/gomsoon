@@ -24,7 +24,7 @@ Gomsoon uses the command line tools and accounts the user already has. When an a
 
 ## Capabilities and Constraints
 
-- The Mac app needs macOS 13 or later, on Apple silicon or Intel. The Android app needs Android 7 or later.
+- The Mac app needs Apple silicon and macOS 13 or later. The Android app needs Android 7 or later.
 - Agents run on the user's Mac, and the Mac has to be awake.
 - Phones pair with a QR code over an end-to-end encrypted relay. Phones do not get notifications yet.
 - Antigravity supports the default CLI login and additional personal Google accounts. Account switches carry recent chat context into a new session.

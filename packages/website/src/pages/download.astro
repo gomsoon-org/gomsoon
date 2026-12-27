@@ -6,7 +6,7 @@ import Base from "../layouts/Base.astro";
 
 <Base
   title="Download Gomsoon for Mac and Android"
-  description={`Download Gomsoon ${LATEST.version} for free. The Mac app runs on macOS 13 or later with Apple silicon or Intel, and the Android app on Android 7 or later.`}
+  description={`Download Gomsoon ${LATEST.version} for free. The Mac app requires Apple silicon and macOS 13 or later. The Android app requires Android 7 or later.`}
 >
   <NightTop title="Download Gomsoon">
     <p>Start with the Mac app, where the agents run. Then add your phone. This is version {LATEST.version}.</p>
@@ -15,12 +15,10 @@ import Base from "../layouts/Base.astro";
   <div class="wrap page">
     <section id="mac">
       <h2>Mac</h2>
-      <p>For macOS 13 or later. The app is signed and notarized by Apple.</p>
+      <p>Requires Apple silicon and macOS 13 or later. The app is signed and notarized by Apple.</p>
       <div class="get">
         <a class="button dark" href={DOWNLOADS.appleSilicon}>Download for Apple silicon</a>
-        <a class="button dark" href={DOWNLOADS.intel}>Download for Intel</a>
       </div>
-      <p class="hint">Not sure which one? Open the Apple menu and choose About This Mac. A chip called M1 or later is Apple silicon.</p>
       <ol>
         <li>Open the downloaded file and drag Gomsoon to Applications.</li>
         <li>Install and sign in to the agents you want to use: Claude Code, Codex, Antigravity or Gemini CLI.</li>
