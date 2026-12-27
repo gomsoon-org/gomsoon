@@ -137,6 +137,12 @@ You do not need new accounts or separate API keys. Check your provider's terms b
 2. On your Mac, open Settings and then Remote access to show the pairing QR code.
 3. In the Android app, choose Pair with Mac, scan the QR code, and confirm. After pairing, the phone reconnects on its own.
 
+### Open a file from a reply on Android
+
+With both apps updated and your Mac connected, tap an underlined file link in a private reply to read it full-screen. This also works in earlier replies if the file is still there. Markdown images appear one below another. Tap one to enlarge it, then use Back to return to the chat.
+
+The phone can preview self-contained HTML, PDF, common images, text and source files up to 50 MiB. HTML can run inline scripts. External resources and neighboring files are blocked. The file must be linked in the reply and stored in the workspace, Documents, Desktop, Downloads, Pictures or a temporary folder on your Mac. Shared chats do not provide file access.
+
 ## Rewind a chat
 
 Hover over your message and choose **Rewind to here**. On a phone, the arrow appears below the message. The dialog shows what will change. The selected prompt returns to the composer with its attachments.
