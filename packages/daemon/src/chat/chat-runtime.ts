@@ -51,7 +51,8 @@ import {
   type AgentToolsConnection,
 } from "../agent-tools/launch.js";
 import type { ToolCaller } from "../agent-tools/registry.js";
-import { generateBranchName, type NamingLaunch, type StartBranchNaming } from "./branch-name.js";
+import { legacyPrompt, migrateTitles } from "./title-migration.js";
+import { cleanTitle, taskText, type generateNames, type NamingLaunch, type StartBranchNaming } from "./branch-name.js";
 import { nestedRepositories } from "../worktrees/inspect.js";
 import { describeGit } from "../worktrees/describe.js";
 import {
@@ -287,6 +288,7 @@ export interface ChatRuntimeOptions {
   /** See `ProviderRegistry.modelsWithout`. Without it no account is checked. */
   modelsWithout?: ProviderRegistry["modelsWithout"];
   createChatWorktree?: (workspaceId: string) => Promise<WorkspaceRecord>;
+  generateNames?: typeof generateNames;
   prepareBranchNaming?: (workspaceId: string) => Promise<StartBranchNaming | null>;
   resolveWorkspace: (workspaceId: string) => WorkspaceRecord | null;
   /** Whether a folder is being removed, so that nothing new may start in it. */
@@ -971,6 +973,9 @@ export class ChatRuntimeManager {
   private readonly sessionWriteQueues = new Map<string, Promise<void>>();
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
   private readonly allowedGrantsBySession = new Map<string, Set<string>>();
+  private readonly naming = new AbortController();
+  private migration?: Promise<void>;
+  private readonly titleJobs = new Map<string, AbortController>();
   private disposed = false;
   /** Stops asked for, per chat, so a message still on its way can tell that one arrived. */
   private readonly stopRequests = new Map<string, number>();
@@ -1092,6 +1097,11 @@ export class ChatRuntimeManager {
         await runtime.persistSession(state);
       }
     }
+    if (options.generateNames) {
+      runtime.migration = migrateTitles(options.homeDir, runtime.sessions.values(),
+        (state, prompt) => runtime.migrateTitle(state, prompt), runtime.naming.signal)
+        .catch(() => console.warn("Could not save chat title migration progress"));
+    }
     return runtime;
   }
 
@@ -1171,6 +1181,60 @@ export class ChatRuntimeManager {
       state.restartRecovery = "manual";
       this.bumpRevision(state);
       this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    }
+  }
+
+  private canRename(state: ChatSessionState): boolean {
+    return !this.disposed && !state.archivedAt && !this.deleting.has(state.sessionId) &&
+      this.sessions.get(state.sessionId) === state &&
+      !this.options.resolveWorkspace(state.workspaceId)?.archivedAt;
+  }
+
+  private async migrateTitle(state: ChatSessionState, prompt: string): Promise<void> {
+    const generate = this.options.generateNames;
+    const { provider, activeAccountId, nativeAccountId, title, model } = state;
+    if (!generate || !this.canRename(state) || this.options.getConfig().providers?.[provider]?.enabled === false) return;
+    const accountId = activeAccountId ?? nativeAccountId;
+    const accounts = this.accountManager;
+    if (!accountId && accounts?.getState().unlinkedDefaultProviders.includes(provider)) return;
+    const override = accountId && accounts ? await accounts.prepareLaunchOverride(provider, accountId) : undefined;
+    const launch = await this.resolveBinaryForProvider(provider, override);
+    if (!this.canRename(state) || state.titleSource || state.title !== title) return;
+    const names = await generate(provider, { ...launch, model }, redactOnboardingText(prompt, this.allSecrets()),
+      this.naming.signal, false);
+    if (names.title && state.title === title && !state.titleSource) {
+      await this.writeTitle(state, names.title, "generated");
+    }
+  }
+
+  async setSessionTitle(id: string, title: string, ticket: boolean): Promise<boolean> {
+    const state = this.sessions.get(id);
+    if (!state) throw new ChatSessionNotFoundError(id);
+    return this.writeTitle(state, title, ticket ? "ticket" : "manual");
+  }
+
+  private async writeTitle(state: ChatSessionState, value: string, source: NonNullable<ChatSessionState["titleSource"]>): Promise<boolean> {
+    const id = state.sessionId;
+    while (this.moving.has(id)) await this.moving.get(id);
+    if (!this.canRename(state)) return false;
+    const current = state.titleSource ?? (legacyPrompt(state) || state.title === "New chat" ? "prompt" : "manual");
+    if (source === "ticket" && current === "manual") return false;
+    if (source === "generated" && current !== "prompt" && current !== "provider") return false;
+    if (source === "provider" && current !== "prompt") return false;
+    const title = redactOnboardingText(value, this.allSecrets()).replace(/\s+/g, " ").trim();
+    if (!title) return false;
+    state.title = title;
+    state.titleSource = source;
+    this.bumpRevision(state);
+    await this.persistSession(state);
+    if (this.canRename(state)) this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    return true;
+  }
+
+  private providerTitle(state: ChatSessionState, value: unknown): void {
+    const title = cleanTitle(value);
+    if (title && state.titleSource === "prompt") {
+      void this.writeTitle(state, title, "provider").catch(() => undefined);
     }
   }
 
@@ -1528,6 +1592,7 @@ export class ChatRuntimeManager {
     if (!file || (!this.sessions.has(id) && !imported)) throw new ChatSessionNotFoundError(id);
     if (this.deleting.has(id) || this.moving.has(id)) throw new ChatTurnConflictError(id);
     this.deleting.add(id);
+    this.titleJobs.get(id)?.abort();
     try {
       const requested = trash && !imported ? this.deletionCandidate(id) : null;
       await this.cancelTurn(id, "user_cancel", undefined, true);
@@ -1590,6 +1655,7 @@ export class ChatRuntimeManager {
     if (!state) throw new ChatSessionNotFoundError(sessionId);
     // Marked first, so that nothing can start a turn while the current one stops.
     state.archivedAt = new Date().toISOString();
+    this.titleJobs.get(sessionId)?.abort();
     this.bumpRevision(state);
     await this.cancelTurn(sessionId);
     // A deletion can finish while the archive is waiting for the same turn.
@@ -1751,6 +1817,7 @@ export class ChatRuntimeManager {
       provider: request.provider,
       nativeId: null,
       title: request.title ?? "New chat",
+      titleSource: request.title ? "manual" : undefined,
       parentSessionId: origin.parentSessionId,
       cwd,
       model:
@@ -1941,8 +2008,11 @@ export class ChatRuntimeManager {
     const turnId = `turn-${requestId}`;
 
     const firstMessage = state.messages.every((m) => m.plugin);
-    if (firstMessage && state.title === "New chat") {
-      state.title = deriveTitle(request.prompt || files[0]!.name);
+    const task = taskText(request.prompt);
+    const needsTitle = state.title === "New chat" && !state.titleSource;
+    if (needsTitle && (task || files.length)) {
+      state.title = deriveTitle(task || files[0]!.name);
+      state.titleSource = "prompt";
     }
     const hasFiles = files.length > 0 || state.messages.some((m) => m.attachments?.length);
 
@@ -2029,13 +2099,33 @@ export class ChatRuntimeManager {
         const file = this.sessionFilePath(sessionId);
         if (file) await unlink(file + ".reservation").catch(() => undefined);
       }
-      if (firstMessage && this.options.resolveWorkspace(state.workspaceId)?.pendingBranch) {
-        const nameBranch = await this.options.prepareBranchNaming?.(state.workspaceId).catch(() => null);
-        if (nameBranch && request.prompt.trim()) {
+      const generate = this.options.generateNames;
+      if ((firstMessage || needsTitle) && generate && task) {
+        const nameBranch = this.options.resolveWorkspace(state.workspaceId)?.pendingBranch
+          ? await this.options.prepareBranchNaming?.(state.workspaceId).catch(() => null) : null;
+        if (nameBranch || state.titleSource === "prompt") {
           run.onFirstLaunch = (launch) => {
             delete run.onFirstLaunch;
-            const prompt = redactOnboardingText(request.prompt, this.getSecretsForProvider(state.provider));
-            nameBranch((signal) => generateBranchName(state.provider, launch, prompt, signal));
+            const prompt = redactOnboardingText(request.prompt, this.allSecrets());
+            if (!this.canRename(state)) return;
+            const job = new AbortController();
+            this.titleJobs.set(sessionId, job);
+            const signal = AbortSignal.any([job.signal, this.naming.signal]);
+            const names = generate(state.provider, launch, prompt, signal, !!nameBranch);
+            // The branch guard can decline a rename. The chat still needs its own title.
+            nameBranch?.(async (branchSignal) => {
+              const stop = () => job.abort();
+              branchSignal.addEventListener("abort", stop, { once: true });
+              try {
+                const { branch } = await names;
+                return signal.aborted || branchSignal.aborted ? "" : branch ?? "";
+              } finally {
+                branchSignal.removeEventListener("abort", stop);
+              }
+            });
+            void names.then(async ({ title }) => {
+              if (needsTitle && title && !signal.aborted) await this.writeTitle(state, title, "generated");
+            }).catch(() => undefined).finally(() => this.titleJobs.delete(sessionId));
           };
         }
       }
@@ -2267,6 +2357,8 @@ export class ChatRuntimeManager {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.naming.abort();
+    await this.migration;
     const ids = [...this.activeTurns.keys()];
     await Promise.all(ids.map((id) => this.cancelTurn(id, "daemon_restart")));
     const pending = [...this.activeTurns.values()].map((r) => r.promise.catch(() => undefined));
@@ -3282,6 +3374,7 @@ export class ChatRuntimeManager {
         child,
         (msg) => {
           if (settled) return;
+          if (msg["type"] === "ai-title") this.providerTitle(state, msg["aiTitle"]);
           if (state.pendingDirectoryChange && msg["type"] === "system" && msg["subtype"] === "init" &&
               directoryMismatch(msg["cwd"], state.cwd)) {
             run.cancelHook?.();
@@ -3790,6 +3883,9 @@ export class ChatRuntimeManager {
         const method = typeof msg["method"] === "string" ? msg["method"] : "";
         const params = isRecord(msg["params"]) ? msg["params"] : {};
 
+        if (method === "thread/name/updated" && activeThreadId && params["threadId"] === activeThreadId) {
+          this.providerTitle(state, params["threadName"]);
+        }
         // Server -> client requests (have both id and method)
         if (method && msg["id"] !== undefined) {
           if (
@@ -4637,6 +4733,9 @@ export class ChatRuntimeManager {
         if (method === "session/update" && isRecord(params["update"])) {
           const update = params["update"];
           const kind = update["sessionUpdate"];
+          if (kind === "session_info_update" && acpSessionId && params["sessionId"] === acpSessionId) {
+            this.providerTitle(state, update["title"]);
+          }
           if (
             kind === "agent_message_chunk" &&
             isRecord(update["content"]) &&

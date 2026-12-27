@@ -47,7 +47,8 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   if (argv.includes("--no-session-persistence")) {
     const account = process.env.CLAUDE_CONFIG_DIR ?? "default";
     appendFileSync(fileURLToPath(import.meta.url) + ".requests", JSON.stringify({ account, line, tools: !!process.env.GOMSOON_MCP_TOKEN }) + "\\n");
-    if (line.includes("fix the login page")) console.log("fix-login");
+    if (line.includes("fix the login page")) out({branch:"fix-login", title:"Fix login"});
+    else if (line.includes("another login")) out({title:"Review login"});
     else process.exitCode = 1;
     return;
   }
@@ -297,8 +298,10 @@ describe("worktree workspaces", () => {
     const next = await chatIn(made.id);
     await say(next, "another login");
     await idle(next);
+    await waitFor(async () => (await session(next)).title === "Review login", "next title");
+    expect((await session(first)).title).toBe("Fix login");
     const requests = readFileSync(join(sandbox.dir, "fake-claude.mjs.requests"), "utf8").trim().split("\n");
-    expect(requests).toHaveLength(1);
+    expect(requests).toHaveLength(2);
     expect((await session(first)).activeAccountId).toBe("first");
     expect(JSON.parse(requests[0]!)).toEqual({
       line: expect.stringContaining("fix the login page"),
@@ -321,7 +324,8 @@ describe("worktree workspaces", () => {
     await idle(later);
     expect((await listed()).find((w) => w.id === made.id)?.pendingBranch).toBeUndefined();
     expect(git(made.cwd, "branch", "--show-current").trim()).toBe(made.git?.branch);
-    expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
+    await waitFor(async () => (await session(later)).title === "Fix login", "title only");
+    expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(2);
   }, 20_000);
 
   it("never submits a typed name for replacement even if it looks generated", async () => {
@@ -331,7 +335,7 @@ describe("worktree workspaces", () => {
     await idle(chat);
     await daemon.close();
     daemon = await boot();
-    expect(existsSync(join(sandbox.dir, "fake-claude.mjs.requests"))).toBe(false);
+    expect((await listed()).find((w) => w.id === made.id)?.pendingBranch).toBeUndefined();
     expect(git(made.cwd, "branch", "--show-current").trim()).toBe("quiet-seoul");
   });
 
