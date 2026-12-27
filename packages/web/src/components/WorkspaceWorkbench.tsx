@@ -16,6 +16,7 @@ import {
   decideWorkspaceSetup,
   deleteTerminal,
   fetchWorkspaceDiff,
+  fetchWorktreeOptions,
   retryQuotaWait,
   type DaemonWsClient,
   type TerminalWsEvent,
@@ -77,7 +78,7 @@ export function WorkspaceWorkbench({
   sessionLoading,
   sendError,
   isImported,
-  privateFolder = false,
+  privateFolder: isPrivate = false,
   wsClient,
   wsConnected,
   connectionReady,
@@ -101,7 +102,18 @@ export function WorkspaceWorkbench({
   const [diffOpen, setDiffOpen] = useState(true);
   const [termOpen, setTermOpen] = useState(false);
   const [tab, setTab] = useState<"chat" | "diff" | "terminal">("chat");
-  // Only registered workspaces have diff and PTY endpoints.
+  // A draft has no execution folder yet. Never start a shell in the source checkout.
+  const privateFolder = isPrivate || !!session.newWorktreeOnSend;
+  const [base, setBase] = useState<{ id: string; branch: string | null }>();
+  useEffect(() => {
+    if (!session.newWorktreeOnSend) return;
+    let current = true;
+    fetchWorktreeOptions(workspace.id).then(
+      options => { if (current) setBase({ id: session.sessionId, branch: options.defaultBase }); },
+      () => { if (current) setBase(undefined); },
+    );
+    return () => { current = false; };
+  }, [workspace.id, session.sessionId, session.newWorktreeOnSend]);
   const showDiffDesktop = !privateFolder && diffOpen;
   const showTermDesktop = !privateFolder && termOpen;
   const mobileTab = privateFolder ? "chat" : tab;
@@ -121,7 +133,7 @@ export function WorkspaceWorkbench({
 
   // The request leaves the workspace record a moment after it is answered.
   const [answeredSetup, setAnsweredSetup] = useState<string | null>(null);
-  const pendingSetup = workspace.worktree?.pendingSetup;
+  const pendingSetup = session.newWorktreeOnSend ? undefined : workspace.worktree?.pendingSetup;
   const setupKey = pendingSetup ? `${workspace.id}:${pendingSetup.hash}` : null;
   const shownWorkspaceRef = useRef(workspace.id);
   shownWorkspaceRef.current = workspace.id;
@@ -295,7 +307,9 @@ export function WorkspaceWorkbench({
           <h1 className="ws-title" title={session.title}>
             {session.title}
           </h1>
-          {workspace.git ? (
+          {session.newWorktreeOnSend ? (
+            <span className="ws-branch-pill gm-mono">{workspace.git?.repository ?? workspace.name}</span>
+          ) : workspace.git ? (
             <>
               <span className="ws-branch-pill gm-mono" title={workspace.cwd}>
                 {workspace.git.repository}
@@ -412,6 +426,8 @@ export function WorkspaceWorkbench({
               <ChatErrorBoundary key={session.sessionId} onReload={onReloadChat}>
                 <ChatTimeline
                   session={session}
+                  worktreeBase={base?.id === session.sessionId ? base.branch : null}
+                  mainFolderAvailable={workspace.git?.linked === false}
                   catalogs={catalogs}
                   draft={draft}
                   onDraftChange={onDraftChange}

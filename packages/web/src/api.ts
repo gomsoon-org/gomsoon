@@ -6,6 +6,7 @@ import type {
   AgentProfile,
   ChatSessionProvider,
   ChatSessionState,
+  SendTurnRequest,
   CreateScheduleRequest,
   DaemonConfigPatch,
   GitDiffScope,
@@ -383,6 +384,7 @@ export async function sendChatTurn(
   sessionId: string,
   input: {
     prompt: string;
+    firstFolder?: SendTurnRequest["firstFolder"];
     provider?: ChatSessionProvider;
     mode?: PermissionMode;
     model?: string | null;

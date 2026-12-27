@@ -614,6 +614,11 @@ export const MoveChatSessionRequestSchema = z.strictObject({
 export type MoveChatSessionRequest = z.infer<typeof MoveChatSessionRequestSchema>;
 
 const sendTurnFields = z.object({
+  /** Only for a repository draft. Reject a choice made before a move or another first send. */
+  firstFolder: z.object({
+    workspaceId: z.string().min(1),
+    target: z.enum(["worktree", "main"]),
+  }).optional(),
   /** May be empty when the message carries attachments. */
   prompt: z.string().trim(),
   attachmentIds: z.array(AttachmentIdSchema).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),

@@ -17,7 +17,7 @@ export interface HeldChoice extends UpdateChatSettingsRequest {
 
 /** A message as the message box hands it over. */
 export interface OutgoingTurn
-  extends Pick<SendTurnRequest, "prompt" | "provider" | "model" | "reasoningEffort" | "attachmentIds">,
+  extends Pick<SendTurnRequest, "prompt" | "firstFolder" | "provider" | "model" | "reasoningEffort" | "attachmentIds">,
     Pick<HeldChoice, "seen" | "modePicked"> {
   mode: PermissionMode;
 }

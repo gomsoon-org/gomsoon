@@ -1742,7 +1742,13 @@ export class ChatRuntimeManager {
       if (this.deleting.has(sessionId) || this.moving.has(sessionId) || this.sessions.get(sessionId) !== state) throw new ChatTurnConflictError(sessionId);
       // The mode may have changed while this message waited.
       refuseWiderAccess();
-      if (state.newWorktreeOnSend) {
+      const folderChoice = request.firstFolder;
+      if (folderChoice && (!state.newWorktreeOnSend || folderChoice.workspaceId !== state.workspaceId)) {
+        throw new ChatDirectoryError(null, "The chat folder changed. Check the folder before sending again.");
+      }
+      if (folderChoice?.target === "main") {
+        delete state.newWorktreeOnSend;
+      } else if (state.newWorktreeOnSend) {
         // Use the move lock so a second send cannot allocate another checkout.
         const start = this.startChatWorktree(state);
         this.moving.set(sessionId, start.catch(() => undefined));

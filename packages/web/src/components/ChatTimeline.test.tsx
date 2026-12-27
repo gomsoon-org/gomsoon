@@ -49,6 +49,8 @@ function render(overrides: Partial<ChatSessionState> = {}, catalogs: ProviderCat
   return renderToStaticMarkup(
     <ChatTimeline
       session={session}
+      worktreeBase="origin/main"
+      mainFolderAvailable
       catalogs={catalogs}
       draft=""
       onDraftChange={() => undefined}
@@ -63,6 +65,17 @@ function render(overrides: Partial<ChatSessionState> = {}, catalogs: ProviderCat
     />,
   );
 }
+
+it("shows the folder picker above the composer only for repository drafts", () => {
+  const draft = render({ messages: [], newWorktreeOnSend: true });
+  expect(draft).toContain("A new worktree will be created on send.");
+  expect(draft).toMatch(/value="worktree" selected="">New worktree/);
+  expect(draft).toContain("Main folder");
+  expect(draft).toContain("from origin/main");
+  expect(draft.indexOf("ws-first-folder")).toBeLessThan(draft.indexOf("ws-composer-box"));
+  expect(render({ messages: [] })).not.toContain("ws-first-folder");
+  expect(render()).not.toContain("ws-first-folder");
+});
 
 describe("a chat with a part on the paired Mac", () => {
   const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
