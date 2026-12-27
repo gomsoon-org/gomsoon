@@ -713,6 +713,9 @@ export function ChatTimeline({
             </div>
 
             <div className="ws-composer-actions">
+              {session.restartRecovery === "queued" && (
+                <button type="button" className="gm-ghost-btn" onClick={onCancelTurn}>Stop resume</button>
+              )}
               {isRunning ? (
                 <button
                   type="button"

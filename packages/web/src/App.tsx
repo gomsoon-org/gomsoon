@@ -1,3 +1,4 @@
+import { RestartRecovery } from "./components/RestartRecovery";
 import {
   PROTOCOL_VERSION,
   accountOrderScopeId,
@@ -221,6 +222,13 @@ export function App() {
     for (const id of deleted) delete live[id];
     return live;
   }, [rawChatSessionsMap, deleted]);
+  const [resumeLater, setResumeLater] = useState(false);
+  const recoverable = useMemo(() => activeRemoteHost || nativeMobile ? [] :
+    Object.values(chatSessionsMap).filter(chat => chat.restartRecovery === "manual" && !chat.archivedAt),
+    [activeRemoteHost, nativeMobile, chatSessionsMap]);
+  useEffect(() => {
+    if (!recoverable.length) setResumeLater(false);
+  }, [recoverable.length]);
   const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
 
   const [sessionLoading, setSessionLoading] = useState(false);
@@ -1448,7 +1456,14 @@ export function App() {
       schedulesActive={activeView === "schedules"}
       pluginScreenActive={activeView === "plugin"}
       pluginDestinations={
-        <PluginSidebarItems active={activeView === "plugin" ? pluginScreen : null} onOpen={openPluginScreen} />
+        <>
+          {resumeLater && recoverable.length > 0 && (
+            <button type="button" className="sb-destination" onClick={() => setResumeLater(false)}>
+              <span>Chats to resume ({recoverable.length})</span>
+            </button>
+          )}
+          <PluginSidebarItems active={activeView === "plugin" ? pluginScreen : null} onOpen={openPluginScreen} />
+        </>
       }
       mobileOpen={isMobileViewport && mobileOpen}
       onCloseMobile={handleCloseMobile}
@@ -1457,6 +1472,9 @@ export function App() {
 
   return (
     <>
+      {!resumeLater && recoverable.length > 0 && (
+        <RestartRecovery sessions={recoverable} workspaces={workspaces} close={() => setResumeLater(true)} />
+      )}
       {pendingDelete && !deleted.has(pendingDelete.id) && (
         <DeleteChatDialog
           key={pendingDelete.id}

@@ -754,6 +754,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       relayUrl: source.relayUrl,
       providers,
       agentProfiles: source.agentProfiles,
+      resumeOnStartup: source.resumeOnStartup ?? true,
       catalogRefreshTimeoutMs: source.catalogRefreshTimeoutMs,
       agentTools: source.agentTools,
       notifications: source.notifications,
@@ -1170,6 +1171,12 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
     const attachmentResponse = await handleAttachmentApi(method, url, readBody, chatRuntime);
     if (attachmentResponse) return attachmentResponse;
+
+    const resumeMatch = /^\/api\/chat\/sessions\/([^/]+)\/resume-interrupted$/.exec(pathname);
+    if (method === "POST" && resumeMatch) {
+      const accepted = chatRuntime.resumeInterrupted(safeDecodePathParam(resumeMatch[1]!));
+      return { status: accepted ? 200 : 409, body: { accepted } };
+    }
 
     const chatTurnMatch = /^\/api\/chat\/sessions\/([^/]+)\/turns$/.exec(pathname);
     if (method === "POST" && chatTurnMatch) {
@@ -2230,6 +2237,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (patch.appendSystemPrompt !== undefined) {
         nextDiskConfig["appendSystemPrompt"] = patch.appendSystemPrompt;
       }
+      if (patch.resumeOnStartup !== undefined) nextDiskConfig["resumeOnStartup"] = patch.resumeOnStartup;
       if (patch.catalogRefreshTimeoutMs !== undefined) {
         nextDiskConfig["catalogRefreshTimeoutMs"] = patch.catalogRefreshTimeoutMs;
       }
@@ -2311,6 +2319,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (patch.relayUrl !== undefined) delete runtimeConfigOverrides.relayUrl;
       if (patch.agentTools !== undefined) delete runtimeConfigOverrides.agentTools;
       if (patch.notifications !== undefined) delete runtimeConfigOverrides.notifications;
+      if (patch.resumeOnStartup !== undefined) delete runtimeConfigOverrides.resumeOnStartup;
       if (patch.catalogRefreshTimeoutMs !== undefined) {
         delete runtimeConfigOverrides.catalogRefreshTimeoutMs;
       }
@@ -3506,6 +3515,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     console.error("[gomsoon] the plugins could not be read:", err);
   });
 
+  chatRuntime.startRecovery();
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : config.port;
   await installCli({ homeDir, port: actualPort }).catch((err) => {

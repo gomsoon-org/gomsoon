@@ -1110,3 +1110,10 @@ export async function deleteChat(id: string, trash: boolean) {
   );
   return DeleteChatResultSchema.parse(result).outcome;
 }
+
+export async function resumeInterruptedChat(sessionId: string): Promise<void> {
+  await requestJson(`/api/chat/sessions/${encodeURIComponent(sessionId)}/resume-interrupted`, {
+    method: "POST",
+    body: "{}",
+  });
+}

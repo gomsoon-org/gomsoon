@@ -81,6 +81,7 @@ describe("settings validation & diff helpers", () => {
         antigravity: {},
       },
       agentToolsEnabled: false,
+      resumeOnStartup: false,
       providerUnsetEnv: {
         claude: ["CLAUDECODE"],
         codex: [],
@@ -118,6 +119,7 @@ describe("settings validation & diff helpers", () => {
 
     expect(patch.appendSystemPrompt).toBe("Updated prompt");
     expect(patch.agentTools).toEqual({ enabled: false });
+    expect(patch.resumeOnStartup).toBe(false);
     expect(patch.relayUrl).toBeNull();
     expect(patch.providers?.claude?.enabled).toBe(false);
     expect(patch.providers?.claude?.command).toBe("/opt/bin/claude");

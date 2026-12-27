@@ -2564,3 +2564,26 @@ dialog.gm-dialog[open] {
 .gm-ghost-btn.gm-delete-submit:hover:not(:disabled) {
   background: #c12f38;
 }
+
+.gm-recovery-submit {
+  background: #08785d;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 14px;
+  cursor: pointer;
+}
+.gm-recovery-submit:disabled { opacity: .5; cursor: default; }
+.gm-recovery-group { border: 0; margin: 18px 0; padding: 0; min-width: 0; }
+.gm-recovery-group legend { color: var(--gm-accent-ink); font-weight: 600; }
+.gm-recovery-group label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--gm-border);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.gm-recovery-group input { accent-color: var(--gm-accent); }
+.gm-recovery-group small { display: block; color: var(--gm-muted); }
