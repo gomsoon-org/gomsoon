@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.14",
+    date: "2026-12-27",
+    summary: "See which chats need your attention in the sidebar.",
+    changes: [
+      "Look for a spinning ring when a chat is running and a dashed ring when it is waiting for background work or a quota reset.",
+      "Needs you highlights approval requests and likely questions. Failed marks errors and interrupted work.",
+      "Open a chat marked Done to clear its unread status across connected devices. Chats you have read or stopped show Idle.",
+    ],
+  },
+  {
     version: "0.1.12",
     date: "2026-12-27",
     summary: "Choose where a chat runs and resume interrupted work.",
