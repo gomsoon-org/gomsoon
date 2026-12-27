@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.11",
+    date: "2026-12-27",
+    summary: "Choose where a chat runs and resume interrupted work.",
+    changes: [
+      "Find chats under each repository. When you send the first message, choose the main folder or a new worktree.",
+      "Resume interrupted chats when Gomsoon restarts, or turn off automatic recovery and choose which chats to resume.",
+      "Try experimental workspace sharing between Macs with a configured team signaling endpoint. The host Mac must stay online.",
+    ],
+  },
+  {
     version: "0.1.10",
     date: "2026-12-27",
     summary: "Open local files and folders from chat on your Mac.",
