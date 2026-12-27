@@ -486,6 +486,12 @@ it("keeps reporting progress after the last tool and shows the count when all to
   expect(failed).toContain('<details class="ws-activity">');
 });
 
+it("marks each message with its id, so that a search can jump to it", () => {
+  expect(render().match(/data-message-id="[^"]+"/g)).toEqual(
+    ["u1", "a1", "u2", "a2"].map((id) => `data-message-id="${id}"`),
+  );
+});
+
 it("keeps archived history readable without a composer", () => {
   const html = render({ archivedAt: T(7), hasOlderMessages: true });
   expect(html).toContain("First question");

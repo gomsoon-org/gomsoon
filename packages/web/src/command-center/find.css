@@ -1,0 +1,106 @@
+.gm-find {
+  position: absolute;
+  top: 10px;
+  right: 20px;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 32px);
+  padding: 6px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 12px;
+  background: var(--gm-surface);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  color: var(--gm-ink);
+  font-size: 13px;
+}
+
+.gm-find input {
+  flex: 1 1 120px;
+  width: 180px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--gm-border);
+  border-radius: 8px;
+  background: var(--gm-surface-deep);
+  color: var(--gm-ink);
+  font-size: 13px;
+}
+
+.gm-find .ws-btn {
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+}
+
+.gm-find-count {
+  min-width: 72px;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--gm-muted);
+}
+
+.gm-find-failed {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--gm-ink-soft);
+}
+
+.gm-find-current {
+  outline: 2px solid var(--gm-accent);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
+.ws-msg-user.gm-find-current {
+  border-radius: 20px;
+}
+
+::highlight(gm-find) {
+  background-color: var(--gm-amber);
+  color: var(--gm-surface-deep);
+}
+
+/* On a phone the bar takes the place of the message box. */
+@media (max-width: 860px) {
+  .gm-find {
+    position: static;
+    /* Stays at the bottom, also when the message box is mounted again after it. */
+    order: 1;
+    flex: none;
+    max-width: none;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    border-width: 1px 0 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* 16px keeps iOS from zooming in on the field. */
+  .gm-find input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .gm-find .ws-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* Permission requests stay, as the reply waits for them. */
+  .ws-chat-surface:has(> .gm-find) .ws-composer-box,
+  .ws-chat-surface:has(> .gm-find) .ws-first-folder {
+    display: none;
+  }
+
+  .ws-chat-surface:has(> .gm-find) .ws-composer-wrap {
+    padding-block: 0;
+    border-top: 0;
+  }
+}

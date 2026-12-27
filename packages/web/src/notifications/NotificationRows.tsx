@@ -53,6 +53,7 @@ export function NotificationRows({
   rowClass,
   onChange,
   test,
+  sound,
 }: {
   /** The switch over all others. */
   main: NotificationRow;
@@ -62,6 +63,8 @@ export function NotificationRows({
   rowClass: (controlId: string) => string;
   onChange: (key: keyof NotificationPreferences, next: boolean) => void;
   test: { note: ReactNode; disabled: boolean; send: () => void };
+  /** The sound switch, where the device has one of its own. */
+  sound?: ReactNode;
 }) {
   const off = preferences?.enabled === false;
   const row = ({ key, control, label, description }: NotificationRow) => (
@@ -88,6 +91,7 @@ export function NotificationRows({
       {row(AGENT_MESSAGES)}
       <h2 className="gm-section-label">From plugins</h2>
       {row(PLUGIN_MESSAGES)}
+      {sound}
       <h2 className="gm-section-label">Check</h2>
       <div
         className={rowClass("ctrl-notifications-test")}

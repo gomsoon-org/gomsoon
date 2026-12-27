@@ -10,6 +10,7 @@ import { openOutside } from "./external-links.js";
 import { logToFile } from "./log-file.js";
 import { loginItemFor, startedAtLogin } from "./login-item.js";
 import { systemPermission } from "./notification-permission.js";
+import { notificationSound, serveNotificationSound, type NotificationSound } from "./notification-sound.js";
 import { macNotificationSender, targetFragment } from "./notifications.js";
 import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
@@ -62,12 +63,18 @@ function setWindowFragment(window: BrowserWindow, fragment: string): void {
 }
 
 let sender: ReturnType<typeof macNotificationSender> | undefined;
+let soundPreference: NotificationSound | undefined;
+
+function sound(): NotificationSound {
+  return (soundPreference ??= notificationSound(join(app.getPath("userData"), "notification-sound.json")));
+}
 
 /** One way to the system's notifications, so that what it allows counts for all of them. */
 function notifications(): ReturnType<typeof macNotificationSender> {
   return (sender ??= macNotificationSender({
     isSupported: () => Notification.isSupported(),
     permission: systemPermission(),
+    sound: () => sound().enabled(),
     create: (content) => new Notification(content),
     open: openTarget,
   }));
@@ -126,6 +133,7 @@ async function createMainWindow(daemonPort: number): Promise<void> {
     const result = await dialog.showOpenDialog(window, { properties: ["openDirectory"] });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
+  serveNotificationSound(window.webContents, origin, sound());
   await window.loadURL(page);
 
   if (pendingDeepLinkUrl) {

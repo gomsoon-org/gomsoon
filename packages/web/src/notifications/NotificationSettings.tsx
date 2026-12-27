@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { NotificationPreferences, RedactedDaemonConfig } from "@gomsoon/protocol";
 import { fetchDaemonConfig, patchDaemonConfig, sendTestNotification } from "../api";
 import { NotificationRows, type NotificationRow } from "./NotificationRows";
+import { NotificationSoundRow } from "./NotificationSoundRow";
 
 const MAIN: NotificationRow = {
   key: "enabled",
@@ -79,6 +80,7 @@ export function NotificationSettings({
         disabled={saving}
         rowClass={rowClass}
         onChange={(key, next) => void change(key, next)}
+        sound={<NotificationSoundRow className={rowClass("notification-sound")} />}
         test={{
           note: tested ?? "Shows one notification now.",
           disabled: testing,

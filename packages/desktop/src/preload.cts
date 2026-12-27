@@ -22,6 +22,10 @@ if (process.argv.includes("--gomsoon-team-peer")) {
   contextBridge.exposeInMainWorld("gomsoonDesktop", {
     localLinks: true,
     pickFolder: (): Promise<string | null> => ipcRenderer.invoke("gomsoon:pick-folder"),
+    notificationSound: {
+      get: (): Promise<unknown> => ipcRenderer.invoke("gomsoon:notification-sound"),
+      set: (enabled: boolean): Promise<void> => ipcRenderer.invoke("gomsoon:set-notification-sound", enabled),
+    },
     team: {
       call: (message: unknown): Promise<unknown> => ipcRenderer.invoke("gomsoon:team", message),
       onUpdate: (listener: (update: unknown) => void): (() => void) => {

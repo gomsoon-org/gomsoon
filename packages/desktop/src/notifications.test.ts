@@ -21,14 +21,16 @@ function setup(
     supported?: boolean;
     permission?: NotificationPermission;
     onShow?: (shown: EventEmitter) => void;
+    sound?: () => boolean;
   } = {},
 ) {
-  const made: Array<{ title: string; body: string }> = [];
+  const made: Array<{ title: string; body: string; silent: boolean }> = [];
   const shown: EventEmitter[] = [];
   const opened: unknown[] = [];
   const sender = macNotificationSender({
     isSupported: () => options.supported ?? true,
     permission: () => options.permission ?? "allowed",
+    sound: options.sound ?? (() => true),
     create: (content) => {
       made.push(content);
       const emitter = new EventEmitter() as EventEmitter & ShownNotification;
@@ -47,10 +49,19 @@ describe("Mac notifications", () => {
   it("shows the title and body, and opens the target when clicked", async () => {
     const h = setup();
     await expect(h.sender.send(notification)).resolves.toEqual({ sent: true });
-    expect(h.made).toEqual([{ title: "Fix the parser", body: "Failed" }]);
+    expect(h.made).toEqual([{ title: "Fix the parser", body: "Failed", silent: false }]);
     expect(h.opened).toEqual([]);
     h.shown[0]!.emit("click");
     expect(h.opened).toEqual([notification.target]);
+  });
+
+  it("is silent while the sound is off, asking again for every notification", async () => {
+    let sound = false;
+    const h = setup({ sound: () => sound });
+    await h.sender.send(notification);
+    sound = true;
+    await h.sender.send(notification);
+    expect(h.made.map((content) => content.silent)).toEqual([true, false]);
   });
 
   it("brings the app forward for a notification about nothing in particular", async () => {

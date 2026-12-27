@@ -91,6 +91,15 @@ describe("settings search engine", () => {
     expect(daemonPages.some((i) => i.controlId === null && i.section === "daemon")).toBe(true);
   });
 
+  it("finds the notification sound switch", () => {
+    for (const query of ["notification sound", "sound", "beep"]) {
+      expect(searchSettings(items, query)[0]).toMatchObject({
+        section: "notifications",
+        controlId: "notification-sound",
+      });
+    }
+  });
+
   it("indexes Providers & Accounts controls including priority, auto-fallback, wait-resume, and vendor tabs", () => {
     const fallbackHits = searchSettings(items, "auto-fallback");
     expect(fallbackHits[0]?.controlId).toBe("ctrl-providers-auto-fallback");

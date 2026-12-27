@@ -23,6 +23,10 @@ const own = (id: string, title: string, combo: string, yieldsToTerminal = false)
 
 export const APP_SHORTCUTS: readonly Shortcut[] = [
   own("app.sidebar", "Show or hide the sidebar", "Mod+B", true),
+  own("app.doubleShift", "Search everywhere (double Shift)", "Double Shift", true),
+  own("app.find", "Find in chat", "Mod+F", true),
+  own("app.next", "Find next match", "Mod+G", true),
+  own("app.prev", "Find previous match", "Mod+Shift+G", true),
   { ...own("app.commandCenter", "Open the command center", "Mod+K"), loose: true },
   { ...own("app.settings", "Open Settings", "Mod+,"), loose: true },
 ];

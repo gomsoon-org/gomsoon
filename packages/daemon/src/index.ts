@@ -1,3 +1,4 @@
+import { SearchRequestSchema } from "@gomsoon/protocol";
 import { UsageService } from "./usage/service.js";
 import { probe as probeUsage } from "./usage/probe.js";
 import { resolveAccountRoots } from "./accounts/isolation.js";
@@ -1050,6 +1051,39 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   const suggestionRoots = resolveAccountRoots(options.accountRoots);
 
   /** Workspaces, chat, diffs, and terminals: the same routes for local HTTP and paired devices. */
+  let messageIndex: import("./message-search.js").MessageIndex | undefined;
+  const searchMessages = async (body:unknown) => {
+    const parsed=SearchRequestSchema.safeParse(body);
+    if(!parsed.success)return {status:400,body:{error:"invalid_search"}};
+    const {query,order,limit,project}=parsed.data;
+    if(!messageIndex){
+      const {MessageIndex}=await import("./message-search.js");
+      const directory=join(homeDir,"search");
+      await mkdir(directory,{recursive:true,mode:0o700});
+      messageIndex??=new MessageIndex(join(directory,"messages-v1.sqlite"));
+    }
+    const folders=sessionImportService.allWorkspaces();
+    const names=new Map(folders.map(w=>[w.id,w.name]));
+    const hidden=new Set(folders.flatMap(w=>w.archiveGroup?.sessionIds??[]));
+    const imported=sessionImportService.listImportedSessions({includeArchived:true});
+    const byId=new Map(imported.map(c=>[c.id,c]));
+    const chats=chatRuntime.listSidebarSummaries().map(c=>{
+      const record=byId.get(c.sessionId);
+      byId.delete(c.sessionId);
+      return {id:c.sessionId, provider:c.provider,status:c.status,
+        archived:Boolean(c.archivedAt||record?.archivedAt||hidden.has(c.sessionId)),
+        workspaceName:names.get(c.projectId??c.workspaceId)??"Recents",
+        version:[c.updatedAt,c.revision,record?.updatedAt].join("/")};
+    });
+    const remaining=Array.from(byId.values(),c=>({id:c.id,provider:c.provider,status:"idle",
+      archived:Boolean(c.archivedAt||hidden.has(c.id)),workspaceName:names.get(c.workspaceId)??"Recents",
+      version:c.updatedAt+"/"+c.messageCount}));
+    const ready=messageIndex.sync([...chats,...remaining],async id=>
+      await chatRuntime.readSearchMessages(id)??(await sessionImportService.getTranscript(id))?.messages.map(m=>({...m,timestamp:m.timestamp??byId.get(id)?.updatedAt??""}))??null);
+    await Promise.race([ready,new Promise<void>(done=>setTimeout(done,35))]);
+    return {status:200,body:await messageIndex.search(query,order,limit,project)};
+  };
+
   const handleAgentApi = async (
     method: string,
     url: URL,
@@ -1059,6 +1093,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       viewSession?: (session: ChatSessionState) => ChatSessionState;
     } = {},
   ): Promise<{ status: number; body: unknown } | null> => {
+    if(method==="POST" && url.pathname==="/api/chat/search")return searchMessages(await readBody());
     const viewSession = options.viewSession ?? ((session: ChatSessionState) => session);
     const pathname = url.pathname;
 
@@ -3943,6 +3978,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         await sharing.close().finally(forgetTeamRequests).catch((err) => {
           console.error("[gomsoon] the shared project records could not be saved:", err);
         });
+        messageIndex?.close();
         server.closeAllConnections?.();
         await Promise.allSettled([
           wsClose,
