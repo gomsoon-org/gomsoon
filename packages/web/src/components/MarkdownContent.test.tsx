@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
+import { ReplyFiles } from "./ReplyFiles";
 import { MarkdownContent } from "./MarkdownContent";
 
 const path = "/tmp/designs/public/preview.html";
@@ -25,4 +26,17 @@ it("renders italic web links but leaves inline code literal", () => {
   const html = renderToStaticMarkup(<MarkdownContent text="*[docs](https://example.com)* and `[docs](https://example.com)`" />);
   expect(html).toContain('<em><a href="https://example.com/"');
   expect(html).toContain(">[docs](https://example.com)</code>");
+});
+
+it("renders paired reply links and stacked image controls, but not in shared chats", () => {
+  const text = `**${link}**\n\n![One](</tmp/a b.jpg>)\n![Two](/tmp/c.png)`;
+  const render = (allowed: boolean) => renderToStaticMarkup(
+    <ReplyFiles sessionId="chat" messageId="reply">
+      <MarkdownContent text={text} localLinks={allowed} />
+    </ReplyFiles>,
+  );
+  expect(render(true).match(/<button/g)).toHaveLength(3);
+  expect(render(true).match(/class="reply-photo"/g)).toHaveLength(2);
+  expect(render(true)).not.toContain("!</span>");
+  expect(render(false)).not.toContain("<button");
 });

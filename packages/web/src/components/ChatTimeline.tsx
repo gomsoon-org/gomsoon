@@ -48,6 +48,8 @@ import { frontKey } from "../older-messages";
 import { draftWithPrompt, InterruptedNotice, lastPrompt } from "./InterruptedNotice";
 import { conversation, workLabel } from "./conversation";
 import { QuestionJump } from "./QuestionJump";
+import { getActiveRemoteHost } from "../api";
+import { ReplyFiles } from "./ReplyFiles";
 import { MarkdownContent } from "./MarkdownContent";
 import { OlderMessages } from "./OlderMessages";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
@@ -582,6 +584,17 @@ export function ChatTimeline({
                   </p>
                 );
               }
+              const content = (<>
+                {work.text && <ToolActivity calls={msg.toolCalls} streaming={isStreaming}
+                  work={work} notes={reply?.notes ?? []} />}
+                {reply ? reply.visible.map(part => part.question ? (
+                  <section key={part.id} className="ws-question" data-pending-question={unanswered.has(part.id) ? "" : undefined} tabIndex={-1}>
+                    <MarkdownContent text={part.text} />
+                  </section>
+                ) : <MarkdownContent key={part.id} text={part.text} />) :
+                  msg.role === "user" ? <div className="ws-user-text">{msg.text}</div> :
+                  <MarkdownContent text={msg.text} />}
+              </>);
               return (
                 <Fragment key={msg.id}>
                   {moves.has(msg.id) && (
@@ -615,15 +628,9 @@ export function ChatTimeline({
                       <SentAttachments sessionId={session.sessionId} attachments={msg.attachments} />
                     ) : null}
 
-                    {work.text && <ToolActivity calls={msg.toolCalls} streaming={isStreaming}
-                      work={work} notes={reply?.notes ?? []} />}
-                    {reply ? reply.visible.map(part => part.question ? (
-                      <section key={part.id} className="ws-question" data-pending-question={unanswered.has(part.id) ? "" : undefined} tabIndex={-1}>
-                        <MarkdownContent text={part.text} />
-                      </section>
-                    ) : <MarkdownContent key={part.id} text={part.text} />) :
-                      msg.role === "user" ? <div className="ws-user-text">{msg.text}</div> :
-                      <MarkdownContent text={msg.text} />}
+                    {msg.role === "assistant" && getActiveRemoteHost() ? (
+                      <ReplyFiles sessionId={session.sessionId} messageId={msg.id}>{content}</ReplyFiles>
+                    ) : content}
                     {!msg.text && isStreaming && !work.text && (
                       <div className="ws-thinking-placeholder">Thinking…</div>
                     )}

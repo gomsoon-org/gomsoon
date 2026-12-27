@@ -1,7 +1,9 @@
+import { ReplyFile, useReplySource } from "./ReplyFiles";
 import { memo, useState } from "react";
 import { parseInlineTokens, parseMarkdownBlocks } from "../lib/markdown";
 
 function InlineText({ text, localLinks }: { text: string; localLinks: boolean }) {
+  const source = useReplySource();
   const tokens = parseInlineTokens(text);
   return (
     <>
@@ -23,6 +25,10 @@ function InlineText({ text, localLinks }: { text: string; localLinks: boolean })
             );
           }
           case "local":
+            if (source && localLinks) {
+              return <ReplyFile key={JSON.stringify([source.sessionId, source.messageId, tok.path, idx])}
+                source={source} path={tok.path} label={tok.label} image={!!tok.image}/>;
+            }
             return localLinks && (globalThis as { gomsoonDesktop?: { localLinks?: boolean } }).gomsoonDesktop?.localLinks ? (
               <button key={idx} type="button" className="ws-link ws-local-link" title={tok.path} data-local-path={tok.path}>
                 {tok.label}

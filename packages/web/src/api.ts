@@ -1216,3 +1216,27 @@ export function restoreWorkspace(id: string, folderOnly = false) {
   const action = folderOnly ? "restore-folder" : "restore";
   return requestJson(`${workspacePath(id)}/${action}`, { method: "POST", body: "{}" }, 120_000);
 }
+
+/** A reply document is fetched on demand, never embedded in the chat snapshot. */
+export async function fetchReplyFile(sessionId: string, messageId: string, path: string, signal: AbortSignal) {
+  const host = getActiveRemoteHost()?.deviceId;
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  let version: string | undefined;
+  let offset = 0;
+  for (;;) {
+    signal.throwIfAborted();
+    if (!host || host !== getActiveRemoteHost()?.deviceId) throw new Error("Host disconnected");
+    const chunk = await requestJson<{data: string; mime: string; size: number; version: string}>(
+      `/api/chat/sessions/${encodeURIComponent(sessionId)}/reply-file`,
+      { method: "POST", body: JSON.stringify({ messageId, path, offset }) },
+    );
+    signal.throwIfAborted();
+    if (version && version !== chunk.version) throw new Error("File changed");
+    version = chunk.version;
+    const bytes = Uint8Array.from(atob(chunk.data), c => c.charCodeAt(0));
+    parts.push(bytes);
+    offset += bytes.length;
+    if (offset === chunk.size) return new Blob(parts, { type: chunk.mime });
+    if (!bytes.length || offset > chunk.size) throw new Error("Incomplete document");
+  }
+}
