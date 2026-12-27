@@ -38,6 +38,7 @@ import { LoginItemRow } from "./LoginItemRow";
 import { NotificationSettings } from "../notifications/NotificationSettings";
 import { PhoneNotificationSettings } from "../notifications/PhoneNotificationSettings";
 import { thisPhone } from "../notifications/this-phone";
+import { useNotificationSound } from "../notifications/sound";
 import { PluginsSettings } from "../plugins/PluginsSettings";
 import { MessageSettings } from "./MessageSettings";
 import { ShortcutsSettings } from "../shortcuts/ShortcutsSettings";
@@ -165,6 +166,7 @@ export function SettingsScreen({
   // Each device has its own notifications: a Mac's are set on that Mac, a paired phone's here.
   const phone = remoteHost ? thisPhone : null;
   const noNotifications = !phone && (remoteHost !== null || nativeMobile);
+  const { available: soundAvailable } = useNotificationSound();
   const accountsUnavailableReason = remoteHost
     ? `Provider accounts for ${remoteHost.hostName} can only be managed on that Mac.`
     : nativeMobile
@@ -523,9 +525,11 @@ export function SettingsScreen({
   const searchResults = useMemo(
     () =>
       searchSettings(settingsItems, query).filter(
-        (item) => !(noNotifications && item.section === "notifications"),
+        (item) =>
+          !(noNotifications && item.section === "notifications") &&
+          !(item.controlId === "notification-sound" && !soundAvailable),
       ),
-    [settingsItems, query, noNotifications],
+    [settingsItems, query, noNotifications, soundAvailable],
   );
   const hasQuery = query.trim().length > 0;
 

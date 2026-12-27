@@ -55,3 +55,12 @@ describe("Command Center search (Cmd/Ctrl+K)", () => {
     }
   });
 });
+
+import { unifiedResults, withFilter } from "./unified";
+it("keeps quoted filters in sync and prefers active sessions on ties",()=>{
+  const query=withFilter('project:old "alerts"','project','New app');
+  expect(query).toBe('"alerts" project:"New app"');
+  const chat={title:"Alerts",provider:"codex" as const,workspaceName:"New app",updatedAt:"2026-01-01"};
+  const rows=unifiedResults({query,sessions:[{...chat,id:"1",archived:true},{...chat,id:"2"}]},[],"sessions","relevance","");
+  expect(rows[0]?.items[0]?.id).toBe("session:2");
+});

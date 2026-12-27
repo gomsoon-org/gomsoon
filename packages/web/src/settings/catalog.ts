@@ -427,6 +427,14 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     keywords: ["notifications", "mute", "silence", "do not disturb", "off"],
   },
   {
+    id: "notifications.sound",
+    section: "notifications",
+    title: "Notification sound",
+    description: "Play the system sound with each notification.",
+    controlId: "notification-sound",
+    keywords: ["sound", "audio", "beep", "silent", "mute", "notification"],
+  },
+  {
     id: "notifications.finished",
     section: "notifications",
     title: "Finished",

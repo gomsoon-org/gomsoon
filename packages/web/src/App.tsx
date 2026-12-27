@@ -1,3 +1,8 @@
+import { FindInChat, type FindInChatProps } from "./command-center/FindInChat";
+import { SearchIcon } from "./settings/icons";
+import { watchDoubleShift } from "./shortcuts/double-shift";
+import { useShortcutOverrides } from "./shortcuts/app";
+import { comboLabel } from "./shortcuts/shortcuts";
 import { UsageProvider } from "./usage/Usage";
 import { useArchiveActions } from "./components/ArchiveActions";
 
@@ -205,6 +210,10 @@ export function App() {
   // A chat opened from a run history, which may be archived and so in no list.
   const [openedRunChatId, setOpenedRunChatId] = useState<string | null>(null);
   const [settingsJumpTarget, setSettingsJumpTarget] = useState<SettingsJumpTarget | null>(null);
+  const [find,setFind]=useState<FindInChatProps["request"]>(null);
+  const [resumeSearch,setResumeSearch]=useState(false);
+  const overrides=useShortcutOverrides();
+  const openSearch=()=>{setResumeSearch(false);setCommandCenterOpen(true);setMobileOpen(false)};
   const [commandCenterOpen, setCommandCenterOpen] = useState(false);
   const [liveConfig, setLiveConfig] = useState<RedactedDaemonConfig | null>(null);
   const [liveRelayStatus, setLiveRelayStatus] = useState<RelayStatusSnapshot | null>(null);
@@ -467,49 +476,6 @@ export function App() {
     selectedSessionIdRef.current = selectedSessionId;
   }, [selectedSessionId]);
 
-  const commandCenterSessions = useMemo<CommandCenterSessionSummary[]>(() => {
-    const wsNameById = new Map(workspaces.map((w) => [w.id, w.name]));
-    const showArchived = sidebarController.sidebarState.visibility.showArchived;
-    const base: CommandCenterSessionSummary[] = unifiedSessions.map((session) => ({
-      id: session.id,
-      title: session.title,
-      workspaceName: session.projectId === null ? "Recents" : wsNameById.get(session.projectId) ?? "Workspace",
-      provider: session.provider,
-      updatedAt: session.updatedAt,
-    }));
-    if (!showArchived) return base;
-    const seen = new Set(base.map((s) => s.id));
-    for (const session of Object.values(chatSessionsMap)) {
-      if (session.importedAt || !session.archivedAt || seen.has(session.sessionId)) continue;
-      seen.add(session.sessionId);
-      base.push({
-        id: session.sessionId,
-        title: session.title,
-        workspaceName: session.projectId ? wsNameById.get(session.projectId) ?? "Workspace" : "Recents",
-        provider: session.provider,
-        updatedAt: session.updatedAt,
-      });
-    }
-    for (const session of importedSessions) {
-      if (session.archivedAt !== null && !seen.has(session.id)) {
-        base.push({
-          id: session.id,
-          title: session.title,
-          workspaceName: wsNameById.get(session.workspaceId) ?? "Workspace",
-          provider: session.provider,
-          updatedAt: session.updatedAt,
-        });
-      }
-    }
-    return base;
-  }, [
-    unifiedSessions,
-    chatSessionsMap,
-    importedSessions,
-    workspaces,
-    sidebarController.sidebarState.visibility.showArchived,
-  ]);
-
   const selectedUnified = useMemo(() => {
     if (!selectedSessionId) return null;
     return unifiedSessions.find((s) => s.id === selectedSessionId) ?? null;
@@ -533,6 +499,14 @@ export function App() {
     }
     return hidden;
   }, [archiveGroups, workspaces]);
+  const commandCenterSessions=useMemo<CommandCenterSessionSummary[]>(()=>{
+    if(!commandCenterOpen)return [];
+    const names=new Map([...workspaces,...archiveGroups].map(w=>[w.id,w.name]));
+    const all=new Map<string,CommandCenterSessionSummary>();
+    for(const c of importedSessions) all.set(c.id,{id:c.id,title:c.title,provider:c.provider,status:"idle",updatedAt:c.updatedAt,workspaceName:names.get(c.workspaceId)??"Recents",archived:!!c.archivedAt||hiddenChats.has(c.id)});
+    for(const c of Object.values(chatSessionsMap)) all.set(c.sessionId,{id:c.sessionId,title:c.title,provider:c.provider,status:c.status,updatedAt:c.updatedAt,workspaceName:names.get(c.projectId??c.workspaceId)??"Recents",archived:!!c.archivedAt||hiddenChats.has(c.sessionId)||!!all.get(c.sessionId)?.archived});
+    return [...all.values()];
+  },[commandCenterOpen,workspaces,archiveGroups,importedSessions,chatSessionsMap,hiddenChats]);
   const archivedAt = selectedImportedRecord?.archivedAt ?? selectedLiveSession?.archivedAt ??
     (selectedSessionId ? hiddenChats.get(selectedSessionId) : undefined);
   // An archived chat stays on screen while it is selected, such as a run that just finished.
@@ -644,6 +618,8 @@ export function App() {
       }
       const nextHostKey = host?.deviceId ?? null;
       if (nextHostKey === activeHostKeyRef.current) return;
+      setCommandCenterOpen(false);
+      setFind(null);
       activeHostKeyRef.current = nextHostKey;
       clearRemoteSnapshot();
       hasInitialRemoteSyncRef.current = nextHostKey === null;
@@ -922,6 +898,11 @@ export function App() {
     if (!confirmingDeepLinkPair) handleCancelDeepLinkPair();
   });
 
+  useEffect(()=>watchDoubleShift(()=>{
+    if((overrides["app.doubleShift"]??"Double Shift")!=="Double Shift"||document.querySelector('dialog[open], [aria-modal="true"]')||document.activeElement?.closest(".xterm"))return;
+    openSearch();
+  }),[overrides]);
+
   // Global keyboard shortcuts: Cmd/Ctrl+K (Command Center), Cmd/Ctrl+, (Settings), Cmd+B (Sidebar), Esc (exit Settings)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -940,7 +921,15 @@ export function App() {
         }
         return;
       }
-      if (hit?.id === "app.commandCenter") {
+      if(hit?.id==="app.find"||hit?.id==="app.next"||hit?.id==="app.prev"){
+        if(!selectedSessionId||activeView!=="workspace"||document.querySelector('dialog[open], [aria-modal="true"]'))return;
+        event.preventDefault();
+        if(hit.id==="app.find"||!find)setFind({sessionId:selectedSessionId,query:"",nonce:Date.now()});
+        else window.dispatchEvent(new Event(hit.id==="app.next"?"gm-find-next":"gm-find-prev"));
+        return;
+      }
+      if (hit?.id === "app.commandCenter"||hit?.id==="app.doubleShift") {
+        setResumeSearch(false);
         event.preventDefault();
         setCommandCenterOpen((open) => !open);
         return;
@@ -977,7 +966,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeView, commandCenterOpen, pluginScreen]);
+  }, [activeView, commandCenterOpen, pluginScreen,find,selectedSessionId]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -1408,7 +1397,7 @@ export function App() {
   const restoreLock = useRef(false);
   const [archiveRevision, setArchiveRevision] = useState(0);
   useEffect(() => {
-    if (!archiveOpen) return;
+    if (!archiveOpen&&!commandCenterOpen) return;
     let live = true;
     setArchiveLoading(true);
     setArchiveError("");
@@ -1418,7 +1407,7 @@ export function App() {
       if (live) setArchiveError("Could not load archived tasks.");
     }).finally(() => { if (live) setArchiveLoading(false); });
     return () => { live = false; };
-  }, [archiveOpen, archiveRevision, workspaces]);
+  }, [archiveOpen, commandCenterOpen,archiveRevision, workspaces]);
 
   const archiveRows = useMemo(() => {
     if (!archiveOpen) return [];
@@ -1715,6 +1704,7 @@ export function App() {
         activeRemoteHost === null && !nativeMobile ? handleOpenWorkspaceAccountOrder : undefined
       }
       customOrderScopes={customOrderScopes}
+      searchButton={<button className="sb-destination us-open" onClick={openSearch}><SearchIcon size={16}/>Search<small>{comboLabel(overrides["app.doubleShift"]??"Double Shift")||comboLabel(overrides["app.commandCenter"]??"Mod+K")}</small></button>}
       onOpenSchedules={handleOpenSchedules}
       schedulesActive={activeView === "schedules"}
       pluginScreenActive={activeView === "plugin"}
@@ -1790,7 +1780,7 @@ export function App() {
           onSidebarStateChange={sidebarController.applyExternalSidebarState}
           onConfigSynced={setLiveConfig}
           onBackToWorkspace={() => setActiveView("workspace")}
-          onOpenCommandCenter={() => setCommandCenterOpen(true)}
+          onOpenCommandCenter={openSearch}
           onPairingLink={offerPairing}
         />
       ) : (
@@ -1815,6 +1805,7 @@ export function App() {
               <span className={`gm-status-dot${CONNECTION_STATUS_VIEW[connectionPhase].dotClass}`} />
               {CONNECTION_STATUS_VIEW[connectionPhase].label}
             </span>
+            <button className="sb-icon-btn" aria-label="Search everywhere" onClick={openSearch}><SearchIcon size={18}/></button>
           </div>
 
           {!isMobileViewport && <DesktopSidebar>{sidebarNode}</DesktopSidebar>}
@@ -2197,15 +2188,25 @@ export function App() {
         onImportAll={() => void handleBulkImport()}
       />
 
+      <FindInChat sessionId={activeView==="workspace"?selectedSessionId:null} request={find} onClose={()=>setFind(null)}
+        onResults={()=>{setFind(null);setResumeSearch(true);setCommandCenterOpen(true)}}/>
       <CommandCenterModal
+        key={hostKey??"local"}
         open={commandCenterOpen}
+        resume={resumeSearch}
+        project={selectedWorkspace?.name??""}
         sessions={commandCenterSessions}
         settingsItems={settingsItems}
+        extra={[
+          {title:"New chat",run:()=>openPendingDraft(null)},
+          {title:"Open schedules",run:handleOpenSchedules},
+          {title:"Show or hide sidebar",run:()=>isMobileViewport?setMobileOpen(v=>!v):setDesktopSidebarCollapsed(v=>!v)},
+          {title:"Open archived tasks",run:()=>{setActiveView("workspace");setArchiveOpen(true);setMobileOpen(true);setDesktopSidebarCollapsed(false)}},
+        ]}
+        toggles={Object.fromEntries((["showArchived","showEmptyProjects","compactMode"] as const).map((key,i)=>[["ctrl-sidebar-archived","ctrl-sidebar-empty","ctrl-sidebar-compact"][i],{enabled:sidebarController.sidebarState.visibility[key],toggle:()=>sidebarController.toggleVisibility(key)}]))}
         onClose={() => setCommandCenterOpen(false)}
-        onSelectSession={(sessionId) => {
-          sidebarController.selectWorkspace(sessionId);
-          handleSelectWorkspace();
-        }}
+        onSelectSession={id=>{setFind(null);handleOpenRunChat(id);setMobileOpen(false)}}
+        onMessage={(id,messageId,query)=>{handleOpenRunChat(id);setMobileOpen(false);setFind({sessionId:id,messageId,query,nonce:Date.now()})}}
         onSelectSetting={handleJumpToSetting}
         onRunAction={handleCommandAction}
         pluginScreen={activeView === "plugin" ? pluginScreen : null}

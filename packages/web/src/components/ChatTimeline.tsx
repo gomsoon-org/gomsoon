@@ -53,6 +53,7 @@ import { ReplyFiles } from "./ReplyFiles";
 import { MarkdownContent } from "./MarkdownContent";
 import { OlderMessages } from "./OlderMessages";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
+import { revealMessage, transcripts } from "./transcript-find";
 
 export interface ChatTimelineProps {
   usageAccount?: (provider: ChatSessionState["provider"]) => string | null | undefined;
@@ -231,6 +232,35 @@ export function ChatTimeline({
     await onLoadOlder();
     setLoadedOlder(true);
   };
+
+  // What a search in this chat needs. See `FindInChat`.
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const loadOlderRef = useRef(loadOlder);
+  loadOlderRef.current = loadOlder;
+  const reveal = useCallback((messageId: string, query: string, scroll: boolean) => {
+    const el = scrollRef.current;
+    if (!el) return () => undefined;
+    const clear = revealMessage(el, messageId, query, scroll);
+    if (scroll) {
+      // A match further up stays on show: neither a reply nor an earlier page pulls the chat away.
+      stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      putTopRef.current = -1;
+      setShowJumpBottom(!stickToBottomRef.current);
+    }
+    return clear;
+  }, []);
+  useEffect(() => {
+    transcripts.publish({
+      sessionId: session.sessionId,
+      messages: session.messages,
+      hasOlderMessages: Boolean(session.hasOlderMessages),
+      loading,
+      surface: surfaceRef.current,
+      loadOlder: () => loadOlderRef.current(),
+      reveal,
+    });
+  }, [session.sessionId, session.messages, session.hasOlderMessages, loading, reveal]);
+  useEffect(() => () => transcripts.remove(session.sessionId, reveal), [session.sessionId, reveal]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = scrollRef.current;
@@ -513,6 +543,7 @@ export function ChatTimeline({
 
   return (
     <div
+      ref={surfaceRef}
       className={`ws-chat-surface${dropping ? " att-drop" : ""}`}
       onDragOver={(e) => {
         if (session.archivedAt) return;
@@ -581,7 +612,7 @@ export function ChatTimeline({
               const work = workLabel(msg.toolCalls, reply?.notes.length ?? 0);
               if (msg.plugin) {
                 return (
-                  <p key={msg.id} className="pl-note">
+                  <p key={msg.id} className="pl-note" data-message-id={msg.id}>
                     {msg.plugin.name} · {msg.text} · {formatMessageTimestamp(msg.timestamp)}
                   </p>
                 );
@@ -606,6 +637,7 @@ export function ChatTimeline({
                     </p>
                   )}
                   <article
+                    data-message-id={msg.id}
                     className={`ws-msg ${msg.role === "user" ? "ws-msg-user" : "ws-msg-assistant"}`}
                   >
                     {msg.role !== "user" && (

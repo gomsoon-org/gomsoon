@@ -91,6 +91,7 @@ export function Sidebar({
   onOpenWorkspaceAccountOrder,
   customOrderScopes,
   onOpenSchedules,
+  searchButton,
   schedulesActive,
   pluginScreenActive,
   draftActive,
@@ -119,6 +120,7 @@ export function Sidebar({
   onOpenWorkspaceAccountOrder?: (workspaceKey: string, workspaceName: string) => void;
   /** Scope keys that currently have a custom per-workspace account order. */
   customOrderScopes?: ReadonlySet<string>;
+  searchButton?: React.ReactNode;
   onOpenSchedules?: () => void;
   schedulesActive?: boolean;
   /** A plugin's screen has the main area, so no chat is the current one. */
@@ -811,6 +813,7 @@ export function Sidebar({
               <span>Schedules</span>
             </button>
           )}
+          {searchButton}
           {pluginDestinations}
         </div>
       )}

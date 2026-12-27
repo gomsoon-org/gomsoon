@@ -1233,6 +1233,12 @@ export function restoreWorkspace(id: string, folderOnly = false) {
   return requestJson(`${workspacePath(id)}/${action}`, { method: "POST", body: "{}" }, 120_000);
 }
 
+export function searchMessages(query:string,order:import("@gomsoon/protocol").SearchOrder,limit:number,project:string){
+  return requestJson<import("@gomsoon/protocol").MessageResults>("/api/chat/search",{
+    method:"POST",body:JSON.stringify({query,order,limit,project})
+  });
+}
+
 /** A reply document is fetched on demand, never embedded in the chat snapshot. */
 export async function fetchReplyFile(sessionId: string, messageId: string, path: string, signal: AbortSignal) {
   const host = getActiveRemoteHost()?.deviceId;

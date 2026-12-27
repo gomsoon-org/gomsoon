@@ -29,7 +29,9 @@ export interface MacNotificationOptions {
   isSupported(): boolean;
   /** Electron reports success even for notifications the user has not allowed. */
   permission(): NotificationPermission;
-  create(content: { title: string; body: string }): ShownNotification;
+  /** Whether the user wants the system's sound, asked for each notification. */
+  sound(): boolean;
+  create(content: { title: string; body: string; silent: boolean }): ShownNotification;
   /** Called when the user picks the notification. */
   open(target: NotificationTarget | undefined): void;
 }
@@ -51,7 +53,7 @@ export function macNotificationSender(options: MacNotificationOptions): Notifica
           reason: "Notifications are not allowed for Gomsoon in System Settings",
         });
       }
-      const shown = options.create({ title, body });
+      const shown = options.create({ title, body, silent: !options.sound() });
       kept.push(shown);
       if (kept.length > KEPT) kept.shift();
       return new Promise<NotificationDelivery>((resolve) => {

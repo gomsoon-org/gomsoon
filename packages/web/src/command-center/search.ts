@@ -14,6 +14,7 @@ export interface CommandCenterSessionSummary {
   workspaceName: string;
   provider: ChatSessionProvider;
   updatedAt: string;
+  status?: string; archived?: boolean;
 }
 
 export interface CommandCenterActionItem {

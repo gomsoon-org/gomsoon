@@ -2,7 +2,7 @@ import { applyRewind, journal, prepareRewind, recordAnchor, refreshControls, res
 import { asksForReply } from "./reply-status.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, realpathSync, renameSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -58,6 +58,7 @@ import {
 } from "../agent-tools/launch.js";
 import type { ToolCaller } from "../agent-tools/registry.js";
 import { legacyPrompt, migrateTitles } from "./title-migration.js";
+import { fileStamp, readSummaryCache, removeSummaryCache, writeSummaryCache } from "./archive-cache.js";
 import { cleanTitle, taskText, type generateNames, type NamingLaunch, type StartBranchNaming } from "./branch-name.js";
 import { nestedRepositories } from "../worktrees/inspect.js";
 import { describeGit } from "../worktrees/describe.js";
@@ -969,12 +970,41 @@ function finalizeUnfinishedToolCalls(messages: ChatMessage[]): void {
   }
 }
 
+/** A saved transcript as it is shown after a restart. */
+function loadedMessages(sess: ChatSessionState): ChatMessage[] {
+  const cleanAntigravityWrapper = sess.provider === "antigravity" && Boolean(sess.importedAt);
+  const messages = sess.messages.map((m) => ({
+    ...m,
+    ...(cleanAntigravityWrapper && m.role === "user"
+      ? { text: stripUserRequestWrapper(m.text) }
+      : {}),
+    // A turn that ended, however it ended, was saved without this flag.
+    ...(m.streaming ? { interrupted: true } : {}),
+    toolCalls: m.toolCalls.map((t) => ({ ...t })),
+  }));
+  finalizeUnfinishedToolCalls(messages);
+  return messages;
+}
+
+/** Throws rather than give an empty transcript for a file it cannot vouch for. */
+function parseChatFile(raw: string, sessionId: string) {
+  const data = JSON.parse(raw);
+  const session = ChatSessionStateSchema.parse(data);
+  if (session.sessionId !== sessionId) throw new Error("The chat file belongs to another chat");
+  return { session, rewindHistory: data.rewindHistory as unknown };
+}
+
 export class ChatRuntimeManager {
   private readonly sessionsDir: string;
   private readonly options: ChatRuntimeOptions;
   private readonly accountManager?: AccountManager;
   private readonly turnRouter?: TurnRouter;
   private readonly sessions = new Map<string, ChatSessionState>();
+  /**
+   * Archived chats held without their transcripts: `messages` is empty and the file has them.
+   * Hand one out through `view`, and `hydrate` it before it can change its messages.
+   */
+  private readonly dormant = new WeakSet<ChatSessionState>();
   private readonly deleting = new Set<string>();
   private readonly retained = new Map<string, NonNullable<ChatSessionState["originalFolder"]>>();
   private readonly hydrating = new Map<string, Promise<ChatSessionState | null>>();
@@ -1000,6 +1030,7 @@ export class ChatRuntimeManager {
     sessionsDir: string,
     options: ChatRuntimeOptions,
     loaded: ChatSessionState[],
+    dormant: ReadonlySet<ChatSessionState>,
   ) {
     this.sessionsDir = sessionsDir;
     this.options = options;
@@ -1013,17 +1044,7 @@ export class ChatRuntimeManager {
       });
     }
     for (const sess of loaded) {
-      // A turn that ended, however it ended, was saved without this flag.
-      const cleanAntigravityWrapper = sess.provider === "antigravity" && Boolean(sess.importedAt);
-      const messages = sess.messages.map((m) => ({
-        ...m,
-        ...(cleanAntigravityWrapper && m.role === "user"
-          ? { text: stripUserRequestWrapper(m.text) }
-          : {}),
-        ...(m.streaming ? { interrupted: true } : {}),
-        toolCalls: m.toolCalls.map((t) => ({ ...t })),
-      }));
-      finalizeUnfinishedToolCalls(messages);
+      const messages = loadedMessages(sess);
       const sanitized: ChatSessionState = {
         ...sess,
         status:
@@ -1050,7 +1071,9 @@ export class ChatRuntimeManager {
         delete sanitized.restartRecovery;
       }
       if (sess.status !== sanitized.status) sanitized.sidebarOutcome = "failed";
-      restoreJournal(sanitized, journal(sess));
+      // Without its journal this would forget that a rewind can be undone.
+      if (dormant.has(sess)) this.dormant.add(sanitized);
+      else restoreJournal(sanitized, journal(sess));
       this.sessions.set(sanitized.sessionId, sanitized);
     }
   }
@@ -1063,22 +1086,37 @@ export class ChatRuntimeManager {
     await new AttachmentStore(options.homeDir).sweep(sessionsDir).catch(() => undefined);
     const loaded: ChatSessionState[] = [];
     const retained = new Map<string, NonNullable<ChatSessionState["originalFolder"]>>();
+    const dormant = new Set<ChatSessionState>();
     try {
       const entries = await readdir(sessionsDir);
       for (const name of entries) {
         if (!name.endsWith(".json")) continue;
         try {
-          const raw = await readFile(join(sessionsDir, name), "utf8");
-          const data = JSON.parse(raw);
-          if (data.deleted === true) {
-            const id = name.slice(0, -5);
-            if (data.imported) options.hideImport?.(id);
-            const folder = OriginalChatFolderSchema.safeParse(data.originalFolder);
-            if (folder.success && folder.data.sessionId === id) retained.set(id, folder.data);
-            continue;
+          const file = join(sessionsDir, name);
+          let session = await readSummaryCache(file);
+          let archived = Boolean(session);
+          if (!session) {
+            // Taken first: a change made during the read must not look already cached.
+            const stamp = await fileStamp(file);
+            const data = JSON.parse(await readFile(file, "utf8"));
+            if (data.deleted === true) {
+              const id = name.slice(0, -5);
+              if (data.imported) options.hideImport?.(id);
+              const folder = OriginalChatFolderSchema.safeParse(data.originalFolder);
+              if (folder.success && folder.data.sessionId === id) retained.set(id, folder.data);
+              continue;
+            }
+            session = ChatSessionStateSchema.parse(data);
+            // Only a file that can be found again by its chat's ID may be left unread.
+            archived = Boolean(session.archivedAt) && SAFE_ID_RE.test(session.sessionId) &&
+              name === `${session.sessionId}.json`;
+            if (archived) {
+              await writeSummaryCache(file, stamp, session);
+              session.messages = [];
+            } else {
+              restoreJournal(session, data.rewindHistory);
+            }
           }
-          const session = ChatSessionStateSchema.parse(data);
-          restoreJournal(session, data.rewindHistory);
           if (session.projectId === undefined) session.projectId = session.workspaceId;
           // A crash can leave a draft plus a completed reservation. Never
           // create or adopt a directory from a pending (path-only) reservation.
@@ -1096,6 +1134,7 @@ export class ChatRuntimeManager {
             }
           }
           loaded.push(session);
+          if (archived) dormant.add(session);
         } catch {
           // Skip malformed session file rather than blocking daemon boot.
         }
@@ -1103,7 +1142,7 @@ export class ChatRuntimeManager {
     } catch {
       // Directory empty or unreadable.
     }
-    const runtime = new ChatRuntimeManager(sessionsDir, options, loaded);
+    const runtime = new ChatRuntimeManager(sessionsDir, options, loaded, dormant);
     const stored = await readFile(join(options.homeDir, "follow-ups.json"), "utf8").catch(() => null);
     if (stored) runtime.followUpSettings = FollowUpSettingsSchema.parse(JSON.parse(stored));
     for (const state of runtime.sessions.values()) {
@@ -1284,12 +1323,49 @@ export class ChatRuntimeManager {
     return isPathInsideDir(this.sessionsDir, candidate) ? candidate : null;
   }
 
+  /** The whole of a summary-only chat: its fields as held here, its transcript from the file. */
+  private readDormant(fields: ChatSessionState): ChatSessionState {
+    const file = this.sessionFilePath(fields.sessionId)!;
+    const { session, rewindHistory } = parseChatFile(readFileSync(file, "utf8"), fields.sessionId);
+    const full = { ...fields, messages: loadedMessages(session) };
+    restoreJournal(full, rewindHistory);
+    return full;
+  }
+
+  /** A copy to hand out. It does not keep a transcript that had to be read. */
+  private view(state: ChatSessionState): ChatSessionState {
+    const copy = cloneState(state);
+    return this.dormant.has(state) ? this.readDormant(copy) : copy;
+  }
+
+  private hydrate(state: ChatSessionState): void {
+    if (!this.dormant.has(state)) return;
+    const full = this.readDormant(cloneState(state));
+    state.messages = full.messages;
+    restoreJournal(state, journal(full));
+    this.dormant.delete(state);
+  }
+
   private persistSession(state: ChatSessionState, beforeCommit?: () => void): Promise<void> {
     const filePath = this.sessionFilePath(state.sessionId);
     if (!filePath) return Promise.resolve();
-    const snapshot = { ...cloneState(state), rewindHistory: structuredClone(journal(state)) };
+    const fields = cloneState(state);
+    // A summary-only chat takes its transcript from the file when its turn to write comes.
+    const snapshot = this.dormant.has(state)
+      ? null : { ...fields, rewindHistory: structuredClone(journal(state)) };
     const prev = this.sessionWriteQueues.get(state.sessionId) ?? Promise.resolve();
-    const write = () => writeJsonAtomic0600(filePath, snapshot, beforeCommit);
+    const write = async () => {
+      let data = snapshot;
+      if (!data) {
+        const full = this.readDormant(fields);
+        data = { ...full, rewindHistory: structuredClone(journal(full)) };
+      }
+      await writeJsonAtomic0600(filePath, data, beforeCommit);
+      if (data.archivedAt) {
+        const stamp = await fileStamp(filePath).catch(() => null);
+        if (stamp) await writeSummaryCache(filePath, stamp, data);
+      }
+    };
     const next = prev.then(write, write);
     const tail = next.then(
       () => undefined,
@@ -1491,7 +1567,7 @@ export class ChatRuntimeManager {
     this.bumpRevision(state);
     // Do not reorder the sidebar when a user reads a result.
     void this.persistSession(state).catch(() => console.warn("Could not save chat read state"));
-    this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    this.emit({ type: "chat_session_updated", session: this.view(state) });
   }
 
   listSessions(): ChatSessionState[] {
@@ -1524,7 +1600,7 @@ export class ChatRuntimeManager {
   /** A loaded chat, without waiting for an imported one to be read from disk. */
   peekSession(sessionId: string): ChatSessionState | null {
     const state = this.sessions.get(sessionId);
-    return state ? cloneState(state) : null;
+    return state ? this.view(state) : null;
   }
 
   async moveSession(sessionId: string, request: MoveChatSessionRequest): Promise<ChatSessionState> {
@@ -1668,6 +1744,8 @@ export class ChatRuntimeManager {
       // Children still verify their workspace against the original owner's identity.
       const originalFolder = [...this.sessions.values()].some(s => s !== state && s.workspaceId === privateWorkspaceId(id))
         ? state?.originalFolder : undefined;
+      // First, so that no summary of a deleted chat can be left behind.
+      await removeSummaryCache(file);
       if (originalFolder || imported) {
         await writeJsonAtomic0600(file, { deleted: true, imported, originalFolder });
         if (originalFolder) this.retained.set(id, originalFolder);
@@ -1705,7 +1783,31 @@ export class ChatRuntimeManager {
   /** A chat as recorded. An imported one that is not open is read without opening it. */
   async readSession(sessionId: string): Promise<ChatSessionState | null> {
     const state = this.sessions.get(sessionId);
-    return state ? cloneState(state) : this.buildImportedTranscriptState(sessionId);
+    return state ? this.view(state) : this.buildImportedTranscriptState(sessionId);
+  }
+
+  /**
+   * The messages of a chat held here, for searching. An archived transcript is read and let go.
+   * Null when the chat is not held here.
+   */
+  async readSearchMessages(id: string): Promise<ChatSessionState["messages"] | null> {
+    const state = this.sessions.get(id);
+    if (!state || this.deleting.has(id)) return null;
+    if (this.dormant.has(state)) {
+      // A chat deleted during the read is gone, not unreadable.
+      const gone = () => this.sessions.get(id) !== state || this.deleting.has(id);
+      let raw: string;
+      try {
+        raw = await readFile(this.sessionFilePath(id)!, "utf8");
+      } catch (error) {
+        if (gone()) return null;
+        throw error;
+      }
+      if (gone()) return null;
+      // A restore during the read makes what is held here the newer one.
+      if (this.dormant.has(state)) return loadedMessages(parseChatFile(raw, id).session);
+    }
+    return state.messages.map((m) => ({ ...m, toolCalls: m.toolCalls.map((t) => ({ ...t })) }));
   }
 
   private refuseShared(folder: string): void {
@@ -1726,7 +1828,7 @@ export class ChatRuntimeManager {
     if (this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
     if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     await this.persistSession(state);
-    this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    this.emit({ type: "chat_session_updated", session: this.view(state) });
   }
 
   /** Archived by an agent, or, for an imported chat, by the user. */
@@ -1743,9 +1845,12 @@ export class ChatRuntimeManager {
     if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state?.archivedAt) return;
+    // Before the chat can take turns. A transcript that cannot be read leaves it archived.
+    this.hydrate(state);
     state.archivedAt = undefined;
     this.bumpRevision(state);
     await this.persistSession(state);
+    await removeSummaryCache(this.sessionFilePath(sessionId)!).catch(() => undefined);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
   }
 
@@ -1770,7 +1875,7 @@ export class ChatRuntimeManager {
   async getSession(sessionId: string): Promise<ChatSessionState | null> {
     const existing = this.sessions.get(sessionId);
     if (existing) {
-      return cloneState(existing);
+      return this.view(existing);
     }
     const hydrated = await this.hydrateImportedSessionIfPresent(sessionId);
     return hydrated ? cloneState(hydrated) : null;
@@ -1966,6 +2071,8 @@ export class ChatRuntimeManager {
     this.followUpSettings = settings;
     for (const chat of this.sessions.values()) {
       chat.followUpSettings = settings;
+      // Publishing one would mean reading its transcript. Restoring it publishes it.
+      if (this.dormant.has(chat)) continue;
       this.bumpRevision(chat);
       this.emit({ type: "chat_session_updated", session: cloneState(chat) });
     }
@@ -2550,13 +2657,12 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     clientRequestId: string | undefined,
   ): { session: ChatSessionState; turnId: string } | null {
-    if (clientRequestId && (state.followUpReceipts?.includes(clientRequestId) ||
-        state.queue?.some(item => item.id === clientRequestId)))
-      return { session: cloneState(state), turnId: `turn-${clientRequestId}` };
-    if (!clientRequestId || !state.messages.some((m) => m.id === `msg-${clientRequestId}`)) {
-      return null;
-    }
-    return { session: cloneState(state), turnId: `turn-${clientRequestId}` };
+    if (!clientRequestId) return null;
+    const full = this.dormant.has(state) ? this.view(state) : state;
+    const sent = full.followUpReceipts?.includes(clientRequestId) ||
+      full.queue?.some(item => item.id === clientRequestId) ||
+      full.messages.some((m) => m.id === `msg-${clientRequestId}`);
+    return sent ? { session: cloneState(full), turnId: `turn-${clientRequestId}` } : null;
   }
 
   async respondPermission(

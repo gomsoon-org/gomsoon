@@ -4,6 +4,9 @@
  * and nothing of this computer's is read or written.
  */
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatTeamLink } from "./team/invite.js";
 
@@ -28,6 +31,8 @@ interface Launch {
   atLogin?: boolean;
   /** What starting the team side does; by default there is one. */
   team?: "off" | "throws" | "cannot host";
+  /** Where the app keeps its own files; nothing is there unless a test says where. */
+  userData?: string;
 }
 
 /** Loads the app's entry point afresh. It does nothing more until `ready` is called. */
@@ -41,7 +46,7 @@ async function launch(options: Launch = {}) {
   const app = Object.assign(new EventEmitter(), {
     isPackaged: false,
     whenReady: () => ready,
-    getPath: () => userData,
+    getPath: () => options.userData ?? userData,
     getVersion: () => "0.0.0",
     focus: vi.fn(),
     quit: vi.fn(),
@@ -88,7 +93,7 @@ async function launch(options: Launch = {}) {
   const handlers = new Map<string, (event: unknown, message: unknown) => unknown>();
   const open = vi.fn<() => Promise<{ canceled: boolean; filePaths: string[] }>>();
   const save = vi.fn(async () => ({ canceled: true, filePath: "" }));
-  const shown: { title: string; body: string; click(): void }[] = [];
+  const shown: { title: string; body: string; silent?: boolean; click(): void }[] = [];
   class Notification extends EventEmitter {
     static isSupported = () => true;
     constructor(private readonly content: { title: string; body: string }) { super(); }
@@ -133,6 +138,9 @@ async function launch(options: Launch = {}) {
 
   return {
     app, daemon, team, startTeam, windows, powerMonitor, safeStorage, engine, stopServing, save, shown, open,
+    /** The page turning the notification sound on or off. */
+    setSound: (enabled: boolean) =>
+      handlers.get("gomsoon:set-notification-sound")!({ senderFrame: windows[0]!.webContents.mainFrame }, enabled),
     pick: (senderFrame: unknown) => handlers.get("gomsoon:pick-folder")!({ senderFrame }, undefined),
     /** One call over the team bridge, from a frame showing `url`. */
     ask: async (message: unknown, url: string | undefined = "http://127.0.0.1:4100/") =>
@@ -355,6 +363,23 @@ describe("shared projects in the app", () => {
     expect(await app.ask(file)).toEqual({ ok: true, value: { saved: false } });
     expect(app.save).toHaveBeenCalledExactlyOnceWith(app.windows[0], { defaultPath: "app.ts" });
   });
+});
+
+it("shows notifications without sound once the page turns it off", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "gomsoon-sound-"));
+  try {
+    const app = await launch({ userData: folder });
+    await app.ready();
+    const { onClaim } = app.startTeam.mock.calls[0]![0];
+    onClaim("share-1");
+    await vi.waitFor(() => expect(app.shown).toHaveLength(1));
+    app.setSound(false);
+    onClaim("share-2");
+    await vi.waitFor(() => expect(app.shown).toHaveLength(2));
+    expect(app.shown.map((notification) => notification.silent)).toEqual([false, true]);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 it("opens a single directory picker for the main app frame only", async () => {
