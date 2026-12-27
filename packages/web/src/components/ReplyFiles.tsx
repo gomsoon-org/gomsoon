@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { createPortal } from "react-dom";
 import { fetchReplyFile } from "../api";
 import { useBackHandler } from "../lib/back-stack";
@@ -39,11 +39,11 @@ function Pdf({ file }: { file: Blob }) {
   const [page, setPage] = useState(1);
   const [count, setCount] = useState(0);
   const [failed, setFailed] = useState(false);
-  const [doc, setDoc] = useState<import("pdfjs-dist").PDFDocumentProxy>();
+  const [doc, setDoc] = useState<import("pdfjs-dist/legacy/build/pdf.mjs").PDFDocumentProxy>();
   useEffect(() => {
     let disposed = false;
-    let task: import("pdfjs-dist").PDFDocumentLoadingTask | undefined;
-    void Promise.all([import("pdfjs-dist"), file.arrayBuffer()])
+    let task: import("pdfjs-dist/legacy/build/pdf.mjs").PDFDocumentLoadingTask | undefined;
+    void Promise.all([import("pdfjs-dist/legacy/build/pdf.mjs"), file.arrayBuffer()])
       .then(async ([pdf, data]) => {
         if (disposed) return;
         pdf.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -60,7 +60,7 @@ function Pdf({ file }: { file: Blob }) {
   useEffect(() => {
     if (!doc) return;
     let disposed = false;
-    let rendering: import("pdfjs-dist").RenderTask | undefined;
+    let rendering: import("pdfjs-dist/legacy/build/pdf.mjs").RenderTask | undefined;
     void doc.getPage(page).then(async item => {
       if (disposed || !canvas.current) return;
       const base = item.getViewport({ scale: 1 });
