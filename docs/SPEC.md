@@ -37,7 +37,7 @@ does not relay project data through the signaling server.
 - In **Add workspace folder**, filter recent project folders, paste an absolute path, or browse folders on the connected computer. In the local Mac desktop app, **Browse folders…** opens the macOS folder picker. Selecting a folder fills in its path. Cancelling keeps the previous selection. On mobile, in a browser, or when connected to another computer, choose **Use this folder** in the built-in browser. Recent folders use the latest project or chat activity and omit linked worktrees.
 - Starting a new chat (from a project’s `+` button, **New chat**, or **Add workspace folder**) opens a local draft without adding a chat to the sidebar or creating a worktree until the first message is sent.
 - Adding a Git checkout at its root starts a draft with **New worktree** selected. The first send creates the chat and the worktree. **Main folder** applies only to that draft. Opening an existing linked worktree keeps its folder.
-- Type `/` to filter personal and project skills and custom commands for the selected provider. Choose with the arrow keys and Enter or Tab, or click an item. Escape dismisses suggestions. A selection inserts the slash name at the cursor followed by a space. Type arguments on the same line. Put each skill on its own line and leave a blank line before the shared message. Codex receives selected skills with a dollar sign. Commands, unselected text and other providers keep the slash.
+- Type `/` to filter personal and project skills and custom commands for the selected provider. Tap a suggestion on mobile. On desktop, use the arrow keys and Enter or Tab, or click an item. Escape dismisses suggestions. A selection inserts the slash name at the cursor followed by a space. Type arguments on the same line. Put each skill on its own line and leave a blank line before the shared message. Codex receives selected skills with a dollar sign. Commands, unselected text and other providers keep the slash.
 - Type `@` to insert a file path relative to the chat folder. Search skips hidden folders, links and common build outputs. It returns up to 50 matches from the first 600 directories and 20,000 entries.
 - The prompt starts at six lines when space allows. It grows upwards to 62% of the viewport, then scrolls. A message shows its action count and status. Expand it to inspect commands. Failed actions and approval requests remain visible.
 
@@ -200,7 +200,8 @@ A plugin is a program the user adds to the daemon from a folder or a GitHub repo
 Steer sends instructions into a running chat. Queue saves them on the host for later.
 All paired devices see the same pending items, edits, removals and preferences.
 Use the Follow-ups control next to the model to choose the default action and send key.
-By default Return steers and Command-Return queues. Shift-Return and Option-Return
+On mobile, Enter always inserts a newline, even with suggestions open. Tap Send, Steer or Queue to submit.
+On desktop, Return steers and Command-Return queues by default. Shift-Return and Option-Return
 insert a newline. With Command-Return as the send key, Return inserts a newline and
 Command-Option-Return takes the other action. On non-Mac keyboards use Control for Command.
 
