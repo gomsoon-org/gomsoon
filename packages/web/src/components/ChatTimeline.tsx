@@ -840,7 +840,10 @@ export function ChatTimeline({
           />
           <div className={`ws-composer-bar${busy ? " busy" : ""}`}>
             <div className="ws-composer-pills">
-              <AttachButton onFiles={addFiles} />
+              <AttachButton
+                onFiles={addFiles}
+                onNotice={(message) => attachmentDrafts.setNotice(session.sessionId, message)}
+              />
               <ChatSettings
                 usageAccount={usageAccount}
                 provider={provider}
