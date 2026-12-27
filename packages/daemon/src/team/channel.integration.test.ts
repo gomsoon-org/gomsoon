@@ -25,6 +25,8 @@ import { resultWriter, sourceFrames } from "./guest-files.js";
 import { AttachmentStore } from "../attachments/store.js";
 import type { CliEvents, CommandIo } from "./guest.js";
 import { actorFor } from "./roster.js";
+import * as wire from "./wire.js";
+import { PART_BYTES } from "./download.js";
 import { teamPipe, type Frames } from "./wire.js";
 
 const host = vi.hoisted(() => ({ openGuest: undefined as unknown as () => Promise<unknown> }));
@@ -149,23 +151,21 @@ async function until<T>(probe: () => T | Promise<T>, what = "the expected state"
 }
 
 /** Two ends of an in-process channel. Closing either stops both. */
-function wires(): { near: Frames; far: Frames; open: () => boolean; parts: () => number; bytes: () => number } {
+function wires(): { near: Frames; far: Frames; open: () => boolean; parts: () => number } {
   let open = true;
-  /** How many frames of file bytes the host's end has sent, and how many bytes in all. */
+  /** How many frames of file bytes the host's end has sent. */
   let parts = 0;
-  let bytes = 0;
   const listeners: ((data: Uint8Array) => void)[] = [() => {}, () => {}];
   const end = (own: number): Frames => ({
     send: (data) => {
       const copy = new Uint8Array(data);
       if (own === 0 && copy[0] === 0) parts++;
-      if (own === 0) bytes += copy.byteLength;
       setImmediate(() => { if (open) listeners[1 - own]!(copy); });
     },
     close: () => { open = false; },
     onFrame: (fn) => { listeners[own] = fn; },
   });
-  return { near: end(0), far: end(1), open: () => open, parts: () => parts, bytes: () => bytes };
+  return { near: end(0), far: end(1), open: () => open, parts: () => parts };
 }
 
 /** A member's side of one connection. */
@@ -197,7 +197,6 @@ function connect(daemon: RunningDaemon, actor: Actor, { holding = false } = {}) 
     files,
     open: channel.open,
     parts: channel.parts,
-    bytes: channel.bytes,
     unacknowledged,
     hold: (messagesToo: boolean) => { holdMessages = messagesToo; },
     close,
@@ -652,7 +651,6 @@ describe("a part of a file that is waiting for room", () => {
     const sam = await admit(daemon, owner, share, "Sam");
     expect((await owner("grantFile", { op: "grant", tree, path: "local.bin", policy: 0 }, share))[0]!.type)
       .toBe("accepted");
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
 
     const author = connect(daemon, sam);
     await signIn(author, "login-waiting");
@@ -666,26 +664,29 @@ describe("a part of a file that is waiting for room", () => {
     const held = await author.ask("held", { tree, change: run });
     author.close();
 
-    // Names long enough that a few listings fill the window.
-    const folder = join("a".repeat(200), "b".repeat(200));
-    await mkdir(join(project, folder), { recursive: true });
-    for (let at = 0; at < 1_000; at++) await writeFile(join(project, folder, "f" + at), "");
     /** Takes one part, fills the window, lets that part go, and only then takes away what allowed it. */
     async function takenAway(action: string, body: Json, request: string, take: () => Promise<Json[]>) {
+      const pipes = vi.spyOn(wire, "teamPipe");
       const member = connect(daemon!, sam, { holding: true });
+      const sender = pipes.mock.calls.findIndex(([, options]) => options.allowed !== undefined);
+      const hostPipe = pipes.mock.results[sender]?.value;
+      pipes.mockRestore();
+      if (!hostPipe) throw new Error("Missing host pipe");
+      const chunks = vi.spyOn(hostPipe, "chunk");
       const answer = await member.ask(action, body, request);
       expect(answer.type).toBe(action);
       await until(() => member.unacknowledged.length, "the first part");
       member.hold(true);
-      const before = member.bytes();
-      for (let at = 0; at < 14; at++) await member.send("files", { tree, cursor: null }, `${request}-${at}`);
-      await until(() => member.bytes() - before > 3_000_000, "a full window");
-      await settle();
+      // Queue a frame that fits only after the first part is acknowledged.
+      // Once sent, it leaves less than one part free until the member resumes.
+      const padding = "x".repeat(wire.WINDOW_BYTES - PART_BYTES / 2);
+      const sent = hostPipe.send({ padding });
       member.unacknowledged.shift()!();
-      await settle();
+      await sent;
+      await until(() => member.unacknowledged.length && chunks.mock.calls.length === 2, "the queued second part");
+      chunks.mockRestore();
       expect(member.parts()).toBe(1);
       expect((await take())[0]!.type).toBe("accepted");
-      await settle();
       member.hold(false);
       const outcome = await until(() => {
         while (member.unacknowledged.length) member.unacknowledged.shift()!();
