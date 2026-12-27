@@ -1,0 +1,151 @@
+import type { ChatMessage, ChatToolCall } from "@gomsoon/protocol";
+
+interface Part {
+  text: string;
+  id: string;
+  number?: string;
+  question: boolean;
+}
+
+const numbered = /^(?:❓\s*)?Q\s*(\d+)\s*(?:[.．:：)\-—]|$)/i;
+const englishChoice = /^(?:should (?:i|we)|can (?:i|you)|could you|would you|do you|which|what .*(?:you|prefer)|are you|shall (?:i|we)|Q:)/i;
+const instruction = /^please (?:choose|select|confirm)/i;
+
+function parts(text: string, messageId: string, offset: number): Part[] {
+  const result: Part[] = [];
+  let fence = "";
+  let start = 0;
+  let cursor = 0;
+  let number: string | undefined;
+  let question = false;
+  function flush(end: number) {
+    const content = text.slice(start, end);
+    if (content.trim()) result.push({ text: content, question, number, id: messageId + ":" + (offset + start) });
+    start = end;
+  }
+  for (const raw of text.split("\n")) {
+    const pos = cursor;
+    cursor += raw.length + 1;
+    const marker = raw.trimStart().match(/^(\x60{3,}|~{3,})/)?.[0];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence)) fence = "";
+      continue;
+    }
+    if (fence || /^(?: {4}|\s*>)/.test(raw)) continue;
+    const line = raw.replace(/[*_#]/g, "").trim();
+    const label = numbered.exec(line);
+    if (/^(?:example|➡)/i.test(line)) continue;
+    if (label && !/^Q\s*\d+\s*[:：]\s*[A-Z](?:\+[A-Z])?$/i.test(line)) {
+      flush(pos);
+      number = label[1];
+      question = true;
+      continue;
+    }
+    // Use position and option markers for localized prompts. Even unclassified
+    // questions remain visible when earlier progress is folded.
+    const prompt = line.replace(/[?？]$/, "");
+    const localized = /\p{Script=Hangul}|\p{Script=Han}|\p{Script=Hiragana}/u.test(prompt)
+      && /^\s*(?:$|➡|[A-Z][.) ]|❓|Q\d)/u.test(text.slice(cursor));
+    const asks = prompt !== line && (englishChoice.test(prompt) || localized);
+    if (instruction.test(line) || asks) {
+      if (!question || (!number && asks)) flush(pos);
+      question = true;
+    }
+  }
+  flush(text.length);
+  return result;
+}
+
+function project(msg: ChatMessage) {
+  const visible: Part[] = [];
+  const notes: string[] = [];
+  // Only split at recorded tool boundaries. Old and truncated transcripts may lack them.
+  let start = 0;
+  const cuts = new Set<number>();
+  const lastContent = msg.text.trimEnd().length;
+  for (const call of msg.toolCalls) {
+    const at = (call.textOffset ?? 0) - (msg.omitted?.textChars ?? 0);
+    if (at > 0 && msg.text.startsWith("\n\n", at) && at < lastContent) cuts.add(at);
+  }
+  for (const end of [...cuts, msg.text.length]) {
+    if (end <= start) continue;
+    const text = msg.text.slice(start, end);
+    const blocks = parts(text, msg.id, start);
+    if (end < msg.text.length && !blocks.some(b => b.question) && !/[?？]|❓/.test(text)) {
+      notes.push(text);
+    } else {
+      visible.push(...blocks);
+    }
+    start = end;
+  }
+  return { visible, notes };
+}
+
+function applyAnswer(pending: Map<string, Part>, text: string) {
+  const reply = text.trim();
+  if (/^(?:all|every question)\s+(?:[a-z](?:\+[a-z])?|yes)[.!]?$/i.test(reply)) {
+    pending.clear();
+    return;
+  }
+  const answers = [...reply.matchAll(/(?:^|[\s,;])q\s*(\d+)(?=\s|[:：.)]|$)/gi)];
+  for (const [i, match] of answers.entries()) {
+    const raw = reply.slice(match.index! + match[0].length, answers[i + 1]?.index).trim();
+    const body = raw.replace(/^[\s:：.)-]+|[\s,;]+$/g, "");
+    if (!body || /^(?:no answer|skip|undecided)|[?？]$/i.test(body)) continue;
+    // Sheets include localized placeholders and optional memos even for missing answers.
+    if (/^[:：]/.test(raw) && !/^[A-Z](?:\+[A-Z])?(?:$|\s)/i.test(body)) continue;
+    const item = [...pending.values()].reverse().find(p => p.number === match[1]);
+    if (item) pending.delete(item.id);
+  }
+  if (!answers.length && pending.size === 1 &&
+      /^(?:[a-z](?:\+[a-z])?|yes|no|ok|proceed|\p{Script=Hangul}{1,3})[.!]?$/iu.test(reply)) {
+    pending.clear();
+  }
+}
+
+// Immutable stream updates reuse past messages, even while a new reply streams.
+const projections = new WeakMap<ChatMessage, ReturnType<typeof project>>();
+
+export function conversation(messages: readonly ChatMessage[]) {
+  const replies = new Map<string, ReturnType<typeof project>>();
+  const pending = new Map<string, Part>();
+  for (const msg of messages) {
+    if (msg.role === "user") applyAnswer(pending, msg.text);
+    if (msg.role !== "assistant") continue;
+    let reply = projections.get(msg);
+    if (!reply) {
+      reply = project(msg);
+      projections.set(msg, reply);
+    }
+    replies.set(msg.id, reply);
+    for (const part of reply.visible) {
+      if (part.question) pending.set(part.id, part);
+    }
+  }
+  return { replies, pending };
+}
+
+export function workLabel(calls: ChatToolCall[], notes: number) {
+  const active = calls.findLast(c => c.status === "running" || c.status === "pending");
+  const failed = calls.filter(c => c.status === "error").length;
+  const label = (name: string) => {
+    if (/^(commandExecution|bash|shell|exec_command)$/i.test(name)) return "command";
+    if (/^(read|read_file)$/i.test(name)) return "file read";
+    if (/^(edit|write|fileChange)$/i.test(name)) return "edit";
+    if (/search|grep|glob/i.test(name)) return "search";
+    return "tool call";
+  };
+  const counts = new Map<string, number>();
+  for (const c of calls) {
+    const name = label(c.name);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  if (notes) counts.set("update", notes);
+  const summary = [...counts].map(([name, count]) => {
+    const suffix = count === 1 ? "" : name === "search" ? "es" : "s";
+    return count + " " + name + suffix;
+  });
+  const text = active ? "Running " + label(active.name) + " · " + calls.length + " total" : summary.join(" · ");
+  return { failed, text };
+}

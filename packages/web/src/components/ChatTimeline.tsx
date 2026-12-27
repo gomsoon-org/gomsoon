@@ -27,6 +27,8 @@ import { SentAttachments } from "./attachments/SentAttachments";
 import { readyToSend } from "./attachments/summary";
 import { frontKey } from "../older-messages";
 import { draftWithPrompt, InterruptedNotice, lastPrompt } from "./InterruptedNotice";
+import { conversation, workLabel } from "./conversation";
+import { QuestionJump } from "./QuestionJump";
 import { MarkdownContent } from "./MarkdownContent";
 import { OlderMessages } from "./OlderMessages";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
@@ -168,6 +170,8 @@ export function ChatTimeline({
   const addFiles = (files: File[]) => attachmentDrafts.add(session.sessionId, files);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const { replies, pending: unanswered } = useMemo(() => conversation(session.messages), [session.messages]);
+  const pendingKey = JSON.stringify([...unanswered.keys()]);
   const stickToBottomRef = useRef(true);
   // Where the chat last put itself.
   const putTopRef = useRef(0);
@@ -205,16 +209,20 @@ export function ChatTimeline({
     setShowJumpBottom(false);
   }, []);
 
+  const composing = useRef(false);
+  composing.current = Boolean(draft.trim());
+
   // Auto-follow streaming output only while user is anchored near bottom
   const lastMsgTextLen = replyLength(session.messages);
   useEffect(() => {
-    if (stickToBottomRef.current) {
+    if (stickToBottomRef.current && !composing.current) {
       scrollToBottom("auto");
     }
   }, [
     session.sessionId,
     session.messages.length,
     lastMsgTextLen,
+    session.messages.at(-1)?.toolCalls.length,
     session.pendingPermissions.length,
     session.accountSwitches?.length,
     session.quotaWait?.waitToken,
@@ -226,14 +234,14 @@ export function ChatTimeline({
     const el = scrollRef.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current) scrollToBottom("auto");
+      if (stickToBottomRef.current && !composing.current) scrollToBottom("auto");
     });
     observer.observe(el);
     return () => observer.disconnect();
   }, [scrollToBottom]);
 
   const followCards = useCallback(() => {
-    if (stickToBottomRef.current) scrollToBottom("auto");
+    if (stickToBottomRef.current && !composing.current) scrollToBottom("auto");
   }, [scrollToBottom]);
 
   // A file dropped outside the chat would otherwise replace the app with the file.
@@ -491,6 +499,8 @@ export function ChatTimeline({
             session.messages.map((msg, index) => {
               // A waiting turn is not streaming, although its reply is still open.
               const isStreaming = msg.streaming && !quotaWait;
+              const reply = replies.get(msg.id);
+              const work = workLabel(msg.toolCalls, reply?.notes.length ?? 0);
               if (msg.plugin) {
                 return (
                   <p key={msg.id} className="pl-note">
@@ -529,53 +539,56 @@ export function ChatTimeline({
                       <SentAttachments sessionId={session.sessionId} attachments={msg.attachments} />
                     ) : null}
 
-                    {msg.text ? (
-                      msg.role === "user" ? (
-                        <div className="ws-user-text">{msg.text}</div>
-                      ) : (
-                        <MarkdownContent text={msg.text} />
-                      )
-                    ) : isStreaming ? (
+                    {work.text && (
+                      <details className="ws-work">
+                        <summary>
+                          <span>{work.text}</span>
+                          {work.failed > 0 && <strong>{work.failed} failed</strong>}
+                        </summary>
+                        {reply?.notes.map((note, i) => <MarkdownContent key={i} text={note} />)}
+                        <div className="ws-tool-list">
+                          {msg.toolCalls.map((tc) => (
+                            <details key={tc.id} className="ws-tool-card">
+                              <summary>
+                                <span className="ws-tool-summary-left">
+                                  <span className={`ws-dot ${tc.status}`} aria-hidden="true" />
+                                  <strong className="gm-mono">{tc.name}</strong>
+                                  {tc.summary && (
+                                    <span className="gm-mono ws-tool-target">{tc.summary}</span>
+                                  )}
+                                </span>
+                                <span className="gm-mono ws-tool-status">{tc.status}</span>
+                              </summary>
+                              {(tc.input || tc.output) && (
+                                <div className="ws-tool-body gm-mono">
+                                  {tc.input && (
+                                    <div>
+                                      <div className="ws-tool-section-label">Input</div>
+                                      <pre>{tc.input}</pre>
+                                    </div>
+                                  )}
+                                  {tc.output && (
+                                    <div>
+                                      <div className="ws-tool-section-label">Output</div>
+                                      <pre>{tc.output}</pre>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </details>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                    {reply ? reply.visible.map(part => part.question ? (
+                      <section key={part.id} className="ws-question" data-pending-question={unanswered.has(part.id) ? "" : undefined} tabIndex={-1}>
+                        <MarkdownContent text={part.text} />
+                      </section>
+                    ) : <MarkdownContent key={part.id} text={part.text} />) :
+                      msg.role === "user" ? <div className="ws-user-text">{msg.text}</div> :
+                      <MarkdownContent text={msg.text} />}
+                    {!msg.text && isStreaming && !work.text && (
                       <div className="ws-thinking-placeholder">Thinking…</div>
-                    ) : null}
-
-                    {msg.toolCalls.length > 0 && (
-                      <div className="ws-tool-list">
-                        {msg.toolCalls.map((tc) => (
-                          <details
-                            key={tc.id}
-                            className="ws-tool-card"
-                            open={tc.status === "running" || tc.status === "error"}
-                          >
-                            <summary>
-                              <span className="ws-tool-summary-left">
-                                <span className={`ws-dot ${tc.status}`} aria-hidden="true" />
-                                <strong className="gm-mono">{tc.name}</strong>
-                                {tc.summary && (
-                                  <span className="gm-mono ws-tool-target">{tc.summary}</span>
-                                )}
-                              </span>
-                              <span className="gm-mono ws-tool-status">{tc.status}</span>
-                            </summary>
-                            {(tc.input || tc.output) && (
-                              <div className="ws-tool-body gm-mono">
-                                {tc.input && (
-                                  <div>
-                                    <div className="ws-tool-section-label">Input</div>
-                                    <pre>{tc.input}</pre>
-                                  </div>
-                                )}
-                                {tc.output && (
-                                  <div>
-                                    <div className="ws-tool-section-label">Output</div>
-                                    <pre>{tc.output}</pre>
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </details>
-                        ))}
-                      </div>
                     )}
                   </article>
                   {msg.interrupted && (
@@ -635,6 +648,9 @@ export function ChatTimeline({
       </div>
 
       <div className={`ws-composer-wrap${listOpen ? " att-open" : ""}`}>
+        {!loading && unanswered.size > 0 && (
+          <QuestionJump key={session.sessionId + pendingKey} scroll={scrollRef} />
+        )}
         {session.pendingPermissions.length > 0 && (
           <div className="ws-perm-stack">
             {session.pendingPermissions.map((perm) => (

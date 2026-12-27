@@ -2365,6 +2365,7 @@ export class ChatRuntimeManager {
     const idx = assistantMessage.toolCalls.findIndex((t) => t.id === toolCall.id);
     if (idx === -1) {
       assistantMessage.toolCalls.push({
+        textOffset: assistantMessage.text.length,
         id: toolCall.id,
         name: toolCall.name ?? "Tool",
         status: toolCall.status ?? "running",
