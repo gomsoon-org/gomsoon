@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.9",
+    date: "2026-12-27",
+    summary: "Switch to another AI in the middle of a chat.",
+    changes: [
+      "Pick another AI, model and effort in one panel under the message box. The new AI gets the conversation so far.",
+      "Switch while a reply is running, and your next message goes to the new AI.",
+      "Update the Mac and the phone together. An older phone app cannot open some chats from this version.",
+    ],
+  },
+  {
     version: "0.1.8",
     date: "2026-12-26",
     summary: "Drag chats into and out of Pinned.",
