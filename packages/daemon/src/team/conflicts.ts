@@ -234,12 +234,14 @@ export async function endedChanges(share: string): Promise<HeldChange[]> {
   }))));
   return Promise.all(runs.map(async ({ run, revision }) => {
     const { snapshot } = run;
+    let unlisted = false;
     const files = !run.collected || !snapshot ? [] : await resultLinks(snapshot)
       .then((links) => changedFiles(snapshot, resultOf(snapshot).root, links))
-      .catch(() => []);
+      .catch(() => { unlisted = true; return [] as FileChange[]; });
     return {
       tree: run.tree, change: run.id, revision, reason: run.held ?? "requester_removed",
       files: files.filter((file) => TeamPathSchema.safeParse(file.path).success),
+      ...(unlisted ? { unlisted: true as const } : {}),
     };
   }));
 }

@@ -17,7 +17,7 @@ import { dirname, join } from "node:path";
 import { TeamEventSchema, TeamResponseSchema, type Actor, type TeamRequest } from "@gomsoon/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetTeamRequests, ownerDesk } from "./commands.js";
-import { heldChange, heldRuns, publicationQueue, resolveHeld } from "./conflicts.js";
+import { endedChanges, heldChange, heldRuns, publicationQueue, resolveHeld } from "./conflicts.js";
 import { openEnded, openHeld, type Download } from "./download.js";
 import { dropShare } from "./egress.js";
 import { approveInvite, createInvite, enroll } from "./enrollment.js";
@@ -1047,6 +1047,14 @@ describe("the content of a held change", () => {
     expect(await all(desk.file(share, "heldFile", held))).toBe("run\n");
     await expect(desk.file(share, "download", { tree: "ws-1", path: "notes.txt" }))
       .rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it("says after sharing ended too when it cannot read what a result changed", async () => {
+    const run = await conflicted();
+    await endShare(owner);
+    expect((await endedChanges(share))[0]!.unlisted).toBeUndefined();
+    await rm((await collected(share, run))!.result, { recursive: true });
+    expect(await endedChanges(share)).toMatchObject([{ change: run, files: [], unlisted: true }]);
   });
 
   it("is left to the owner's own window alone once sharing has ended", async () => {
