@@ -13,6 +13,14 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.19",
+    date: "2026-12-27",
+    summary: "Find your prompts faster in long chats.",
+    changes: [
+      "Messages you send appear in blue bubbles on the right on both Mac and Android. Replies and tool output stay on the left.",
+    ],
+  },
+  {
     version: "0.1.18",
     date: "2026-12-27",
     summary: "Pick skills and files, start in a new worktree and steer a running chat.",
