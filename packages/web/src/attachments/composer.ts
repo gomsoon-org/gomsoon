@@ -22,7 +22,12 @@ export function useAttachmentDrafts(sessionId: string) {
     () => attachmentDrafts.items(sessionId),
     () => attachmentDrafts.items(sessionId),
   );
-  return { items, notice: attachmentDrafts.notice(sessionId) };
+  const notice = useSyncExternalStore(
+    attachmentDrafts.subscribe,
+    () => attachmentDrafts.notice(sessionId),
+    () => attachmentDrafts.notice(sessionId),
+  );
+  return { items, notice };
 }
 
 export function carriesFiles(data: DataTransfer | null): boolean {
