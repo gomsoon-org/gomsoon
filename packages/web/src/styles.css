@@ -160,6 +160,20 @@ dialog.gm-dialog[open] {
   background: var(--gm-success);
 }
 
+.gm-status-dot.connecting {
+  background: #f59e0b;
+  animation: gm-status-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes gm-status-pulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 .gm-sidebar-actions {
   display: grid;
   grid-template-columns: 1fr auto;

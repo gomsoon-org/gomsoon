@@ -1367,4 +1367,49 @@ rl.on("line", (line) => {
     const missingRes = await fetch(`${baseUrl}/api/suggestions?workspaceId=missing&provider=claude&kind=file`);
     expect(missingRes.status).toBe(404);
   });
+
+  it("hydrates an imported session before serving chat session suggestions", async () => {
+    tempHome = await mkdtemp(join(tmpdir(), "gomsoon-daemon-imported-suggest-"));
+    const claudeDir = join(tempHome, "fake-claude");
+    const repoDir = join(tempHome, "repo");
+    await mkdir(join(claudeDir, "projects", "-repo"), { recursive: true });
+    await mkdir(join(repoDir, ".claude/commands"), { recursive: true });
+    await writeFile(join(repoDir, ".claude/commands/check.md"), "check command");
+    await writeFile(
+      join(claudeDir, "projects", "-repo", "s-imported.jsonl"),
+      `${JSON.stringify({
+        type: "user",
+        sessionId: "s-imported",
+        cwd: repoDir,
+        timestamp: "2026-12-22T06:00:00.000Z",
+        message: { role: "user", content: "Hello" },
+      })}\n`,
+      "utf8",
+    );
+
+    daemon = await startDaemon({
+      homeDir: join(tempHome, "home"),
+      config: { host: "127.0.0.1", port: 0 },
+      scannerRoots: { claudeDir, codexDir: join(tempHome, "fake-codex"), geminiDir: join(tempHome, "fake-gemini") },
+    });
+    const baseUrl = `http://${daemon.host}:${daemon.port}`;
+
+    const importRes = await fetch(`${baseUrl}/api/sessions/import-all`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(importRes.status).toBe(200);
+    const { sessions } = (await (await fetch(`${baseUrl}/api/sessions/imported`)).json()) as {
+      sessions: Array<{ id: string }>;
+    };
+    const imported = sessions[0]!;
+
+    const suggestRes = await fetch(
+      `${baseUrl}/api/chat/sessions/${encodeURIComponent(imported.id)}/suggestions?provider=claude&kind=slash`,
+    );
+    expect(suggestRes.status).toBe(200);
+    const body = (await suggestRes.json()) as { items: Array<{ name: string }> };
+    expect(body.items.some((i) => i.name === "check")).toBe(true);
+  });
 });

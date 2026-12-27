@@ -24,6 +24,7 @@ it("lists linked personal skills even at home and never reads a linked project s
     expect((await commands(repo, "claude", roots)).map(i => i.name)).toEqual(["commit", "personal"]);
     expect((await commands(null, "claude", roots)).map(i => i.name)).toEqual(["personal"]);
     expect(await files(repo, "SKILL")).toEqual([]);
+    expect(await files(join(home, "missing-folder"), "SKILL")).toEqual([]);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

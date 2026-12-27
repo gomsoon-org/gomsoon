@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { activeToken, chooseItem, editDraft, draftText, renderPrompt } from "./prompt-choices";
+import { suggestionCacheKey } from "./PromptInput";
 import { draftWithPrompt } from "./InterruptedNotice";
 import { localFolderPicker, recentFolders, folderPath } from "./folder-choices";
 
@@ -37,6 +38,17 @@ describe("prompt suggestions", () => {
     expect(chooseItem("open @de now", 8, { kind: "file", name: "a b.md" }).draft).toBe('open @"a b.md" now');
     const command = chooseItem("/te", 3, { kind: "command", name: "test" });
     expect(renderPrompt(command.draft, "codex")).toBe("/test ");
+  });
+  it("scopes suggestion cache keys by target so switching sessions or workspaces does not reuse stale results", () => {
+    expect(suggestionCacheKey("s1", "claude", "slash", "")).not.toBe(
+      suggestionCacheKey("s2", "claude", "slash", ""),
+    );
+    expect(suggestionCacheKey({ workspaceId: "ws1" }, "claude", "file", "a")).not.toBe(
+      suggestionCacheKey({ workspaceId: "ws2" }, "claude", "file", "a"),
+    );
+    expect(suggestionCacheKey({ workspaceId: null }, "claude", "slash", "")).not.toBe(
+      suggestionCacheKey({ workspaceId: "ws1" }, "claude", "slash", ""),
+    );
   });
 });
 

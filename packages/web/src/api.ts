@@ -60,6 +60,7 @@ import { checkRemoteMessage, readChat, readSessionPage } from "./remote-messages
 import {
   isLocalOnlyDaemonPath,
   sharedRemoteClient,
+  type RemoteConnectionPhase,
   type StoredRemoteHost,
 } from "./remote-client";
 import type { AccountsApi } from "./accounts/accounts-store";
@@ -68,7 +69,7 @@ import type { UploadApi } from "./attachments/upload";
 import type { ChatWsEvent } from "./workspace-state";
 import type { FollowUpAction, FollowUpSettings } from "./lib/follow-ups";
 
-export type { StoredRemoteHost } from "./remote-client";
+export type { RemoteConnectionPhase, StoredRemoteHost } from "./remote-client";
 
 export interface CreatedWorktreeWorkspace {
   workspace: WorkspaceRecord;
@@ -91,6 +92,10 @@ export function isNativeMobileRuntime(): boolean {
 
 export function getActiveRemoteHost(): StoredRemoteHost | null {
   return sharedRemoteClient.getStoredHost();
+}
+
+export function getRemoteConnectionPhase(): RemoteConnectionPhase {
+  return sharedRemoteClient.getConnectionPhase();
 }
 
 export async function pairWithRemoteOffer(uri: string, deviceName?: string): Promise<StoredRemoteHost> {
@@ -737,6 +742,7 @@ export const accountsApi: AccountsApi = {
 
 export interface DaemonWsCallbacks {
   onStatusChange: (connected: boolean) => void;
+  onConnectionPhaseChange?: (phase: RemoteConnectionPhase) => void;
   onSessionsSnapshot: (snapshot: {
     daemonBootId?: string;
     isHello?: boolean;
@@ -907,9 +913,11 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
 
   const connectLocal = () => {
     if (closed || socket || sharedRemoteClient.isRemoteMode()) return;
+    callbacks.onConnectionPhaseChange?.("connecting");
     try {
       socket = new WebSocket(getDaemonWsUrl());
     } catch {
+      callbacks.onConnectionPhaseChange?.("offline");
       callbacks.onStatusChange(false);
       scheduleReconnect();
       return;
@@ -918,6 +926,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
     const current = socket;
     current.addEventListener("open", () => {
       if (socket !== current) return;
+      callbacks.onConnectionPhaseChange?.("connected");
       callbacks.onStatusChange(true);
     });
 
@@ -936,12 +945,14 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
     current.addEventListener("close", () => {
       if (socket !== current) return;
       socket = null;
+      callbacks.onConnectionPhaseChange?.("offline");
       callbacks.onStatusChange(false);
       scheduleReconnect();
     });
 
     current.addEventListener("error", () => {
       if (socket !== current) return;
+      callbacks.onConnectionPhaseChange?.("offline");
       callbacks.onStatusChange(false);
     });
   };
@@ -951,6 +962,11 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
     onStatusChange: (connected) => {
       if (sharedRemoteClient.isRemoteMode()) {
         callbacks.onStatusChange(connected);
+      }
+    },
+    onPhaseChange: (phase) => {
+      if (sharedRemoteClient.isRemoteMode() || phase === "offline") {
+        callbacks.onConnectionPhaseChange?.(phase);
       }
     },
     onDaemonMessage: (message) => {

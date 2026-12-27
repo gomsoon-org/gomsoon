@@ -7,6 +7,7 @@ import { activeToken, chooseItem, draftText, editDraft, type PromptDraft } from 
 interface Props {
   sessionId: string;
   suggestionTarget?: SuggestionTarget;
+  wsConnected?: boolean;
   provider: ChatSessionProvider;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   draft: PromptDraft;
@@ -18,7 +19,17 @@ interface Props {
   shortcutHint: string;
 }
 
-export function PromptInput({ sessionId, suggestionTarget, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder, shortcutHint }: Props) {
+export function suggestionCacheKey(
+  target: SuggestionTarget,
+  provider: ChatSessionProvider,
+  kind: "slash" | "file" | undefined,
+  search: string,
+): string {
+  const targetKey = typeof target === "string" ? target : `ws:${target.workspaceId ?? "recents"}`;
+  return JSON.stringify([targetKey, provider, kind, search]);
+}
+
+export function PromptInput({ sessionId, suggestionTarget, wsConnected = true, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder, shortcutHint }: Props) {
   const mobile = isNativeMobileRuntime() ||
     (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches);
   const text = draftText(draft);
@@ -32,7 +43,8 @@ export function PromptInput({ sessionId, suggestionTarget, provider, textareaRef
   const kind = token?.kind;
   const query = token?.query.toLowerCase() ?? "";
   const search = kind === "file" ? query : "";
-  const key = JSON.stringify([provider, kind, search]);
+  const target = suggestionTarget ?? sessionId;
+  const key = suggestionCacheKey(target, provider, kind, search);
   const loaded = result?.key === key ? result : undefined;
   const items = (loaded?.items ?? [])
     .filter(item => item.name.toLowerCase().includes(query))
@@ -40,12 +52,14 @@ export function PromptInput({ sessionId, suggestionTarget, provider, textareaRef
     .slice(0, 50);
   const selected = index < items.length ? index : 0;
 
-  const target = suggestionTarget ?? sessionId;
-  const targetKey = typeof target === "string" ? target : `ws:${target.workspaceId ?? "recents"}`;
-
   useEffect(() => {
-    if (!kind) return;
+    if (!kind) {
+      setResult(prev => (prev?.error ? undefined : prev));
+      return;
+    }
+    if (!wsConnected) return;
     let ignore = false;
+    setResult(prev => (prev?.key === key && prev.error ? undefined : prev));
     const timer = setTimeout(() => {
       promptSuggestions(target, provider, kind, search).then(
         items => { if (!ignore) setResult({ key, items }); },
@@ -53,7 +67,7 @@ export function PromptInput({ sessionId, suggestionTarget, provider, textareaRef
       );
     }, kind === "file" ? 130 : 0);
     return () => { ignore = true; clearTimeout(timer); };
-  }, [targetKey, key, provider, kind, search]);
+  }, [key, provider, kind, search, wsConnected]);
 
   useLayoutEffect(() => {
     const el = textareaRef.current!;

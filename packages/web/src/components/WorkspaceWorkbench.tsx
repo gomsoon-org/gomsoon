@@ -447,6 +447,7 @@ export function WorkspaceWorkbench({
                   }}
                   session={session}
                   isDraft={isDraft}
+                  wsConnected={wsConnected}
                   worktreeBase={base?.id === session.sessionId ? base.branch : null}
                   mainFolderAvailable={workspace.git?.linked === false}
                   catalogs={catalogs}
