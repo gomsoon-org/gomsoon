@@ -3,7 +3,6 @@ import { RECENTS_ORDER_KEY, type SidebarWorkspaceSort, type WorkspaceSummary } f
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   ArchiveIcon,
-  BranchIcon,
   CheckIcon,
   ChevronIcon,
   ClockIcon,
@@ -46,6 +45,16 @@ const VIEW_TOGGLES: ReadonlyArray<{
   { key: "showEmptyProjects", label: "Show empty projects" },
   { key: "compactMode", label: "Compact density" },
 ];
+
+function positionMenu(menu: HTMLDivElement | null) {
+  // Keep menus outside scrollable lists and within the viewport.
+  const trigger = menu?.previousElementSibling;
+  if (!menu || !trigger || !menu.showPopover) return;
+  if (!menu.matches(":popover-open")) menu.showPopover();
+  const rect = trigger.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, rect.right - menu.offsetWidth)}px`;
+  menu.style.top = `${Math.max(4, Math.min(rect.bottom, innerHeight - menu.offsetHeight - 4))}px`;
+}
 
 export function Sidebar({
   controller,
@@ -221,6 +230,7 @@ export function Sidebar({
         <button
           type="button"
           className="sb-row-main"
+          title={ws.projectId && places.get(ws.projectId)?.git ? projectLabel(ws.projectId) : undefined}
           aria-current={selected ? "page" : undefined}
           onClick={() => {
             controller.selectWorkspace(ws.id);
@@ -264,15 +274,7 @@ export function Sidebar({
               role="menu"
               aria-label={`Actions for ${ws.name}`}
               popover="manual"
-              ref={(menu) => {
-                // A short Pinned list must not clip actions for its last row.
-                const trigger = menu?.previousElementSibling;
-                if (!menu || !trigger || !menu.showPopover) return;
-                if (!menu.matches(":popover-open")) menu.showPopover();
-                const rect = trigger.getBoundingClientRect();
-                menu.style.left = `${Math.max(4, rect.right - menu.offsetWidth)}px`;
-                menu.style.top = `${Math.max(4, Math.min(rect.bottom, innerHeight - menu.offsetHeight - 4))}px`;
-              }}
+              ref={positionMenu}
               className="sb-row-menu"
               onClick={(e) => e.stopPropagation()}
             >
@@ -362,6 +364,7 @@ export function Sidebar({
                   </button>
                 </>
               )}
+              {ws.projectId && places.get(ws.projectId)?.git && renderCheckoutActions(ws.projectId)}
             </div>
           )}
         </div>
@@ -425,6 +428,7 @@ export function Sidebar({
     menuKey: string,
     label: string,
     items: ReadonlyArray<{ label: string; disabled?: boolean; onSelect: () => void } | false>,
+    extra?: ReactNode,
   ) => {
     const open = openRowMenu === menuKey;
     return (
@@ -444,7 +448,7 @@ export function Sidebar({
           <MoreIcon size={12} />
         </button>
         {open && (
-          <div role="menu" aria-label={label} className="sb-row-menu" onClick={(e) => e.stopPropagation()}>
+          <div role="menu" aria-label={label} popover="manual" ref={positionMenu} className="sb-row-menu" onClick={(e) => e.stopPropagation()}>
             {items.map(
               (item) =>
                 item && (
@@ -463,6 +467,7 @@ export function Sidebar({
                   </button>
                 ),
             )}
+            {extra}
           </div>
         )}
       </>
@@ -480,6 +485,28 @@ export function Sidebar({
           onCloseMobile?.();
         },
       }
+    );
+  };
+
+  const renderCheckoutActions = (projectId: string) => {
+    const archive = archiveItem(projectId);
+    const label = projectLabel(projectId);
+    return (
+      <div key={projectId} role="group" aria-label={label} className="sb-checkout-actions">
+        <div className="sb-checkout-label">{label}</div>
+        {onNewChatInProject && (
+          <button type="button" role="menuitem" className="sb-menu-item"
+            onClick={() => { setOpenRowMenu(null); newChat(projectId); }}>
+            New chat here
+          </button>
+        )}
+        {archive && (
+          <button type="button" role="menuitem" className="sb-menu-item"
+            onClick={() => { setOpenRowMenu(null); archive.onSelect(); }}>
+            {archive.label}
+          </button>
+        )}
+      </div>
     );
   };
 
@@ -553,39 +580,20 @@ export function Sidebar({
                 disabled: index === blocks.length - 1,
                 onSelect: () => moveBy(1),
               },
-            ])}
+            ], openRowMenu === menuKey && groups
+              .filter((group) => !group.workspaces.length && (group.project.id !== home || archiveItem(home)))
+              .map((group) => renderCheckoutActions(group.project.id)))}
           </div>
         </div>
-        {!collapsed &&
-          groups.map((group) => {
-            const projectId = group.project.id;
-            const label = branchLabel({ git: places.get(projectId)!.git! }, group.project.name);
-            const branchKey = `branch:${projectId}`;
-            return (
-              <div key={projectId} className="sb-branch" role="group" aria-label={label}>
-                <div
-                  className="sb-branch-header"
-                  data-menu-open={openRowMenu === branchKey ? "true" : undefined}
-                >
-                  <BranchIcon />
-                  <span className="sb-branch-name" title={group.project.path}>
-                    {label}
-                  </span>
-                  <div className="sb-trailing">
-                    {renderNewChatButton(projectId, label)}
-                    {renderMenu(branchKey, `Branch actions for ${label}`, [
-                      Boolean(onNewChatInProject) && {
-                        label: "New chat",
-                        onSelect: () => newChat(projectId),
-                      },
-                      archiveItem(projectId),
-                    ])}
-                  </div>
-                </div>
-                {renderChats(group.project.id, group)}
-              </div>
-            );
-          })}
+        {!collapsed && (
+          groups.some((group) => group.workspaces.length) ? (
+            <div className="sb-rows-list">
+              {groups.map((group) => group.workspaces.length > 0 && (
+                <div key={group.project.id}>{renderChats(group.project.id, group)}</div>
+              ))}
+            </div>
+          ) : <div className="sb-empty-note">No chats</div>
+        )}
       </section>
     );
   };
