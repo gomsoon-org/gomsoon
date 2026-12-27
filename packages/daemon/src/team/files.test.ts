@@ -29,8 +29,8 @@ const hooks = vi.hoisted(() => ({
   surveyed: undefined as undefined | (() => Promise<void>),
   /** Names are looked up as they are spelled. */
   exact: false,
-  /** A folder that answers with a second spelling of its rules file. */
-  twin: undefined as undefined | string,
+  /** A folder that answers with a second spelling of its rules file, listed before or after the first. */
+  twin: undefined as undefined | { folder: string; first: boolean },
 }));
 vi.mock("./ignore.js", async (original) => {
   const real = await original<typeof import("./ignore.js")>();
@@ -59,8 +59,8 @@ vi.mock("node:fs/promises", async (original) => {
     }
   };
   /** The second spelling is only a name: what is under it is the first one's file. */
-  const behind = (path: unknown) => hooks.twin && String(path) === join(hooks.twin, ".GOMSOONIGNORE")
-    ? join(hooks.twin, ".gomsoonignore") : path as string;
+  const behind = (path: unknown) => hooks.twin && String(path) === join(hooks.twin.folder, ".GOMSOONIGNORE")
+    ? join(hooks.twin.folder, ".gomsoonignore") : path as string;
   const open = async (...args: Parameters<typeof real.open>) => {
     await hooks.open?.(String(args[0]));
     args[0] = behind(args[0]);
@@ -74,8 +74,9 @@ vi.mock("node:fs/promises", async (original) => {
   };
   const readdir = async (path: string, options?: { encoding?: string }) => {
     const names: unknown[] = await real.readdir(path, options as never);
-    if (path.replace(/\/$/, "") !== hooks.twin) return names;
-    return [...names, options?.encoding === "buffer" ? Buffer.from(".GOMSOONIGNORE") : ".GOMSOONIGNORE"];
+    if (path.replace(/\/$/, "") !== hooks.twin?.folder) return names;
+    const second = options?.encoding === "buffer" ? Buffer.from(".GOMSOONIGNORE") : ".GOMSOONIGNORE";
+    return hooks.twin.first ? [second, ...names] : [...names, second];
   };
   return { ...real, open, lstat, readdir };
 });
@@ -1064,10 +1065,38 @@ describe("a rules file spelled in other letters, on a volume that tells case apa
     expect((await parts.next()).done).toBe(false);
     expect((await parts.next()).done).toBe(true);
   });
-
-  it("goes on where two spellings stood from the start", async () => {
-    hooks.twin = await tree({ ...data(), ".gomsoonignore": "other\n" });
-    const parts = await started();
-    expect((await parts.next()).done).toBe(false);
-  });
 });
+
+describe.each([["after", false], ["before", true]])(
+  "two spellings of a rules file in one folder, the second listed %s the first", (_, first) => {
+    const size = 600 * 1024;
+    /** A tree with one rules file in `folder`, not yet doubled. */
+    const ruled = (folder: string) => tree({
+      "kept/data.bin": randomBytes(size), [join(folder, ".gomsoonignore")]: "other\n",
+    });
+    const unsupported = { code: "unsupported" };
+
+    it.each(["", "kept"])("share nothing by either, with the two in '%s'", async (folder) => {
+      const root = await ruled(folder);
+      hooks.twin = { folder: join(root, folder).replace(/\/$/, ""), first };
+      await expect(listAllowed(member, "main")).rejects.toMatchObject(unsupported);
+      await expect(previewFiles(owner, "main")).rejects.toMatchObject(unsupported);
+      await expect(openDownload(member, "main", "kept/data.bin")).rejects.toMatchObject(unsupported);
+    });
+
+    it.each(["", "kept"])("start no download when the second appears in '%s' while the tree is looked at",
+      async (folder) => {
+        const root = await ruled(folder);
+        hooks.surveyed = async () => { hooks.twin = { folder: join(root, folder).replace(/\/$/, ""), first }; };
+        await expect(openDownload(member, "main", "kept/data.bin")).rejects.toMatchObject(unsupported);
+      });
+
+    it.each(["", "kept"])("stop before the next part when the second appears in '%s'", async (folder) => {
+      const root = await ruled(folder);
+      const file = await openDownload(member, "main", "kept/data.bin");
+      const parts = file.chunks()[Symbol.asyncIterator]();
+      expect((await parts.next()).done).toBe(false);
+      hooks.twin = { folder: join(root, folder).replace(/\/$/, ""), first };
+      await expect(parts.next()).rejects.toMatchObject(unsupported);
+    });
+  });

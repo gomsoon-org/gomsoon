@@ -69,13 +69,18 @@ async function rulesOver(paths: string[], also: string[]): Promise<string> {
   return found.join();
 }
 
-/** The names in a folder that `survey` would take for a rules file. None where there is no folder. */
-async function rulesNamed(folder: string): Promise<string[]> {
+/**
+ * The name in a folder that `survey` would take for a rules file, if there is
+ * one. Two of them are refused, as `survey` refuses them.
+ */
+async function rulesNamed(folder: string): Promise<string | undefined> {
   const names = await readdir(folder).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
     throw new TeamError("stale", { cause: error });
   });
-  return names.filter(isRulesFile).sort();
+  const [name, second] = names.filter(isRulesFile);
+  if (second !== undefined) throw new TeamError("unsupported");
+  return name;
 }
 
 /**
@@ -92,17 +97,15 @@ async function pinRules(root: string, found: Survey, paths: string[]) {
   /** The names are asked for each time: a new one can be spelled in any way. */
   const look = async () => {
     const own = await Promise.all([...folders].map(async (folder) => (
-      { folder, names: await rulesNamed(join(root, folder)) })));
-    const files = own.flatMap(({ folder, names }) => names.map((name) => join(root, folder, name)));
+      { folder, name: await rulesNamed(join(root, folder)) })));
+    const files = own.flatMap(({ folder, name }) => name === undefined ? [] : [join(root, folder, name)]);
     return { own, stamps: JSON.stringify([own, await rulesOver(full, files)]) };
   };
   const pinned = await look();
-  for (const { folder, names } of pinned.own) {
-    const read = found.ruleNames.get(folder) ?? [];
-    if (String(names) !== String([...read].sort())) throw new TeamError("stale");
-    const inForce = read.at(-1);
-    if (inForce === undefined) continue;
-    const text = await readRepositoryFile(join(root, folder), inForce).catch(() => null);
+  for (const { folder, name } of pinned.own) {
+    if (name !== found.ruleNames.get(folder)) throw new TeamError("stale");
+    if (name === undefined) continue;
+    const text = await readRepositoryFile(join(root, folder), name).catch(() => null);
     if (text !== found.rules.get(folder)) throw new TeamError("stale");
   }
   return { unchanged: async () => (await look()).stamps === pinned.stamps };

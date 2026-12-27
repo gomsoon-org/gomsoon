@@ -38,11 +38,8 @@ export interface Survey {
   repositories: Map<string, Set<string>>;
   /** The `.gomsoonignore` files in force, by folder. */
   rules: Map<string, string>;
-  /**
-   * The names they go by on disk, by folder. A volume that tells case apart can
-   * hold more than one in a folder; the last one is in force.
-   */
-  ruleNames: Map<string, string[]>;
+  /** The name each of them goes by on disk. */
+  ruleNames: Map<string, string>;
 }
 
 const rulesName = ".gomsoonignore";
@@ -234,6 +231,10 @@ export async function survey({ root, storage, grants }: TreeView): Promise<Surve
       }
       if (folder.path) entries.push({ type: "dir", path: folder.path, mode: Number((await lstat(full)).mode) & 0o777 });
 
+      // A volume that tells case apart can hold two spellings, and which is meant
+      // is not to be guessed: nothing is shared by either.
+      if (names.filter(isRulesFile).length > 1) throw new TeamError("unsupported");
+
       for (const bytes of raw) {
         let name: string;
         try {
@@ -257,7 +258,7 @@ export async function survey({ root, storage, grants }: TreeView): Promise<Surve
           });
           if (text !== undefined) {
             rules.set(folder.path, text);
-            result.ruleNames.set(folder.path, [...(result.ruleNames.get(folder.path) ?? []), name]);
+            result.ruleNames.set(folder.path, name);
           }
         }
         found.push({ path, folder, info: await stampOf(join(root, path)) });

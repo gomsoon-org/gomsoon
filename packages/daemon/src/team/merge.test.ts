@@ -37,6 +37,8 @@ const hooks = vi.hoisted(() => ({
   surveyed: undefined as undefined | (() => Promise<void>),
   /** Names are looked up as they are spelled. */
   exact: false,
+  /** A folder that answers with a second spelling of its rules file, listed before or after the first. */
+  twin: undefined as undefined | { folder: string; first: boolean },
 }));
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
@@ -61,7 +63,13 @@ vi.mock("node:fs/promises", async (original) => {
     await spelled(args[0]);
     return real.lstat(...args);
   };
-  return { ...real, open, lstat };
+  const readdir = async (path: string, options?: { encoding?: string }) => {
+    const names: unknown[] = await real.readdir(path, options as never);
+    if (path.replace(/\/$/, "") !== hooks.twin?.folder) return names;
+    const second = options?.encoding === "buffer" ? Buffer.from(".GOMSOONIGNORE") : ".GOMSOONIGNORE";
+    return hooks.twin.first ? [second, ...names] : [...names, second];
+  };
+  return { ...real, open, lstat, readdir };
 });
 vi.mock("./ignore.js", async (original) => {
   const real = await original<typeof import("./ignore.js")>();
@@ -199,6 +207,7 @@ afterEach(async () => {
   scripts.clear();
   hooks.surveyed = undefined;
   hooks.exact = false;
+  hooks.twin = undefined;
   [nudged, uncollectable] = [[], false];
   vi.unstubAllEnvs();
   while (temporary.length) await rm(temporary.pop()!, { recursive: true, force: true });
@@ -1037,6 +1046,31 @@ describe("the content of a held change", () => {
     await write(repo, { ".GOMSOONIGNORE": "big.txt\n" });
     await expect(parts.next()).rejects.toMatchObject({ code: "stale" });
   });
+
+  it.each([false, true])("is not given where two spellings of a rules file stand, listed first: %s", async (first) => {
+    const run = await conflicted();
+    await write(repo, { ".gomsoonignore": "other\n" });
+    hooks.twin = { folder: repo, first };
+    // The review of the held change cannot be made at all.
+    await expect(read(member, run)).rejects.toMatchObject({ code: "unavailable" });
+    expect(await heldChange(member, run)).toMatchObject({ unlisted: true, files: [] });
+  });
+
+  it.each([false, true])("is not given when a second spelling appears after the review, listed first: %s",
+    async (first) => {
+      const run = await conflicted();
+      await write(repo, { ".gomsoonignore": "other\n" });
+      hooks.surveyed = async () => { hooks.twin = { folder: repo, first }; };
+      await expect(read(member, run)).rejects.toMatchObject({ code: "unsupported" });
+    });
+
+  it.each([false, true])("stops before the next part when a second spelling appears, listed first: %s",
+    async (first) => {
+      await write(repo, { ".gomsoonignore": "other\n" });
+      const { parts } = await started();
+      hooks.twin = { folder: repo, first };
+      await expect(parts.next()).rejects.toMatchObject({ code: "unsupported" });
+    });
 
   it("is not given for a file that is not shared now, or that the run deleted", async () => {
     const run = await done(member, async (work) => {
