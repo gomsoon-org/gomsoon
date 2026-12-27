@@ -385,7 +385,7 @@ export function ChatTimeline({
 
   const outgoingPrompt = renderPrompt(draft, provider);
   const handleSubmit = async (behavior: FollowUpBehavior = followUps.behavior) => {
-    if (!readyToSend(outgoingPrompt, attachments) || submitting) return;
+    if (session.archivedAt || !readyToSend(outgoingPrompt, attachments) || submitting) return;
     const sending = attachments;
     setSubmitting(true);
     try {
@@ -467,7 +467,7 @@ export function ChatTimeline({
   const lastIndex = session.messages.findLastIndex((m) => !m.plugin);
   const prompt = lastPrompt(session);
   const editLastPrompt =
-    prompt === null
+    session.archivedAt || prompt === null
       ? null
       : () => {
           onDraftChange(draftWithPrompt(outgoingPrompt, prompt));
@@ -478,6 +478,7 @@ export function ChatTimeline({
     <div
       className={`ws-chat-surface${dropping ? " att-drop" : ""}`}
       onDragOver={(e) => {
+        if (session.archivedAt) return;
         if (!carriesFiles(e.dataTransfer)) return;
         e.preventDefault();
         setDropping(true);
@@ -486,6 +487,7 @@ export function ChatTimeline({
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
       }}
       onDrop={(e) => {
+        if (session.archivedAt) return;
         if (!carriesFiles(e.dataTransfer)) return;
         e.preventDefault();
         setDropping(false);
@@ -518,6 +520,8 @@ export function ChatTimeline({
             <div className="ws-pane-empty" role="status">
               Loading conversation history…
             </div>
+          ) : session.archivedAt && session.messages.length === 0 ? (
+            <div className="ws-pane-empty">{sendError || "No messages in this archived chat."}</div>
           ) : session.messages.length === 0 ? (
             <div className="ws-pane-empty">
               <h2>Start chatting with {providerLabel}</h2>
@@ -600,7 +604,7 @@ export function ChatTimeline({
             })
           )}
 
-          {quotaWait && (
+          {!session.archivedAt && quotaWait && (
             <QuotaWaitCard
               key={quotaWait.waitToken}
               wait={quotaWait}
@@ -643,7 +647,7 @@ export function ChatTimeline({
         <p role="status">{heldText}</p>
       </div>
 
-      <div className={`ws-composer-wrap${listOpen ? " att-open" : ""}`}>
+      {!session.archivedAt && <div className={`ws-composer-wrap${listOpen ? " att-open" : ""}`}>
         {!loading && unanswered.size > 0 && (
           <QuestionJump key={session.sessionId + pendingKey} scroll={scrollRef} />
         )}
@@ -820,7 +824,7 @@ export function ChatTimeline({
             </div>
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

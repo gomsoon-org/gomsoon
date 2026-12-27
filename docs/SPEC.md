@@ -58,7 +58,8 @@ Moving keeps the same conversation and leaves existing files in place. Future tu
 
 ## Deleting chats
 
-- Choose **Archive** in any chat menu. On desktop, hover over a chat and use the arrow beside its menu. A running task needs confirmation before it stops. **Undo** restores the chat for ten seconds without restarting the task. After that, use **Show archived** and **Restore session**.
+- Choose **Archive** in any chat menu. On desktop, hover over a chat and use the arrow beside its menu. A running task needs confirmation before it stops. For a chat-only archive, **Undo** restores the chat for ten seconds without restarting the task. When archiving the last chat would discard work, review the worktree warning first. Confirmed file deletion cannot be undone.
+- Open **Archived** above Settings to search by title or project. Select a task to read it, or choose **Restore** to reopen it. See [Archived tasks](SPEC-archived-tasks.md).
 - After the undo window, Gomsoon can release a clean worktree it created when its last chat is archived. It keeps the branch and recreates the checkout at its original path on restore. Local changes, ignored files, pending cleanup commands and other users of the folder prevent automatic cleanup. A conflicting path or unavailable branch leaves the chat archived.
 - **Remove project…** previews all checkouts under the project heading. Confirmation stops running tasks, archives the project's chats, closes its terminals and removes the project from the sidebar. Only eligible Gomsoon checkouts are removed. The original project folder, external checkouts and branches stay on disk. Restoring a chat reopens its folder.
 - Choose **Delete chat…** from a chat’s sidebar menu, including in Show archived. Cancel leaves the chat, any running turn and its files alone. Confirming stops the turn before deleting the chat. An imported chat stays hidden in Gomsoon even after another import. Its external source remains intact.

@@ -79,11 +79,16 @@ export function useWorktreeDialogs({
 
   /** Archives at once when nothing would be lost or stopped, and asks otherwise. */
   const archive = useCallback(
-    async (workspaceId: string) => {
+    async (workspaceId: string, archiveChat?: () => void) => {
       const repository = places.get(workspaceId)?.git?.repository ?? "the repository";
       setFailure(null);
       try {
         const removal = await fetchWorkspaceRemoval(workspaceId);
+        // Preserve the chat undo window unless this action needs the worktree warning.
+        if (archiveChat && (removal.chats !== 1 || !removal.removesFolder || !removal.needsConfirmation)) {
+          archiveChat();
+          return;
+        }
         if (removal.needsConfirmation) {
           setPending({ workspaceId, repository, removal, changed: false });
           return;

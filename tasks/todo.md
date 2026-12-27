@@ -1,0 +1,4 @@
+- [x] Test archive, restart, conflict and restore in worktrees/service.e2e.test.ts.
+- [x] Persist task membership and recreate only a verified worktree at its old path. Run the daemon tests.
+- [x] Render the searchable footer destination and read-only transcript. Test grouping and restoration in the web package.
+- [x] Check desktop and phone layouts, build, typecheck and run the repository tests.

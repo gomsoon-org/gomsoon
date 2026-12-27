@@ -174,6 +174,21 @@ it("renders the same right-hand status in Pinned and Projects", () => {
   }
 });
 
+it("keeps Archived above settings and swaps out both active lists", () => {
+  const controller = makeController(["w-proj"]);
+  const render = (open: boolean) => renderToStaticMarkup(
+    <Sidebar controller={controller} onToggleArchive={() => {}}
+      archivePanel={open ? <nav>Archived tasks</nav> : undefined} />,
+  );
+  for (const html of [render(false), render(true)]) {
+    expect(html.indexOf("sb-archive-link")).toBeGreaterThan(0);
+    expect(html.indexOf("sb-archive-link")).toBeLessThan(html.indexOf("sb-footer"));
+  }
+  expect(render(false)).toContain("Fix OAuth refresh");
+  expect(render(true)).not.toContain("Fix OAuth refresh");
+  expect(render(true)).toContain("Archived tasks");
+});
+
 it("offers the desktop archive shortcut for project and recent chats and leaves it off the phone", () => {
   const controller = makeController([]);
   const props = { controller, onArchiveChat() {} };

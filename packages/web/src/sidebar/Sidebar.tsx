@@ -66,6 +66,8 @@ function positionMenu(menu: HTMLDivElement | null) {
 
 export function Sidebar({
   controller,
+  archivePanel,
+  onToggleArchive,
   onSelectWorkspace,
   onOpenSettings,
   onOpenImport,
@@ -90,6 +92,8 @@ export function Sidebar({
   onCloseMobile,
 }: {
   controller: SidebarSyncController;
+  archivePanel?: ReactNode;
+  onToggleArchive?: () => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onOpenSettings?: () => void;
   onOpenImport?: () => void;
@@ -791,6 +795,7 @@ export function Sidebar({
         </div>
       )}
 
+      {archivePanel ?? <>
       {(projected.pinnedWorkspaces.length > 0 || (moveChat.chat && !controller.isPinned(moveChat.chat.id))) && (
         <section aria-label="Pinned" className="sb-pinned-section">
           <div className="sb-section-label">Pinned</div>
@@ -951,7 +956,13 @@ export function Sidebar({
       <ChatDestinations move={moveChat} controller={controller} places={places} />
       </div>
 
+      </>}
       <UpdateCard />
+      {onToggleArchive && <div className="sb-archive-link">
+        <button type="button" className="sb-destination" aria-expanded={!!archivePanel} onClick={onToggleArchive}>
+          <ArchiveIcon size={15} /> Archived
+        </button>
+      </div>}
 
       {/* Footer */}
       <div className="sb-footer">

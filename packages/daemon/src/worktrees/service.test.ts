@@ -54,6 +54,7 @@ async function setUp(
       cancelTurn: async () => false,
     },
     archiveChat,
+    restoreChat: async () => {},
     isAwaiting,
     stopWaiting,
     terminals: {

@@ -109,6 +109,9 @@ export async function createWorktree(input: CreateWorktreeInput): Promise<Create
   const { cwd, ownerId, isolated } = input;
   const commonDir = await commonDirOf(cwd);
   const worktrees = await listWorktrees(cwd);
+  if (input.restorePath && !(await refExists(cwd, `refs/heads/${input.branch.name}`))) {
+    throw new WorktreeError("The original local branch no longer exists.");
+  }
   const plan = await planBranch(cwd, input.branch, worktrees);
   const filters = await checkoutEnv(cwd, isolated).catch((error: unknown) => {
     throw new WorktreeError(error instanceof Error ? error.message : String(error));

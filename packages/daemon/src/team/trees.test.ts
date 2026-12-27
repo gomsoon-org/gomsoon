@@ -176,6 +176,7 @@ async function boot() {
     isAwaiting: () => false,
     stopWaiting: async () => {},
     archiveChat: async () => {},
+    restoreChat: async () => {},
     // No terminal ever runs here, so there is none that would have to be ended.
     terminals: {
       list: () => [],
