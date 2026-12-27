@@ -92,6 +92,99 @@ describe("Repository session list", () => {
     const repo = html.split('<section aria-label="gomsoon">')[1]!.split("</section>")[0]!;
     expect(repo.match(/No chats/g)).toHaveLength(1);
   });
+
+  it("sorts chats across all checkouts of a repository by last updated, created, and manual order", () => {
+    const controller = makeController([]);
+    const catalog = SidebarCatalogSchema.parse({
+      projects: [
+        { id: "p-main", name: "gomsoon", path: "/repos/gomsoon" },
+        { id: "p-wt1", name: "wt-1", path: "/repos/wt-1" },
+        { id: "p-wt2", name: "wt-2", path: "/repos/wt-2" },
+      ],
+      workspaces: [
+        {
+          id: "w-main",
+          projectId: "p-main",
+          name: "Main chat",
+          createdAt: "2026-12-26T04:00:00Z",
+          updatedAt: "2026-12-26T02:00:00Z",
+        },
+        {
+          id: "w-wt1-new",
+          projectId: "p-wt1",
+          name: "WT1 newest",
+          createdAt: "2026-12-26T01:00:00Z",
+          updatedAt: "2026-12-26T05:00:00Z",
+        },
+        {
+          id: "w-wt1-old",
+          projectId: "p-wt1",
+          name: "WT1 oldest",
+          createdAt: "2026-12-26T02:00:00Z",
+          updatedAt: "2026-12-26T01:00:00Z",
+        },
+        {
+          id: "w-wt2-mid",
+          projectId: "p-wt2",
+          name: "WT2 middle",
+          createdAt: "2026-12-26T03:00:00Z",
+          updatedAt: "2026-12-26T03:00:00Z",
+        },
+      ],
+    });
+    const places = new Map<string, GitPlace>(
+      catalog.projects.map((project) => {
+        const linked = project.id !== "p-main";
+        return [
+          project.id,
+          {
+            managed: linked,
+            git: {
+              repositoryId: "repo:gomsoon",
+              repository: "gomsoon",
+              branch: linked ? project.name : "main",
+              root: true,
+              linked,
+            },
+          },
+        ];
+      }),
+    );
+
+    const titlesFor = (sidebarState: ReturnType<typeof SidebarStateSchema.parse>) => {
+      const projected = projectSidebarView(catalog, sidebarState);
+      const html = renderToStaticMarkup(
+        <Sidebar controller={{ ...controller, catalog, sidebarState, projected }} places={places} />,
+      );
+      const repo = html.split('<section aria-label="gomsoon">')[1]!.split("</section>")[0]!;
+      return [...repo.matchAll(/class="sb-row-title">([^<]+)</g)].map((m) => m[1]);
+    };
+
+    expect(titlesFor(SidebarStateSchema.parse({ workspaceSort: "updated" }))).toEqual([
+      "WT1 newest",
+      "WT2 middle",
+      "Main chat",
+      "WT1 oldest",
+    ]);
+
+    expect(titlesFor(SidebarStateSchema.parse({ workspaceSort: "created" }))).toEqual([
+      "Main chat",
+      "WT2 middle",
+      "WT1 oldest",
+      "WT1 newest",
+    ]);
+
+    expect(
+      titlesFor(
+        SidebarStateSchema.parse({
+          workspaceSort: "manual",
+          workspaceOrderByProject: {
+            "repo:repo:gomsoon": ["w-wt2-mid", "w-main", "w-wt1-old", "w-wt1-new"],
+          },
+        }),
+      ),
+    ).toEqual(["WT2 middle", "Main chat", "WT1 oldest", "WT1 newest"]);
+  });
 });
 
 describe("Pinned chat display and move destinations", () => {

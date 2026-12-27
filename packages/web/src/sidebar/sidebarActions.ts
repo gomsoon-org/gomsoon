@@ -167,6 +167,7 @@ export function buildSortChangePatch(
   state: SidebarState,
   nextSort: SidebarWorkspaceSort,
   projected: ProjectedSidebarView,
+  extraVisibleOrders?: Readonly<Record<string, readonly string[]>>,
 ): SidebarStatePatch {
   if (nextSort !== "manual") {
     return { workspaceSort: nextSort };
@@ -186,6 +187,15 @@ export function buildSortChangePatch(
       state.workspaceOrderByProject[group.project.id] ?? [],
       visibleIds,
     );
+  }
+  if (extraVisibleOrders) {
+    for (const [key, visibleIds] of Object.entries(extraVisibleOrders)) {
+      if (visibleIds.length === 0) continue;
+      seeded[key] = mergeWithRemainder(
+        state.workspaceOrderByProject[key] ?? [],
+        visibleIds,
+      );
+    }
   }
 
   return Object.keys(seeded).length > 0

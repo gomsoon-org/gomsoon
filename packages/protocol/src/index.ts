@@ -1633,6 +1633,7 @@ export {
   mergeWithRemainder,
   projectSidebarView,
   RECENTS_ORDER_KEY,
+  sortWorkspaceSummaries,
   type ProjectedProjectGroup,
   type ProjectedSidebarView,
 } from "./sidebar.js";

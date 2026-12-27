@@ -45,7 +45,10 @@ export interface SidebarSyncController {
   selectWorkspace: (id: string | null) => void;
   togglePin: (workspaceId: string) => void;
   isPinned: (workspaceId: string) => boolean;
-  setWorkspaceSort: (nextSort: SidebarWorkspaceSort) => void;
+  setWorkspaceSort: (
+    nextSort: SidebarWorkspaceSort,
+    extraVisibleOrders?: Readonly<Record<string, readonly string[]>>,
+  ) => void;
   toggleVisibility: (key: keyof SidebarVisibility) => void;
   reorderProjects: (visibleProjectIds: string[]) => void;
   reorderPinned: (visiblePinnedIds: string[]) => void;
@@ -384,8 +387,16 @@ export function useDaemonSidebarSync(
   );
 
   const setWorkspaceSort = useCallback(
-    (nextSort: SidebarWorkspaceSort) => {
-      const patch = buildSortChangePatch(sidebarStateRef.current, nextSort, projectedRef.current);
+    (
+      nextSort: SidebarWorkspaceSort,
+      extraVisibleOrders?: Readonly<Record<string, readonly string[]>>,
+    ) => {
+      const patch = buildSortChangePatch(
+        sidebarStateRef.current,
+        nextSort,
+        projectedRef.current,
+        extraVisibleOrders,
+      );
       const label =
         nextSort === "updated"
           ? "Last updated"
