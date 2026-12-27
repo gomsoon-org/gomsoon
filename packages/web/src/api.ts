@@ -451,6 +451,7 @@ export async function fetchTerminals(workspaceId?: string): Promise<TerminalSess
 }
 
 export async function createTerminal(input: {
+  sessionId: string;
   workspaceId: string;
   cols?: number;
   rows?: number;

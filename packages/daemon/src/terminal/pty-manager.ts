@@ -21,6 +21,7 @@ const MAX_ROWS = 160;
 let darwinSpawnHelperChecked = false;
 
 export interface CreateTerminalOptions {
+  sessionId?: string;
   workspaceId: string;
   cwd: string;
   cols?: number;
@@ -224,6 +225,7 @@ export class PtyTerminalManager {
     });
 
     const summary: TerminalSessionSummary = {
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
       ...(options.purpose ? { purpose: options.purpose } : {}),
       id,
       workspaceId: options.workspaceId,
@@ -398,6 +400,12 @@ export class PtyTerminalManager {
     this.terminatePty(entry);
     this.onListChanged?.(this.list());
     return true;
+  }
+
+  closeChat(sessionId: string): void {
+    for (const { summary } of this.terminals.values()) {
+      if (summary.sessionId === sessionId) this.kill(summary.id);
+    }
   }
 
   disposeAll(): void {

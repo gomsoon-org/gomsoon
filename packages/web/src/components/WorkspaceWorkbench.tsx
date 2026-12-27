@@ -29,6 +29,7 @@ import { retryAccount } from "../accounts/chat-account-view";
 import { BranchIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
+import { Divider, useChatPanels } from "./ChatPanels";
 import { ChatTimeline } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { PtyTerminal } from "./PtyTerminal";
@@ -38,6 +39,7 @@ import { workspaceTerminal } from "./worktrees/setup-view";
 import { SetupCard } from "./worktrees/SetupCard";
 
 export interface WorkspaceWorkbenchProps {
+  hostKey?: string | null;
   teamAction?: React.ReactNode;
   workspace: WorkspaceRecord;
   isMobileViewport: boolean;
@@ -73,6 +75,7 @@ export interface WorkspaceWorkbenchProps {
 }
 
 export function WorkspaceWorkbench({
+  hostKey = null,
   teamAction,
   workspace,
   isMobileViewport,
@@ -104,9 +107,8 @@ export function WorkspaceWorkbench({
   sidebarCollapsed = false,
   onToggleSidebar,
 }: WorkspaceWorkbenchProps) {
-  // Split Workbench state
-  const [diffOpen, setDiffOpen] = useState(true);
-  const [termOpen, setTermOpen] = useState(false);
+  const { layout, change } = useChatPanels(hostKey, session.sessionId);
+  const { diff: diffOpen, terminal: termOpen, selected: selectedTerminalId } = layout;
   const [tab, setTab] = useState<"chat" | "diff" | "terminal">("chat");
   // A draft has no execution folder yet. Never start a shell in the source checkout.
   const privateFolder = isPrivate || !!session.newWorktreeOnSend;
@@ -121,8 +123,9 @@ export function WorkspaceWorkbench({
     return () => { current = false; };
   }, [workspace.id, session.sessionId, session.newWorktreeOnSend]);
   const showDiffDesktop = !privateFolder && diffOpen;
-  const showTermDesktop = !privateFolder && termOpen;
-  const mobileTab = privateFolder ? "chat" : tab;
+  const canUseTerminal = !privateFolder && !session.archivedAt;
+  const showTermDesktop = canUseTerminal && termOpen;
+  const mobileTab = privateFolder || (!canUseTerminal && tab === "terminal") ? "chat" : tab;
   // On a wide screen the tabs are not shown, so there is nothing to go back from.
   useBackHandler(isMobileViewport && mobileTab !== "chat", () => setTab("chat"));
 
@@ -143,26 +146,13 @@ export function WorkspaceWorkbench({
   const setupKey = pendingSetup ? `${workspace.id}:${pendingSetup.hash}` : null;
   const shownWorkspaceRef = useRef(workspace.id);
   shownWorkspaceRef.current = workspace.id;
-  // Setup output stays in view after the commands end, even beside a running shell.
-  const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null);
-
-  const [shellIds, setShellIds] = useState<Record<string, string>>({});
-  const activeTerminal = workspaceTerminal(terminals, workspace.id, selectedTerminalId);
-
-  const hasShell = terminals.some((item) => item.workspaceId === workspace.id && !item.purpose);
-  const terminalTabs = hasShell && (
-    <TerminalTabs
-      terminals={terminals}
-      active={activeTerminal}
-      shellId={shellIds[workspace.id]}
-      onSelect={(id) => {
-        if (activeTerminal && !activeTerminal.purpose) {
-          setShellIds((ids) => ({ ...ids, [workspace.id]: activeTerminal.id }));
-        }
-        setSelectedTerminalId(id);
-      }}
-    />
-  );
+  // Setup output belongs to the workspace. Interactive shells belong to a single chat.
+  const here = terminals.filter(item => item.workspaceId === workspace.id &&
+    (item.purpose === "setup" || item.sessionId === session.sessionId));
+  const activeTerminal = workspaceTerminal(here, workspace.id, selectedTerminalId);
+  const showDiff = isMobileViewport ? mobileTab === "diff" : showDiffDesktop;
+  const showTerminal = isMobileViewport ? mobileTab === "terminal" : showTermDesktop;
+  const toolsOpen = showDiff || showTerminal;
 
   // Clear previous diff immediately on workspace or scope change so stale data never flashes.
   useEffect(() => {
@@ -212,23 +202,23 @@ export function WorkspaceWorkbench({
     const { setup } = await decideWorkspaceSetup(workspaceId, { hash: pendingSetup.hash, run });
     setAnsweredSetup(setupKey);
     if (setup.status !== "running" || shownWorkspaceRef.current !== workspaceId) return;
-    setSelectedTerminalId(setup.terminalId);
+    change({ selected: setup.terminalId });
     // The pane opens before the new terminal is listed; it must not add a shell.
     termAutoSpawnedWsRef.current = workspaceId;
     if (window.matchMedia("(max-width: 860px)").matches) setTab("terminal");
-    else setTermOpen(true);
+    else change({ terminal: true });
   };
 
   const handleCreateTerminal = useCallback(
     async (cols: number, rows: number, replaceShellId?: string) => {
+      termAutoSpawnedWsRef.current = workspace.id;
       termSuppressedWsRef.current = null;
       setTermCreating(true);
       setTermError(null);
       try {
         if (replaceShellId) await deleteTerminal(replaceShellId).catch(() => undefined);
-        const created = await createTerminal({ workspaceId: workspace.id, cols, rows });
-        setShellIds((ids) => ({ ...ids, [workspace.id]: created.id }));
-        if (shownWorkspaceRef.current === workspace.id) setSelectedTerminalId(created.id);
+        const created = await createTerminal({ sessionId: session.sessionId, workspaceId: workspace.id, cols, rows });
+        if (shownWorkspaceRef.current === workspace.id) change({ selected: created.id });
       } catch (err) {
         termSuppressedWsRef.current = workspace.id;
         setTermError(err instanceof Error ? err.message : String(err));
@@ -236,7 +226,7 @@ export function WorkspaceWorkbench({
         setTermCreating(false);
       }
     },
-    [workspace.id],
+    [workspace.id, session.sessionId, change],
   );
 
   const handleRestartTerminal = (cols: number, rows: number) =>
@@ -255,13 +245,14 @@ export function WorkspaceWorkbench({
     [workspace.id],
   );
 
-  // Auto-spawn terminal at most once per workspace when user opens the pane,
-  // and never retry endlessly after failure or user-initiated Kill.
+  // Only auto-start on the first open. Restoring a stale tab after a kill or
+  // daemon restart must not run a login shell just because the chat was selected.
   useEffect(() => {
-    const visible = showTermDesktop || mobileTab === "terminal";
+    const visible = showTerminal && !sessionLoading && !unreadable;
     if (
       visible &&
       !activeTerminal &&
+      !selectedTerminalId &&
       !termCreating &&
       wsConnected &&
       connectionReady &&
@@ -272,9 +263,11 @@ export function WorkspaceWorkbench({
       void handleCreateTerminal(80, 24);
     }
   }, [
-    showTermDesktop,
-    mobileTab,
+    showTerminal,
+    sessionLoading,
+    unreadable,
     activeTerminal,
+    selectedTerminalId,
     termCreating,
     wsConnected,
     connectionReady,
@@ -352,15 +345,16 @@ export function WorkspaceWorkbench({
                 type="button"
                 className={`ws-btn va-desktop-only${showDiffDesktop ? " active" : ""}`}
                 aria-pressed={showDiffDesktop}
-                onClick={() => setDiffOpen((v) => !v)}
+                onClick={() => change({ diff: !diffOpen })}
               >
                 Diff ({diffCount})
               </button>
               <button
                 type="button"
                 className={`ws-btn va-desktop-only${showTermDesktop ? " active" : ""}`}
+                disabled={!canUseTerminal}
                 aria-pressed={showTermDesktop}
-                onClick={() => setTermOpen((v) => !v)}
+                onClick={() => change({ terminal: !termOpen })}
               >
                 Terminal
               </button>
@@ -403,6 +397,7 @@ export function WorkspaceWorkbench({
             <button
               type="button"
               role="tab"
+              disabled={!canUseTerminal}
               aria-selected={mobileTab === "terminal"}
               className={`ws-seg-tab${mobileTab === "terminal" ? " active" : ""}`}
               onClick={() => setTab("terminal")}
@@ -414,7 +409,8 @@ export function WorkspaceWorkbench({
       )}
 
       <div className="va-body">
-        <div className={`va-upper${!showDiffDesktop ? " no-diff" : ""}`}>
+        <div className={`va-upper${toolsOpen ? " with-tools" : ""}`}
+          style={{ "--tool-width": layout.width + "%" } as React.CSSProperties}>
           <section
             className={`va-chat-col${mobileTab !== "chat" ? " va-desktop-only" : ""}`}
             aria-label="Streaming chat timeline"
@@ -459,64 +455,62 @@ export function WorkspaceWorkbench({
             )}
           </section>
 
-          {(showDiffDesktop || mobileTab === "diff") && (
-            <aside
-              className={`va-diff-col${mobileTab !== "diff" ? " va-desktop-only" : ""}`}
-              aria-label="Workspace diff inspector"
-            >
-              <DiffViewer
-                key={`${workspace.id}:${diffScope}`}
-                diff={diff}
-                scope={diffScope}
-                loading={diffLoading}
-                error={diffError}
-                onScopeChange={setDiffScope}
-                onRefresh={() => void refreshDiff()}
-              />
-            </aside>
+          {toolsOpen && !isMobileViewport && (
+            <Divider vertical value={layout.width} resize={width => change({ width })}
+              collapse={() => change({ diff: false, terminal: false })} />
           )}
+          {toolsOpen && (
+            <div className={`va-tools${showDiff && showTerminal ? " split" : ""}`}
+              style={{ "--diff-height": layout.split + "%" } as React.CSSProperties}>
+              {showDiff && (
+                <aside
+                  className="va-diff-col"
+                  aria-label="Workspace diff inspector"
+                >
+                  <DiffViewer
+                    key={`${workspace.id}:${diffScope}`}
+                    diff={diff}
+                    scope={diffScope}
+                    loading={diffLoading}
+                    error={diffError}
+                    onScopeChange={setDiffScope}
+                    onRefresh={() => void refreshDiff()}
+                  />
+                </aside>
+              )}
 
-          {mobileTab === "terminal" && (
-            <section className="va-mobile-term-col">
-              <PtyTerminal
-                workspaceId={workspace.id}
-                cwd={workspace.cwd}
-                key={activeTerminal?.id}
-                tabs={terminalTabs}
-                terminal={activeTerminal}
-                wsClient={wsClient}
-                wsConnected={wsConnected && connectionReady}
-                creating={termCreating}
-                error={termError}
-                subscribeTerminalEvents={subscribeTerminalEvents}
-                onCreateTerminal={(c, r) => void handleCreateTerminal(c, r)}
-                onRestartTerminal={(c, r) => void handleRestartTerminal(c, r)}
-                onKillTerminal={(id) => void handleKillTerminal(id)}
-              />
-            </section>
+              {showDiff && showTerminal && (
+                <Divider value={layout.split} resize={split => change({ split })} />
+              )}
+              {showTerminal && (
+                <section className="va-term-dock" aria-label="Chat terminal">
+                  <PtyTerminal
+                    workspaceId={workspace.id}
+                    cwd={workspace.cwd}
+                    key={activeTerminal?.id}
+                    tabs={activeTerminal && (
+                      <TerminalTabs terminals={here} active={activeTerminal}
+                        creating={termCreating}
+                        onAdd={() => void handleCreateTerminal(80, 24)}
+                        onClose={id => void handleKillTerminal(id)}
+                        onSelect={selected => change({ selected })} />
+                    )}
+                    terminal={activeTerminal}
+                    wsClient={wsClient}
+                    wsConnected={wsConnected && connectionReady}
+                    creating={termCreating}
+                    error={termError}
+                    subscribeTerminalEvents={subscribeTerminalEvents}
+                    onCreateTerminal={(c, r) => void handleCreateTerminal(c, r)}
+                    onRestartTerminal={(c, r) => void handleRestartTerminal(c, r)}
+                    onKillTerminal={(id) => void handleKillTerminal(id)}
+                    onHide={isMobileViewport ? undefined : () => change({ terminal: false })}
+                  />
+                </section>
+              )}
+            </div>
           )}
         </div>
-
-        {showTermDesktop && (
-          <section className="va-term-dock va-desktop-only" aria-label="Workspace PTY terminal">
-            <PtyTerminal
-              workspaceId={workspace.id}
-              cwd={workspace.cwd}
-              key={activeTerminal?.id}
-              tabs={terminalTabs}
-              terminal={activeTerminal}
-              wsClient={wsClient}
-              wsConnected={wsConnected && connectionReady}
-              creating={termCreating}
-              error={termError}
-              subscribeTerminalEvents={subscribeTerminalEvents}
-              onCreateTerminal={(c, r) => void handleCreateTerminal(c, r)}
-              onRestartTerminal={(c, r) => void handleRestartTerminal(c, r)}
-              onKillTerminal={(id) => void handleKillTerminal(id)}
-              onHide={() => setTermOpen(false)}
-            />
-          </section>
-        )}
       </div>
     </div>
   );
