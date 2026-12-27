@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createDecipheriv, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -405,7 +405,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     if (JSON.stringify(msg).includes("hang")) return text("Working");
     out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" } } });
   } else if (msg.type === "control_response") {
-    text("Answer after " + msg.response?.response?.behavior);
+    text("Answer after " + msg.response?.response?.behavior + " [notes](<" + process.cwd() + "/note.txt>)");
     out({ type: "result", subtype: "success", is_error: false });
     process.exit(0);
   } else if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {
@@ -587,6 +587,15 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await client.waitForMessage((m) => m.type === "chat_turn_finished" && m.turnId === turnId);
     expect(client.messages.some((m) => m.includes("chat_turn_delta"))).toBe(true);
     expect(JSON.stringify((await rpc("GET", chat)).body)).toContain("Answer after allow");
+    const result = (await rpc("GET", chat)).body as { session: {messages: {id: string; role: string}[]} };
+    const messageId = result.session.messages.find(m => m.role === "assistant")!.id;
+    const notePath = await realpath(join(workDir, "note.txt"));
+    expect(JSON.stringify(result)).toContain(notePath);
+    const read = { messageId, path: notePath, offset: 0 };
+    expect((await rpc("POST", `${chat}/reply-file`, read)).body).toMatchObject({
+      data: Buffer.from("after\n").toString("base64"), mime: "text/plain",
+    });
+    expect((await rpc("POST", `${chat}/reply-file`, { ...read, path: runLog })).status).toBe(404);
     expect(JSON.stringify((await rpc("GET", chat)).body)).toContain("scan.pdf");
     expect(((await rpc("POST", `${chat}/turns`, turn)).body as { turnId: string }).turnId).toBe(
       turnId,

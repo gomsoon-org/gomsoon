@@ -142,6 +142,7 @@ import {
 } from "./accounts/index.js";
 import { attachmentErrorResult, handleAttachmentApi } from "./attachments/routes.js";
 import { generateNames } from "./chat/branch-name.js";
+import { readReplyFile } from "./chat/reply-file.js";
 import { AttachmentError } from "./attachments/store.js";
 import {
   ChatRuntimeManager,
@@ -1781,6 +1782,17 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         return { status: 400, body: { error: "bad_request", message: "Invalid list position" } };
       }
       return { status: 200, body: remoteSessionPageFrom(from.data) };
+    }
+
+    // File bytes travel only through the paired device channel.
+    const fileMatch = /^\/api\/chat\/sessions\/([^/]+)\/reply-file$/.exec(pathname);
+    if (method === "POST" && fileMatch) {
+      const session = await chatRuntime.getSession(safeDecodePathParam(fileMatch[1]!));
+      if (session && !sharing.blocks(session.cwd)) {
+        const chunk = await readReplyFile(session, body);
+        if (chunk && !sharing.blocks(session.cwd)) return { status: 200, body: chunk };
+      }
+      return { status: 404, body: { error: "file_unavailable", message: "File unavailable" } };
     }
 
     const olderMatch = /^\/api\/chat\/sessions\/([^/]+)\/older-messages$/.exec(pathname);
