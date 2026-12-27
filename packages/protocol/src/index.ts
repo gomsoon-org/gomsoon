@@ -618,7 +618,19 @@ export const MoveChatSessionRequestSchema = z.strictObject({
 });
 export type MoveChatSessionRequest = z.infer<typeof MoveChatSessionRequestSchema>;
 
+export const FollowUpSettingsSchema = z.object({
+  behavior: z.enum(["steer", "queue"]),
+  sendKey: z.enum(["enter", "modEnter"]),
+});
+export const FollowUpActionSchema = z.discriminatedUnion("action", [
+  FollowUpSettingsSchema.extend({ action: z.literal("settings") }),
+  z.object({ action: z.literal("resume") }),
+  z.object({ action: z.literal("edit"), id: z.string(), prompt: z.string().trim() }),
+  z.object({ action: z.literal("delete"), id: z.string() }),
+]);
+export type FollowUpAction = z.infer<typeof FollowUpActionSchema>;
 const sendTurnFields = z.object({
+  behavior: z.enum(["steer", "queue"]).optional(),
   /** Only for a repository draft. Reject a choice made before a move or another first send. */
   firstFolder: z.object({
     workspaceId: z.string().min(1),
@@ -845,6 +857,12 @@ export const OriginalChatFolderSchema = z.object({
 });
 
 export const ChatSessionStateSchema = z.object({
+  followUpSettings: FollowUpSettingsSchema.optional(),
+  queue: z.array(sendTurnFields.extend({ id: z.string() })).optional(),
+  queuePaused: z.boolean().optional(),
+  pendingSteers: z.array(z.string()).optional(),
+  deliveryUnknown: z.boolean().optional(),
+  followUpReceipts: z.array(z.string()).optional(),
   newWorktreeOnSend: z.literal(true).optional(),
   restartRecovery: z.enum(["automatic", "manual", "queued"]).optional(),
   sessionId: z.string().min(1),

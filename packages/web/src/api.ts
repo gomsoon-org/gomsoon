@@ -65,6 +65,7 @@ import type { AccountsApi } from "./accounts/accounts-store";
 import { markPairingLinkUsed } from "./pairing-deeplink";
 import type { UploadApi } from "./attachments/upload";
 import type { ChatWsEvent } from "./workspace-state";
+import type { FollowUpAction } from "./lib/follow-ups";
 
 export type { StoredRemoteHost } from "./remote-client";
 
@@ -392,11 +393,20 @@ export async function sendChatTurn(
     reasoningEffort?: string | null;
     clientRequestId?: string;
     attachmentIds?: string[];
+    behavior?: SendTurnRequest["behavior"];
   },
 ): Promise<ChatSessionState> {
   return requestChat(`/api/chat/sessions/${encodeURIComponent(sessionId)}/turns`, {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+/** Changes what waits to be sent in a chat, or how follow-ups are sent in every chat. */
+export function sendFollowUpAction(sessionId: string, action: FollowUpAction): Promise<ChatSessionState> {
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(sessionId)}/follow-ups`, {
+    method: "POST",
+    body: JSON.stringify(action),
   });
 }
 

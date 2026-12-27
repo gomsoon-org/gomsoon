@@ -28,6 +28,7 @@ import {
 import { computePublicKeyFingerprint } from "@gomsoon/relay/e2ee";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { OutgoingTurn } from "./lib/provider-switch";
+import type { FollowUpAction } from "./lib/follow-ups";
 import { DeleteChatDialog } from "./components/DeleteChatDialog";
 import { createAccountsStore } from "./accounts/accounts-store";
 import { WorkspaceAccountOrderModal } from "./accounts/WorkspaceAccountOrderModal";
@@ -56,6 +57,7 @@ import {
   refreshProviders,
   respondToPermission,
   sendChatTurn,
+  sendFollowUpAction,
   updateChatSettings,
   subscribeRemoteHost,
   type DaemonWsClient,
@@ -1163,6 +1165,24 @@ export function App() {
     setDraftsBySession((prev) => withoutSentDraft(prev, sessionId, prompt, selectedLiveSession.provider));
   }, [failedSends, selectedLiveSession]);
 
+  const handleFollowUp = useCallback(
+    async (action: FollowUpAction) => {
+      if (!hydratableSessionId) return false;
+      const targetId = hydratableSessionId;
+      setSendError(null);
+      try {
+        const session = await sendFollowUpAction(targetId, action);
+        setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
+        return true;
+      } catch (err) {
+        if (err instanceof UnreadableChatError) setUnreadable([targetId], true);
+        else setSendError(err instanceof Error ? err.message : String(err));
+        return false;
+      }
+    },
+    [hydratableSessionId, setUnreadable],
+  );
+
   const activeTurnId = selectedLiveSession?.activeTurnId;
   const handleCancelTurn = useCallback(async () => {
     if (!hydratableSessionId) return;
@@ -1651,6 +1671,7 @@ export function App() {
                 terminals={terminals}
                 subscribeTerminalEvents={subscribeTerminalEvents}
                 onSendTurn={handleSendTurn}
+                onFollowUp={handleFollowUp}
                 onChangeSettings={handleChangeSettings}
                 onCancelTurn={handleCancelTurn}
                 onRespondPermission={handleRespondPermission}

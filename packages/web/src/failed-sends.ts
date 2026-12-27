@@ -11,7 +11,8 @@ export function newRequestId(): string {
 export interface TurnInput {
   prompt: string;
   provider?: string;
-  mode: string;
+  mode?: string;
+  behavior?: string;
   model?: string | null;
   reasoningEffort?: string | null;
   attachmentIds?: string[];
@@ -22,25 +23,36 @@ export interface TurnInput {
  * connection. Retrying the same input reuses its request ID, so the prompt does not run twice.
  */
 export class FailedSends {
+  /** Sending the same message another way is still the same message. */
+  private static key({ behavior: _, ...input }: TurnInput): string {
+    return JSON.stringify(input);
+  }
+
   private readonly bySession = new Map<string, { key: string; prompt: string; id: string }>();
 
   requestId(sessionId: string, input: TurnInput): string {
     const failed = this.bySession.get(sessionId);
-    return failed?.key === JSON.stringify(input) ? failed.id : newRequestId();
+    return failed?.key === FailedSends.key(input) ? failed.id : newRequestId();
   }
 
   failed(sessionId: string, input: TurnInput, id: string): void {
-    this.bySession.set(sessionId, { key: JSON.stringify(input), prompt: input.prompt, id });
+    this.bySession.set(sessionId, { key: FailedSends.key(input), prompt: input.prompt, id });
   }
 
   succeeded(sessionId: string): void {
     this.bySession.delete(sessionId);
   }
 
-  /** Returns the prompt of a failed send that turns out to be in the transcript after all. */
+  /** Returns the prompt of a failed send that turns out to have arrived after all. */
   takeRecorded(session: ChatSessionState): string | null {
     const failed = this.bySession.get(session.sessionId);
-    if (!failed || !session.messages.some((m) => m.id === `msg-${failed.id}`)) return null;
+    if (!failed) return null;
+    const arrived =
+      session.messages.some((m) => m.id === `msg-${failed.id}`) ||
+      // A follow-up waits in the queue, or has left it as part of another message.
+      session.queue?.some((item) => item.id === failed.id) ||
+      session.followUpReceipts?.includes(failed.id);
+    if (!arrived) return null;
     this.bySession.delete(session.sessionId);
     return failed.prompt;
   }

@@ -184,3 +184,19 @@ A plugin is a program the user adds to the daemon from a folder or a GitHub repo
 - Multi-host connections
 - Windows and Linux desktop builds
 - Google Play and Apple App Store releases
+
+### Follow-ups during a chat turn
+
+Steer sends instructions into a running chat. Queue saves them on the host for later.
+All paired devices see the same pending items, edits, removals and preferences.
+Use the Follow-ups control next to the model to choose the default action and send key.
+By default Return steers and Command-Return queues. Shift-Return and Option-Return
+insert a newline. With Command-Return as the send key, Return inserts a newline and
+Command-Option-Return takes the other action. On non-Mac keyboards use Control for Command.
+
+Compatible pending messages travel together in order, including when a new Steer arrives.
+Stop and errors pause the queue until Resume or another message. A steer during a quota
+wait joins the retry. Steering while a permission request is open denies that request.
+Queue leaves it open. If live input is unavailable, the host stops the current turn
+and continues the conversation in a replacement turn. An uncertain delivery is flagged
+instead of being retried automatically.
