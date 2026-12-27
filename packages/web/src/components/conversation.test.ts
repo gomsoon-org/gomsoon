@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { ChatMessageSchema, type ChatToolCall } from "@gomsoon/protocol";
 import { conversation, workLabel } from "./conversation";
 
-function msg(text: string, role = "assistant", toolCalls: ChatToolCall[] = []) {
-  return ChatMessageSchema.parse({ id: role, text, role, timestamp: new Date().toISOString(), toolCalls });
+function msg(text: string, role = "assistant", toolCalls: ChatToolCall[] = [], id = role) {
+  return ChatMessageSchema.parse({ id, text, role, timestamp: new Date().toISOString(), toolCalls });
 }
 const call: ChatToolCall = { id: "t", name: "commandExecution", status: "error", summary: "ls" };
 const questions = "❓ **Q1** - **Hide names?**\n\n➡️ A [Mockup](https://example.org)\n\nQ2. Sort items?\n\nQ3. Proceed?";
@@ -33,6 +33,44 @@ describe("conversation", () => {
     expect(remaining("Q1 What do you think?")).toHaveLength(3);
     expect(remaining("All A")).toEqual([]);
     expect(remaining("Yes")).toHaveLength(3);
+  });
+
+  it("clears earlier turns once a newer assistant reply moves on", () => {
+    const movedOn = conversation([
+      msg("## ❓ Q3. Which search scope?", "assistant", [], "a1"),
+      msg("Let's split search results into tabs like an IDE.", "user", [], "u1"),
+      msg("Q3 decided. Starting implementation now.", "assistant", [], "a2"),
+    ]);
+    expect(movedOn.pending.size).toBe(0);
+
+    const nextQuestion = conversation([
+      msg("## ❓ Q3. Which search scope?", "assistant", [], "a1"),
+      msg("Will archived sessions hurt search performance?", "user", [], "u1"),
+      msg("Indexing keeps it fast.\n\n## ❓ Q4. Include file search?", "assistant", [], "a2"),
+    ]);
+    expect([...nextQuestion.pending.values()].map(p => p.number)).toEqual(["4"]);
+  });
+
+  it("clears a single pending question on a natural-language answer, but not on a clarifying question", () => {
+    const single = "## ❓ Q5-1. How far should semantic search go?";
+    for (const answer of ["Only implement B; C is too much.", "Yes, confirmed.", "Go ahead and build it."]) {
+      expect(conversation([msg(single), msg(answer, "user")]).pending.size).toBe(0);
+    }
+    for (const notAnswer of ["How does this work?", "no answer", "\uB2F5 \uC5C6\uC74C", "\uBCF4\uB958"]) {
+      expect(conversation([msg(single), msg(notAnswer, "user")]).pending.size).toBe(1);
+    }
+  });
+
+  it("recognizes localized answer sheets and comma-separated question numbers", () => {
+    expect(remaining("Q1: \uC804\uBD80 B\nQ2: \uC124\uC815 A / B\nQ3: A")).toEqual([]);
+    expect(remaining("Q1: B\nQ2: \uB2F5 \uC5C6\uC74C \u2014 note: unsure\nQ3: A")).toEqual(["2"]);
+    expect(remaining("Q1: Desktop A / Mobile \uB2F5 \uC5C6\uC74C\nQ2: A\nQ3: A")).toEqual(["1"]);
+    expect(remaining("q1,2 sounds good")).toEqual(["3"]);
+  });
+
+  it("ignores confirmed summary headings", () => {
+    const summary = "## Q2. Active chat archiving — ✅ confirmed\n\n## Q4. Undo — \uD655\uC815";
+    expect(conversation([msg(summary)]).pending.size).toBe(0);
   });
 
   it("recognizes unnumbered choices without treating examples as prompts", () => {

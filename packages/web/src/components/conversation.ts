@@ -36,7 +36,8 @@ function parts(text: string, messageId: string, offset: number): Part[] {
     const line = raw.replace(/[*_#]/g, "").trim();
     const label = numbered.exec(line);
     if (/^(?:example|➡)/i.test(line)) continue;
-    if (label && !/^Q\s*\d+\s*[:：]\s*[A-Z](?:\+[A-Z])?$/i.test(line)) {
+    const confirmed = !/[?？]$/.test(line) && /(?:✅|(?:^|[\s—\-:(])(?:confirmed|decided|\uD655\uC815)(?:\s*$|[.)]))/iu.test(line);
+    if (label && !confirmed && !/^Q\s*\d+\s*[:：]\s*[A-Z](?:\+[A-Z])?$/i.test(line)) {
       flush(pos);
       number = label[1];
       question = true;
@@ -82,24 +83,28 @@ function project(msg: ChatMessage) {
   return { visible, notes };
 }
 
+const missingAnswer = /(?:^|[\s/:：—\-·])(?:no answer|skip|undecided|\uB2F5\s*\uC5C6\uC74C|\uBBF8\uC751\uB2F5|\uAC74\uB108\uB6F0\uAE30|\uBCF4\uB958)(?:$|[\s/—\-,.!])/i;
+
 function applyAnswer(pending: Map<string, Part>, text: string) {
   const reply = text.trim();
+  if (!reply) return;
   if (/^(?:all|every question)\s+(?:[a-z](?:\+[a-z])?|yes)[.!]?$/i.test(reply)) {
     pending.clear();
     return;
   }
-  const answers = [...reply.matchAll(/(?:^|[\s,;])q\s*(\d+)(?=\s|[:：.)]|$)/gi)];
+  const answers = [...reply.matchAll(/(?:^|[\s,;])q\s*(\d+(?:\s*,\s*\d+)*)(?=\s|[:：.)]|$)/gi)];
   for (const [i, match] of answers.entries()) {
     const raw = reply.slice(match.index! + match[0].length, answers[i + 1]?.index).trim();
     const body = raw.replace(/^[\s:：.)-]+|[\s,;]+$/g, "");
-    if (!body || /^(?:no answer|skip|undecided)|[?？]$/i.test(body)) continue;
-    // Sheets include localized placeholders and optional memos even for missing answers.
-    if (/^[:：]/.test(raw) && !/^[A-Z](?:\+[A-Z])?(?:$|\s)/i.test(body)) continue;
-    const item = [...pending.values()].reverse().find(p => p.number === match[1]);
-    if (item) pending.delete(item.id);
+    if (!body || missingAnswer.test(body) || /[?？]$/i.test(body)) continue;
+    for (const num of match[1].split(",")) {
+      const trimmed = num.trim();
+      for (const item of [...pending.values()]) {
+        if (item.number === trimmed) pending.delete(item.id);
+      }
+    }
   }
-  if (!answers.length && pending.size === 1 &&
-      /^(?:[a-z](?:\+[a-z])?|yes|no|ok|proceed|\p{Script=Hangul}{1,3})[.!]?$/iu.test(reply)) {
+  if (!answers.length && pending.size === 1 && !missingAnswer.test(reply) && !/[?？]$/.test(reply)) {
     pending.clear();
   }
 }
@@ -111,6 +116,7 @@ export function conversation(messages: readonly ChatMessage[]) {
   const replies = new Map<string, ReturnType<typeof project>>();
   const pending = new Map<string, Part>();
   for (const msg of messages) {
+    if (msg.plugin) continue;
     if (msg.role === "user") applyAnswer(pending, msg.text);
     if (msg.role !== "assistant") continue;
     let reply = projections.get(msg);
@@ -119,6 +125,7 @@ export function conversation(messages: readonly ChatMessage[]) {
       projections.set(msg, reply);
     }
     replies.set(msg.id, reply);
+    if (msg.text.trim()) pending.clear();
     for (const part of reply.visible) {
       if (part.question) pending.set(part.id, part);
     }
