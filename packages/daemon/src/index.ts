@@ -783,6 +783,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       relayUrl: source.relayUrl,
       providers,
       agentProfiles: source.agentProfiles,
+      resumeOnStartup: source.resumeOnStartup ?? true,
       catalogRefreshTimeoutMs: source.catalogRefreshTimeoutMs,
       agentTools: source.agentTools,
       notifications: source.notifications,
@@ -1240,15 +1241,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     }
 
-    const archiveRecent = /^\/api\/chat\/sessions\/([^/]+)\/archive$/.exec(pathname);
-    if (method === "POST" && archiveRecent) {
-      const id = safeDecodePathParam(archiveRecent[1]!);
+    const chatArchiveMatch = /^\/api\/chat\/sessions\/([^/]+)\/archive$/.exec(pathname);
+    if (method === "POST" && chatArchiveMatch) {
+      const id = safeDecodePathParam(chatArchiveMatch[1]!);
       const session = chatRuntime.peekSession(id);
       if (!session) return { status: 404, body: { error: "chat_session_not_found" } };
-      // Project chats have their own import and workspace archive flows.
-      if (session.projectId !== null) {
-        return { status: 409, body: { error: "chat_assigned_to_project" } };
-      }
       if (!session.archivedAt) await agentTools.archiveChat(id);
       return { status: 200, body: { session: viewSession(chatRuntime.peekSession(id)!) } };
     }
@@ -1267,6 +1264,12 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
     const attachmentResponse = await handleAttachmentApi(method, url, readBody, chatRuntime);
     if (attachmentResponse) return attachmentResponse;
+
+    const resumeMatch = /^\/api\/chat\/sessions\/([^/]+)\/resume-interrupted$/.exec(pathname);
+    if (method === "POST" && resumeMatch) {
+      const accepted = chatRuntime.resumeInterrupted(safeDecodePathParam(resumeMatch[1]!));
+      return { status: accepted ? 200 : 409, body: { accepted } };
+    }
 
     const chatTurnMatch = /^\/api\/chat\/sessions\/([^/]+)\/turns$/.exec(pathname);
     if (method === "POST" && chatTurnMatch) {
@@ -2181,6 +2184,13 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     accountManager,
     turnRouterOptions: options.turnRouterOptions,
     modelsWithout: (provider, account, model) => providerRegistry.modelsWithout(provider, account, model),
+    createChatWorktree: async (workspaceId) => {
+      const service = worktrees!;
+      const { cwd } = service.workspace(workspaceId);
+      const made = await service.create(cwd, { branch: { kind: "new" } });
+      if (!made.created) throw new Error("Expected a new worktree");
+      return made.workspace;
+    },
     prepareBranchNaming: (workspaceId) => worktrees!.prepareBranchNaming(workspaceId),
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
     isRemoving: removing.has,
@@ -2337,6 +2347,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (patch.appendSystemPrompt !== undefined) {
         nextDiskConfig["appendSystemPrompt"] = patch.appendSystemPrompt;
       }
+      if (patch.resumeOnStartup !== undefined) nextDiskConfig["resumeOnStartup"] = patch.resumeOnStartup;
       if (patch.catalogRefreshTimeoutMs !== undefined) {
         nextDiskConfig["catalogRefreshTimeoutMs"] = patch.catalogRefreshTimeoutMs;
       }
@@ -2418,6 +2429,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (patch.relayUrl !== undefined) delete runtimeConfigOverrides.relayUrl;
       if (patch.agentTools !== undefined) delete runtimeConfigOverrides.agentTools;
       if (patch.notifications !== undefined) delete runtimeConfigOverrides.notifications;
+      if (patch.resumeOnStartup !== undefined) delete runtimeConfigOverrides.resumeOnStartup;
       if (patch.catalogRefreshTimeoutMs !== undefined) {
         delete runtimeConfigOverrides.catalogRefreshTimeoutMs;
       }
@@ -3618,6 +3630,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     console.error("[gomsoon] the plugins could not be read:", err);
   });
 
+  chatRuntime.startRecovery();
   const address = server.address();
   const actualPort = typeof address === "object" && address ? address.port : config.port;
   await installCli({ homeDir, port: actualPort }).catch((err) => {

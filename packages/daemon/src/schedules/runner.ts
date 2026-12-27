@@ -100,6 +100,7 @@ export class ChatScheduleRunner implements ScheduleRunner {
 
   async interrupted(sessionId: string): Promise<void> {
     await this.options.stopWaiting(sessionId);
+    await this.options.chat.discardScheduledRecovery(sessionId);
   }
 
   async archive(sessionId: string): Promise<void> {

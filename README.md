@@ -60,7 +60,7 @@
     <td width="45%" valign="middle">
       <h3>A folder for every branch</h3>
       <p>
-        Give each task its own git worktree so several agents can work on one repository without touching each other's files. Gomsoon copies ignored files listed in <code>.worktreeinclude</code>. With your approval, it runs setup commands from <code>gomsoon.json</code> in a new worktree and cleanup commands before deleting one.
+        Click <code>+</code> beside a Git repository to open a new chat. Gomsoon creates a worktree when you send the first message. To work in the main checkout instead, choose <code>Main folder</code> above the message box before sending. Gomsoon copies ignored files listed in <code>.worktreeinclude</code>. With your approval, it runs setup commands from <code>gomsoon.json</code> in a new worktree and cleanup commands before deleting one.
       </p>
       <p>
         With the built-in MCP tools, agents can create worktrees and start other agents, even across providers. The parent agent gets a message when a child finishes, fails, or needs input.
@@ -104,6 +104,7 @@
 
 - Read uncommitted or full-branch diffs and use a PTY terminal in the same view as the chat. Terminals keep running when you move between Mac and Android.
 - Attach files and images in the composer. Pick the AI, its model and effort in one panel, and switch to another AI in the middle of a chat: it gets the conversation so far.
+- Gomsoon automatically resumes chats that were running when it stopped. To choose which chats to resume, turn off **Settings → Daemon config → Resume chats on restart**. Reopen the list from **Chats to resume** in the sidebar.
 - Get notifications on macOS and paired Android phones when an agent fails, waits for permission, finishes (optional), or calls `notify_user`.
 - Import open sessions from Claude Code, Codex, and Antigravity in one step and continue them under their project folders.
 - Press `Command+K` to find chats, actions, and settings. Pinned chats and project order stay synced between Mac and Android.

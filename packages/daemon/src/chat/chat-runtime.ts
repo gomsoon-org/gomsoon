@@ -265,8 +265,8 @@ export class ChatSharedError extends Error {
 }
 
 export class ChatDirectoryError extends Error {
-  constructor(cause: unknown) {
-    super("The private chat folder could not be created or verified", { cause });
+  constructor(cause: unknown, message = "The private chat folder could not be created or verified") {
+    super(message, { cause });
   }
 }
 
@@ -284,6 +284,7 @@ export interface ChatRuntimeOptions {
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   /** See `ProviderRegistry.modelsWithout`. Without it no account is checked. */
   modelsWithout?: ProviderRegistry["modelsWithout"];
+  createChatWorktree?: (workspaceId: string) => Promise<WorkspaceRecord>;
   prepareBranchNaming?: (workspaceId: string) => Promise<StartBranchNaming | null>;
   resolveWorkspace: (workspaceId: string) => WorkspaceRecord | null;
   /** Whether a folder is being removed, so that nothing new may start in it. */
@@ -304,6 +305,7 @@ interface PendingPermissionEntry {
 }
 
 interface TurnInput {
+  recovery?: boolean;
   /** What the provider is sent, which begins with the conversation so far after a switch. */
   prompt: string;
   /** The user's own message, when that is not the whole prompt. */
@@ -933,6 +935,8 @@ function attachNdjsonReader(
   });
 }
 
+const RECOVERY_PROMPT = "Resume the interrupted task. Check what already finished before continuing. Do not repeat completed actions.";
+
 function finalizeUnfinishedToolCalls(messages: ChatMessage[]): void {
   for (const msg of messages) {
     msg.streaming = false;
@@ -1013,6 +1017,17 @@ export class ChatRuntimeManager {
         accountSwitches: sess.accountSwitches ?? [],
         messages,
       };
+      // Only a live turn or a shutdown marker counts. Old interrupted messages
+      // are history, and a skipped manual offer must never become automatic.
+      const interrupted = sess.status === "running" && sess.messages.at(-1)?.streaming;
+      if ((interrupted || sess.restartRecovery) && !sess.archivedAt &&
+          !options.resolveImportedSession?.(sess.sessionId)?.archivedAt &&
+          !options.resolveWorkspace(sess.workspaceId)?.archivedAt) {
+        sanitized.restartRecovery = sess.restartRecovery === "manual" || options.getConfig().resumeOnStartup === false
+          ? "manual" : "automatic";
+      } else {
+        delete sanitized.restartRecovery;
+      }
       this.sessions.set(sanitized.sessionId, sanitized);
     }
   }
@@ -1066,7 +1081,93 @@ export class ChatRuntimeManager {
     }
     const runtime = new ChatRuntimeManager(sessionsDir, options, loaded);
     for (const [id, folder] of retained) runtime.retained.set(id, folder);
+    // Persist manual offers before exposing the daemon, including after a crash.
+    for (const original of loaded) {
+      const state = runtime.sessions.get(original.sessionId)!;
+      if (state.restartRecovery === "manual" && original.restartRecovery !== "manual") {
+        await runtime.persistSession(state);
+      }
+    }
     return runtime;
+  }
+
+  /** A failed schedule owns its entire agent tree, even if only a child was running. */
+  async discardScheduledRecovery(root: string): Promise<void> {
+    const children = new Map<string, string[]>();
+    for (const { sessionId, parentSessionId } of this.sessions.values()) {
+      if (!parentSessionId) continue;
+      const ids = children.get(parentSessionId) ?? [];
+      ids.push(sessionId);
+      children.set(parentSessionId, ids);
+    }
+    const tree = new Set([root]);
+    for (const id of tree) {
+      for (const child of children.get(id) ?? []) tree.add(child);
+      if (this.sessions.get(id)?.restartRecovery) await this.cancelTurn(id);
+    }
+  }
+
+  // Start only after the daemon has attached tools, accounts and plugins.
+  startRecovery(): void {
+    for (const state of this.sessions.values()) {
+      if (state.restartRecovery === "automatic") this.enqueueRecovery(state);
+    }
+  }
+
+  resumeInterrupted(id: string): boolean {
+    const state = this.sessions.get(id);
+    if (this.disposed || state?.restartRecovery !== "manual" || this.isArchived(id)) return false;
+    this.enqueueRecovery(state);
+    return true;
+  }
+
+  private readonly recoveryQueue = new Set<ChatSessionState>();
+  private recovering = 0;
+
+  private enqueueRecovery(state: ChatSessionState): void {
+    state.restartRecovery = "queued";
+    this.bumpRevision(state);
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    this.recoveryQueue.add(state);
+    this.pumpRecovery();
+  }
+
+  private pumpRecovery(): void {
+    while (!this.disposed && this.recovering < 4 && this.recoveryQueue.size) {
+      const state = this.recoveryQueue.values().next().value!;
+      this.recoveryQueue.delete(state);
+      if (state.restartRecovery !== "queued" || this.sessions.get(state.sessionId) !== state) continue;
+      this.recovering++;
+      void this.continueChat(state).finally(() => {
+        this.recovering--;
+        this.pumpRecovery();
+      });
+    }
+  }
+
+  private async continueChat(state: ChatSessionState): Promise<void> {
+    try {
+      const { turnId } = await this.sendTurn(state.sessionId, {
+        prompt: RECOVERY_PROMPT,
+      }, { noWiderAccess: true, recovery: true });
+      const run = this.activeTurns.get(state.sessionId);
+      if (run?.turnId !== turnId) return;
+      // Slow providers should not hold up the rest of startup indefinitely.
+      let finish!: () => void;
+      const release = new Promise<void>(resolve => { finish = resolve; });
+      const timeout = setTimeout(finish, 30_000);
+      timeout.unref();
+      try {
+        await Promise.race([run.promise, release]);
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch {
+      if (!state.restartRecovery || this.disposed || this.sessions.get(state.sessionId) !== state) return;
+      state.restartRecovery = "manual";
+      this.bumpRevision(state);
+      this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    }
   }
 
   private getSecretsForProvider(provider: ChatSessionProvider): string[] {
@@ -1325,7 +1426,7 @@ export class ChatRuntimeManager {
     if (this.disposed) throw new Error("Chat runtime is shutting down");
     if (!state || this.sessions.get(sessionId) !== state || !this.sessionFilePath(sessionId)) throw new ChatSessionNotFoundError(sessionId);
     if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
-    if (this.isBusy(sessionId)) throw new ChatTurnConflictError(sessionId);
+    if (state.restartRecovery === "queued" || this.isBusy(sessionId)) throw new ChatTurnConflictError(sessionId);
     if (request.revision !== state.revision) throw new ChatRevisionConflictError(sessionId);
     const { projectId } = request;
     const next = { projectId, workspaceId: state.workspaceId, cwd: state.cwd };
@@ -1355,6 +1456,7 @@ export class ChatRuntimeManager {
     // waiting on this write must keep the same in-memory session reference.
     const changes = {
       ...next,
+      newWorktreeOnSend: undefined,
       ...(state.cwd !== next.cwd ? { pendingDirectoryChange: true as const } : {}),
       updatedAt: new Date().toISOString(),
       revision: state.revision + 1,
@@ -1628,6 +1730,7 @@ export class ChatRuntimeManager {
       sessionId,
       workspaceId,
       projectId,
+      newWorktreeOnSend: projectId ? request.newWorktreeOnSend : undefined,
       createdAt: now,
       provider: request.provider,
       nativeId: null,
@@ -1656,11 +1759,27 @@ export class ChatRuntimeManager {
     return cloneState(state);
   }
 
+  private async startChatWorktree(state: ChatSessionState): Promise<void> {
+    try {
+      if (!this.options.createChatWorktree) throw new Error("Worktrees unavailable");
+      const workspace = await this.options.createChatWorktree(state.workspaceId);
+      state.workspaceId = state.projectId = workspace.id;
+      state.cwd = workspace.cwd;
+      delete state.newWorktreeOnSend;
+      this.allowedGrantsBySession.delete(state.sessionId);
+      this.bumpRevision(state);
+      await this.persistSession(state);
+      this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    } catch (cause) {
+      throw new ChatDirectoryError(cause, "Could not prepare the new worktree. The message was not sent.");
+    }
+  }
+
   async sendTurn(
     sessionId: string,
     request: SendTurnRequest,
     /** Set for a message that must not widen the chat's access; only a settings change does that. */
-    options: { noWiderAccess?: boolean } = {},
+    options: { noWiderAccess?: boolean; recovery?: boolean } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -1754,6 +1873,29 @@ export class ChatRuntimeManager {
       if (this.deleting.has(sessionId) || this.moving.has(sessionId) || this.sessions.get(sessionId) !== state) throw new ChatTurnConflictError(sessionId);
       // The mode may have changed while this message waited.
       refuseWiderAccess();
+      const folderChoice = request.firstFolder;
+      if (folderChoice && (!state.newWorktreeOnSend || folderChoice.workspaceId !== state.workspaceId)) {
+        throw new ChatDirectoryError(null, "The chat folder changed. Check the folder before sending again.");
+      }
+      if (folderChoice?.target === "main") {
+        delete state.newWorktreeOnSend;
+      } else if (state.newWorktreeOnSend) {
+        // The original project may have been shared while this message waited.
+        this.refuseShared(state.cwd);
+        // Use the move lock so a second send cannot allocate another checkout.
+        const start = this.startChatWorktree(state);
+        this.moving.set(sessionId, start.catch(() => undefined));
+        try {
+          await start;
+        } finally {
+          this.moving.delete(sessionId);
+        }
+        if (this.disposed || (this.stopRequests.get(sessionId) ?? 0) !== stopsBefore) {
+          throw new ChatTurnStoppedError(sessionId);
+        }
+        if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
+        refuseWiderAccess();
+      }
       if (isPrivateWorkspace(state)) {
         try {
           if (state.cwd) {
@@ -1768,7 +1910,7 @@ export class ChatRuntimeManager {
           throw new ChatDirectoryError(error);
         }
       }
-      // So may the project's sharing. Nothing is awaited between here and the turn being taken.
+      // Check the final folder after any worktree creation, just before taking the turn.
       this.refuseShared(chat.cwd);
     } catch (err) {
       hold?.release();
@@ -1810,6 +1952,9 @@ export class ChatRuntimeManager {
       hostError: false,
     };
 
+    const previousRecovery = state.restartRecovery;
+    this.recoveryQueue.delete(state);
+    delete state.restartRecovery;
     this.applySettings(state, { mode, model, reasoningEffort });
     delete state.errorAccountLabel;
     state.status = "running";
@@ -1856,6 +2001,8 @@ export class ChatRuntimeManager {
       state.quotaWait = null;
       state.messages = state.messages.filter((m) => m !== userMessage && m !== assistantMessage);
       undoSwitch?.();
+      delete state.restartRecovery;
+      if (previousRecovery) state.restartRecovery = previousRecovery === "queued" ? "manual" : previousRecovery;
       this.bumpRevision(state);
       hold?.release();
     };
@@ -1917,6 +2064,7 @@ export class ChatRuntimeManager {
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
 
     void this.executeTurn(state, assistantMessage, run, {
+      recovery: options.recovery,
       prompt: withAttachedFiles(request.prompt, files.map((f) => f.path)),
       mode,
       model,
@@ -2025,11 +2173,23 @@ export class ChatRuntimeManager {
     if (reason !== "new_message") {
       this.stopRequests.set(sessionId, (this.stopRequests.get(sessionId) ?? 0) + 1);
     }
+    const pending = this.sessions.get(sessionId);
+    if (!run && pending?.restartRecovery && reason !== "daemon_restart") {
+      this.recoveryQueue.delete(pending);
+      delete pending.restartRecovery;
+      this.bumpRevision(pending);
+      await this.persistSession(pending);
+      this.emit({ type: "chat_session_updated", session: cloneState(pending) });
+      return true;
+    }
     if (!run) return false;
     // Preserve the first cancelReason if concurrent cancel calls arrive.
     if (!run.cancelled) {
       run.cancelled = true;
       run.cancelReason = reason;
+      if (reason === "daemon_restart" && pending?.status === "running" && !pending.archivedAt) {
+        pending.restartRecovery = "automatic";
+      }
       // The CLI takes a moment to die, and may not call tools meanwhile.
       run.agentTools?.close();
     }
@@ -2246,7 +2406,7 @@ export class ChatRuntimeManager {
       mode: input.mode,
     });
     try {
-      if (state.pendingProviderHandoff) {
+      if (state.pendingProviderHandoff || (input.recovery && !state.nativeId)) {
         input = {
           ...input,
           request: input.prompt,

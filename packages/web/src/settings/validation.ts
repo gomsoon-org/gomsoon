@@ -231,6 +231,7 @@ export interface BuildConfigDiffPatchInput {
   host: string;
   port: number;
   appendSystemPrompt: string;
+  resumeOnStartup?: boolean;
   agentToolsEnabled: boolean;
   catalogRefreshTimeoutMs: number;
   relayUrl: string;
@@ -252,6 +253,9 @@ export function buildConfigDiffPatch(input: BuildConfigDiffPatchInput): DaemonCo
   }
   if (input.appendSystemPrompt !== input.baseline.appendSystemPrompt) {
     patch.appendSystemPrompt = input.appendSystemPrompt;
+  }
+  if (input.resumeOnStartup !== undefined && input.resumeOnStartup !== (input.baseline.resumeOnStartup ?? true)) {
+    patch.resumeOnStartup = input.resumeOnStartup;
   }
   if (input.agentToolsEnabled !== input.baseline.agentTools.enabled) {
     patch.agentTools = { enabled: input.agentToolsEnabled };

@@ -18,6 +18,7 @@ import { ChatSettings, ProviderMark } from "./ChatSettings";
 import { modeChoices, pickedModel, turnModel, usedMode } from "../lib/chat-options";
 import { modeAfterSwitch } from "../lib/chat-preferences";
 import { heldAfterSend, heldChoices, isOutdated, providerSwitches, type HeldChoice, type OutgoingTurn } from "../lib/provider-switch";
+import { BranchIcon } from "../sidebar/SidebarIcons";
 import { AttachButton } from "./attachments/AttachButton";
 import { replyLength } from "./reply-length";
 import { PluginCards, PluginControls } from "../plugins/app/surfaces";
@@ -32,6 +33,8 @@ import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWait
 
 export interface ChatTimelineProps {
   session: ChatSessionState;
+  worktreeBase?: string | null;
+  mainFolderAvailable?: boolean;
   /** What each provider's CLI reports. */
   catalogs: readonly ProviderCatalogSnapshot[];
   draft: string;
@@ -123,6 +126,8 @@ function PermissionCard({
 
 export function ChatTimeline({
   session,
+  worktreeBase,
+  mainFolderAvailable,
   catalogs,
   draft,
   onDraftChange,
@@ -148,6 +153,8 @@ export function ChatTimeline({
     },
     [session.sessionId],
   );
+  const [mainFor, setMainFor] = useState<string | null>(null);
+  const useMain = mainFolderAvailable && mainFor === session.sessionId;
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [permBusyId, setPermBusyId] = useState<string | null>(null);
@@ -349,6 +356,9 @@ export function ChatTimeline({
     try {
       await onSendTurn({
         prompt: draft.trim(),
+        firstFolder: session.newWorktreeOnSend
+          ? { workspaceId: session.workspaceId, target: useMain ? "main" : "worktree" }
+          : undefined,
         ...(switching ? { provider, modePicked: held.modePicked } : {}),
         seen: switching ? held.seen : seen,
         mode,
@@ -466,7 +476,9 @@ export function ChatTimeline({
           ) : session.messages.length === 0 ? (
             <div className="ws-pane-empty">
               <h2>Start chatting with {providerLabel}</h2>
-              {session.cwd ? (
+              {session.newWorktreeOnSend && !useMain ? (
+                <p>A new worktree will be created on send.</p>
+              ) : session.cwd ? (
                 <p>
                   Send a prompt below to run live turns in{" "}
                   <code className="ws-inline-code gm-mono">{session.cwd}</code>.
@@ -652,6 +664,21 @@ export function ChatTimeline({
           </div>
         )}
 
+        {session.newWorktreeOnSend && (
+          <div className="ws-first-folder">
+            <BranchIcon />
+            <select
+              aria-label="Working folder for this chat"
+              value={useMain ? "main" : "worktree"}
+              disabled={isRunning}
+              onChange={event => setMainFor(event.target.value === "main" ? session.sessionId : null)}
+            >
+              <option value="worktree">New worktree</option>
+              <option value="main" disabled={!mainFolderAvailable}>Main folder</option>
+            </select>
+            {!useMain && worktreeBase && <span title={worktreeBase}>from {worktreeBase}</span>}
+          </div>
+        )}
         <div className={`ws-composer-box${mode === "full" ? " full-access" : ""}`}>
           <ComposerAttachments
             key={session.sessionId}
@@ -713,6 +740,9 @@ export function ChatTimeline({
             </div>
 
             <div className="ws-composer-actions">
+              {session.restartRecovery === "queued" && (
+                <button type="button" className="gm-ghost-btn" onClick={onCancelTurn}>Stop resume</button>
+              )}
               {isRunning ? (
                 <button
                   type="button"
