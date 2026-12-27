@@ -1,4 +1,5 @@
 import type {
+  FolderListing, PromptSuggestion,
   NotificationDelivery,
   AccountOnboardingSession,
   AccountsSnapshotResponse,
@@ -1141,3 +1142,19 @@ export const archiveChat = (sessionId: string, stop: boolean) =>
   archiveRequest("chat", { sessionId, stop });
 export const restoreArchivedChat = (sessionId: string) =>
   archiveRequest("restore", { sessionId });
+
+export function browseFolders(path?: string, offset = 0) {
+  const params = new URLSearchParams({ offset: String(offset) });
+  if (path) params.set("path", path);
+  return requestJson<FolderListing>(`/api/folders?${params}`);
+}
+
+export async function promptSuggestions(
+  sessionId: string, provider: ChatSessionProvider, kind: "slash" | "file", q: string,
+) {
+  const query = new URLSearchParams({ provider, kind, q });
+  const response = await requestJson<{ items: PromptSuggestion[] }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/suggestions?${query}`,
+  );
+  return response.items;
+}

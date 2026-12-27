@@ -1,4 +1,8 @@
 import { useArchiveActions } from "./components/ArchiveActions";
+
+import type { PromptDraft } from "./components/prompt-choices";
+import { FolderPicker } from "./components/FolderPicker";
+import { folderPath } from "./components/folder-choices";
 import { RestartRecovery } from "./components/RestartRecovery";
 import {
   PROTOCOL_VERSION,
@@ -230,7 +234,7 @@ export function App() {
   useEffect(() => {
     if (!recoverable.length) setResumeLater(false);
   }, [recoverable.length]);
-  const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
+  const [draftsBySession, setDraftsBySession] = useState<Record<string, PromptDraft>>({});
 
   const [sessionLoading, setSessionLoading] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -567,6 +571,7 @@ export function App() {
       setAdding(false);
       setNewWsPath("");
       setNewWsError(null);
+      setDraftsBySession({});
       deletePreviewSeq.current += 1;
       daemonBootIdRef.current = null;
       setWorkspaces([]);
@@ -886,6 +891,7 @@ export function App() {
     if (!dlg) return;
     if (addWsOpen && !dlg.open) {
       dlg.showModal();
+      dlg.querySelector("input")?.focus();
     } else if (!addWsOpen && dlg.open) {
       dlg.close();
     }
@@ -1032,7 +1038,7 @@ export function App() {
 
   const handleAddWorkspace = useCallback(async () => {
     const cwd = newWsPath.trim();
-    if (!cwd || adding) return;
+    if (!folderPath(cwd) || adding) return;
     const host = hostGenerationRef.current;
     setAdding(true);
     setNewWsError(null);
@@ -1050,6 +1056,7 @@ export function App() {
       }
       const createdChat = await createChatSession({
         workspaceId: workspace.id,
+        newWorktreeOnSend: workspace.git?.root && !workspace.git.linked ? true : undefined,
         provider: chatProvider,
         ...newChatSettings(chatProvider, catalogOf(chatProvider)),
       });
@@ -1135,7 +1142,7 @@ export function App() {
           rememberChoice(provider, { ...(modePicked ? { mode } : {}), model, reasoningEffort });
           chooseProvider(provider);
         }
-        setDraftsBySession((prev) => withoutSentDraft(prev, targetId, input.prompt));
+        setDraftsBySession((prev) => withoutSentDraft(prev, targetId, input.prompt, input.provider ?? input.seen.provider));
         if (session) setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
       } catch (err) {
         failedSends.failed(targetId, input, clientRequestId);
@@ -1153,7 +1160,7 @@ export function App() {
     if (prompt === null) return;
     const { sessionId } = selectedLiveSession;
     setSendError(null);
-    setDraftsBySession((prev) => withoutSentDraft(prev, sessionId, prompt));
+    setDraftsBySession((prev) => withoutSentDraft(prev, sessionId, prompt, selectedLiveSession.provider));
   }, [failedSends, selectedLiveSession]);
 
   const activeTurnId = selectedLiveSession?.activeTurnId;
@@ -1768,6 +1775,7 @@ export function App() {
         onClose={() => {
           setAddWsOpen(false);
           setPendingMove(null);
+          setNewWsPath("");
           setNewWsError(null);
         }}
       >
@@ -1790,18 +1798,11 @@ export function App() {
               void handleAddWorkspace();
             }}
           >
-            <input
-              type="text"
-              className="gm-input gm-mono"
-              aria-label="Workspace directory path"
-              value={newWsPath}
-              onChange={(e) => setNewWsPath(e.target.value)}
-              placeholder="/path/to/repo"
-              autoFocus
-            />
-            <div style={{ display: "flex", gap: 8 }}>
+            {addWsOpen && <FolderPicker key={hostKey} workspaces={workspaces} chats={unifiedSessions} disabled={adding}
+              onSelect={path => { setNewWsPath(path); setNewWsError(null); }} />}
+            <div className="folder-actions">
               {!pendingMove && providerPicker}
-              <button disabled={adding} type="submit" className="gm-primary-btn" style={{ padding: "8px 14px" }}>
+              <button disabled={adding || !folderPath(newWsPath)} type="submit" className="gm-primary-btn" style={{ padding: "8px 14px" }}>
                 {pendingMove ? "Move chat" : "Add workspace"}
               </button>
             </div>

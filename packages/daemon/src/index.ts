@@ -1,3 +1,6 @@
+import { resolveAccountRoots } from "./accounts/isolation.js";
+import { commands, files as suggestFiles, folders } from "./suggestions.js";
+import { describeGit } from "./worktrees/describe.js";
 import { execFileSync } from "node:child_process";
 import { overlapsFolder } from "./chat/private-folder.js";
 import { randomUUID } from "node:crypto";
@@ -1039,6 +1042,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (cwd && sharing.blocks(cwd)) throw new ChatSharedError();
   };
 
+  const suggestionRoots = resolveAccountRoots(options.accountRoots);
+
   /** Workspaces, chat, diffs, and terminals: the same routes for local HTTP and paired devices. */
   const handleAgentApi = async (
     method: string,
@@ -1063,6 +1068,33 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     const worktreeResponse = await handleWorktreeApi(worktrees!, method, pathname, readBody);
     if (worktreeResponse) return worktreeResponse;
 
+    if (method === "GET" && pathname === "/api/folders") {
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      if (!Number.isSafeInteger(offset) || offset < 0) return { status: 400, body: { error: "invalid_offset" } };
+      try {
+        const home = suggestionRoots.homeDir;
+        return { status: 200, body: await folders(home, url.searchParams.get("path"), offset) };
+      } catch {
+        return { status: 400, body: { error: "folder_unavailable", message: "Cannot open that folder. Check its location and permissions." } };
+      }
+    }
+
+    const suggestions = /^\/api\/chat\/sessions\/([^/]+)\/suggestions$/.exec(pathname);
+    if (method === "GET" && suggestions) {
+      const session = chatRuntime.peekSession(safeDecodePathParam(suggestions[1]!));
+      if (!session || session.archivedAt) return { status: 404, body: { error: "chat_not_found" } };
+      const kind = url.searchParams.get("kind");
+      const provider = ChatSessionProviderSchema.safeParse(url.searchParams.get("provider"));
+      if (kind === "slash" && provider.success) {
+        return { status: 200, body: { items: await commands(session.cwd, provider.data, suggestionRoots) } };
+      }
+      if (kind === "file") {
+        const items = await suggestFiles(session.cwd, url.searchParams.get("q") ?? "");
+        return { status: 200, body: { items } };
+      }
+      return { status: 400, body: { error: "invalid_suggestion_request" } };
+    }
+
     if (method === "GET" && pathname === "/api/workspaces") {
       return { status: 200, body: { workspaces: sessionImportService.listWorkspaces() } };
     }
@@ -1081,7 +1113,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
       try {
         const result = await sessionImportService.createWorkspace(parsed.data);
-        return { status: result.created ? 201 : 200, body: result };
+        const workspace = { ...result.workspace, git: describeGit(result.workspace.cwd) };
+        return { status: result.created ? 201 : 200, body: { ...result, workspace } };
       } catch (err) {
         if (err instanceof WorkspaceMismatchError) {
           return { status: 400, body: { error: "invalid_workspace_cwd", message: err.message } };

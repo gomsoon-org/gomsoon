@@ -1605,3 +1605,17 @@ export {
 export * from "./cron.js";
 export * from "./schedules.js";
 export * from "./plugins.js";
+
+/** Suggestions contain display metadata only, never file contents or command bodies. */
+export interface PromptSuggestion {
+  kind: "skill" | "command" | "file";
+  name: string;
+  description?: string;
+}
+
+export interface FolderListing {
+  path: string;
+  parent: string | null;
+  folders: string[];
+  more: boolean;
+}

@@ -32,6 +32,14 @@ does not relay project data through the signaling server.
 - Use **Team** to manage access and shared chats. Personal chat actions cannot move chats into or out of a shared folder or delete a shared chat. Review conflicting edits together before applying them. Changes made outside Gomsoon, including deletions, remain the host’s responsibility.
 - Ending sharing stops access. It cannot recall files already downloaded by a member.
 
+## Starting a chat
+
+- In **Add workspace folder**, filter recent project folders, paste an absolute path, or browse folders on the connected computer. Choose **Use this folder** to select the current directory. Recent folders use the latest project or chat activity and omit linked worktrees.
+- Adding a Git checkout at its root starts a draft with **New worktree** selected. The first send creates the worktree. **Main folder** applies only to that draft. Opening an existing linked worktree keeps its folder.
+- Type `/` to filter personal and project skills and custom commands for the selected provider. Choose with the arrow keys and Enter or Tab, or click an item. Escape dismisses suggestions. Each selection adds a removable tag. Tags precede the message in the order picked. Codex receives skill tags with a dollar sign. Other providers receive slash names.
+- Type `@` to insert a file path relative to the chat folder. Search skips hidden folders, links and common build outputs. It returns up to 50 matches from the first 600 directories and 20,000 entries.
+- The prompt starts at six lines when space allows. It grows upwards to 62% of the viewport, then scrolls. A message shows its action count and status. Expand it to inspect commands. Failed actions and approval requests remain visible.
+
 ## Moving chats
 
 Drag a chat by its handle to see projects and Recents, or choose **Move to…** in the chat menu. In manual order, drag within a list to reorder it or past the top or bottom of the list to show destinations. Empty projects and empty Recents accept chats. **New project** opens the folder dialog. Cancelling leaves the chat in place.
