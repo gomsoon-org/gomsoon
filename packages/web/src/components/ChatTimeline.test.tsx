@@ -13,8 +13,10 @@ import { findButton } from "../test-support/find-button";
 import { AppErrorView } from "./AppErrorBoundary";
 import { ChatErrorView } from "./ChatError";
 import { usableProviders } from "./ChatSettings";
+import { RewindDialog } from "./RewindDialog";
 import { ChatTimeline } from "./ChatTimeline";
-import { heldChoices } from "../lib/provider-switch";import { draftWithPrompt } from "./InterruptedNotice";
+import { heldChoices } from "../lib/provider-switch";
+import { draftWithPrompt } from "./InterruptedNotice";
 import { OlderMessagesView } from "./OlderMessages";
 import { QuotaWaitCardView } from "./QuotaWaitCard";
 
@@ -61,6 +63,7 @@ function render(overrides: Partial<ChatSessionState> = {}, catalogs: ProviderCat
       onCancelTurn={async () => undefined}
       onRespondPermission={async () => undefined}
       onRetryAccount={async () => null}
+      onRewind={async () => undefined}
       onLoadOlder={async () => undefined}
     />,
   );
@@ -499,4 +502,34 @@ it("places one copy action after each prompt and finished response with text", (
     { ...message, id: "u", role: "user", text: "  ", streaming: false },
     { ...message, id: "a", role: "assistant", text: "Partial", streaming: true },
   ] })).not.toContain("ws-copy");
+});
+
+describe("rewind controls", () => {
+  const user = { id: "u", text: "Earlier", timestamp: T(0), role: "user" as const, toolCalls: [], streaming: false };
+  const messages = [{ ...user, rewind: "conversation" as const }];
+  it("offers only full, supported user prompts in idle chats", () => {
+    expect(render({ messages })).toContain("Rewind to here");
+    expect(render({ messages: [{ ...user, rewind: "both" }] })).toContain("Rewind to here");
+    expect(render({ messages: [user] })).not.toContain("Rewind to here");
+    expect(render({ messages, status: "running" })).not.toContain("Rewind to here");
+    expect(render({ messages, status: "waiting_for_quota" })).not.toContain("Rewind to here");
+    expect(render({ messages: [{ ...messages[0]!, omitted: { textChars: 3, toolCalls: 0 } }] }))
+      .not.toContain("Rewind to here");
+  });
+
+  it("warns about file edits only for a file checkpoint and blocks stale confirmation", () => {
+    const dialog = (rewind: "conversation" | "both", stale: boolean) => renderToStaticMarkup(
+      <RewindDialog message={{ ...user, rewind }} stale={stale} onCancel={vi.fn()} onConfirm={vi.fn()} />,
+    );
+    expect(dialog("conversation", false)).toContain("leave your files unchanged");
+    expect(dialog("both", false)).toContain("overwrite manual edits");
+    expect(dialog("both", false)).toContain("cannot undo");
+    expect(dialog("both", true)).toMatch(/disabled="">Rewind chat and files/);
+  });
+
+  it("shows undo only with an active token", () => {
+    const undoRewind = "88888888-9999-4111-8888-123456789012";
+    expect(render({ undoRewind, messages: [] })).toContain("Undo rewind");
+    expect(render({ messages })).not.toContain("Undo rewind");
+  });
 });

@@ -36,6 +36,7 @@ import {
   type Actor,
   ACCOUNT_ID_PATTERN,
   AgentProfileSchema,
+  RewindChatRequestSchema,
   CancelTurnRequestSchema,
   CreateChatSessionRequestSchema,
   CreateTerminalRequestSchema,
@@ -1366,6 +1367,22 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         }
         if (err instanceof AttachmentError) return attachmentErrorResult(err);
         throw err;
+      }
+    }
+
+    const rewindMatch = /^\/api\/chat\/sessions\/([^/]+)\/rewind$/.exec(pathname);
+    if (method === "POST" && rewindMatch) {
+      const parsed = RewindChatRequestSchema.safeParse(await readBody());
+      if (!parsed.success) return { status: 400, body: { error: "invalid_rewind_request" } };
+      try {
+        const session = await chatRuntime.rewind(safeDecodePathParam(rewindMatch[1]!), parsed.data);
+        return { status: 200, body: { session: viewSession(session) } };
+      } catch (err) {
+        if (err instanceof ChatSharedError) throw err;
+        const message = err instanceof ChatRevisionConflictError || err instanceof ChatTurnConflictError
+          ? "The chat changed or is busy. Refresh it and try again."
+          : "Could not rewind this chat. Check the provider checkpoint and your working files.";
+        return { status: err instanceof ChatSessionNotFoundError ? 404 : 409, body: { error: "rewind_failed", message } };
       }
     }
 

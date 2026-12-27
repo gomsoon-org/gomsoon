@@ -7,6 +7,7 @@ import type {
   AgentProfile,
   ChatSessionProvider,
   ChatSessionState,
+  RewindChatRequest,
   SendTurnRequest,
   CreateScheduleRequest,
   DaemonConfigPatch,
@@ -324,6 +325,13 @@ export async function createChatSession(input: {
   mode?: PermissionMode;
 }): Promise<ChatSessionState> {
   return requestChat("/api/chat/sessions", { method: "POST", body: JSON.stringify(input) });
+}
+
+export function rewindChat(sessionId: string, request: RewindChatRequest): Promise<ChatSessionState> {
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(sessionId)}/rewind`, {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
 }
 
 export async function fetchChatSession(sessionId: string): Promise<ChatSessionState> {

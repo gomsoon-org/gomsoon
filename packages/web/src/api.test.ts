@@ -169,3 +169,21 @@ describe("sidebar archive", () => {
     ]);
   });
 });
+
+it("sends the selected revision for rewind and undo", async () => {
+  const { rewindChat } = await import("./api");
+  const fetch = vi.fn(async () => Response.json({ session: { revision: 13 } }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    for (const body of [
+      { messageId: "u1", revision: 11 },
+      { undoToken: "88888888-9999-4111-8888-123456789012", revision: 12 },
+    ]) {
+      expect(await rewindChat("chat/a", body)).toEqual({ revision: 13 });
+      expect(fetch).toHaveBeenLastCalledWith("/api/chat/sessions/chat%2Fa/rewind",
+        expect.objectContaining({ method: "POST", body: JSON.stringify(body) }));
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

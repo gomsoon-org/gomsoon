@@ -4,6 +4,8 @@ import { ToolActivity } from "./ToolActivity";
 import { PromptInput } from "./PromptInput";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
+  ChatMessage,
+  RewindChatRequest,
   PermissionMode,
   ChatSessionProvider,
   ChatSessionState,
@@ -12,6 +14,8 @@ import type {
   PermissionRequest,
   UpdateChatSettingsRequest,
 } from "@gomsoon/protocol";
+import { MAX_ATTACHMENTS_PER_MESSAGE } from "@gomsoon/protocol";
+import { RewindDialog } from "./RewindDialog";
 import { attachmentDrafts, carriesFiles, useAttachmentDrafts } from "../attachments/composer";
 import { rememberPreview } from "../attachments/previews";
 import { announceAccountSwitch, groupSwitchesByMessage } from "../accounts/chat-account-view";
@@ -67,6 +71,7 @@ export interface ChatTimelineProps {
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
   onRetryAccount: RetryAccount;
   /** Loads what a paired Mac has before the messages in the session. */
+  onRewind?: (request: RewindChatRequest) => Promise<void>;
   onLoadOlder: () => Promise<void>;
 }
 
@@ -160,6 +165,7 @@ export function ChatTimeline({
   onCancelTurn,
   onRespondPermission,
   onRetryAccount,
+  onRewind,
   onLoadOlder,
 }: ChatTimelineProps) {
   // A change shows at once, and until the daemon answers it wins over the chat's saved settings.
@@ -301,6 +307,29 @@ export function ChatTimeline({
   const isRunning =
     session.status === "running" || session.status === "waiting_permission" || submitting;
 
+  const [target, setTarget] = useState<{ message: ChatMessage; revision: number } | null>(null);
+  const [rewinding, setRewinding] = useState(false);
+  const [rewindError, setRewindError] = useState<string | null>(null);
+  const canRewind = onRewind && !loading && !submitting && !rewinding && !session.archivedAt &&
+    session.status === "idle" && !session.activeTurnId && !session.pendingPermissions.length &&
+    !session.quotaWait && !session.restartRecovery && !session.pendingDirectoryChange &&
+    !session.pendingProviderHandoff && !session.queue?.length && !session.deliveryUnknown && !session.pendingSteers?.length;
+  const rewind = async (request: RewindChatRequest) => {
+    if (!onRewind || !canRewind || request.revision !== session.revision) return;
+    setTarget(null);
+    setRewinding(true);
+    setRewindError(null);
+    try {
+      await onRewind(request);
+      scrollToBottom();
+      textareaRef.current?.focus();
+    } catch (error) {
+      setRewindError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRewinding(false);
+    }
+  };
+
   const waitingForQuota = session.status === "waiting_for_quota";
   const busy = isBusy(session.status);
   const followUps = session.followUpSettings ?? DEFAULT_FOLLOW_UP_SETTINGS;
@@ -388,7 +417,7 @@ export function ChatTimeline({
 
   const outgoingPrompt = renderPrompt(draft, provider);
   const handleSubmit = async (behavior: FollowUpBehavior = followUps.behavior) => {
-    if (session.archivedAt || !readyToSend(outgoingPrompt, attachments) || submitting) return;
+    if (rewinding || session.archivedAt || !readyToSend(outgoingPrompt, attachments) || submitting) return;
     const sending = attachments;
     setSubmitting(true);
     try {
@@ -563,21 +592,23 @@ export function ChatTimeline({
                   <article
                     className={`ws-msg ${msg.role === "user" ? "ws-msg-user" : "ws-msg-assistant"}`}
                   >
-                    <div className="ws-msg-head">
-                      <strong className={`ws-msg-author ${msg.role}`}>
-                        {msg.role === "user" ? "You" : PROVIDER_LABELS[msg.provider ?? session.provider]}
-                      </strong>
-                      <span className="gm-mono">
-                        {isStreaming ? (
-                          <span className="ws-streaming-label">
-                            <span className="ws-dot running" aria-hidden="true" />
-                            Streaming…
-                          </span>
-                        ) : (
-                          formatMessageTimestamp(msg.timestamp)
-                        )}
-                      </span>
-                    </div>
+                    {msg.role !== "user" && (
+                      <div className="ws-msg-head">
+                        <strong className={`ws-msg-author ${msg.role}`}>
+                          {PROVIDER_LABELS[msg.provider ?? session.provider]}
+                        </strong>
+                        <span className="gm-mono">
+                          {isStreaming ? (
+                            <span className="ws-streaming-label">
+                              <span className="ws-dot running" aria-hidden="true" />
+                              Streaming…
+                            </span>
+                          ) : (
+                            formatMessageTimestamp(msg.timestamp)
+                          )}
+                        </span>
+                      </div>
+                    )}
 
                     {msg.attachments?.length ? (
                       <SentAttachments sessionId={session.sessionId} attachments={msg.attachments} />
@@ -595,9 +626,24 @@ export function ChatTimeline({
                     {!msg.text && isStreaming && !work.text && (
                       <div className="ws-thinking-placeholder">Thinking…</div>
                     )}
+                    {msg.role === "user" && (
+                      <div className="ws-user-actions">
+                        <span>{formatMessageTimestamp(msg.timestamp)}</span>
+                        {canRewind && msg.rewind && !msg.omitted && (
+                          <button type="button" aria-label="Rewind to here" title="Rewind to here"
+                            onClick={() => setTarget({ message: msg, revision: session.revision })}>
+                            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                              strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M3 4v6h6M3 10a9 9 0 1 1 2.5 8" />
+                            </svg>
+                          </button>
+                        )}
+                        {!msg.streaming && msg.text.trim() && <MessageCopy text={msg.text} user />}
+                      </div>
+                    )}
                   </article>
-                  {!msg.streaming && msg.text.trim() && (
-                    <MessageCopy text={msg.text} user={msg.role === "user"} />
+                  {msg.role !== "user" && !msg.streaming && msg.text.trim() && (
+                    <MessageCopy text={msg.text} user={false} />
                   )}
                   {msg.interrupted && (
                     <InterruptedNotice onEdit={index === lastIndex && !isRunning ? editLastPrompt : null} />
@@ -670,6 +716,33 @@ export function ChatTimeline({
           </div>
         )}
 
+        {target && (
+          <RewindDialog
+            message={target.message}
+            stale={!canRewind || target.revision !== session.revision}
+            onCancel={() => setTarget(null)}
+            onConfirm={() => void rewind({ messageId: target.message.id, revision: target.revision })}
+          />
+        )}
+        {rewinding && <div className="ws-switch" role="status">Updating chat…</div>}
+        {rewindError && (
+          <div className="gm-banner error" role="alert">
+            {rewindError}
+            <button type="button" className="ws-btn" onClick={() => setRewindError(null)}>Dismiss</button>
+          </div>
+        )}
+        {canRewind && session.undoRewind && (
+          <div className="ws-switch">
+            <span>You can undo this rewind until you send a message.</span>
+            <button type="button" className="ws-btn"
+              onClick={() => void rewind({ undoToken: session.undoRewind!, revision: session.revision })}>
+              Undo rewind
+            </button>
+          </div>
+        )}
+        {attachments.length > MAX_ATTACHMENTS_PER_MESSAGE && (
+          <div className="att-notice" role="alert">Remove files to send at most {MAX_ATTACHMENTS_PER_MESSAGE} attachments.</div>
+        )}
         {sendError && (
           <div className="gm-banner error" role="alert" style={{ maxWidth: 820, margin: "0 auto 8px" }}>
             <span>{sendError}</span>
@@ -822,7 +895,7 @@ export function ChatTimeline({
                 <button
                   type="button"
                   className="ws-btn primary"
-                  disabled={!readyToSend(outgoingPrompt, attachments)}
+                  disabled={rewinding || !readyToSend(outgoingPrompt, attachments)}
                   onClick={() => void handleSubmit()}
                 >
                   Send <kbd>{shortcutKeys.default}</kbd>

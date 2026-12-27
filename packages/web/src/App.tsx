@@ -1,12 +1,13 @@
 import { UsageProvider } from "./usage/Usage";
 import { useArchiveActions } from "./components/ArchiveActions";
 
-import type { PromptDraft } from "./components/prompt-choices";
+import { type PromptDraft, splitDraft, taggedText } from "./components/prompt-choices";
 import { FolderPicker } from "./components/FolderPicker";
 import { folderPath } from "./components/folder-choices";
 import { ArchivedTasks, groupTasks, type ArchivedChat } from "./sidebar/ArchivedTasks";
 import { fetchArchivedWorkspaces, restoreArchivedChat, restoreWorkspace, type ArchivedWorkspace } from "./api";
 import { ChatTimeline } from "./components/ChatTimeline";
+import { attachmentDrafts } from "./attachments/composer";
 import { RestartRecovery } from "./components/RestartRecovery";
 import {
   PROTOCOL_VERSION,
@@ -14,7 +15,6 @@ import {
   normalizeRelayWebSocketBaseUrl,
   parsePairingUri,
   type ChatSessionProvider,
-  type ChatSessionState,
   type ImportedSessionRecord,
   type NativeSessionProvider,
   type NativeSessionsListResponse,
@@ -50,6 +50,7 @@ import {
   fetchImportedSessions,
   fetchNativeSessions,
   fetchOlderMessages,
+  rewindChat,
   fetchProviderCatalogs,
   fetchSessionPage,
   fetchTerminals,
@@ -105,12 +106,14 @@ import { useDaemonSidebarSync } from "./sidebar/useDaemonSidebarSync";
 import {
   applyChatWsEvent,
   mergeNewerSessionSnapshot,
+  type ClientChatSessionState,
   mergeSidebarSessions,
   sidebarStatus,
   replaceSessionsForBootChange,
 } from "./workspace-state";
 import { FailedSends, withoutSentDraft } from "./failed-sends";
 import { ChatError } from "./components/ChatError";
+import { draftWithPrompt } from "./components/InterruptedNotice";
 import { fitsBefore, prependOlderMessages } from "./older-messages";
 import { UnreadableChatError } from "./remote-messages";
 import { mergeRecords, SessionListLoader } from "./session-list";
@@ -224,7 +227,7 @@ export function App() {
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string; folder: string | null } | null>(null);
   const [deleted, setDeleted] = useState<ReadonlySet<string>>(() => new Set());
   const [rawImportedSessions, setImportedSessions] = useState<ImportedSessionRecord[]>([]);
-  const [rawChatSessionsMap, setChatSessionsMap] = useState<Record<string, ChatSessionState>>({});
+  const [rawChatSessionsMap, setChatSessionsMap] = useState<Record<string, ClientChatSessionState>>({});
   const [terminals, setTerminals] = useState<TerminalSessionSummary[]>([]);
   const [providerCatalogs, setProviderCatalogs] = useState<ProviderCatalogSnapshot[]>([]);
   // Older pages and pending HTTP responses may arrive after a deletion event.
@@ -1757,6 +1760,26 @@ export function App() {
                 connectionReady={connectionSettled}
                 unreadable={unreadableChats.has(selectedLiveSession.sessionId)}
                 onReloadChat={handleReloadChat}
+                onRewind={selectedLiveSession.messagesStale ? undefined : async request => {
+                  const { sessionId, messages } = selectedLiveSession;
+                  const prompt = "messageId" in request
+                    ? messages.find(message => message.id === request.messageId)
+                    : undefined;
+                  const updated = await rewindChat(sessionId, request).catch(async error => {
+                    // A stale revision needs a fresh snapshot before the user tries again.
+                    const current = await fetchChatSession(sessionId).catch(() => null);
+                    if (current) setChatSessionsMap(prev => mergeNewerSessionSnapshot(prev, current));
+                    throw error;
+                  });
+                  setChatSessionsMap(prev => mergeNewerSessionSnapshot(prev, updated));
+                  if (prompt) {
+                    setDraftsBySession(prev => {
+                      const { tags, text } = splitDraft(prev[sessionId] ?? "");
+                      return { ...prev, [sessionId]: taggedText(tags, draftWithPrompt(text, prompt.text)) };
+                    });
+                    attachmentDrafts.restore(sessionId, prompt.attachments ?? []);
+                  }
+                }}
                 onLoadOlder={handleLoadOlder}
                 terminals={terminals}
                 subscribeTerminalEvents={subscribeTerminalEvents}

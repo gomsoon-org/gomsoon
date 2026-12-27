@@ -700,7 +700,14 @@ export const ChatToolCallSchema = z.object({
 });
 export type ChatToolCall = z.infer<typeof ChatToolCallSchema>;
 
+export const RewindChatRequestSchema = z.union([
+  z.object({ messageId: z.string().min(1), revision: z.number().int().nonnegative() }).strict(),
+  z.object({ undoToken: z.string().uuid(), revision: z.number().int().nonnegative() }).strict(),
+]);
+export type RewindChatRequest = z.infer<typeof RewindChatRequestSchema>;
+
 export const ChatMessageSchema = z.object({
+  rewind: z.enum(["conversation", "both"]).optional(),
   id: z.string().min(1),
   role: z.enum(["user", "assistant", "system"]),
   text: z.string(),
@@ -870,6 +877,7 @@ export const ChatSessionStateSchema = z.object({
   pendingSteers: z.array(z.string()).optional(),
   deliveryUnknown: z.boolean().optional(),
   followUpReceipts: z.array(z.string()).optional(),
+  undoRewind: z.string().uuid().optional(),
   newWorktreeOnSend: z.literal(true).optional(),
   restartRecovery: z.enum(["automatic", "manual", "queued"]).optional(),
   sessionId: z.string().min(1),

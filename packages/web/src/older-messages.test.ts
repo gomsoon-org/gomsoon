@@ -120,3 +120,14 @@ describe("older messages", () => {
     expect(ids(later["s1"])).toEqual(["b", "c", "d"]);
   });
 });
+
+it("keeps only the surviving prefix when a paired Mac rewinds a paged chat", () => {
+  const session = chat([message("c"), message("d")]);
+  const loaded = prependOlderMessages({ s1: session }, session, { ...end, messages: [message("a"), message("b")] });
+  const cut = applyChatWsEvent(loaded, {
+    type: "chat_session_updated", session: chat([message("b")], { revision: 6 }),
+  });
+  expect(ids(cut["s1"])).toEqual(["a", "b"]);
+  expect(mergeNewerSessionSnapshot(cut, session)).toBe(cut);
+  expect(ids(mergeNewerSessionSnapshot(cut, chat([], { ...end, revision: 7 }))["s1"])).toEqual([]);
+});
