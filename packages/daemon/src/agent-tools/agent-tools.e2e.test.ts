@@ -1163,6 +1163,9 @@ describe("built-in agent tools", () => {
 
     const terminal = await callTool(h, caller, "create_terminal", {});
     const terminalId = terminal.data.terminal.id as string;
+    const sibling = await chat(h, "claude");
+    expect((await callTool(h, sibling, "list_terminals")).text).not.toContain(terminalId);
+    expect((await callTool(h, sibling, "close_terminal", { terminalId })).isError).toBe(true);
     await callTool(h, caller, "send_terminal_keys", {
       terminalId,
       text: "echo gom$((1+1))soon",

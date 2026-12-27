@@ -147,7 +147,16 @@ describe("@gomsoon/daemon", () => {
     expect(assigned.projectId).toBe(workspace.id);
     const projectChat = `${chats}/${assigned.sessionId}`;
     const sibling = await create(workspace.id);
+    const openShell = (sessionId: string) => post(`${api}/terminals`, { workspaceId: workspace.id, sessionId });
+    expect((await openShell(recent.sessionId)).status).toBe(409);
+    for (const owner of [assigned, assigned, sibling]) {
+      const shell = await openShell(owner.sessionId);
+      expect(shell.status).toBe(201);
+      expect((await shell.json()).terminal.sessionId).toBe(owner.sessionId);
+    }
     expect((await (await post(`${projectChat}/archive`)).json()).session.archivedAt).toEqual(expect.any(String));
+    expect(daemon.listTerminals(workspace.id).map(t => t.sessionId)).toEqual([sibling.sessionId]);
+    expect((await openShell(assigned.sessionId)).status).toBe(409);
     const remaining = (await (await fetch(chats)).json()).sessions.map((s: { sessionId: string }) => s.sessionId);
     expect(remaining).toContain(sibling.sessionId);
     expect(remaining).not.toContain(assigned.sessionId);

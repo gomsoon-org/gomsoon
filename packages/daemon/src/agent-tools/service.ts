@@ -170,6 +170,7 @@ export class AgentToolsService {
       await chat.cancelTurn(sessionId).catch(() => undefined);
       const record = await this.options.workspaces.archiveSession(sessionId);
       if (record) {
+        this.options.terminals.closeChat(sessionId);
         // Also a turn that started before the archive was saved.
         await chat.cancelTurn(sessionId).catch(() => undefined);
         this.revoke(sessionId);
