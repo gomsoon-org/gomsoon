@@ -52,6 +52,7 @@ import {
   codexExecArgs,
   codexThreadConfig,
   readUserClaudeMcpServers,
+  withSessionEnv,
   withToolToken,
   type AgentToolsConnection,
 } from "../agent-tools/launch.js";
@@ -3636,7 +3637,7 @@ export class ChatRuntimeManager {
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
-      env: withToolToken(env, run.agentTools),
+      env: withSessionEnv(withToolToken(env, run.agentTools), state),
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -4156,7 +4157,7 @@ export class ChatRuntimeManager {
 
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
-      env: withToolToken(env, run.agentTools),
+      env: withSessionEnv(withToolToken(env, run.agentTools), state),
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -4721,7 +4722,7 @@ export class ChatRuntimeManager {
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
-      env: withToolToken(env, run.agentTools),
+      env: withSessionEnv(withToolToken(env, run.agentTools), state),
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -4945,7 +4946,7 @@ export class ChatRuntimeManager {
 
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
-      env: { ...withToolToken(env, null), NO_BROWSER: "true" },
+      env: { ...withSessionEnv(withToolToken(env, null), state), NO_BROWSER: "true" },
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],

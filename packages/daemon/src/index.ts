@@ -68,6 +68,7 @@ import {
   FollowUpActionSchema,
   FollowUpSettingsSchema,
   MoveChatSessionRequestSchema,
+  RenameChatSessionRequestSchema,
   DeleteChatRequestSchema,
   UpdateChatSettingsRequestSchema,
   SidebarCatalogSchema,
@@ -1208,6 +1209,43 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       } catch (err) {
         if (err instanceof ChatWorkspaceNotFoundError) {
           return { status: 404, body: { error: "workspace_not_found", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
+    const titleMatch = /^\/api\/chat\/sessions\/([^/]+)\/title$/.exec(pathname);
+    if (method === "POST" && titleMatch) {
+      const sessionId = safeDecodePathParam(titleMatch[1]!);
+      const parsed = RenameChatSessionRequestSchema.safeParse(await readBody());
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_chat_title",
+            message: parsed.error.issues[0]?.message ?? "Invalid chat title",
+          },
+        };
+      }
+      const existing = await chatRuntime.getSession(sessionId);
+      if (!existing) {
+        return { status: 404, body: { error: "chat_session_not_found" } };
+      }
+      refuseSharedChat(sessionId);
+      if (chatRuntime.isArchived(sessionId)) {
+        return { status: 409, body: { error: "chat_session_archived", message: "Chat session is archived" } };
+      }
+      try {
+        const renamed = await chatRuntime.setSessionTitle(sessionId, parsed.data.title, false);
+        if (!renamed) {
+          return { status: 409, body: { error: "chat_rename_refused", message: "Could not rename this chat." } };
+        }
+        const updated = chatRuntime.peekSession(sessionId);
+        if (!updated) return { status: 404, body: { error: "chat_session_not_found" } };
+        return { status: 200, body: { renamed, session: viewSession(updated) } };
+      } catch (err) {
+        if (err instanceof ChatSessionNotFoundError) {
+          return { status: 404, body: { error: "chat_session_not_found" } };
         }
         throw err;
       }

@@ -3,7 +3,7 @@ import { mkdtemp, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChatSessionProvider } from "@gomsoon/protocol";
-import { withToolToken } from "../agent-tools/launch.js";
+import { withSessionEnv, withToolToken } from "../agent-tools/launch.js";
 
 export type StartBranchNaming = (generate: (signal: AbortSignal) => Promise<string>) => void;
 
@@ -53,7 +53,7 @@ async function runNamingCli(
     const output = await new Promise<string>((resolve, reject) => {
       const child = execFile(launch.binaryPath, namingArgs(provider, launch), {
         cwd, signal, timeout: 30_000, maxBuffer: 128 * 1024,
-        env: { ...withToolToken(launch.env, null), NO_BROWSER: "true" },
+        env: { ...withSessionEnv(withToolToken(launch.env, null), null), NO_BROWSER: "true" },
       }, (error, stdout) => error ? reject(error) : resolve(stdout.trim()));
       child.stdin?.on("error", reject);
       child.stdin?.end(input + "\n");
