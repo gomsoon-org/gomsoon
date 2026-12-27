@@ -290,6 +290,30 @@ describe("a member's computer", () => {
     expect(asked).toEqual([file, file]);
   }, 30_000);
 
+  it("keeps waiting for a send's answer when a notice about its run comes first", async () => {
+    // A run that is over at once can be spoken of before its request is answered.
+    standIn = (_actor, channel) => {
+      const pipe = teamPipe(channel, {
+        message: async (value) => {
+          const { request, action } = value as { request: string; action: string };
+          const reply = (type: string, body: object) => pipe.send({ version: 1, share, request, type, body });
+          if (action === "send") await reply("limit", { run: "run-1", provider: "codex", resumeAt: null });
+          await reply("accepted", { seq: 0, run: action === "send" ? "run-1" : null });
+        },
+      });
+      return () => {};
+    };
+    const sam = computer("Sam");
+    const member = sam.make();
+    await sam.join(member);
+
+    const answer = await member.request(share, "send",
+      { tree, chat: null, provider: "codex", text: "Go", mode: "auto" });
+    expect(answer).toMatchObject({ type: "accepted", body: { run: "run-1" } });
+    const told = sam.updates.flatMap((u) => u.type === "message" && "type" in u.message ? [u.message.type] : []);
+    expect(told).toEqual(["limit", "accepted"]);
+  }, 30_000);
+
   it("reaches nothing after removal, and forgets a share it left", async () => {
     const sam = computer("Sam");
     const member = sam.make();

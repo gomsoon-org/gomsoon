@@ -373,6 +373,8 @@ export function teamMember(options: MemberOptions) {
           quiet,
           fail: reject,
           answer: (answer) => {
+            // These speak of a run, under its request's ID, and answer nothing.
+            if (answer.type === "limit" || answer.type === "permission") return false;
             if (answer.type === "error") reject(new TeamError(answer.body.code));
             else resolve(answer);
             return true;
