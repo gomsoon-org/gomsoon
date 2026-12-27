@@ -429,6 +429,15 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
   },
 
   {
+    id: "daemon.keepRunningAfterQuit",
+    section: "daemon",
+    title: "Keep daemon running after quit",
+    description: "Leave the local daemon running in the background after quitting the Mac app.",
+    controlId: "ctrl-daemon-keep-running",
+    keywords: ["quit", "background", "daemon", "keep", "running", "close", "exit"],
+  },
+
+  {
     id: "daemon.resumeOnStartup",
     section: "daemon",
     title: "Resume chats on restart",
