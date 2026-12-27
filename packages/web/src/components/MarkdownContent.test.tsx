@@ -40,3 +40,13 @@ it("renders paired reply links and stacked image controls, but not in shared cha
   expect(render(true)).not.toContain("!</span>");
   expect(render(false)).not.toContain("<button");
 });
+
+it("renders file:// links as clickable desktop local buttons and keeps them inert when disabled", () => {
+  vi.stubGlobal("gomsoonDesktop", { localLinks: true });
+  const text = "- Sheet: [round-1.html](file:///tmp/grilling/cli-session-import/round-1.html)";
+  const html = renderToStaticMarkup(<MarkdownContent text={text} />);
+  expect(html).toContain('data-local-path="/tmp/grilling/cli-session-import/round-1.html">round-1.html</button>');
+  const disabled = renderToStaticMarkup(<MarkdownContent text={text} localLinks={false} />);
+  expect(disabled).toContain("<code>/tmp/grilling/cli-session-import/round-1.html</code>");
+  expect(disabled).not.toContain("data-local-path");
+});

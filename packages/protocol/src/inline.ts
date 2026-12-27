@@ -6,6 +6,36 @@ export type InlineToken =
   | { kind: "local"; label: string; path: string; image?: true }
   | { kind: "link"; label: string; href: string };
 
+const LOCAL_PATH_RE =
+  /^\/(Users|Volumes|private|tmp|var|home|opt|Applications|Library|System|usr|etc)(?:\/|$)/;
+
+function parseLocalFileUrl(rawHref: string): string | null {
+  const raw = rawHref.trim();
+  const trimmed = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
+  if (!/^file:\/\//i.test(trimmed) || /^file:\/\/\/\//i.test(trimmed) || /[\\\x00-\x1f]/.test(trimmed)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "file:") return null;
+  if (parsed.hostname && parsed.hostname.toLowerCase() !== "localhost") return null;
+  if (parsed.pathname.startsWith("//") || /%(?:0[0-9a-f]|1[0-9a-f]|2f|5c)/i.test(parsed.pathname)) {
+    return null;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(parsed.pathname);
+  } catch {
+    return null;
+  }
+  if (/[\\\x00-\x1f]/.test(decoded) || !LOCAL_PATH_RE.test(decoded)) return null;
+  return decoded;
+}
+
 export function sanitizeMarkdownHref(rawHref: string): string | null {
   const raw = rawHref.trim();
   const trimmed = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
@@ -52,8 +82,15 @@ export function parseInlineTokens(text: string): InlineToken[] {
       const label = match[2] ?? raw;
       const hrefRaw = match[3] ?? "";
       const safeHref = sanitizeMarkdownHref(hrefRaw);
-      if (safeHref && /^\/(Users|Volumes|private|tmp|var|home|opt|Applications|Library|System|usr|etc)(?:\/|$)/.test(safeHref)) {
-        tokens.push({ kind: "local", label: label || safeHref.split("/").pop() || safeHref, path: safeHref, ...(raw.startsWith("!") ? { image: true as const } : {}) });
+      const localPath =
+        safeHref && LOCAL_PATH_RE.test(safeHref) ? safeHref : parseLocalFileUrl(hrefRaw);
+      if (localPath) {
+        tokens.push({
+          kind: "local",
+          label: label || localPath.split("/").pop() || localPath,
+          path: localPath,
+          ...(raw.startsWith("!") ? { image: true as const } : {}),
+        });
       } else if (safeHref) {
         tokens.push({ kind: "link", label: label || safeHref, href: safeHref });
       } else {

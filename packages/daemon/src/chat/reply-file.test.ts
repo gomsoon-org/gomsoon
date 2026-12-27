@@ -48,6 +48,10 @@ it("opens encoded filenames, line references and common extensionless sources", 
       const messages = [{id:"m", role:"assistant", text:`[Open](<${path}>)`}];
       expect((await readReplyFile({cwd,messages}, {messageId:"m",path,offset:0}))?.size, href).toBe(7);
     }
+    const fileUrlPath = join(cwd, "round-1.html");
+    await writeFile(fileUrlPath, "<h1>hi</h1>");
+    const fileUrlMessages = [{id:"m", role:"assistant", text:`[round-1.html](file://${fileUrlPath}#L1)`}];
+    expect((await readReplyFile({cwd, messages: fileUrlMessages}, {messageId:"m", path: fileUrlPath, offset: 0}))?.mime).toBe("text/html");
   } finally {
     await rm(cwd, {recursive:true,force:true});
   }

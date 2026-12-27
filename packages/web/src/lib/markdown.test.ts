@@ -81,3 +81,36 @@ it("keeps absolute Mac paths separate from web links and in-app routes", () => {
     expect(parseInlineTokens(`[link](${href})`)).toEqual([{ kind: "text", value: "link" }]);
   }
 });
+
+it("parses local file:// links as local tokens while rejecting unsafe file:// URLs", () => {
+  expect(sanitizeMarkdownHref("file:///tmp/grilling/cli-session-import/round-1.html")).toBeNull();
+  expect(parseInlineTokens("[round-1.html](file:///tmp/grilling/cli-session-import/round-1.html)")).toEqual([
+    { kind: "local", label: "round-1.html", path: "/tmp/grilling/cli-session-import/round-1.html" },
+  ]);
+  expect(parseInlineTokens("[round-1.html](file://localhost/tmp/grilling/round-1.html)")).toEqual([
+    { kind: "local", label: "round-1.html", path: "/tmp/grilling/round-1.html" },
+  ]);
+  expect(parseInlineTokens("[My Doc.pdf](file:///Volumes/My%20Files/My%20Doc.pdf)")).toEqual([
+    { kind: "local", label: "My Doc.pdf", path: "/Volumes/My Files/My Doc.pdf" },
+  ]);
+  expect(parseInlineTokens("[Mockup](<file:///tmp/My Doc (1).html>)")).toEqual([
+    { kind: "local", label: "Mockup", path: "/tmp/My Doc (1).html" },
+  ]);
+  expect(parseInlineTokens("[notes.md](file:///private/tmp/notes.md#L10-L20)")).toEqual([
+    { kind: "local", label: "notes.md", path: "/private/tmp/notes.md" },
+  ]);
+  expect(parseInlineTokens("![shot](file:///tmp/shot.png)")).toEqual([
+    { kind: "local", label: "shot", path: "/tmp/shot.png", image: true },
+  ]);
+  for (const bad of [
+    "file://evil.example/tmp/a.html",
+    "file:///not-allowed/a.html",
+    "file:///tmp/a%2Fb.html",
+    "file:///tmp/a%5Cb.html",
+    "file:///tmp/a%00b.html",
+    "file:///tmp/%E0%A4%A",
+    "file:////tmp/a.html",
+  ]) {
+    expect(parseInlineTokens(`[link](${bad})`), bad).toEqual([{ kind: "text", value: "link" }]);
+  }
+});
