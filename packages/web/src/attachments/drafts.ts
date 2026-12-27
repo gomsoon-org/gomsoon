@@ -37,6 +37,8 @@ interface Entry {
   abort: AbortController;
   /** The daemon may hold bytes for it. */
   started: boolean;
+  /** True while staged for an unsent draft that has no daemon session yet. */
+  deferred: boolean;
 }
 
 const NONE: readonly ComposerItem[] = [];
@@ -72,7 +74,8 @@ export class AttachmentDrafts {
     return this.notices.get(sessionId) ?? null;
   }
 
-  add(sessionId: string, files: readonly File[]): void {
+  add(sessionId: string, files: readonly File[], options?: { deferUpload?: boolean }): void {
+    const deferUpload = options?.deferUpload === true;
     const room = Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - this.items(sessionId).length);
     if (files.length > room) {
       this.notices.set(
@@ -84,7 +87,13 @@ export class AttachmentDrafts {
     }
     const added = files.slice(0, room).map((source): ComposerItem => {
       const id = this.deps.newId();
-      this.entries.set(id, { sessionId, source, abort: new AbortController(), started: false });
+      this.entries.set(id, {
+        sessionId,
+        source,
+        abort: new AbortController(),
+        started: false,
+        deferred: deferUpload,
+      });
       return {
         id,
         name: source.name || "file",
@@ -134,6 +143,65 @@ export class AttachmentDrafts {
   /** Forgets files that went out with a message; the Mac keeps them. */
   release(sessionId: string, ids: Iterable<string>): void {
     this.drop(sessionId, new Set(ids));
+  }
+
+  /** Uploads files staged for an unsent draft once its daemon session exists. */
+  async uploadDeferred(
+    fromKey: string,
+    targetSessionId: string,
+    ids?: readonly string[],
+  ): Promise<string[]> {
+    await this.idle();
+    const wanted = ids ? new Set(ids) : null;
+    const list = this.items(fromKey).filter((item) => !wanted || wanted.has(item.id));
+    const uploadedIds: string[] = [];
+    for (const item of list) {
+      if (item.status === "failed") {
+        throw new Error(item.error ?? `Failed to prepare ${item.name}`);
+      }
+      const entry = this.entries.get(item.id);
+      if (!entry || !entry.deferred || !entry.prepared) {
+        uploadedIds.push(item.id);
+        continue;
+      }
+      const { name, mimeType, blob, preview } = entry.prepared;
+      const targetEntry: Entry = {
+        ...entry,
+        sessionId: targetSessionId,
+        deferred: false,
+        started: true,
+      };
+      await this.uploadThroughDrops(item.id, targetEntry, {
+        id: item.id,
+        name,
+        mimeType,
+        blob,
+        preview,
+      });
+      if (entry.abort.signal.aborted) {
+        throw new Error("Attachment upload was cancelled");
+      }
+      uploadedIds.push(item.id);
+    }
+    return uploadedIds;
+  }
+
+  /** Moves already-uploaded draft files to a real session after an indeterminate send. */
+  moveUploaded(fromKey: string, targetSessionId: string, ids: readonly string[]): void {
+    if (!ids.length) return;
+    const wanted = new Set(ids);
+    const moved = this.items(fromKey).filter((item) => wanted.has(item.id));
+    if (!moved.length) return;
+    this.restore(
+      targetSessionId,
+      moved.map((item) => ({
+        id: item.id,
+        name: item.name,
+        mimeType: item.mimeType,
+        size: item.size,
+      })),
+    );
+    this.release(fromKey, ids);
   }
 
   /** Resolves when nothing is left to upload. */
@@ -186,6 +254,10 @@ export class AttachmentDrafts {
       this.update(sessionId, id, { name, mimeType, size: blob.size, preview });
       if (blob.size > MAX_ATTACHMENT_BYTES) {
         throw new Error(`Larger than ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB`);
+      }
+      if (entry.deferred) {
+        this.update(sessionId, id, { status: "done", progress: 1 });
+        return;
       }
       entry.started = true;
       await this.uploadThroughDrops(id, entry, { id, name, mimeType, blob, preview });

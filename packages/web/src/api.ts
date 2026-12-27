@@ -1184,13 +1184,20 @@ export function browseFolders(path?: string, offset = 0) {
   return requestJson<FolderListing>(`/api/folders?${params}`);
 }
 
+export type SuggestionTarget = string | { workspaceId: string | null };
+
 export async function promptSuggestions(
-  sessionId: string, provider: ChatSessionProvider, kind: "slash" | "file", q: string,
+  target: SuggestionTarget, provider: ChatSessionProvider, kind: "slash" | "file", q: string,
 ) {
   const query = new URLSearchParams({ provider, kind, q });
-  const response = await requestJson<{ items: PromptSuggestion[] }>(
-    `/api/chat/sessions/${encodeURIComponent(sessionId)}/suggestions?${query}`,
-  );
+  if (typeof target === "string") {
+    const response = await requestJson<{ items: PromptSuggestion[] }>(
+      `/api/chat/sessions/${encodeURIComponent(target)}/suggestions?${query}`,
+    );
+    return response.items;
+  }
+  if (target.workspaceId) query.set("workspaceId", target.workspaceId);
+  const response = await requestJson<{ items: PromptSuggestion[] }>(`/api/suggestions?${query}`);
   return response.items;
 }
 

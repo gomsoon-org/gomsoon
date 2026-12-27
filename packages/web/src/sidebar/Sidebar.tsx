@@ -93,6 +93,7 @@ export function Sidebar({
   onOpenSchedules,
   schedulesActive,
   pluginScreenActive,
+  draftActive,
   pluginDestinations,
   mobileOpen,
   onCloseMobile,
@@ -122,6 +123,8 @@ export function Sidebar({
   schedulesActive?: boolean;
   /** A plugin's screen has the main area, so no chat is the current one. */
   pluginScreenActive?: boolean;
+  /** An unsent local draft has the main area, so no sidebar chat is highlighted. */
+  draftActive?: boolean;
   /** Rows for the screens plugins add, below Schedules. */
   pluginDestinations?: ReactNode;
   mobileOpen?: boolean;
@@ -213,7 +216,7 @@ export function Sidebar({
     canReorder: boolean,
   ) => {
     const movable = onMoveChat && !ws.archived;
-    const selected = !schedulesActive && !pluginScreenActive && controller.selectedWorkspaceId === ws.id;
+    const selected = !schedulesActive && !pluginScreenActive && !draftActive && controller.selectedWorkspaceId === ws.id;
     const pinned = controller.isPinned(ws.id);
     const showMeta = scope === "pinned";
     const menuKey = `${scope}:${ws.id}`;
