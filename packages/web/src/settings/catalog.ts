@@ -10,7 +10,8 @@ export type SettingsSectionId =
   | "plugins"
   | "daemon"
   | "notifications"
-  | "remote";
+  | "remote"
+  | "import";
 
 export interface SettingsSectionMeta {
   id: SettingsSectionId;
@@ -90,6 +91,25 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "Remote access",
     description: "End-to-end encrypted WebSocket relay, QR code pairing, and paired devices.",
     keywords: ["remote", "relay", "mobile", "qr", "pairing", "wss", "e2ee"],
+  },
+  {
+    id: "import",
+    group: "Host & Agents",
+    label: "Import CLI sessions",
+    description:
+      "Scan and bring active conversations from Claude Code, Codex, and Antigravity into Gomsoon.",
+    keywords: [
+      "import",
+      "cli",
+      "sessions",
+      "claude",
+      "codex",
+      "antigravity",
+      "scan",
+      "sync",
+      "native",
+      "conversations",
+    ],
   },
 ];
 
@@ -523,5 +543,27 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     description: "View and revoke remote mobile or browser devices paired with this Mac.",
     controlId: "ctrl-remote-devices",
     keywords: ["devices", "paired", "revoke", "mobile", "phone", "android", "access"],
+  },
+
+  // Import CLI sessions
+  {
+    id: "import.cliSessions",
+    section: "import",
+    title: "Import active CLI sessions",
+    description:
+      "Scan local Claude Code, Codex, and Antigravity folders and bring active conversations into Gomsoon.",
+    controlId: "ctrl-import-cli-sessions",
+    keywords: [
+      "import",
+      "cli",
+      "sessions",
+      "claude",
+      "codex",
+      "antigravity",
+      "scan",
+      "sync",
+      "native",
+      "conversations",
+    ],
   },
 ];

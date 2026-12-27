@@ -10,6 +10,7 @@ import {
   CHAT_PROVIDER_IDS,
   isSensitiveEnvEntry,
   type AgentProfile,
+  type ImportAllActiveSessionsResponse,
   type PairedDevice,
   type ProviderCatalogSnapshot,
   type ChatSessionProvider,
@@ -47,6 +48,7 @@ import { SETTINGS_SECTIONS, type SettingsSectionId } from "./catalog";
 import { ArrowLeftIcon, PlusIcon, RefreshIcon, SearchIcon, SectionIcon } from "./icons";
 import { scrollIntoViewAsync } from "./reveal";
 import { RemoteAccessSection } from "./RemoteAccessSection";
+import { ImportSessionsSection } from "./ImportSessionsSection";
 import { forPhone, searchSettings, type SettingsSearchItem } from "./search";
 import {
   buildConfigDiffPatch,
@@ -81,6 +83,7 @@ interface SettingsScreenProps {
   onOpenCommandCenter: () => void;
   /** A pairing link read by the camera. */
   onPairingLink: (uri: string) => void;
+  onSessionsImported?: (result: ImportAllActiveSessionsResponse) => Promise<void> | void;
 }
 
 const PROVIDER_META: Record<
@@ -150,6 +153,7 @@ export function SettingsScreen({
   onBackToWorkspace,
   onOpenCommandCenter,
   onPairingLink,
+  onSessionsImported,
   pluginsRevision,
 }: SettingsScreenProps) {
   const nativeMobile = isNativeMobileRuntime();
@@ -1959,6 +1963,15 @@ export function SettingsScreen({
                 onSaveRelayUrl={() => void handleSaveConfig()}
                 onBanner={setStatusBanner}
                 onScannedLink={onPairingLink}
+              />
+            )}
+
+            {/* ===================== IMPORT CLI SESSIONS ===================== */}
+            {section === "import" && (
+              <ImportSessionsSection
+                rowClass={rowClass}
+                onSessionsImported={onSessionsImported}
+                onBackToWorkspace={onBackToWorkspace}
               />
             )}
 

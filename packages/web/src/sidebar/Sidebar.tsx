@@ -1003,17 +1003,6 @@ export function Sidebar({
           <span>{syncLabel}</span>
         </span>
         <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-          {onOpenImport && (
-            <button
-              type="button"
-              className="sb-icon-btn"
-              aria-label="Import active CLI sessions"
-              title="Import active CLI sessions"
-              onClick={onOpenImport}
-            >
-              <RefreshIcon size={13} />
-            </button>
-          )}
           <button
             type="button"
             className="sb-icon-btn"
