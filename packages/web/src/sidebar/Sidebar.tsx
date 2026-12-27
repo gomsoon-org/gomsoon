@@ -19,7 +19,7 @@ import { ChatDestinations, useChatDestinations, type MoveChat } from "./ChatDest
 import { SortableDragHandle, SortableList } from "./SortableList";
 import { moveAmongSiblings, nestByParent, type NestedRow } from "./nestChats";
 import {
-  archiveLabel,
+  projectWorkspaceIds,
   branchLabel,
   projectOrder,
   repositoryBlocks,
@@ -72,13 +72,13 @@ export function Sidebar({
   onAddWorkspace,
   onMoveChat,
   onNewChat,
-  onArchiveRecent,
+  onArchiveChat,
   onDeleteChat,
   onNewChatInProject,
   places = NO_PLACES,
   onNewWorktreeChat,
   onNewWorktree,
-  onArchiveWorkspace,
+  onRemoveProject,
   onRestoreWorkspace,
   onOpenWorkspaceAccountOrder,
   customOrderScopes,
@@ -97,13 +97,13 @@ export function Sidebar({
   onAddWorkspace?: () => void;
   onNewChat?: () => void;
   onDeleteChat?: (id: string, title: string) => void;
-  onArchiveRecent?: (id: string) => void;
+  onArchiveChat?: (id: string) => void;
   onNewChatInProject?: (projectId: string) => void;
   /** Where each project's folder stands in git, by project id. */
   places?: ReadonlyMap<string, GitPlace>;
   onNewWorktreeChat?: (projectId: string) => void;
   onNewWorktree?: (projectId: string) => void;
-  onArchiveWorkspace?: (projectId: string) => void;
+  onRemoveProject?: (name: string, workspaceIds: string[]) => void;
   onRestoreWorkspace?: (workspaceId: string) => void;
   onOpenWorkspaceAccountOrder?: (workspaceKey: string, workspaceName: string) => void;
   /** Scope keys that currently have a custom per-workspace account order. */
@@ -276,6 +276,20 @@ export function Sidebar({
         </button>
 
         <div className="sb-trailing">
+          {!ws.archived && !mobileOpen && onArchiveChat && (
+            <button type="button" className="sb-more-btn sb-archive-btn" title="Archive"
+              aria-label={`Archive ${ws.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenRowMenu(null);
+                onArchiveChat(ws.id);
+              }}>
+              <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3v11m-5-5 5 5 5-5M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
+              </svg>
+            </button>
+          )}
           <button
             type="button"
             className="sb-more-btn"
@@ -322,14 +336,14 @@ export function Sidebar({
                 </button>
               )}
 
-              {!ws.archived && ws.projectId === null && onArchiveRecent && (
+              {!ws.archived && onArchiveChat && (
                 <button
                   type="button"
                   role="menuitem"
                   className="sb-menu-item"
                   onClick={() => {
                     setOpenRowMenu(null);
-                    onArchiveRecent(ws.id);
+                    onArchiveChat(ws.id);
                   }}
                 >
                   Archive
@@ -386,7 +400,6 @@ export function Sidebar({
                   </button>
                 </>
               )}
-              {ws.projectId && places.get(ws.projectId)?.git && renderCheckoutActions(ws.projectId)}
             </div>
           )}
         </div>
@@ -450,7 +463,7 @@ export function Sidebar({
   const renderMenu = (
     menuKey: string,
     label: string,
-    items: ReadonlyArray<{ label: string; disabled?: boolean; onSelect: () => void } | false>,
+    items: ReadonlyArray<{ label: string; disabled?: boolean; destructive?: boolean; onSelect: () => void } | false>,
     extra?: ReactNode,
   ) => {
     const open = openRowMenu === menuKey;
@@ -479,7 +492,7 @@ export function Sidebar({
                     key={item.label}
                     type="button"
                     role="menuitem"
-                    className="sb-menu-item"
+                    className={item.destructive ? "sb-menu-item sb-remove-project" : "sb-menu-item"}
                     disabled={item.disabled}
                     onClick={() => {
                       item.onSelect();
@@ -497,41 +510,12 @@ export function Sidebar({
     );
   };
 
-  const archiveItem = (projectId: string) => {
-    const label = archiveLabel(places.get(projectId));
-    return (
-      Boolean(onArchiveWorkspace) &&
-      label !== null && {
-        label,
-        onSelect: () => {
-          onArchiveWorkspace?.(projectId);
-          onCloseMobile?.();
-        },
-      }
-    );
-  };
-
-  const renderCheckoutActions = (projectId: string) => {
-    const archive = archiveItem(projectId);
-    const label = projectLabel(projectId);
-    return (
-      <div key={projectId} role="group" aria-label={label} className="sb-checkout-actions">
-        <div className="sb-checkout-label">{label}</div>
-        {onNewChatInProject && (
-          <button type="button" role="menuitem" className="sb-menu-item"
-            onClick={() => { setOpenRowMenu(null); newChat(projectId); }}>
-            New chat here
-          </button>
-        )}
-        {archive && (
-          <button type="button" role="menuitem" className="sb-menu-item"
-            onClick={() => { setOpenRowMenu(null); archive.onSelect(); }}>
-            {archive.label}
-          </button>
-        )}
-      </div>
-    );
-  };
+  const removeItem = (name: string, home: string) =>
+    Boolean(onRemoveProject) && {
+      label: "Remove project…",
+      destructive: true,
+      onSelect: () => onRemoveProject?.(name, projectWorkspaceIds(home, controller.catalog.projects, places)),
+    };
 
   const renderChats = (
     orderKey: string,
@@ -603,9 +587,22 @@ export function Sidebar({
                 disabled: index === blocks.length - 1,
                 onSelect: () => moveBy(1),
               },
-            ], openRowMenu === menuKey && groups
-              .filter((group) => !group.workspaces.length && (group.project.id !== home || archiveItem(home)))
-              .map((group) => renderCheckoutActions(group.project.id)))}
+              removeItem(name, home),
+            ], openRowMenu === menuKey && onNewChatInProject && groups
+              .filter(group => !group.workspaces.length &&
+                (group.project.id !== home || places.get(home)?.git?.linked || places.get(home)?.managed))
+              .map(({ project }) => {
+                const label = projectLabel(project.id);
+                return (
+                  <div key={project.id} role="group" aria-label={label} className="sb-checkout-actions">
+                    <div className="sb-checkout-label">{label}</div>
+                    <button type="button" role="menuitem" className="sb-menu-item"
+                      onClick={() => { setOpenRowMenu(null); newChat(project.id); }}>
+                      New chat here
+                    </button>
+                  </div>
+                );
+              }))}
           </div>
         </div>
         {!collapsed && (
@@ -925,7 +922,6 @@ export function Sidebar({
                               onSelect: () => newChat(project.id),
                             },
                             accountOrderMenuItem(scopeKey, project.name),
-                            archiveItem(project.id),
                             {
                               label: "Move project up",
                               disabled: pIndex === 0,
@@ -936,6 +932,7 @@ export function Sidebar({
                               disabled: pIndex === blockIds.length - 1,
                               onSelect: () => moveProjectBy(1),
                             },
+                            removeItem(project.name, project.id),
                           ])}
                         </div>
                       </div>

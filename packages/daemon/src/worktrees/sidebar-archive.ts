@@ -1,0 +1,211 @@
+import { createHash } from "node:crypto";
+import { lstat } from "node:fs/promises";
+import { assertOwned } from "./remove.js";
+import { z } from "zod";
+import type { WorkspaceRecord } from "@gomsoon/protocol";
+import type { AgentToolsService } from "../agent-tools/service.js";
+import type { ChatRuntimeManager } from "../chat/chat-runtime.js";
+import type { SessionImportService } from "../sessions/session-importer.js";
+import type { PtyTerminalManager } from "../terminal/pty-manager.js";
+import { isWithin, type RemovingFolders } from "./removing.js";
+import { WorktreeRequestError, type WorktreeService } from "./service.js";
+
+const project = z.object({ workspaceIds: z.array(z.string().min(1)).min(1), token: z.string().optional() });
+const chat = z.object({ sessionId: z.string().min(1), stop: z.boolean().optional() });
+const ok = { ok: true };
+const changed = "Project activity changed. Review the project again before removing it.";
+
+export class SidebarArchive {
+  private timers = new Map<string, NodeJS.Timeout>();
+  private queue = Promise.resolve();
+
+  constructor(
+    private folders: SessionImportService,
+    private runtime: ChatRuntimeManager,
+    private agents: AgentToolsService,
+    private trees: WorktreeService,
+    private terminals: PtyTerminalManager,
+    private removing: RemovingFolders,
+    private refuseShared: (id: string) => void,
+  ) {}
+
+  resume() {
+    for (const folder of this.folders.allWorkspaces()) {
+      if (folder.releaseAfter && !folder.archivedAt) this.schedule(folder.id, folder.releaseAfter);
+    }
+  }
+
+  close() {
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+  }
+
+  // An Undo and a cleanup must never race to re-open and remove the same checkout.
+  private serial<T>(run: () => Promise<T>) {
+    const result = this.queue.then(run);
+    this.queue = result.then(() => {}, () => {});
+    return result;
+  }
+
+  async handle(path: string, body: unknown) {
+    try {
+      return { status: 200, body: await this.serial(async () => {
+        if (path === "/api/archive/chat" || path === "/api/archive/restore") {
+          const { sessionId, stop } = chat.parse(body);
+          if (path.endsWith("/restore")) await this.restore(sessionId);
+          else await this.archive(sessionId, !!stop, true);
+          return ok;
+        }
+        const { workspaceIds, token } = project.parse(body);
+        if (path === "/api/archive/preview") return (await this.plan(workspaceIds)).summary;
+        if (path !== "/api/archive/remove" || !token) throw new WorktreeRequestError(400, "Invalid request");
+        await this.remove(workspaceIds, token);
+        return ok;
+      }) };
+    } catch (error) {
+      const status = error instanceof z.ZodError ? 400 :
+        error instanceof WorktreeRequestError ? error.statusCode : 409;
+      return { status, body: { error: "archive_failed", message: error instanceof Error ? error.message : "Archive failed" } };
+    }
+  }
+
+  private busy(id: string) {
+    return this.runtime.isBusy(id) || this.agents.isAwaiting(id);
+  }
+
+  private async archive(id: string, stop: boolean, delay: boolean) {
+    const live = this.runtime.peekSession(id);
+    const imported = this.folders.listImportedSessions({ includeArchived: true }).find(s => s.id === id);
+    const session = live ?? imported;
+    if (!session) throw new WorktreeRequestError(404, "Chat not found");
+    if (this.runtime.isArchived(id)) return;
+    this.refuseShared(id);
+    if (!stop && this.busy(id)) throw new WorktreeRequestError(409, "This task is running");
+    if (this.agents.isAwaiting(id)) await this.agents.stopWaiting(id);
+    if (live) await this.agents.archiveChat(id);
+    else await this.agents.setImportedArchived(id, true);
+    const folder = this.folders.getWorkspace(session.workspaceId);
+    if (!delay || !folder?.worktree || folder.archivedAt) return;
+    const pending = { chatId: id, at: Date.now() + 10_000 };
+    await this.folders.scheduleRelease(folder.id, pending);
+    this.schedule(folder.id, pending);
+  }
+
+  private schedule(folderId: string, pending: NonNullable<WorkspaceRecord["releaseAfter"]>) {
+    clearTimeout(this.timers.get(folderId));
+    const timer = setTimeout(() => {
+      this.timers.delete(folderId);
+      void this.serial(async () => {
+        const folder = this.folders.getWorkspace(folderId);
+        if (folder?.archivedAt || folder?.releaseAfter?.at !== pending.at) return;
+        if (this.runtime.isArchived(pending.chatId)) {
+          this.refuseShared(pending.chatId);
+          const result = await this.trees.archive(folderId, { idleOnly: true });
+          if (result.status === "archived") return;
+        }
+        await this.folders.scheduleRelease(folderId, undefined);
+      }).catch(error => console.warn("Kept checkout after archiving chat", error));
+    }, Math.max(0, pending.at - Date.now()));
+    this.timers.set(folderId, timer.unref());
+  }
+
+  private async restore(id: string) {
+    const live = this.runtime.peekSession(id);
+    const imported = this.folders.listImportedSessions({ includeArchived: true }).find(s => s.id === id);
+    const session = live ?? imported;
+    if (!session) throw new WorktreeRequestError(404, "Chat not found");
+    if (!this.runtime.isArchived(id)) return;
+    this.refuseShared(id);
+    const folder = this.folders.getWorkspace(session.workspaceId);
+    if (folder) {
+      clearTimeout(this.timers.get(folder.id));
+      this.timers.delete(folder.id);
+      if (folder.releaseAfter) await this.folders.scheduleRelease(folder.id, undefined);
+      if (folder.restoreBranch && folder.worktree) {
+        const present = await lstat(folder.cwd).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+          return null;
+        });
+        if (!present) await this.trees.restoreCheckout(folder);
+        else await assertOwned({ ...folder.worktree, ownerId: folder.id, path: folder.cwd });
+      }
+      if (folder.archivedAt) {
+        const opened = await this.folders.createWorkspace({ cwd: folder.cwd });
+        if (opened.workspace.id !== folder.id) throw new Error("The original folder is in use");
+      }
+      if (folder.restoreBranch) await this.folders.rememberCheckout(folder.id, undefined);
+    }
+    if (imported) await this.agents.setImportedArchived(id, false);
+    else await this.runtime.unarchiveSession(id);
+  }
+
+  private members(ids: string[]) {
+    const all = this.folders.listWorkspaces();
+    const first = all.find(w => w.id === ids[0]);
+    if (!first) throw new WorktreeRequestError(409, changed);
+    const members = first.git ? all.filter(w => w.git?.repositoryId === first.git?.repositoryId) : [first];
+    if (members.length !== new Set(ids).size || ids.some(id => !members.some(w => w.id === id))) throw new WorktreeRequestError(409, changed);
+    return members;
+  }
+
+  private async plan(ids: string[]) {
+    const members = this.members(ids);
+    const selected = new Set(members.map(w => w.id));
+    const sessions = this.runtime.listSessionSummaries();
+    // Moved imports keep their original location in the discovery index.
+    const loaded = new Set(sessions.map(s => s.sessionId));
+    const imports = this.folders.listImportedSessions().filter(s => !loaded.has(s.id));
+    const chats = [...new Set([
+      ...sessions.filter(s => selected.has(s.projectId === undefined ? s.workspaceId : s.projectId ?? "")).map(s => s.sessionId),
+      ...imports.filter(s => selected.has(s.workspaceId)).map(s => s.id),
+    ])].sort();
+    const running = chats.filter(id => this.busy(id));
+    const terminals = this.terminals.list().filter(t => selected.has(t.workspaceId) && t.status === "running").map(t => t.id).sort();
+    const release: string[] = [];
+    for (const w of members) {
+      await this.trees.checkProjectRemoval(w);
+      if (w.worktree && !sessions.some(s => !chats.includes(s.sessionId) && isWithin(s.cwd, w.cwd)) &&
+          await this.trees.canRelease(w)) release.push(w.id);
+    }
+    for (const id of chats) this.refuseShared(id);
+    const token = createHash("sha256").update(JSON.stringify([
+      members.map(w => [w.id, w.cwd, w.git?.branch]), chats, running.map(id => [id, this.runtime.peekSession(id)?.activeTurnId]), terminals, release,
+    ])).digest("hex");
+    const keep = members.filter(w => w.worktree).length - release.length;
+    return { members, chats, terminals, release, summary: {
+      chats: chats.length, running: running.length, remove: release.length, keep, token,
+    } };
+  }
+
+  private async remove(ids: string[], token: string) {
+    const members = this.members(ids);
+    const unlock = members.map(w => this.removing.hold(w.cwd, !!w.worktree));
+    try {
+      const plan = await this.plan(ids);
+      if (plan.summary.token !== token) throw new WorktreeRequestError(409, changed);
+      for (const id of plan.chats) await this.archive(id, true, false);
+      const exited = plan.terminals.map(id => this.terminals.exited(id));
+      for (const id of plan.terminals) this.terminals.kill(id);
+      await Promise.all(exited);
+      for (const w of members) await this.hide(w, plan.release.includes(w.id));
+    } finally {
+      for (const release of unlock) release();
+    }
+  }
+
+  private async hide(w: WorkspaceRecord, release: boolean) {
+    clearTimeout(this.timers.get(w.id));
+    this.timers.delete(w.id);
+    if (release) {
+      try {
+        const result = await this.trees.archive(w.id, { idleOnly: true });
+        if (result.status === "archived") return;
+      } catch (error) {
+        // A failed git cleanup must not strand the remaining project entries.
+        await this.trees.checkProjectRemoval(w);
+        console.warn("Kept checkout during project removal", error);
+      }
+    }
+    await this.folders.archiveWorkspace(w.id);
+  }
+}

@@ -346,6 +346,9 @@ export const WorkspaceRecordSchema = z.object({
   updatedAt: z.string().datetime(),
   archivedAt: z.string().datetime().optional(),
   worktree: WorkspaceWorktreeSchema.optional(),
+  /** Local branch retained when the sidebar releases a clean checkout. */
+  restoreBranch: z.string().min(1).optional(),
+  releaseAfter: z.object({ chatId: z.string(), at: z.number() }).optional(),
   /** The original app-generated branch, until the first message claims it. */
   pendingBranch: PlaceholderBranchSchema.optional(),
   git: WorkspaceGitSchema.optional(),

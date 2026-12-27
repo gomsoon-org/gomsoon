@@ -2968,6 +2968,61 @@ dialog.gm-dialog[open] {
 .gm-recovery-group input { accent-color: var(--gm-accent); }
 .gm-recovery-group small { display: block; color: var(--gm-muted); }
 
+.gm-archive-toast {
+  position: fixed;
+  z-index: 10000;
+  inset: auto auto calc(20px + env(safe-area-inset-bottom)) 50%;
+  transform: translateX(-50%);
+  width: min(380px, calc(100% - 32px));
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 15px;
+  background: var(--bg-popover, #252525);
+  color: var(--gm-ink);
+  border: 1px solid var(--gm-border);
+  border-radius: 14px;
+  box-shadow: 0 8px 36px #0006;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.gm-archive-toast button {
+  background: transparent;
+  border: none;
+  color: var(--gm-accent-ink, #9ae7d8);
+  padding: 8px 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gm-archive-toast button span { margin-left: 8px; }
+
+.gm-dialog:has(.gm-archive-actions) {
+  width: min(420px, calc(100vw - 28px));
+}
+.gm-dialog-card:has(.gm-archive-actions) {
+  background: #252525;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.gm-dialog-card:has(.gm-archive-actions) .gm-dialog-header {
+  border: 0;
+  padding-bottom: 0;
+}
+.gm-dialog-card:has(.gm-archive-actions) .gm-dialog-header button { display: none; }
+.gm-archive-actions { gap: 6px; }
+.gm-archive-actions .gm-ghost-btn {
+  min-height: 38px;
+  background: #3b3b3b;
+  padding: 8px 12px;
+  border: 0;
+  color: white;
+  font-size: 13px;
+  font-weight: 600;
+}
+.gm-archive-actions .gm-delete-submit { background: #914b3d; }
+
 .gm-dialog-surface {
   border: 1px solid var(--gm-border-strong);
   border-radius: 14px;
