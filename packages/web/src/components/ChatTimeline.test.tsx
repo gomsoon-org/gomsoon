@@ -447,7 +447,7 @@ describe("question visibility", () => {
   });
 });
 
-it("shows six input rows and one collapsed activity count, keeping failures visible", () => {
+it("starts with one input row and one collapsed activity count, keeping failures visible", () => {
   const html = render({ messages: [{
     id: "a", role: "assistant", text: "", timestamp: T(1), streaming: true, attachments: [],
     toolCalls: [
@@ -456,7 +456,7 @@ it("shows six input rows and one collapsed activity count, keeping failures visi
       { id: "3", name: "Bash", status: "error", summary: "failed command" },
     ],
   }] });
-  expect(html).toContain('rows="6"');
+  expect(html).toContain('rows="1"');
   expect(html).toContain("Working · 3 actions");
   expect(html).toMatch(/<details class="ws-activity">/);
   expect(html).toContain("failed command");

@@ -825,13 +825,13 @@ export function ChatTimeline({
             onFiles={addFiles}
             sendKey={followUps.sendKey}
             onSubmit={opposite => void handleSubmit(opposite ? otherBehavior(followUps.behavior) : followUps.behavior)}
-            placeholder={`${
-              busy
-                ? `Add a follow-up for ${PROVIDER_LABELS[session.provider]}…`
-                : session.nativeId && !switching
-                  ? `Continue this ${providerLabel} session…`
-                  : `Message ${providerLabel}…`
-            } (${shortcutKeys.default} to send, ${shortcutKeys.newline} for newline)`}
+            placeholder={busy
+              ? `Add a follow-up for ${PROVIDER_LABELS[session.provider]}…`
+              : session.nativeId && !switching
+                ? `Continue this ${providerLabel} session…`
+                : `Message ${providerLabel}…`
+            }
+            shortcutHint={`${shortcutKeys.default} to send, ${shortcutKeys.newline} for newline`}
           />
           <div className={`ws-composer-bar${busy ? " busy" : ""}`}>
             <div className="ws-composer-pills">
