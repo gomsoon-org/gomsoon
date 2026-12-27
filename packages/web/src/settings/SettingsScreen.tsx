@@ -196,6 +196,7 @@ export function SettingsScreen({
   const [host, setHost] = useState("127.0.0.1");
   const [port, setPort] = useState("7420");
   const [appendSystemPrompt, setAppendSystemPrompt] = useState("");
+  const [resumeOnStartup, setResumeOnStartup] = useState(true);
   const [agentToolsEnabled, setAgentToolsEnabled] = useState(true);
   const [catalogRefreshTimeoutMs, setCatalogRefreshTimeoutMs] = useState("15000");
   const [relayUrl, setRelayUrl] = useState("");
@@ -282,6 +283,7 @@ export function SettingsScreen({
     setHost(cfg.host);
     setPort(String(cfg.port));
     setAppendSystemPrompt(cfg.appendSystemPrompt);
+    setResumeOnStartup(cfg.resumeOnStartup ?? true);
     setAgentToolsEnabled(cfg.agentTools.enabled);
     setCatalogRefreshTimeoutMs(String(cfg.catalogRefreshTimeoutMs));
     setRelayUrl(cfg.relayUrl ?? "");
@@ -542,6 +544,7 @@ export function SettingsScreen({
       host,
       port: Number.isInteger(portNum) ? portNum : configBaseline.port,
       appendSystemPrompt,
+      resumeOnStartup,
       agentToolsEnabled,
       catalogRefreshTimeoutMs:
         Number.isInteger(timeoutNum) && timeoutNum > 0
@@ -555,6 +558,7 @@ export function SettingsScreen({
       baseline: configBaseline,
     });
   }, [
+    resumeOnStartup,
     agentToolsEnabled,
     appendSystemPrompt,
     catalogRefreshTimeoutMs,
@@ -591,6 +595,7 @@ export function SettingsScreen({
       host,
       port: Number(port),
       appendSystemPrompt,
+      resumeOnStartup,
       agentToolsEnabled,
       catalogRefreshTimeoutMs: Number(catalogRefreshTimeoutMs),
       relayUrl,
@@ -1899,6 +1904,15 @@ export function SettingsScreen({
                 </div>
 
                 <LoginItemRow className={rowClass("ctrl-daemon-login")} />
+                <div className={rowClass("ctrl-daemon-resume")} data-control-id="ctrl-daemon-resume" tabIndex={-1}>
+                  <div>
+                    <div className="gm-setting-label">Resume chats on restart</div>
+                    <div className="gm-setting-desc">
+                      Continue chats that were running when Gomsoon stopped. Turn off to choose chats each time.
+                    </div>
+                  </div>
+                  <ToggleSwitch label="Resume chats on restart" checked={resumeOnStartup} onChange={setResumeOnStartup} />
+                </div>
               </div>
             )}
 

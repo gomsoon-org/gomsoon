@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.10",
+    date: "2026-12-27",
+    summary: "Open local files and folders from chat on your Mac.",
+    changes: [
+      "Click a link to open an HTML mockup, PDF, image or document in its default app. Gomsoon shows unsupported files in Finder.",
+      "Links keep their destination even when the path includes spaces or parentheses inside angle brackets.",
+      "On your phone or in a browser, copy the Mac path from the message.",
+    ],
+  },
+  {
     version: "0.1.9",
     date: "2026-12-27",
     summary: "Switch to another AI in the middle of a chat.",

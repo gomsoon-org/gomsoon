@@ -1,6 +1,6 @@
 /**
  * The sidebar keeps one project per workspace folder. Folders of the same git repository are
- * drawn together: the repository once, with a header for each branch.
+ * drawn together: one repository heading above all its chats.
  */
 import { accountOrderScopeId, type WorkspaceGit, type WorkspaceRecord } from "@gomsoon/protocol";
 

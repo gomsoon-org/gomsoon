@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, Notification, powerMonitor, shell } from "electron";
 import { resolveGomsoonHome, startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
+import { openLocalLink } from "./local-links.js";
 import { openOutside } from "./external-links.js";
 import { logToFile } from "./log-file.js";
 import { loginItemFor, startedAtLogin } from "./login-item.js";
@@ -88,11 +89,18 @@ async function createMainWindow(daemonPort: number): Promise<void> {
   });
 
   const devUrl = process.env["GOMSOON_WEB_DEV_URL"];
-  if (devUrl) {
-    await window.loadURL(devUrl);
-  } else {
-    await window.loadURL(`http://127.0.0.1:${daemonPort}/`);
-  }
+  const page = devUrl || `http://127.0.0.1:${daemonPort}/`;
+  const origin = new URL(page).origin;
+  window.webContents.ipc.on("gomsoon:local-link", (event, path: unknown) => {
+    const frame = event.senderFrame;
+    if (!frame || frame !== window.webContents.mainFrame || new URL(frame.url).origin !== origin) return;
+    void openLocalLink(path, shell).catch((error: unknown) => {
+      if (!window.isDestroyed()) {
+        void dialog.showMessageBox(window, { type: "error", message: "Cannot open local link", detail: String(error) });
+      }
+    });
+  });
+  await window.loadURL(page);
 
   if (pendingDeepLinkUrl) {
     const url = pendingDeepLinkUrl;

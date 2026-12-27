@@ -568,6 +568,7 @@ export const DaemonConfigSchema = z.object({
     .default({}),
   providers: z.record(ChatSessionProviderSchema, ProviderConfigSchema).default({}),
   agentProfiles: z.array(AgentProfileSchema).default([]),
+  resumeOnStartup: z.boolean().optional(),
   catalogRefreshTimeoutMs: z.number().int().positive().default(15_000),
   agentTools: AgentToolsConfigSchema.default({}),
   notifications: NotificationPreferencesSchema.default({}),
@@ -839,6 +840,7 @@ export const OriginalChatFolderSchema = z.object({
 
 export const ChatSessionStateSchema = z.object({
   newWorktreeOnSend: z.literal(true).optional(),
+  restartRecovery: z.enum(["automatic", "manual", "queued"]).optional(),
   sessionId: z.string().min(1),
   workspaceId: z.string().min(1),
   /** Missing in legacy records. Null explicitly means unassigned. */
@@ -1035,6 +1037,7 @@ export const RedactedDaemonConfigSchema = z.object({
   relayUrl: RelayUrlSchema.optional(),
   providers: z.record(ChatSessionProviderSchema, RedactedProviderConfigSchema).default({}),
   agentProfiles: z.array(AgentProfileSchema).default([]),
+  resumeOnStartup: z.boolean().optional(),
   catalogRefreshTimeoutMs: z.number().int().positive(),
   agentTools: AgentToolsConfigSchema.default({}),
   notifications: NotificationPreferencesSchema.default({}),
@@ -1057,6 +1060,7 @@ export const DaemonConfigPatchSchema = z.object({
   host: z.string().trim().min(1).optional(),
   appendSystemPrompt: z.string().optional(),
   relayUrl: RelayUrlSchema.nullable().optional(),
+  resumeOnStartup: z.boolean().optional(),
   catalogRefreshTimeoutMs: z.number().int().positive().optional(),
   providers: z.record(ChatSessionProviderSchema, ProviderConfigPatchSchema).optional(),
 });

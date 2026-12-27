@@ -55,6 +55,45 @@ function makeController(pinnedIds: string[]): SidebarSyncController {
   };
 }
 
+function repositoryFixture() {
+  const controller = makeController([]);
+  const { catalog, sidebarState } = controller;
+  catalog.projects.push({ id: "empty", name: "empty", path: "/repos/empty" });
+  catalog.workspaces.push(
+    { ...catalog.workspaces[0]!, id: "second", projectId: "p-site" },
+    { ...catalog.workspaces[0]!, id: "third", projectId: "p-site", name: "Review changes" },
+  );
+  const places = new Map<string, GitPlace>();
+  for (const project of catalog.projects) {
+    const linked = project.id !== "p-gomsoon";
+    places.set(project.id, {
+      managed: linked,
+      git: { repositoryId: "repo:gomsoon", repository: "gomsoon", branch: linked ? project.name : "main", root: true, linked },
+    });
+  }
+  return { controller: { ...controller, projected: projectSidebarView(catalog, sidebarState) }, places };
+}
+
+describe("Repository session list", () => {
+  it("lists every chat directly, including duplicate titles, without empty checkout rows", () => {
+    const html = renderToStaticMarkup(<Sidebar {...repositoryFixture()} />);
+    const repo = html.split('<section aria-label="gomsoon">')[1]!.split("</section>")[0]!;
+    expect(repo.match(/class="sb-row-title">Fix OAuth refresh/g)).toHaveLength(2);
+    expect(repo).toContain("Review changes");
+    expect(repo).toContain('title="gomsoon / website"');
+    expect(repo).not.toMatch(/>main<|>website<|>empty<|No chats/);
+  });
+
+  it("shows a single empty state when all checkouts are empty", () => {
+    const { controller, places } = repositoryFixture();
+    controller.catalog.workspaces.length = 0;
+    const projected = projectSidebarView(controller.catalog, controller.sidebarState);
+    const html = renderToStaticMarkup(<Sidebar controller={{ ...controller, projected }} places={places} />);
+    const repo = html.split('<section aria-label="gomsoon">')[1]!.split("</section>")[0]!;
+    expect(repo.match(/No chats/g)).toHaveLength(1);
+  });
+});
+
 describe("Pinned chat display and move destinations", () => {
   it("shows project/Recents membership in Pinned while keeping chats visible in their original lists", () => {
     const controller = makeController(["w-proj", "w-recent"]);
