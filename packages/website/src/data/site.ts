@@ -13,6 +13,18 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.18",
+    date: "2026-12-27",
+    summary: "Pick skills and files, start in a new worktree and steer a running chat.",
+    changes: [
+      "Type / for skills and custom commands or @ for file paths. Add several skills to one message. The message box grows as you type.",
+      "Find recent projects or browse folders on your Mac. When you add a Git repository, the first message creates a worktree unless you choose Main folder.",
+      "Expand the activity summary to see commands. Failures and approval requests stay visible. The sidebar now recognizes more unanswered questions.",
+      "Send instructions during a supported turn or queue a follow-up. Paired devices share the queue.",
+      "Chats get a title from the first task. On upgrade, Gomsoon can rename older chats that still show a first-message preview. Naming sends up to 8,000 characters of the first task to the configured provider and uses your account allowance.",
+    ],
+  },
+  {
     version: "0.1.14",
     date: "2026-12-27",
     summary: "See which chats need your attention in the sidebar.",
