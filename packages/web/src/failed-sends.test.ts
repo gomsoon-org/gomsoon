@@ -30,6 +30,27 @@ describe("FailedSends", () => {
   });
 });
 
+it("reuses the ID when a failed follow-up is retried the other way", () => {
+  const sends = new FailedSends();
+  const steered = { prompt: "and the docs", behavior: "steer" };
+  const id = sends.requestId("a", steered);
+  sends.failed("a", steered, id);
+  expect(sends.requestId("a", { ...steered, behavior: "queue" })).toBe(id);
+});
+
+it("counts a follow-up that was queued, or sent on from the queue, as arrived", () => {
+  for (const recorded of [
+    (id: string) => ({ queue: [{ id, prompt: "Fix it" }] }),
+    (id: string) => ({ followUpReceipts: [id] }),
+  ]) {
+    const sends = new FailedSends();
+    const id = sends.requestId("a", input);
+    sends.failed("a", input, id);
+    const chat = { sessionId: "a", messages: [], ...recorded(id) } as unknown as ChatSessionState;
+    expect(sends.takeRecorded(chat)).toBe("Fix it");
+  }
+});
+
 describe("withoutSentDraft", () => {
   it("empties the box only while it still holds what was sent", () => {
     expect(withoutSentDraft({ a: "go ", b: "go" }, "a", "go")).toEqual({ a: "", b: "go" });

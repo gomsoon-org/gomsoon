@@ -7,6 +7,9 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   ACCESS_RANK,
+  FollowUpSettingsSchema,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  type FollowUpAction,
   ChatSessionStateSchema,
   OriginalChatFolderSchema,
   accountOrderScopeId,
@@ -321,6 +324,8 @@ interface TurnInput {
 }
 
 interface ActiveTurnRun {
+  steer?: (prompt: string) => Promise<"accepted" | "unsupported" | "unknown">;
+  input?: TurnInput;
   /** Bound to the first launch, never to a quota retry or a different account. */
   onFirstLaunch?: (launch: NamingLaunch) => void;
   turnId: string;
@@ -806,6 +811,7 @@ const PLUGIN_NOTES_KEPT = 100;
 function cloneState(state: ChatSessionState): ChatSessionState {
   return {
     ...state,
+    ...(state.queue ? {queue: structuredClone(state.queue)} : {}),
     ...(state.originalFolder ? { originalFolder: { ...state.originalFolder } } : {}),
     pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
     quotaWait: state.quotaWait ? { ...state.quotaWait } : null,
@@ -1089,6 +1095,17 @@ export class ChatRuntimeManager {
       // Directory empty or unreadable.
     }
     const runtime = new ChatRuntimeManager(sessionsDir, options, loaded);
+    const stored = await readFile(join(options.homeDir, "follow-ups.json"), "utf8").catch(() => null);
+    if (stored) runtime.followUpSettings = FollowUpSettingsSchema.parse(JSON.parse(stored));
+    for (const state of runtime.sessions.values()) {
+      state.followUpSettings = runtime.followUpSettings;
+      if (state.pendingSteers?.length) {
+        state.deliveryUnknown = true;
+        state.queuePaused = true;
+        delete state.pendingSteers;
+      }
+      if (state.queue?.length && !state.restartRecovery) state.queuePaused = true;
+    }
     for (const [id, folder] of retained) runtime.retained.set(id, folder);
     // Persist manual offers before exposing the daemon, including after a crash.
     for (const original of loaded) {
@@ -1728,6 +1745,7 @@ export class ChatRuntimeManager {
       const raced = this.sessions.get(sessionId);
       if (raced) return raced;
       if (!state) return null;
+      state.followUpSettings = this.followUpSettings;
       this.sessions.set(sessionId, state);
       return state;
     })().finally(() => {
@@ -1836,6 +1854,7 @@ export class ChatRuntimeManager {
       updatedAt: now,
     });
 
+    state.followUpSettings = this.followUpSettings;
     this.sessions.set(sessionId, state);
     await this.persistSession(state);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
@@ -1858,11 +1877,244 @@ export class ChatRuntimeManager {
     }
   }
 
-  async sendTurn(
+  private followUpSettings: NonNullable<ChatSessionState["followUpSettings"]> = {
+    behavior: "steer", sendKey: "enter",
+  };
+  private readonly followUpLocks = new Map<string, Promise<void>>();
+
+  // Serialize admissions from multiple devices, never the lifetime of a provider turn.
+  private async serial<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const prior = this.followUpLocks.get(key);
+    let release!: () => void;
+    const done = new Promise<void>(resolve => { release = resolve; });
+    this.followUpLocks.set(key, done);
+    try {
+      if (prior) await prior;
+      return await work();
+    } finally {
+      release();
+      if (this.followUpLocks.get(key) === done) this.followUpLocks.delete(key);
+    }
+  }
+
+  private async publishQueue(state: ChatSessionState): Promise<void> {
+    this.bumpRevision(state);
+    await this.persistSession(state);
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
+  }
+
+  async followUp(id: string, action: FollowUpAction): Promise<ChatSessionState> {
+    const stops = this.stopRequests.get(id);
+    return this.serial(action.action === "settings" ? "" : id, async () => {
+      const state = this.sessions.get(id);
+      if (!state) throw new ChatSessionNotFoundError(id);
+      if (this.disposed || this.deleting.has(id) || this.moving.has(id) || this.isArchived(id))
+        throw new ChatTurnConflictError(id);
+      if (action.action === "settings") {
+        const settings = FollowUpSettingsSchema.parse(action);
+        await writeJsonAtomic0600(join(this.options.homeDir, "follow-ups.json"), settings);
+        this.followUpSettings = settings;
+        for (const chat of this.sessions.values()) {
+          chat.followUpSettings = settings;
+          this.bumpRevision(chat);
+          this.emit({ type: "chat_session_updated", session: cloneState(chat) });
+        }
+      } else if (action.action === "resume") {
+        if (!state.queue?.length || stops !== this.stopRequests.get(id)) throw new ChatTurnConflictError(id);
+        await this.dispatchQueue(state, true);
+      } else {
+        const previous = state.queue;
+        if (!previous?.some(item => item.id === action.id)) throw new ChatTurnConflictError(id);
+        if (action.action === "edit" && !action.prompt &&
+            !previous.find(item => item.id === action.id)?.attachmentIds?.length)
+          throw new ChatTurnConflictError(id);
+        state.queue = action.action === "delete"
+          ? previous.filter(item => item.id !== action.id)
+          : previous.map(item => item.id === action.id ? { ...item, prompt: action.prompt } : item);
+        try { await this.publishQueue(state); }
+        catch (error) { state.queue = previous; throw error; }
+      }
+      return cloneState(state);
+    });
+  }
+
+  sendTurn(sessionId: string, request: SendTurnRequest,
+    options: { noWiderAccess?: boolean; recovery?: boolean } = {},
+  ): Promise<{ session: ChatSessionState; turnId: string }> {
+    const state = this.sessions.get(sessionId);
+    if (!state || options.recovery || (!request.behavior && !(options.noWiderAccess && state.queue?.length))) {
+      return this.startTurn(sessionId, request, options);
+    }
+    const stops = this.stopRequests.get(sessionId);
+    return this.serial(sessionId, async () => {
+      const duplicate = this.findSentTurn(state, request.clientRequestId);
+      if (duplicate) return duplicate;
+      const run = this.activeTurns.get(sessionId);
+      if (stops !== this.stopRequests.get(sessionId)) throw new ChatTurnStoppedError(sessionId);
+      if (!run && !state.queue?.length) return this.startTurn(sessionId, request, options);
+      if (this.disposed || this.sessions.get(sessionId) !== state || this.deleting.has(sessionId) ||
+          this.moving.has(sessionId) || this.isArchived(sessionId) || run?.cancelled)
+        throw new ChatTurnConflictError(sessionId);
+      this.refuseShared(state.cwd);
+      if (request.seen && request.seen.provider !== state.provider)
+        throw new ChatMovedError(state.mode ?? "auto", request.mode ?? "auto");
+      const settings = resolveSettings(state, request);
+      if (ACCESS_RANK[settings.mode] > ACCESS_RANK[state.mode ?? "auto"])
+        throw new ChatAccessChangedError(state.mode ?? "auto", settings.mode);
+      const id = request.clientRequestId ?? randomUUID();
+      const hold = request.attachmentIds?.length
+        ? await this.attachments.reserve(sessionId, request.attachmentIds) : undefined;
+      const previous = state.queue;
+      try {
+        if (stops !== this.stopRequests.get(sessionId) || this.sessions.get(sessionId) !== state)
+          throw new ChatTurnStoppedError(sessionId);
+        state.queue = [...(previous ?? []), { ...request, id, clientRequestId: id }];
+        await this.publishQueue(state);
+      } catch (error) {
+        state.queue = previous;
+        hold?.release();
+        throw error;
+      }
+      await hold?.commit().catch(() => undefined);
+      if (stops === this.stopRequests.get(sessionId) &&
+          (!run || request.behavior !== "queue" || (!this.activeTurns.has(sessionId) &&
+            state.status === "idle" && !state.queuePaused))) {
+        await this.dispatchQueue(state, true);
+      }
+      return { session: cloneState(state), turnId: `turn-${id}` };
+    });
+  }
+
+  private async dispatchQueue(state: ChatSessionState, immediate: boolean): Promise<void> {
+    const id = state.sessionId;
+    const queue = state.queue;
+    if (!queue?.length || this.disposed || this.sessions.get(id) !== state ||
+        this.deleting.has(id) || this.moving.has(id) || this.isArchived(id) ||
+        (!immediate && (state.queuePaused || this.activeTurns.has(id)))) return;
+    const stops = this.stopRequests.get(id);
+    const first = queue[0]!;
+    const group: typeof queue = [];
+    const files = new Set<string>();
+    const key = (item: typeof first) => JSON.stringify([item.provider ?? state.provider, resolveSettings(state, item)]);
+    for (const item of queue) {
+      if (key(item) !== key(first) || files.size + (item.attachmentIds?.length ?? 0) > MAX_ATTACHMENTS_PER_MESSAGE) break;
+      group.push(item);
+      for (const file of item.attachmentIds ?? []) files.add(file);
+    }
+    const prompt = group.map(item => item.prompt).filter(Boolean).join("\n\n");
+    const run = this.activeTurns.get(id);
+    if (run?.saving) await run.saving;
+    if (run?.cancelled || stops !== this.stopRequests.get(id)) return;
+    const previousReceipts = state.followUpReceipts;
+    const take = () => {
+      state.queue = queue.slice(group.length);
+      state.queuePaused = false;
+      state.followUpReceipts = [...(previousReceipts ?? []), ...group.map(item => item.id)];
+    };
+    const restore = () => {
+      state.queue = queue;
+      state.followUpReceipts = previousReceipts;
+      state.queuePaused = true;
+    };
+    try {
+      const same = key(first) === key({ id: "", prompt: "" });
+      if (run && this.activeTurns.get(id) === run && state.activeTurnId && state.status !== "idle" && state.status !== "error") {
+        if (run.waitingForQuota && !run.input) return;
+        // Do not interrupt a live turn for a queued request whose target has gone stale.
+        if (first.seen && first.seen.provider !== state.provider)
+          throw new ChatMovedError(state.mode ?? "auto", first.mode ?? "auto");
+        this.refuseShared(state.cwd);
+        const attached = files.size ? await this.attachments.resolve(id, [...files]) : [];
+        if (stops !== this.stopRequests.get(id) || run.cancelled) return;
+        const text = withAttachedFiles(prompt, attached.map(file => file.path));
+        if (state.pendingPermissions.length) this.clearSessionPendingPermissions(id, state);
+        const waiting = run.waitingForQuota && same;
+        const steer = same && !files.size && run.steer;
+        if (waiting || steer) {
+          // Persist the claim before writing to a live process. A crash or lost reply
+          // must never let automatic draining inject the same instruction twice.
+          take();
+          const message: ChatMessage = { id: `msg-${first.id}`, role: "user", text: prompt,
+            timestamp: new Date().toISOString(), streaming: false, toolCalls: [],
+            ...(attached.length ? { attachments: attached.map(toChatAttachment) } : {}) };
+          const assistant = state.messages.findLastIndex(m => m.streaming && m.role === "assistant");
+          state.messages.splice(assistant < 0 ? state.messages.length : assistant, 0, message);
+          const unknownBefore = state.deliveryUnknown;
+          // Persist uncertainty only on disk until the provider acknowledges delivery.
+          try {
+            await this.persistSession({ ...state, deliveryUnknown: true });
+          } catch (error) {
+            state.messages = state.messages.filter(m => m !== message);
+            throw error;
+          }
+          let result: "accepted" | "unsupported" | "unknown" = "unsupported";
+          if (!run.cancelled && this.activeTurns.get(id) === run) {
+            if (run.waitingForQuota && run.input) result = "accepted";
+            else if (steer && steer === run.steer) {
+              const answer = steer(text).catch(() => "unknown" as const);
+              // Claude can acknowledge only after a long tool call. Antigravity
+              // acknowledges at prompt end. Neither may block the next submission.
+              if (state.provider === "claude" || state.provider === "antigravity") {
+                const early = await Promise.race([answer, new Promise<null>(resolve => setTimeout(() => resolve(null), 100))]);
+                if (!early) {
+                  state.pendingSteers = [...(state.pendingSteers ?? []), first.id];
+                  void answer.then(outcome => this.serial(id, async () => {
+                    if (this.sessions.get(id) !== state || this.deleting.has(id)) return;
+                    state.pendingSteers = state.pendingSteers?.filter(item => item !== first.id);
+                    if (outcome !== "accepted") {
+                      state.deliveryUnknown = true;
+                      state.queuePaused = true;
+                    }
+                    await this.publishQueue(state);
+                  })).catch(() => console.warn("Could not save steering acknowledgement"));
+                  await this.publishQueue(state);
+                  return;
+                }
+                result = early;
+              } else result = await answer;
+            }
+          }
+          state.deliveryUnknown = result === "unknown" || (result === "unsupported" && unknownBefore);
+          if (result !== "unsupported") {
+            if (result === "accepted" && run.input) {
+              run.input.prompt += "\n\n" + text;
+              if (run.input.request) run.input.request += "\n\n" + text;
+            }
+            if (result === "unknown") state.queuePaused = true;
+            await this.publishQueue(state);
+            return;
+          }
+          state.messages = state.messages.filter(m => m !== message);
+          restore();
+          if (run.cancelled) { await this.publishQueue(state); return; }
+        }
+        await this.cancelTurn(id, "new_message", run.turnId, true);
+      }
+      if (run) await run.promise;
+      if (stops !== this.stopRequests.get(id) || this.disposed) {
+        state.queuePaused = true;
+        await this.publishQueue(state);
+        return;
+      }
+      take();
+      // A steer can arrive before the CLI has returned a resumable session ID.
+      // Rebuild context from the transcript in that case, just as on crash recovery.
+      await this.startTurn(id, { ...first, prompt, attachmentIds: [...files] }, {
+        noWiderAccess: true, claimed: true, recovery: !!run && !state.nativeId,
+      });
+    } catch (error) {
+      if (!state.messages.some(m => m.id === `msg-${first.id}`)) restore();
+      state.queuePaused = true;
+      if (this.sessions.get(id) === state) await this.publishQueue(state);
+      throw error;
+    }
+  }
+
+  private async startTurn(
     sessionId: string,
     request: SendTurnRequest,
     /** Set for a message that must not widen the chat's access; only a settings change does that. */
-    options: { noWiderAccess?: boolean; recovery?: boolean } = {},
+    options: { noWiderAccess?: boolean; recovery?: boolean; claimed?: boolean } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -1882,7 +2134,7 @@ export class ChatRuntimeManager {
     // No await when there is nothing to wait for: two copies must not both pass the checks below.
     const copySaving = () => this.savingCopy(sessionId, request.clientRequestId);
     while (copySaving()) await copySaving();
-    const alreadySent = this.findSentTurn(state, request.clientRequestId);
+    const alreadySent = options.claimed ? null : this.findSentTurn(state, request.clientRequestId);
     if (alreadySent) return alreadySent;
     if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
     const folder = this.options.resolveWorkspace(state.workspaceId)?.cwd;
@@ -1917,7 +2169,7 @@ export class ChatRuntimeManager {
         files = await this.attachments.resolve(sessionId, request.attachmentIds);
         // Reading the files yields, so the same message may have gone through meanwhile.
         while (copySaving()) await copySaving();
-        const sentWhileReading = this.findSentTurn(state, request.clientRequestId);
+        const sentWhileReading = options.claimed ? null : this.findSentTurn(state, request.clientRequestId);
         if (sentWhileReading) {
           hold.release();
           return sentWhileReading;
@@ -2039,6 +2291,7 @@ export class ChatRuntimeManager {
     };
 
     const previousRecovery = state.restartRecovery;
+    if (!options.recovery) delete state.deliveryUnknown;
     this.recoveryQueue.delete(state);
     delete state.restartRecovery;
     this.applySettings(state, { mode, model, reasoningEffort });
@@ -2190,6 +2443,8 @@ export class ChatRuntimeManager {
         else if (asksForReply(assistantMessage.text)) state!.sidebarOutcome = "needs_input";
         else if (!this.options.isOnScreen?.(sessionId)) state!.sidebarOutcome = "done";
       }
+      if (state!.queue?.length && (state!.status === "error" ||
+          (run.cancelled && run.cancelReason !== "daemon_restart"))) state!.queuePaused = true;
       state!.activeTurnId = null;
       state!.updatedAt = new Date().toISOString();
       this.bumpRevision(state!);
@@ -2203,6 +2458,10 @@ export class ChatRuntimeManager {
         this.activeTurns.delete(sessionId);
       }
       resolveRunDeferred();
+      if (!run.cancelled && state!.status === "idle" && state!.queue?.length) {
+        void this.serial(sessionId, () => this.dispatchQueue(state!, false))
+          .catch(() => console.warn("Chat queue paused after delivery failed"));
+      }
     });
 
     return { session: cloneState(state), turnId };
@@ -2221,6 +2480,9 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     clientRequestId: string | undefined,
   ): { session: ChatSessionState; turnId: string } | null {
+    if (clientRequestId && (state.followUpReceipts?.includes(clientRequestId) ||
+        state.queue?.some(item => item.id === clientRequestId)))
+      return { session: cloneState(state), turnId: `turn-${clientRequestId}` };
     if (!clientRequestId || !state.messages.some((m) => m.id === `msg-${clientRequestId}`)) {
       return null;
     }
@@ -2535,6 +2797,7 @@ export class ChatRuntimeManager {
           }),
         };
       }
+      run.input = input;
       const useRoutedAccounts =
         this.turnRouter !== undefined &&
         this.accountManager !== undefined &&
@@ -3255,6 +3518,8 @@ export class ChatRuntimeManager {
       "stream-json",
       "--verbose",
       "--include-partial-messages",
+      // Claude echoes a message sent on stdin once it reads it, which confirms a steer.
+      "--replay-user-messages",
     ];
     const permissionMode = CLAUDE_MODES[input.mode];
     args.push("--permission-mode", permissionMode);
@@ -3337,6 +3602,61 @@ export class ChatRuntimeManager {
       }
     };
 
+    // Steered messages that Claude has not said it read, by the uuid they were sent with.
+    const unread = new Map<string, (outcome: SteerOutcome) => void>();
+    let sawInit = false;
+    let inputClosed = false;
+    let awaitingFollowUp = false;
+    let followUpTimer: NodeJS.Timeout | undefined;
+    const steer = (prompt: string): Promise<SteerOutcome> => {
+      if (
+        inputClosed || run.cancelled || this.disposed || !child.stdin.writable ||
+        child.exitCode !== null || child.signalCode !== null ||
+        claudeSignals.rateLimitInfo?.status === "rejected"
+      ) {
+        return Promise.resolve("unsupported");
+      }
+      const uuid = randomUUID();
+      return new Promise((resolve) => {
+        unread.set(uuid, resolve);
+        writeNdjson(child, {
+          type: "user",
+          uuid,
+          // Read after the running tool calls finish, without interrupting them.
+          priority: "next",
+          parent_tool_use_id: null,
+          message: { role: "user", content: [{ type: "text", text: prompt }] },
+        });
+      });
+    };
+    const offerSteer = () => {
+      if (sawInit && nativeInitPassed && !inputClosed && !run.cancelled) run.steer = steer;
+    };
+    const closeInput = () => {
+      inputClosed = true;
+      clearTimeout(followUpTimer);
+      if (run.steer === steer) run.steer = undefined;
+      try {
+        child.stdin.end();
+      } catch {
+        // ignore
+      }
+    };
+    const markRead = (uuid: unknown) => {
+      if (typeof uuid !== "string") return;
+      const settle = unread.get(uuid);
+      if (!settle) return;
+      unread.delete(uuid);
+      settle("accepted");
+      sawToolSinceLastText = true;
+      if (awaitingFollowUp) {
+        // Another turn has begun, and it needs a result of its own.
+        awaitingFollowUp = false;
+        sawResult = false;
+        clearTimeout(followUpTimer);
+      }
+    };
+
     const buildClaudeFailure = (message: string, exitCode: number | null): ProviderTurnFailure =>
       new ProviderTurnFailure({
         provider: "claude",
@@ -3374,6 +3694,7 @@ export class ChatRuntimeManager {
         child,
         (msg) => {
           if (settled) return;
+          if (msg["type"] === "user" && msg["isReplay"] === true) markRead(msg["uuid"]);
           if (msg["type"] === "ai-title") this.providerTitle(state, msg["aiTitle"]);
           if (state.pendingDirectoryChange && msg["type"] === "system" && msg["subtype"] === "init" &&
               directoryMismatch(msg["cwd"], state.cwd)) {
@@ -3440,9 +3761,14 @@ export class ChatRuntimeManager {
                     if (producedAnyOutput) {
                       commitNativeIdIfReady();
                     }
+                    offerSteer();
                   },
                 );
               }
+            }
+            if (msg["subtype"] === "init") {
+              sawInit = true;
+              offerSteer();
             }
             return;
           }
@@ -3613,11 +3939,21 @@ export class ChatRuntimeManager {
             } else if (!streamedViaDeltas && !assistantMessage.text && typeof msg["result"] === "string") {
               appendWithStepBreak(msg["result"]);
             }
-            try {
-              child.stdin.end();
-            } catch {
-              // ignore
+            awaitingFollowUp = false;
+            if (Array.isArray(msg["user_message_uuids"])) msg["user_message_uuids"].forEach(markRead);
+            const abandoned = hasFailureSignal || run.cancelled;
+            if (unread.size > 0 && !abandoned) {
+              // A message Claude has not read yet starts a turn of its own, which may ask for
+              // permission, so stdin stays open for it.
+              awaitingFollowUp = true;
+              sawToolSinceLastText = true;
+              clearTimeout(followUpTimer);
+              followUpTimer = setTimeout(closeInput, CLAUDE_STEER_PICKUP_MS);
+              return;
             }
+            closeInput();
+            // Claude would still run a message queued behind a stopped or failed turn.
+            if (unread.size > 0) void terminateProcessGroup(child, 200);
           }
         },
         (oversizedErr) => {
@@ -3692,6 +4028,11 @@ export class ChatRuntimeManager {
         message: { role: "user", content },
       });
     }).finally(async () => {
+      inputClosed = true;
+      clearTimeout(followUpTimer);
+      if (run.steer === steer) run.steer = undefined;
+      for (const settle of unread.values()) settle("unknown");
+      unread.clear();
       await terminateProcessGroup(child, 300);
       if (run.child === child) {
         run.child = undefined;
@@ -3776,6 +4117,9 @@ export class ChatRuntimeManager {
         codexNativePersisted = true;
       }
     };
+    let turnOver = false;
+    let steered = false;
+    const steering = new Set<Promise<SteerOutcome>>();
 
     const extractCodexFailure = (
       errObj: Record<string, unknown> | null,
@@ -3832,6 +4176,36 @@ export class ChatRuntimeManager {
       });
     };
 
+    const steer = (prompt: string): Promise<SteerOutcome> => {
+      if (
+        turnOver || closedError || run.cancelled || this.disposed || !child.stdin.writable ||
+        child.exitCode !== null || child.signalCode !== null
+      ) {
+        return Promise.resolve("unsupported");
+      }
+      steered = true;
+      const sent: Promise<SteerOutcome> = sendRpc("turn/steer", {
+        threadId: activeThreadId,
+        input: codexInput(prompt, []),
+        // Codex refuses the message when this is no longer the running turn.
+        expectedTurnId: activeTurnId,
+      }).then(
+        () => "accepted" as const,
+        (err: unknown) => {
+          // Only an answer that refuses the request proves the message did not arrive.
+          const code = err instanceof ProviderTurnFailure ? err.signal.codex?.rpcErrorCode : undefined;
+          return code !== undefined && RPC_REFUSALS.has(code) ? "unsupported" : "unknown";
+        },
+      );
+      steering.add(sent);
+      void sent.then(() => steering.delete(sent));
+      return sent;
+    };
+    const endSteering = () => {
+      turnOver = true;
+      if (run.steer === steer) run.steer = undefined;
+    };
+
     run.cancelHook = () => {
       if (activeThreadId && activeTurnId) {
         writeNdjson(child, {
@@ -3872,6 +4246,7 @@ export class ChatRuntimeManager {
         // Also handle codex exec --json error / turn.failed payloads if emitted on stdout
         if (msg["type"] === "error" || msg["type"] === "turn.failed") {
           const errObj = isRecord(msg["error"]) ? msg["error"] : msg;
+          endSteering();
           rejectTurnDone(
             extractCodexFailure(errObj, "Codex turn failed", {
               execEventType: msg["type"],
@@ -3971,6 +4346,8 @@ export class ChatRuntimeManager {
         if (method === "item/started" || method === "item/completed") {
           const item = isRecord(params["item"]) ? params["item"] : null;
           if (!item || typeof item["type"] !== "string") return;
+          // The answer to a steered message starts a paragraph of its own.
+          if (steered && item["type"] === "userMessage") sawToolSinceLastText = true;
           if (!CODEX_TOOL_ITEM_TYPES.has(item["type"])) return;
 
           commitCodexNativeId();
@@ -4007,6 +4384,7 @@ export class ChatRuntimeManager {
         }
 
         if (method === "turn/completed") {
+          endSteering();
           const turn = isRecord(params["turn"]) ? params["turn"] : {};
           if (turn["status"] === "failed") {
             const errObj = isRecord(turn["error"]) ? turn["error"] : null;
@@ -4162,11 +4540,18 @@ export class ChatRuntimeManager {
         isRecord(turnStartRes) && isRecord(turnStartRes["turn"]) ? turnStartRes["turn"] : null;
       if (turnObj && typeof turnObj["id"] === "string") {
         activeTurnId = turnObj["id"];
+        // The turn may have ended in the same read as this answer.
+        if (!turnOver && !closedError && !run.cancelled) run.steer = steer;
       }
 
       await turnDone;
       commitCodexNativeId();
     } finally {
+      endSteering();
+      // Codex may still be answering a steer sent just before the turn ended.
+      if (steering.size > 0 && !run.cancelled && !closedError) {
+        await Promise.race([Promise.all(steering), new Promise((r) => setTimeout(r, CODEX_STEER_ANSWER_MS))]);
+      }
       await terminateProcessGroup(child, 300);
       if (run.child === child) {
         run.child = undefined;
@@ -4595,6 +4980,7 @@ export class ChatRuntimeManager {
       });
     };
 
+    // Gemini has no concurrent prompt contract. Antigravity supports one below.
     run.cancelHook = () => {
       if (acpSessionId) {
         writeNdjson(child, {
@@ -4952,7 +5338,7 @@ export class ChatRuntimeManager {
         });
       }
 
-      await sendRpc("session/prompt", {
+      let activePrompt = sendRpc("session/prompt", {
         sessionId: acpSessionId,
         prompt: await acpPrompt(
           recoveredPrompt ?? execOpts.promptOverride ?? input.prompt,
@@ -4960,10 +5346,30 @@ export class ChatRuntimeManager {
           caps,
         ),
       });
+      // Antigravity yields the open prompt when it takes another on the same
+      // session. Keep the process alive through the most recent prompt.
+      if (provider === "antigravity") {
+        run.steer = (text) => {
+          if (run.cancelled || closedError || !child.stdin.writable) return Promise.resolve("unsupported");
+          const next = sendRpc("session/prompt", {
+            sessionId: acpSessionId, prompt: [{ type: "text", text }],
+          });
+          activePrompt = Promise.all([activePrompt, next]);
+          // A concurrent request may fail before the preceding prompt ends.
+          void activePrompt.catch(() => undefined);
+          return next.then(() => "accepted" as const, () => "unknown" as const);
+        };
+      }
+      for (;;) {
+        const current = activePrompt;
+        await current;
+        if (current === activePrompt) break;
+      }
       commitAcpNativeId();
       const refused = execOpts.quotaGate?.take();
       if (refused) throw new AgyQuotaError(refused);
     } finally {
+      run.steer = undefined;
       await terminateProcessGroup(child, 300);
       if (run.child === child) {
         run.child = undefined;
@@ -4972,3 +5378,12 @@ export class ChatRuntimeManager {
     }
   }
 }
+
+type SteerOutcome = Awaited<ReturnType<NonNullable<ActiveTurnRun["steer"]>>>;
+
+/** How long Claude has, after a result, to start on a message it had not read. */
+const CLAUDE_STEER_PICKUP_MS = 10_000;
+/** How long an ended Codex turn waits for the answer to a steer still on its way. */
+const CODEX_STEER_ANSWER_MS = 1_000;
+/** JSON-RPC codes for a request the server turned down without acting on it. */
+const RPC_REFUSALS: ReadonlySet<number> = new Set([-32600, -32601, -32602]);
