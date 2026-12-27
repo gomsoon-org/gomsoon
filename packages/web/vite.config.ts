@@ -1,3 +1,4 @@
+import { cp } from "node:fs/promises";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
@@ -8,7 +9,15 @@ const daemonTarget =
 
 export default defineConfig({
   base: "./",
-  plugins: [react()],
+  plugins: [react(), {
+    name: "offline-pdf-assets",
+    async writeBundle({ dir }) {
+      if (!dir) return;
+      for (const folder of ["cmaps", "standard_fonts", "wasm"]) {
+        await cp(`node_modules/pdfjs-dist/${folder}`, `${dir}/pdf-assets/${folder}`, { recursive: true });
+      }
+    },
+  }],
   server: {
     proxy: {
       "/api": {

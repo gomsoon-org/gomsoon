@@ -39,7 +39,9 @@ const at = argv.indexOf("--mcp-config");
 const config = at >= 0 ? JSON.parse(argv[at + 1]) : null;
 const server = config?.mcpServers?.gomsoon ?? null;
 const token = process.env.GOMSOON_MCP_TOKEN ?? null;
-appendFileSync(process.env.FAKE_LOG, JSON.stringify({ cli: "claude", argv, token, url: server?.url ?? null }) + "\\n");
+const sessionId = process.env.GOMSOON_SESSION_ID ?? null;
+const workspaceId = process.env.GOMSOON_WORKSPACE_ID ?? null;
+appendFileSync(process.env.FAKE_LOG, JSON.stringify({ cli: "claude", argv, token, sessionId, workspaceId, url: server?.url ?? null }) + "\\n");
 const out = (m) => console.log(JSON.stringify(m));
 const reply = (text) => {
   out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
@@ -1181,4 +1183,28 @@ describe("built-in agent tools", () => {
     expect((await callTool(h, caller, "list_terminals")).text).not.toContain(terminalId);
     // A real shell and the provider catalogs take a few seconds.
   }, 30_000);
+
+  it("exposes session identity env vars and renames chats via POST /api/chat/sessions/:id/title", async () => {
+    const h = await start();
+    const id = await chat(h, "claude");
+    await h.api("POST", `/api/chat/sessions/${id}/turns`, { prompt: "hello" });
+    await idle(h, id);
+    const launch = (await h.log()).find((r) => r["cli"] === "claude");
+    expect(launch?.["sessionId"]).toBe(id);
+    expect(launch?.["workspaceId"]).toBe(h.workspaceId);
+
+    const renamed = await h.api("POST", `/api/chat/sessions/${id}/title`, {
+      title: "Fix login (continued)",
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.renamed).toBe(true);
+    expect(renamed.body.session.title).toBe("Fix login (continued)");
+    expect((await session(h, id)).title).toBe("Fix login (continued)");
+
+    expect((await h.api("POST", `/api/chat/sessions/${id}/title`, { title: "   " })).status).toBe(400);
+    expect((await h.api("POST", "/api/chat/sessions/missing/title", { title: "Nope" })).status).toBe(404);
+
+    await h.api("POST", `/api/chat/sessions/${id}/archive`, {});
+    expect((await h.api("POST", `/api/chat/sessions/${id}/title`, { title: "Archived" })).status).toBe(409);
+  });
 });

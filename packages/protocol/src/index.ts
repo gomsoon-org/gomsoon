@@ -7,6 +7,7 @@ import {
 import { PlaceholderBranchSchema, WorkspaceGitSchema, WorkspaceWorktreeSchema } from "./worktrees.js";
 
 export * from "./attachments.js";
+export * from "./inline.js";
 export * from "./team.js";
 export * from "./updates.js";
 export * from "./worktrees.js";
@@ -597,12 +598,14 @@ export const CreateWorkspaceRequestSchema = z.object({
 });
 export type CreateWorkspaceRequest = z.infer<typeof CreateWorkspaceRequestSchema>;
 
+export const ChatTitleSchema = z.string().trim().min(1).max(160);
+
 export const CreateChatSessionRequestSchema = z.object({
   newWorktreeOnSend: z.literal(true).optional(),
   /** Explicit null starts a private draft. Omission is still invalid. */
   workspaceId: z.string().min(1).nullable(),
   provider: ChatSessionProviderSchema,
-  title: z.string().trim().min(1).max(160).optional(),
+  title: ChatTitleSchema.optional(),
   model: z.string().trim().min(1).optional(),
   reasoningEffort: z.string().trim().min(1).optional(),
   /** Left out starts in the mode the provider's CLI starts in. */
@@ -622,6 +625,11 @@ export const MoveChatSessionRequestSchema = z.strictObject({
   revision: z.number().int().nonnegative(),
 });
 export type MoveChatSessionRequest = z.infer<typeof MoveChatSessionRequestSchema>;
+
+export const RenameChatSessionRequestSchema = z.strictObject({
+  title: ChatTitleSchema,
+});
+export type RenameChatSessionRequest = z.infer<typeof RenameChatSessionRequestSchema>;
 
 export const FollowUpSettingsSchema = z.object({
   behavior: z.enum(["steer", "queue"]),

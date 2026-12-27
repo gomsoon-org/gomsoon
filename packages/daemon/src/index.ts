@@ -69,6 +69,7 @@ import {
   FollowUpActionSchema,
   FollowUpSettingsSchema,
   MoveChatSessionRequestSchema,
+  RenameChatSessionRequestSchema,
   DeleteChatRequestSchema,
   UpdateChatSettingsRequestSchema,
   SidebarCatalogSchema,
@@ -143,6 +144,7 @@ import {
 } from "./accounts/index.js";
 import { attachmentErrorResult, handleAttachmentApi } from "./attachments/routes.js";
 import { generateNames } from "./chat/branch-name.js";
+import { readReplyFile } from "./chat/reply-file.js";
 import { AttachmentError } from "./attachments/store.js";
 import {
   ChatRuntimeManager,
@@ -1247,6 +1249,43 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     }
 
+    const titleMatch = /^\/api\/chat\/sessions\/([^/]+)\/title$/.exec(pathname);
+    if (method === "POST" && titleMatch) {
+      const sessionId = safeDecodePathParam(titleMatch[1]!);
+      const parsed = RenameChatSessionRequestSchema.safeParse(await readBody());
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_chat_title",
+            message: parsed.error.issues[0]?.message ?? "Invalid chat title",
+          },
+        };
+      }
+      const existing = await chatRuntime.getSession(sessionId);
+      if (!existing) {
+        return { status: 404, body: { error: "chat_session_not_found" } };
+      }
+      refuseSharedChat(sessionId);
+      if (chatRuntime.isArchived(sessionId)) {
+        return { status: 409, body: { error: "chat_session_archived", message: "Chat session is archived" } };
+      }
+      try {
+        const renamed = await chatRuntime.setSessionTitle(sessionId, parsed.data.title, false);
+        if (!renamed) {
+          return { status: 409, body: { error: "chat_rename_refused", message: "Could not rename this chat." } };
+        }
+        const updated = chatRuntime.peekSession(sessionId);
+        if (!updated) return { status: 404, body: { error: "chat_session_not_found" } };
+        return { status: 200, body: { renamed, session: viewSession(updated) } };
+      } catch (err) {
+        if (err instanceof ChatSessionNotFoundError) {
+          return { status: 404, body: { error: "chat_session_not_found" } };
+        }
+        throw err;
+      }
+    }
+
     const moveMatch = /^\/api\/chat\/sessions\/([^/]+)\/move$/.exec(pathname);
     if (method === "POST" && moveMatch) {
       const parsed = MoveChatSessionRequestSchema.safeParse(await readBody());
@@ -1816,6 +1855,17 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         return { status: 400, body: { error: "bad_request", message: "Invalid list position" } };
       }
       return { status: 200, body: remoteSessionPageFrom(from.data) };
+    }
+
+    // File bytes travel only through the paired device channel.
+    const fileMatch = /^\/api\/chat\/sessions\/([^/]+)\/reply-file$/.exec(pathname);
+    if (method === "POST" && fileMatch) {
+      const session = await chatRuntime.getSession(safeDecodePathParam(fileMatch[1]!));
+      if (session && !sharing.blocks(session.cwd)) {
+        const chunk = await readReplyFile(session, body);
+        if (chunk && !sharing.blocks(session.cwd)) return { status: 200, body: chunk };
+      }
+      return { status: 404, body: { error: "file_unavailable", message: "File unavailable" } };
     }
 
     const olderMatch = /^\/api\/chat\/sessions\/([^/]+)\/older-messages$/.exec(pathname);
