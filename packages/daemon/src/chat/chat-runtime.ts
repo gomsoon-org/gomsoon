@@ -1976,7 +1976,9 @@ export class ChatRuntimeManager {
         throw error;
       }
       await hold?.commit().catch(() => undefined);
-      if (stops === this.stopRequests.get(sessionId) && (!run || request.behavior !== "queue")) {
+      if (stops === this.stopRequests.get(sessionId) &&
+          (!run || request.behavior !== "queue" || (!this.activeTurns.has(sessionId) &&
+            state.status === "idle" && !state.queuePaused))) {
         await this.dispatchQueue(state, true);
       }
       return { session: cloneState(state), turnId: `turn-${id}` };
@@ -2018,6 +2020,9 @@ export class ChatRuntimeManager {
       const same = key(first) === key({ id: "", prompt: "" });
       if (run && this.activeTurns.get(id) === run && state.activeTurnId && state.status !== "idle" && state.status !== "error") {
         if (run.waitingForQuota && !run.input) return;
+        // Do not interrupt a live turn for a queued request whose target has gone stale.
+        if (first.seen && first.seen.provider !== state.provider)
+          throw new ChatMovedError(state.mode ?? "auto", first.mode ?? "auto");
         this.refuseShared(state.cwd);
         const attached = files.size ? await this.attachments.resolve(id, [...files]) : [];
         if (stops !== this.stopRequests.get(id) || run.cancelled) return;
@@ -2092,7 +2097,11 @@ export class ChatRuntimeManager {
         return;
       }
       take();
-      await this.startTurn(id, { ...first, prompt, attachmentIds: [...files] }, { noWiderAccess: true, claimed: true });
+      // A steer can arrive before the CLI has returned a resumable session ID.
+      // Rebuild context from the transcript in that case, just as on crash recovery.
+      await this.startTurn(id, { ...first, prompt, attachmentIds: [...files] }, {
+        noWiderAccess: true, claimed: true, recovery: !!run && !state.nativeId,
+      });
     } catch (error) {
       if (!state.messages.some(m => m.id === `msg-${first.id}`)) restore();
       state.queuePaused = true;

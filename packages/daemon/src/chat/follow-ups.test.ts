@@ -23,12 +23,14 @@ readline.createInterface({input:process.stdin}).on("line", line => {
  const msg = JSON.parse(line);
  if (msg.type !== "user") return;
  const text = msg.message.content;
+ if(text==="before init") return;
  emit({type:"system",subtype:"init",session_id:"fixture"});
  if(text==="hold") return;
  if(text==="permission") {
    emit({type:"control_request",request_id:"perm",request:{subtype:"can_use_tool",tool_name:"Bash",input:{command:"echo hi"}}});
    return;
  }
+ emit({type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text:String(text)}}});
  setTimeout(()=>{emit({type:"result",subtype:"success",is_error:false,result:text});process.exit(0)},150);
 });`,
   );
@@ -111,3 +113,13 @@ it("leaves a permission pending for Queue, denies it for Steer and delivers the 
       .map((m) => m.text),
   ).toEqual(["permission", "one\n\ntwo"]);
 });
+
+it("keeps the original instructions when steering before the CLI opens a session", async () => {
+  const { chat, id } = await fixture();
+  await chat.sendTurn(id, { prompt: "before init" });
+  await chat.sendTurn(id, { prompt: "also this", behavior: "steer" });
+  await chat.waitForIdle(id);
+  const reply = chat.peekSession(id)?.messages.at(-1)?.text;
+  expect(reply).toContain("before init");
+  expect(reply).toContain("also this");
+}, 10000);
