@@ -1761,6 +1761,7 @@ export function App() {
               {hasUpdate && <span className="sb-update-dot" />}
             </button>
             <span className="sb-brand">Gomsoon</span>
+            <span className="app-chat-title">{draftSession?.title || selectedLiveSession?.title || "Gomsoon"}</span>
             <span className="gm-status-pill gm-mono" style={{ marginLeft: "auto" }}>
               <span className={`gm-status-dot${wsConnected ? " connected" : ""}`} />
               {wsConnected ? "Live" : "Offline"}

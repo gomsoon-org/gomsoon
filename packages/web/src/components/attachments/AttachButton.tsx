@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isNativeMobileRuntime } from "../../api";
 import { useBackHandler } from "../../lib/back-stack";
 import { PluginSourceDialog, usePluginSources, type SourceRef } from "../../plugins/app/surfaces";
+import { menuPosition } from "./menu-position";
 import "./attachments.css";
 
 /**
@@ -17,6 +18,28 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
   const camera = useRef<HTMLInputElement | null>(null);
   const files = useRef<HTMLInputElement | null>(null);
   const button = useRef<HTMLButtonElement | null>(null);
+  const menu = useRef<HTMLSpanElement | null>(null);
+  useLayoutEffect(() => {
+    const panel = menu.current;
+    const trigger = button.current;
+    if (!menuOpen || !panel || !trigger) return;
+    const place = () => {
+      const rect = trigger.getBoundingClientRect();
+      const position = menuPosition(rect, panel.scrollHeight + 2, window.innerHeight);
+      panel.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - panel.offsetWidth - 8)) + "px";
+      panel.style.top = position.top === undefined ? "auto" : position.top + "px";
+      panel.style.bottom = position.bottom === undefined ? "auto" : position.bottom + "px";
+      panel.style.maxHeight = position.maxHeight + "px";
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [menuOpen, sources.length]);
+
   useBackHandler(menuOpen, () => setMenuOpen(false));
 
   useEffect(() => {
@@ -49,6 +72,10 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
         className="att-add"
         aria-label="Attach files"
         aria-expanded={menuOpen}
+        onMouseDown={(event) => {
+          // Keep the phone keyboard up while choosing an attachment.
+          if (native) event.preventDefault();
+        }}
         onClick={() => {
           if (native || sources.length > 0) setMenuOpen((open) => !open);
           else files.current?.click();
@@ -64,7 +91,7 @@ export function AttachButton({ onFiles }: { onFiles: (files: File[]) => void }) 
             aria-label="Close menu"
             onClick={() => setMenuOpen(false)}
           />
-          <span className="att-menu">
+          <span className="att-menu" ref={menu}>
             {native && (
               <>
                 <button type="button" onClick={() => choose(photos.current)}>
