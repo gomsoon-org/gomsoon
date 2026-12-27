@@ -1,10 +1,11 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { FolderListing } from "@gomsoon/protocol";
 import { browseFolders } from "../api";
 import { FolderIcon } from "../sidebar/SidebarIcons";
 import { recentFolders, type Folder, type FolderChat } from "./folder-choices";
 
-export function FolderPicker({ workspaces, chats, onSelect, disabled }: {
+export function FolderPicker({ workspaces, chats, onSelect, disabled, pickFolder }: {
+  pickFolder: (() => Promise<string | null>) | undefined;
   workspaces: readonly Folder[];
   chats: readonly FolderChat[];
   onSelect: (path: string) => void;
@@ -16,6 +17,8 @@ export function FolderPicker({ workspaces, chats, onSelect, disabled }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const seq = useRef(0);
+  // A result from a closed dialog or a previous host must not update the parent form.
+  useLayoutEffect(() => () => { seq.current++; }, []);
   const recent = recentFolders(workspaces, chats, query);
   function select(path: string) {
     setSelected(path);
@@ -33,8 +36,16 @@ export function FolderPicker({ workspaces, chats, onSelect, disabled }: {
     const request = ++seq.current;
     setBusy(true);
     setError("");
-    if (!append) select("");
     try {
+      if (pickFolder) {
+        const chosen = await pickFolder();
+        if (request === seq.current && chosen) {
+          setQuery(chosen);
+          select(chosen);
+        }
+        return;
+      }
+      if (!append) select("");
       const page = await browseFolders(path, append ? listing?.folders.length : 0);
       if (request !== seq.current) return;
       if (append && listing) page.folders = [...listing.folders, ...page.folders];
@@ -79,7 +90,7 @@ export function FolderPicker({ workspaces, chats, onSelect, disabled }: {
           <FolderIcon size={17} /> Browse folders…
         </button>
       </>}
-      {busy && <small role="status">Reading folders…</small>}
+      {busy && !pickFolder && <small role="status">Reading folders…</small>}
       {error && <div role="alert">{error}</div>}
     </fieldset>
   );

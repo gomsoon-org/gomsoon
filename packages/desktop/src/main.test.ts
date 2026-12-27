@@ -56,7 +56,10 @@ async function launch(options: Launch = {}) {
     readonly sent: unknown[][] = [];
     readonly focus = vi.fn();
     readonly webContents = {
-      ipc: new EventEmitter(),
+      ipc: Object.assign(new EventEmitter(), {
+        handle: (channel: string, handler: (event: unknown) => unknown) => void handlers.set(channel, handler),
+      }),
+      mainFrame: { url: "http://127.0.0.1:4100/" },
       setWindowOpenHandler: () => {},
       executeJavaScript: async (script: string) => void this.scripts.push(script),
       getURL: () => this.loaded.at(-1) ?? "",
@@ -83,6 +86,7 @@ async function launch(options: Launch = {}) {
     port: 4100, team: sharing, close: vi.fn(async () => {}), reconnectRelayNow: vi.fn(), userLeftMac: vi.fn(),
   };
   const handlers = new Map<string, (event: unknown, message: unknown) => unknown>();
+  const open = vi.fn<() => Promise<{ canceled: boolean; filePaths: string[] }>>();
   const save = vi.fn(async () => ({ canceled: true, filePath: "" }));
   const shown: { title: string; body: string; click(): void }[] = [];
   class Notification extends EventEmitter {
@@ -111,7 +115,7 @@ async function launch(options: Launch = {}) {
   vi.doMock("electron", () => ({
     app, BrowserWindow: Window, powerMonitor, safeStorage, Notification,
     ipcMain: { handle: (channel: string, handler: (event: unknown, message: unknown) => unknown) => void handlers.set(channel, handler) },
-    dialog: { showErrorBox: vi.fn(), showSaveDialog: save },
+    dialog: { showOpenDialog: open, showErrorBox: vi.fn(), showSaveDialog: save },
     shell: { openExternal: vi.fn() },
   }));
   vi.doMock("@gomsoon/daemon", () => ({
@@ -128,7 +132,8 @@ async function launch(options: Launch = {}) {
   await import("./main.js");
 
   return {
-    app, daemon, team, startTeam, windows, powerMonitor, safeStorage, engine, stopServing, save, shown,
+    app, daemon, team, startTeam, windows, powerMonitor, safeStorage, engine, stopServing, save, shown, open,
+    pick: (senderFrame: unknown) => handlers.get("gomsoon:pick-folder")!({ senderFrame }, undefined),
     /** One call over the team bridge, from a frame showing `url`. */
     ask: async (message: unknown, url: string | undefined = "http://127.0.0.1:4100/") =>
       handlers.get("gomsoon:team")!({ senderFrame: url === undefined ? null : { url } }, message),
@@ -350,4 +355,21 @@ describe("shared projects in the app", () => {
     expect(await app.ask(file)).toEqual({ ok: true, value: { saved: false } });
     expect(app.save).toHaveBeenCalledExactlyOnceWith(app.windows[0], { defaultPath: "app.ts" });
   });
+});
+
+it("opens a single directory picker for the main app frame only", async () => {
+  const app = await launch();
+  await app.ready();
+  const window = app.windows[0]!;
+  const frame = window.webContents.mainFrame;
+  expect(await app.pick({ ...frame })).toBeNull();
+  frame.url = "https://example.org/";
+  expect(await app.pick(frame)).toBeNull();
+  expect(app.open).not.toHaveBeenCalled();
+  frame.url = window.loaded[0]!;
+  app.open.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+  expect(await app.pick(frame)).toBeNull();
+  expect(app.open).toHaveBeenCalledWith(window, { properties: ["openDirectory"] });
+  app.open.mockResolvedValueOnce({ canceled: false, filePaths: ["/some project"] });
+  expect(await app.pick(frame)).toBe("/some project");
 });

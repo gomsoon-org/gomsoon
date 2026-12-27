@@ -120,6 +120,12 @@ async function createMainWindow(daemonPort: number): Promise<void> {
       }
     });
   });
+  window.webContents.ipc.handle("gomsoon:pick-folder", async (event) => {
+    const frame = event.senderFrame;
+    if (!frame || frame !== window.webContents.mainFrame || new URL(frame.url).origin !== origin) return null;
+    const result = await dialog.showOpenDialog(window, { properties: ["openDirectory"] });
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
   await window.loadURL(page);
 
   if (pendingDeepLinkUrl) {

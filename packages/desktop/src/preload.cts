@@ -21,6 +21,7 @@ if (process.argv.includes("--gomsoon-team-peer")) {
   // what each call may do, and where a file is written.
   contextBridge.exposeInMainWorld("gomsoonDesktop", {
     localLinks: true,
+    pickFolder: (): Promise<string | null> => ipcRenderer.invoke("gomsoon:pick-folder"),
     team: {
       call: (message: unknown): Promise<unknown> => ipcRenderer.invoke("gomsoon:team", message),
       onUpdate: (listener: (update: unknown) => void): (() => void) => {

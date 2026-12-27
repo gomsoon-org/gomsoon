@@ -3,6 +3,12 @@ import type { WorkspaceRecord } from "@gomsoon/protocol";
 export type Folder = Pick<WorkspaceRecord, "id" | "name" | "cwd" | "updatedAt" | "git" | "worktree" | "archivedAt">;
 export type FolderChat = { projectId?: string | null; updatedAt: string };
 
+type Desktop = { pickFolder?: () => Promise<string | null> };
+
+export function localFolderPicker(hostKey: string | null, desktop = (globalThis as { gomsoonDesktop?: Desktop }).gomsoonDesktop) {
+  return hostKey === null ? desktop?.pickFolder : undefined;
+}
+
 export const folderPath = (value: string) => value.trim().startsWith("/");
 
 export function recentFolders(workspaces: readonly Folder[], chats: readonly FolderChat[], query: string) {
