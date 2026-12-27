@@ -30,8 +30,21 @@ it("returns to the chosen shell when two shells are open", () => {
   let selection = "";
   const last = { ...shell, id: "last" };
   const tabs = TerminalTabs({
-    terminals: [setup, shell, last], active: setup, shellId: last.id, onSelect: id => { selection = id; },
+    terminals: [setup, shell, last], active: setup, onSelect: id => { selection = id; },
   });
-  findButton(tabs, "Shell").props.onClick();
+  findButton(tabs, "Shell 2").props.onClick();
   expect(selection).toBe(last.id);
+});
+
+it("adds a tab and closes only the requested shell without switching tabs", () => {
+  const events: string[] = [];
+  const tabs = TerminalTabs({
+    terminals: [shell, { ...shell, id: "second" }], active: shell,
+    onSelect: id => events.push("select " + id),
+    onClose: id => events.push("close " + id),
+    onAdd: () => events.push("new"),
+  });
+  findButton(tabs, "+").props.onClick();
+  findButton(tabs, "×").props.onClick();
+  expect(events).toEqual(["new", "close interactive"]);
 });

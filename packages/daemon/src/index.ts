@@ -1269,6 +1269,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (!choice.success) return { status: 400, body: { error: "invalid_chat_deletion" } };
       try {
         const outcome = await chatRuntime.deleteSession(id, choice.data.trash);
+        ptyManager.closeChat(id);
         broadcastEverywhere({ type: "chat_session_deleted", sessionId: id });
         await agentTools.chatDeleted(id).catch(() => console.warn("Could not clear chat notifications"));
         return { status: 200, body: { outcome } };
@@ -1443,8 +1444,17 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (!workspace) {
         return { status: 404, body: { error: "workspace_not_found" } };
       }
+      const { sessionId } = parsed.data;
+      if (sessionId) {
+        const chat = chatRuntime.peekSession(sessionId);
+        if (!chat || chat.workspaceId !== workspace.id || chat.newWorktreeOnSend ||
+            workspace.archivedAt || chatRuntime.isArchived(sessionId)) {
+          return { status: 409, body: { error: "terminal_chat_unavailable" } };
+        }
+      }
       try {
         const terminal = ptyManager.create({
+          sessionId,
           workspaceId: workspace.id,
           cwd: workspace.cwd,
           cols: parsed.data.cols,
@@ -2268,6 +2278,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         .find((s) => s.id === sessionId) ?? null,
     loadImportedTranscript: (sessionId) => sessionImportService.getTranscript(sessionId),
     onEvent: (event) => {
+      if (event.type === "chat_session_updated" && event.session.archivedAt) {
+        ptyManager.closeChat(event.session.sessionId);
+      }
       agentTools.onChatEvent(event);
       schedules?.onChatEvent(event);
       notifications.onChatEvent(event);
