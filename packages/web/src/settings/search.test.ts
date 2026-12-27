@@ -18,6 +18,7 @@ describe("settings search engine", () => {
       "daemon",
       "notifications",
       "remote",
+      "import",
     ]);
 
     const controlIds = items
@@ -156,5 +157,13 @@ describe("settings search engine", () => {
       list.filter((item) => item.section === section).map((i) => `${i.title} ${i.description}`);
     expect(words(onPhone, "notifications").join()).not.toContain("Mac");
     expect(words(onPhone, "remote")).toEqual(words(items, "remote"));
+  });
+
+  it("finds the CLI session import section and control by import and provider keywords", () => {
+    for (const query of ["import", "import cli", "cli sessions"]) {
+      const hits = searchSettings(items, query);
+      expect(hits[0]?.section).toBe("import");
+      expect(hits.map((i) => i.controlId)).toContain("ctrl-import-cli-sessions");
+    }
   });
 });
