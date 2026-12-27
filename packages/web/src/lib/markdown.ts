@@ -11,10 +11,13 @@ export type InlineToken =
   | { kind: "code"; value: string }
   | { kind: "bold"; value: string }
   | { kind: "italic"; value: string }
+  | { kind: "local"; label: string; path: string }
   | { kind: "link"; label: string; href: string };
 
 export function sanitizeMarkdownHref(rawHref: string): string | null {
-  const trimmed = rawHref.trim();
+  const raw = rawHref.trim();
+  const trimmed = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
+  if (/[\\\x00-\x1f]/.test(trimmed)) return null;
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
@@ -38,7 +41,7 @@ export function sanitizeMarkdownHref(rawHref: string): string | null {
 export function parseInlineTokens(text: string): InlineToken[] {
   const tokens: InlineToken[] = [];
   const pattern =
-    /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)|(?<!\*)\*[^*\n]+\*(?!\*))/g;
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[([^\]\n]+)\]\((<[^<>\n]+>|[^)\s]+)\)|(?<!\*)\*[^*\n]+\*(?!\*))/g;
 
   let lastIndex = 0;
   for (const match of text.matchAll(pattern)) {
@@ -57,7 +60,9 @@ export function parseInlineTokens(text: string): InlineToken[] {
       const label = match[2] ?? raw;
       const hrefRaw = match[3] ?? "";
       const safeHref = sanitizeMarkdownHref(hrefRaw);
-      if (safeHref) {
+      if (safeHref && /^\/(Users|Volumes|private|tmp|var|home|opt|Applications|Library|System|usr|etc)(?:\/|$)/.test(safeHref)) {
+        tokens.push({ kind: "local", label, path: safeHref });
+      } else if (safeHref) {
         tokens.push({ kind: "link", label, href: safeHref });
       } else {
         tokens.push({ kind: "text", value: label });

@@ -17,6 +17,14 @@ function InlineText({ text }: { text: string }) {
             return <strong key={idx}>{tok.value}</strong>;
           case "italic":
             return <em key={idx}>{tok.value}</em>;
+          case "local":
+            return (globalThis as { gomsoonDesktop?: { localLinks?: boolean } }).gomsoonDesktop?.localLinks ? (
+              <button key={idx} type="button" className="ws-link ws-local-link" title={tok.path} data-local-path={tok.path}>
+                {tok.label}
+              </button>
+            ) : (
+              <span key={idx}>{tok.label === tok.path ? null : tok.label + " "}<code>{tok.path}</code></span>
+            );
           case "link":
             return (
               <a

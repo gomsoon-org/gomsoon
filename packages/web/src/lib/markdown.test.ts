@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMarkdownBlocks, sanitizeMarkdownHref } from "./markdown";
+import { parseInlineTokens, parseMarkdownBlocks, sanitizeMarkdownHref } from "./markdown";
 
 describe("markdown parser and sanitizer", () => {
   it("parses headings, paragraphs, lists, blockquotes, tables, and fenced code blocks", () => {
@@ -67,4 +67,17 @@ describe("markdown parser and sanitizer", () => {
       expect(code.code).toBe("const ok = true;");
     }
   });
+});
+
+it("keeps absolute Mac paths separate from web links and in-app routes", () => {
+  for (const path of ["/private/tmp/mock.html", "/tmp/Mockup (1).pdf", "/Volumes/My Files"]) {
+    expect(parseInlineTokens(`[📱 Compare](<${path}>)`)).toEqual([{ kind: "local", label: "📱 Compare", path }]);
+  }
+  expect(parseInlineTokens("[folder](/tmp/docs)")[0]?.kind).toBe("local");
+  for (const href of ["/settings", "#hash", "<https://example.org>"]) {
+    expect(parseInlineTokens(`[link](${href})`)[0]?.kind).toBe("link");
+  }
+  for (const href of ["<//host/share>", "<javascript:alert(1)>", "<data:text/html,x>"]) {
+    expect(parseInlineTokens(`[link](${href})`)).toEqual([{ kind: "text", value: "link" }]);
+  }
 });
