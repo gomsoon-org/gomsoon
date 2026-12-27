@@ -178,6 +178,24 @@ function compareByTimestampDesc(aIso: string, bIso: string, aId: string, bId: st
   return aId.localeCompare(bId);
 }
 
+export function sortWorkspaceSummaries(
+  workspaces: readonly WorkspaceSummary[],
+  sort: SidebarState["workspaceSort"],
+  storedOrder: readonly string[] = [],
+): WorkspaceSummary[] {
+  if (sort === "manual") {
+    return applyStoredOrdering(workspaces, storedOrder, (ws) => ws.id);
+  }
+  if (sort === "created") {
+    return [...workspaces].sort((a, b) =>
+      compareByTimestampDesc(a.createdAt, b.createdAt, a.id, b.id),
+    );
+  }
+  return [...workspaces].sort((a, b) =>
+    compareByTimestampDesc(a.updatedAt, b.updatedAt, a.id, b.id),
+  );
+}
+
 /**
  * Projects a catalog + SidebarState into pinned workspaces and ordered project groups.
  * Pinned workspaces also stay visible in their original project or Recents list.
@@ -206,23 +224,11 @@ export function projectSidebarView(
 
   function groupFor(projectId: string | null) {
     const projectWorkspaces = visibleWorkspaces.filter((ws) => ws.projectId === projectId);
-
-    let ordered: WorkspaceSummary[];
-    if (state.workspaceSort === "manual") {
-      ordered = applyStoredOrdering(
-        projectWorkspaces,
-        state.workspaceOrderByProject[projectId ?? RECENTS_ORDER_KEY] ?? [],
-        (ws) => ws.id,
-      );
-    } else if (state.workspaceSort === "created") {
-      ordered = [...projectWorkspaces].sort((a, b) =>
-        compareByTimestampDesc(a.createdAt, b.createdAt, a.id, b.id),
-      );
-    } else {
-      ordered = [...projectWorkspaces].sort((a, b) =>
-        compareByTimestampDesc(a.updatedAt, b.updatedAt, a.id, b.id),
-      );
-    }
+    const ordered = sortWorkspaceSummaries(
+      projectWorkspaces,
+      state.workspaceSort,
+      state.workspaceOrderByProject[projectId ?? RECENTS_ORDER_KEY] ?? [],
+    );
 
     return { workspaces: ordered, totalCount: projectWorkspaces.length };
   }

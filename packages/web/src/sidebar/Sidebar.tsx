@@ -1,6 +1,11 @@
 import { UsageStrip } from "../usage/Usage";
 import { arrayMove } from "@dnd-kit/sortable";
-import { RECENTS_ORDER_KEY, type SidebarWorkspaceSort, type WorkspaceSummary } from "@gomsoon/protocol";
+import {
+  RECENTS_ORDER_KEY,
+  sortWorkspaceSummaries,
+  type SidebarWorkspaceSort,
+  type WorkspaceSummary,
+} from "@gomsoon/protocol";
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   ArchiveIcon,
@@ -547,6 +552,16 @@ export function Sidebar({
     );
   };
 
+  const repositoryWorkspaces = (
+    id: string,
+    groups: typeof projected.projectGroups,
+  ) =>
+    sortWorkspaceSummaries(
+      groups.flatMap((group) => group.workspaces),
+      sidebarState.workspaceSort,
+      sidebarState.workspaceOrderByProject[id] ?? [],
+    );
+
   const renderRepository = (
     id: string,
     name: string,
@@ -559,6 +574,7 @@ export function Sidebar({
     const menuKey = `proj:${id}`;
     const moveBy = (delta: number) => moveBlockTo(arrayMove(blockIds, index, index + delta));
     const scopeKey = places.get(home)?.orderScopeId ?? id;
+    const workspaces = repositoryWorkspaces(id, groups);
     return (
       <section aria-label={name}>
         <div className="sb-project-header" onContextMenu={showActions(menuKey)} data-menu-open={openRowMenu === menuKey ? "true" : undefined}>
@@ -610,15 +626,7 @@ export function Sidebar({
               }))}
           </div>
         </div>
-        {!collapsed && (
-          groups.some((group) => group.workspaces.length) ? (
-            <div className="sb-rows-list">
-              {groups.map((group) => group.workspaces.length > 0 && (
-                <div key={group.project.id}>{renderChats(group.project.id, group)}</div>
-              ))}
-            </div>
-          ) : <div className="sb-empty-note">No chats</div>
-        )}
+        {!collapsed && renderChats(id, { workspaces, totalCount: workspaces.length })}
       </section>
     );
   };
@@ -712,7 +720,15 @@ export function Sidebar({
                   role="menuitemradio"
                   aria-checked={checked}
                   className="sb-menu-item"
-                  onClick={() => controller.setWorkspaceSort(option.value)}
+                  onClick={() => {
+                    const repoOrders: Record<string, string[]> = {};
+                    for (const block of blocks) {
+                      if (block.kind !== "repository") continue;
+                      const ids = repositoryWorkspaces(block.id, block.groups).map((ws) => ws.id);
+                      if (ids.length > 0) repoOrders[block.id] = ids;
+                    }
+                    controller.setWorkspaceSort(option.value, repoOrders);
+                  }}
                 >
                   <span>{option.label}</span>
                   {checked && <CheckIcon size={13} />}

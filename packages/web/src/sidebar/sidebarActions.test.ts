@@ -97,6 +97,23 @@ describe("@gomsoon/web sidebar actions", () => {
     expect(buildSortChangePatch(state, "created", projected)).toEqual({
       workspaceSort: "created",
     });
+
+    const repoPatch = buildSortChangePatch(
+      SidebarStateSchema.parse({
+        workspaceSort: "updated",
+        workspaceOrderByProject: { "repo:gomsoon": ["w-archived", "w-older", "w-newer"] },
+      }),
+      "manual",
+      projected,
+      { "repo:gomsoon": ["w-newer", "w-older"] },
+    );
+    expect(repoPatch).toEqual({
+      workspaceSort: "manual",
+      workspaceOrderByProject: {
+        p1: ["w-newer", "w-older"],
+        "repo:gomsoon": ["w-newer", "w-older", "w-archived"],
+      },
+    });
   });
 
   it("builds minimal single-key visibility toggle patches", () => {
