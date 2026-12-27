@@ -14,9 +14,10 @@ interface Props {
   sendKey: SendKey;
   onSubmit: (opposite: boolean) => void;
   placeholder: string;
+  shortcutHint: string;
 }
 
-export function PromptInput({ sessionId, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder }: Props) {
+export function PromptInput({ sessionId, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder, shortcutHint }: Props) {
   const text = draftText(draft);
   const [caret, setCaret] = useState<number | null>(null);
   const [index, setIndex] = useState(0);
@@ -52,6 +53,10 @@ export function PromptInput({ sessionId, provider, textareaRef, draft, onChange,
     const el = textareaRef.current!;
     const resize = () => {
       el.style.height = "auto";
+      if (!el.value) {
+        el.placeholder = `${placeholder} (${shortcutHint})`;
+        if (el.scrollHeight > el.clientHeight) el.placeholder = placeholder;
+      }
       el.style.height = el.scrollHeight + "px";
     };
     resize();
@@ -68,7 +73,7 @@ export function PromptInput({ sessionId, provider, textareaRef, draft, onChange,
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [draft, textareaRef]);
+  }, [draft, textareaRef, placeholder, shortcutHint]);
 
   useLayoutEffect(() => {
     menu.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
@@ -97,7 +102,7 @@ export function PromptInput({ sessionId, provider, textareaRef, draft, onChange,
     <textarea ref={textareaRef} className="ws-textarea" aria-label="Prompt input"
       aria-autocomplete="list" aria-controls={token ? id : undefined}
       aria-activedescendant={token && items.length ? id + selected : undefined}
-      rows={6} value={text} placeholder={placeholder}
+      rows={1} value={text} placeholder={placeholder} title={shortcutHint}
       onChange={e => {
         setCaret(e.target.selectionStart);
         setIndex(0);
