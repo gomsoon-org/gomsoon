@@ -34,6 +34,7 @@ export interface OwnedWorktree {
 }
 
 export interface RemoveOptions {
+  protectIgnored?: boolean;
   /** The fingerprint of an inspection the person said yes to. */
   confirmed?: string;
   /** Delete whatever is there, on the word of the caller. */
@@ -87,6 +88,10 @@ export async function removeWorktree(
   const forceGit =
     confirmed &&
     inspection.changed.length + inspection.untracked.length + inspection.submodules.length > 0;
+  if (options.protectIgnored &&
+      await mustGit(path, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])) {
+    throw new NotConfirmedError(inspection);
+  }
   const removed = await runGit(
     commonDir,
     [

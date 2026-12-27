@@ -50,6 +50,9 @@ Moving keeps the same conversation and leaves existing files in place. Future tu
 
 ## Deleting chats
 
+- Choose **Archive** in any chat menu. On desktop, hover over a chat and use the arrow beside its menu. A running task needs confirmation before it stops. **Undo** restores the chat for ten seconds without restarting the task. After that, use **Show archived** and **Restore session**.
+- After the undo window, Gomsoon can release a clean worktree it created when its last chat is archived. It keeps the branch and recreates the checkout at its original path on restore. Local changes, ignored files, pending cleanup commands and other users of the folder prevent automatic cleanup. A conflicting path or unavailable branch leaves the chat archived.
+- **Remove project…** previews all checkouts under the project heading. Confirmation stops running tasks, archives the project's chats, closes its terminals and removes the project from the sidebar. Only eligible Gomsoon checkouts are removed. The original project folder, external checkouts and branches stay on disk. Restoring a chat reopens its folder.
 - Choose **Delete chat…** from a chat’s sidebar menu, including in Show archived. Cancel leaves the chat, any running turn and its files alone. Confirming stops the turn before deleting the chat. An imported chat stays hidden in Gomsoon even after another import. Its external source remains intact.
 - Each confirmation starts with **Keep this folder**. Only a verified, idle, private folder created for this chat can be moved to Trash. Moving the chat into a project and back does not transfer ownership of the project folder. Other chats sharing a folder can still use it after the original chat is gone.
 - The Mac checks the folder again on confirmation. If it is no longer eligible or the system Trash utility is unavailable, Gomsoon keeps the files and reports the outcome. Archiving a chat never moves its files.

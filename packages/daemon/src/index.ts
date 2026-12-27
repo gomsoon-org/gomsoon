@@ -188,6 +188,7 @@ import {
 import { PtyTerminalManager } from "./terminal/pty-manager.js";
 import { handleWorktreeApi } from "./worktrees/routes.js";
 import { RemovingFolders } from "./worktrees/removing.js";
+import { SidebarArchive } from "./worktrees/sidebar-archive.js";
 import { serveMember, serveOwner } from "./team/channel.js";
 import { forgetTeamRequests, ownerDesk, type OwnerDesk } from "./team/commands.js";
 import { createSharing, type SharePreview } from "./team/share.js";
@@ -1051,6 +1052,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     const viewSession = options.viewSession ?? ((session: ChatSessionState) => session);
     const pathname = url.pathname;
 
+    if (method === "POST" && pathname.startsWith("/api/archive/")) {
+      return sidebarArchive.handle(pathname, await readBody());
+    }
     const scheduleResponse = await schedules!.handleApi(method, pathname, readBody);
     if (scheduleResponse) return scheduleResponse;
     const pluginResponse = await plugins!.handleApi(method, pathname, readBody);
@@ -2244,6 +2248,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     team: sharing.trees,
   });
   await agentTools.attach(chatRuntime, worktrees);
+  sidebarArchive.resume();
+  const sidebarArchive = new SidebarArchive(sessionImportService, chatRuntime, agentTools, worktrees, ptyManager, removing, refuseSharedChat);
   schedules = createSchedules({
     homeDir,
     chat: chatRuntime,
@@ -3737,6 +3743,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         clearInterval(heartbeatTimer);
         // Before the turns are stopped, so that a share still waiting for them is not started.
         sharing.abandon();
+        sidebarArchive.close();
         worktrees?.close();
         // Cut remote access first so paired devices cannot start work during teardown.
         for (const channel of authenticatedRemoteChannels.keys()) {

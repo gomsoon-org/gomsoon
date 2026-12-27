@@ -133,3 +133,39 @@ describe("chat moves", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("sidebar archive", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("requires a separate stop decision and restores without restarting", async () => {
+    const { archiveChat, restoreArchivedChat } = await import("./api");
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ message: "This task is running" }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(archiveChat("c", false)).rejects.toMatchObject({ status: 409, message: "This task is running" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await archiveChat("c", true);
+    await restoreArchivedChat("c");
+    expect(fetch.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(init.body)])).toEqual([
+      ["/api/archive/chat", "POST", { sessionId: "c", stop: false }],
+      ["/api/archive/chat", "POST", { sessionId: "c", stop: true }],
+      ["/api/archive/restore", "POST", { sessionId: "c" }],
+    ]);
+  });
+
+  it("sends the preview token with the same project members", async () => {
+    const { previewRemoval, removeProject } = await import("./api");
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ token: "preview" }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    const workspaceIds = ["one", "two"];
+    const { token } = await previewRemoval(workspaceIds);
+    await removeProject(workspaceIds, token);
+    expect(fetch.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(init.body)])).toEqual([
+      ["/api/archive/preview", "POST", { workspaceIds }],
+      ["/api/archive/remove", "POST", { workspaceIds, token: "preview" }],
+    ]);
+  });
+});
