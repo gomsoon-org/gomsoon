@@ -53,7 +53,7 @@ import type {
   WsClientMessage,
   AttachmentStatus,
 } from "@gomsoon/protocol";
-import { DeleteChatResultSchema, OlderChatMessagesSchema } from "@gomsoon/protocol";
+import { UsageSnapshotSchema, DeleteChatResultSchema, OlderChatMessagesSchema } from "@gomsoon/protocol";
 import { olderMessagesPath } from "./older-messages";
 import { checkRemoteMessage, readChat, readSessionPage } from "./remote-messages";
 import {
@@ -100,6 +100,12 @@ export async function pairWithRemoteOffer(uri: string, deviceName?: string): Pro
 
 export function disconnectRemoteHost(): void {
   sharedRemoteClient.disconnectAndForget();
+}
+
+export async function fetchUsage(refresh = false) {
+  return UsageSnapshotSchema.parse(await requestJson<unknown>(
+    `/api/usage${refresh ? "?refresh=1" : ""}`,
+  ));
 }
 
 export function reconnectRemoteHost(): void {

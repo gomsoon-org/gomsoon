@@ -1,3 +1,5 @@
+import { UsageService } from "./usage/service.js";
+import { probe as probeUsage } from "./usage/probe.js";
 import { resolveAccountRoots } from "./accounts/isolation.js";
 import { commands, files as suggestFiles, folders } from "./suggestions.js";
 import { describeGit } from "./worktrees/describe.js";
@@ -1578,6 +1580,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return { status: 200, body: updated };
     }
 
+    if (method === "GET" && pathname === "/api/usage") {
+      return { status: 200, body: await usage.snapshot(parseRefreshParam(url), true) };
+    }
+
     if (method === "GET" && pathname === "/api/providers") {
       const providers = await providerRegistry.discoverAll({
         refresh: parseRefreshParam(url),
@@ -2201,6 +2207,13 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     });
   };
 
+  const usage = new UsageService(homeDir, () =>
+    Object.values(accountManager.getState().providers).flatMap(pool =>
+      config.providers?.[pool.provider]?.enabled === false ? [] : pool.accounts),
+    async (account, signal) => probeUsage(await buildAccountLaunch(account.provider, account.id), signal),
+  );
+  await usage.restore();
+
   const ptyManager = new PtyTerminalManager({
     isRemoving: removing.has,
     onListChanged: (terminals) => {
@@ -2239,8 +2252,20 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     isAwaiting: (sessionId) => agentTools.isAwaiting(sessionId),
   });
   agentTools.registry.register(notifyUserTool(notifications));
+  agentTools.registry.register({
+    name: "get_usage",
+    access: "read",
+    description: "Read provider subscription limits before assigning work. Remaining is a percentage. Times are epoch milliseconds. Stale readings may be out of date.",
+    inputSchema: { type: "object", properties: {} },
+    handler: (_, context) => {
+      const caller = chatRuntime.peekSession(context.callerSessionId);
+      if (!caller || sharing.shared(caller.cwd)) throw new Error("Usage is available only to personal chats");
+      return usage.snapshot(false, true, true);
+    },
+  });
 
   const chatRuntime = await ChatRuntimeManager.create({
+    onUsage: (provider, id, info) => usage.observe(provider, id, info),
     agentTools,
     isOnScreen: id => notifications.onScreen(id),
     homeDir,
@@ -2950,6 +2975,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         return;
       }
       sendJson(req, res, 200, { revoked: true });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/usage") {
+      sendJson(req, res, 200, await usage.snapshot(parseRefreshParam(url)));
       return;
     }
 
@@ -3854,6 +3884,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           pluginsClosed,
           mutationQueue,
           configWriteQueue,
+          usage.close(),
           chatRuntime.dispose(),
           providerRegistry.dispose(),
         ]);

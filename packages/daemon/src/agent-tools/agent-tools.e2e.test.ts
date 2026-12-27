@@ -450,6 +450,8 @@ describe("built-in agent tools", () => {
     expect(blocked.isError).toBe(true);
     expect(blocked.text).toContain("plan mode");
     expect((await callTool(h, planner, "list_agents")).isError).toBe(false);
+    const usage = await callTool(h, planner, "get_usage");
+    expect(usage.data).toMatchObject({ accounts: [], observedAt: expect.any(Number) });
   });
 
   it("answers permissions only for agents the caller started", async () => {

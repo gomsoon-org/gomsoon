@@ -1646,3 +1646,36 @@ export interface FolderListing {
   folders: string[];
   more: boolean;
 }
+
+/** Subscription quota, in percent remaining and epoch milliseconds. */
+export const UsagePointSchema = z.object({
+  at: z.number().int(),
+  remaining: z.number().min(0).max(100),
+  resetsAt: z.number().int().nullable(),
+});
+export type UsagePoint = z.infer<typeof UsagePointSchema>;
+export const UsageWindowSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  periodMinutes: z.number().positive().nullable(),
+  remaining: UsagePointSchema.shape.remaining,
+  resetsAt: UsagePointSchema.shape.resetsAt,
+  observedAt: z.number().int(),
+  runsOutAt: z.number().int().nullable(),
+  history: z.array(UsagePointSchema),
+});
+export type UsageWindow = z.infer<typeof UsageWindowSchema>;
+export const UsageStoreSchema = z.record(z.string(), z.array(UsageWindowSchema));
+export const UsageAccountSchema = z.object({
+  provider: ProviderIdSchema,
+  accountId: z.string(),
+  label: z.string(),
+  status: z.enum(["ready", "stale", "unavailable", "disconnected"]),
+  windows: z.array(UsageWindowSchema),
+});
+export type UsageAccount = z.infer<typeof UsageAccountSchema>;
+export const UsageSnapshotSchema = z.object({
+  accounts: z.array(UsageAccountSchema),
+  observedAt: z.number().int(),
+});
+export type UsageSnapshot = z.infer<typeof UsageSnapshotSchema>;
