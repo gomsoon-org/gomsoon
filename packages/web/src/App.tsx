@@ -1,6 +1,6 @@
 import { useArchiveActions } from "./components/ArchiveActions";
 
-import { type PromptDraft, splitDraft, taggedText } from "./components/prompt-choices";
+import { draftText, editDraft, type PromptDraft } from "./components/prompt-choices";
 import { FolderPicker } from "./components/FolderPicker";
 import { folderPath } from "./components/folder-choices";
 import { ArchivedTasks, groupTasks, type ArchivedChat } from "./sidebar/ArchivedTasks";
@@ -1773,8 +1773,9 @@ export function App() {
                   setChatSessionsMap(prev => mergeNewerSessionSnapshot(prev, updated));
                   if (prompt) {
                     setDraftsBySession(prev => {
-                      const { tags, text } = splitDraft(prev[sessionId] ?? "");
-                      return { ...prev, [sessionId]: taggedText(tags, draftWithPrompt(text, prompt.text)) };
+                      const draft = prev[sessionId] ?? "";
+                      const text = draftWithPrompt(draftText(draft), prompt.text);
+                      return { ...prev, [sessionId]: editDraft(draft, text, text.length) };
                     });
                     attachmentDrafts.restore(sessionId, prompt.attachments ?? []);
                   }

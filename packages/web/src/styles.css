@@ -3247,18 +3247,12 @@ dialog.gm-dialog[open] {
 .ws-composer-wrap .ws-perm-stack { max-height: 34dvh; overflow-y: auto; }
 .ws-perm-stack .ws-perm-card { flex: none; }
 .ws-composer-box > .prompt-results { flex: 0 1 auto; min-height: 38px; }
-.ws-composer-box > .prompt-tags { flex: 0 1 auto; min-height: 28px; }
 .ws-composer-box > .ws-textarea { flex: 0 1 auto; }
 .ws-composer-box > .ws-textarea:focus-visible { outline: none; }
 
 .ws-composer-box:has(.prompt-results) .ws-textarea,
 .ws-composer-box:has(.att-head) .ws-textarea { max-height: min(24dvh, 160px); }
 .ws-composer-box:focus-within:not(.full-access) { border-color: #59cba9; }
-.prompt-tags { display: flex; flex-wrap: wrap; gap: 5px; max-height: 12dvh; overflow: auto; }
-.prompt-tags button {
-  border: 1px solid #396054; background: var(--gm-accent-soft); color: var(--gm-accent-ink);
-  border-radius: 7px; padding: 5px 9px; font-size: 13px; cursor: pointer; overflow-wrap: anywhere;
-}
 .prompt-results { overflow-y: auto; max-height: min(27dvh, 270px); border-bottom: 1px solid var(--gm-border-strong); }
 .prompt-results > div { color: var(--gm-ink-soft); padding: 9px; font-size: 13px; }
 .prompt-results button {

@@ -1,3 +1,4 @@
+import { chooseItem } from "./components/prompt-choices";
 import type { ChatSessionState } from "@gomsoon/protocol";
 import { describe, expect, it } from "vitest";
 import { FailedSends, withoutSentDraft } from "./failed-sends";
@@ -59,9 +60,9 @@ describe("withoutSentDraft", () => {
   });
 });
 
-it("clears only the tagged draft sent with the current provider's syntax", () => {
-  const drafts = { a: { text: "Check it", tags: [{ name: "review", kind: "skill" as const }] } };
-  expect(withoutSentDraft(drafts, "a", "$review\nCheck it", "codex")).toEqual({ a: "" });
-  expect(withoutSentDraft(drafts, "a", "$review\nCheck it", "claude")).toBe(drafts);
-  expect(withoutSentDraft(drafts, "a", "/review\nCheck it", "claude")).toEqual({ a: "" });
+it("clears only the inline draft sent with the current provider's syntax", () => {
+  const drafts = { a: chooseItem("/re high\nCheck it", 3, { name: "review", kind: "skill" }).draft };
+  expect(withoutSentDraft(drafts, "a", "$review high\nCheck it", "codex")).toEqual({ a: "" });
+  expect(withoutSentDraft(drafts, "a", "$review high\nCheck it", "claude")).toBe(drafts);
+  expect(withoutSentDraft(drafts, "a", "/review high\nCheck it", "claude")).toEqual({ a: "" });
 });
