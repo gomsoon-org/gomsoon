@@ -146,6 +146,11 @@ export function teamMember(options: MemberOptions) {
    * be written. It holds nothing, and needs no key store.
    */
   const leftMark = (share: string) => `${file}.left-${share}`;
+  /** Whether a share bears that mark. Throws when this cannot be told. */
+  const marked = (share: string) => lstat(leftMark(share)).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  });
 
   async function saved(): Promise<Saved[]> {
     let bytes: Buffer;
@@ -158,14 +163,10 @@ export function teamMember(options: MemberOptions) {
     // One that cannot be read is an error, so that it is never written over.
     if (!vault.isEncryptionAvailable()) throw unavailable();
     const list = JSON.parse(vault.decryptString(bytes)) as Saved[];
-    return Promise.all(list.filter(({ share, link }) => {
+    return list.filter(({ share, link }) => {
       const read = parseTeamLink(link);
       return read && "label" in read && read.share === share;
-    }).map((entry) => lstat(leftMark(entry.share)).then(
-      () => ({ ...entry, leaving: true as const }),
-      // Only a mark that is surely not there lets the share connect.
-      (error: NodeJS.ErrnoException) => error.code === "ENOENT" ? entry : { ...entry, leaving: true as const },
-    )));
+    });
   }
 
   function keep(change: (list: Saved[]) => Saved[]): Promise<void> {
@@ -336,8 +337,21 @@ export function teamMember(options: MemberOptions) {
   async function reach(at: Joined): Promise<void> {
     if (closed || at.pipe || at.opening) return;
     clearTimeout(at.timer);
-    if (at.leaving) return sayLeft(at);
     const opening = (at.opening = new AbortController());
+    // Looked at before the host is told anything. Not knowing is no wish to leave,
+    // and no ground to connect on either.
+    const left = at.leaving || await marked(at.share).catch(() => undefined);
+    // Given up on meanwhile.
+    if (at.opening !== opening) return;
+    if (left !== false) {
+      at.opening = undefined;
+      if (left) {
+        at.leaving = true;
+        return sayLeft(at);
+      }
+      status(at.share, "disconnected", { reason: "unavailable" });
+      return later(at);
+    }
     const attempt = (at.attempt = {});
     let gone = false;
     status(at.share, "connecting");
@@ -565,14 +579,15 @@ export function teamMember(options: MemberOptions) {
     },
 
     async shares(): Promise<{ share: string; connected: boolean; leaving?: true; stopped?: true }[]> {
-      return (await saved()).map(({ share, leaving, stopped }) => {
+      return Promise.all((await saved()).map(async ({ share, leaving, stopped }) => {
         const at = shares.get(share);
+        const left = at?.leaving || leaving || await marked(share).catch(() => false);
         return {
           share, connected: !!at?.pipe,
-          ...(at?.leaving || leaving ? { leaving: true as const } : {}),
+          ...(left ? { leaving: true as const } : {}),
           ...((at ? at.stopped : stopped) ? { stopped: true as const } : {}),
         };
-      });
+      }));
     },
 
     /** A repeat of a request under the same `request` ID is carried out once. */

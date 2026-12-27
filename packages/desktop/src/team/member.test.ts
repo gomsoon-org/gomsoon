@@ -40,6 +40,25 @@ const vault: Vault = {
   decryptString: (bytes) => Buffer.from(bytes.map((byte) => byte ^ 0x5a)).toString(),
 };
 
+/** How looking for a leave mark goes wrong, and what runs in the middle of looking. */
+const marks = vi.hoisted(() => ({
+  fails: undefined as undefined | string,
+  during: undefined as undefined | (() => void),
+}));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  const lstat = async (...args: Parameters<typeof real.lstat>) => {
+    if (String(args[0]).includes(".left-")) {
+      const then = marks.during;
+      marks.during = undefined;
+      then?.();
+      if (marks.fails) throw Object.assign(new Error(marks.fails), { code: marks.fails });
+    }
+    return real.lstat(...args);
+  };
+  return { ...real, lstat };
+});
+
 type Json = Record<string, any>;
 
 let dir = "";
@@ -124,6 +143,7 @@ afterEach(async () => {
   await daemon.close();
   await rm(dir, { recursive: true, force: true });
   expect(refused).toEqual([]);
+  [marks.fails, marks.during] = [undefined, undefined];
 });
 
 interface Options {
@@ -565,5 +585,41 @@ describe("a member's computer", () => {
     await sam.join(member);
     await vi.waitFor(() => expect(sam.events()).toHaveLength(total), { timeout: 15_000, interval: 100 });
     inOrder(1, sam.events());
+  }, 30_000);
+
+  it.each(["EIO", "EMFILE"])(
+    "neither connects nor leaves while looking for a leave mark fails with %s, and goes on once it can",
+    async (code) => {
+      const sam = computer("Sam");
+      const member = sam.make();
+      await sam.join(member);
+      member.close();
+
+      marks.fails = code;
+      const again = sam.make();
+      await again.resumeAll();
+      again.wake();
+      await sleep(300);
+      expect(sam.reached).toEqual({ again: 0, leaving: 0 });
+      expect(await again.shares()).toEqual([{ share, connected: false }]);
+      expect(await actorFor(share, devices.get("Sam")!)).toBeDefined();
+      expect(vault.decryptString(await readFile(sam.file))).not.toContain("leaving");
+
+      marks.fails = undefined;
+      await until(() => sam.state() === "connected");
+      expect(sam.reached.leaving).toBe(0);
+    }, 30_000);
+
+  it("connects to nothing that was given up while its leave mark was being looked for", async () => {
+    const sam = computer("Sam");
+    const member = sam.make();
+    await sam.join(member);
+    member.disconnect(share);
+    marks.during = () => member.disconnect(share);
+    await member.connect(share);
+    await sleep(100);
+    expect(marks.during).toBeUndefined();
+    expect(sam.reached).toEqual({ again: 0, leaving: 0 });
+    expect(sam.state()).toBe("stopped");
   }, 30_000);
 });
