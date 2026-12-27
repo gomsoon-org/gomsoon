@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { activeToken, chooseItem, splitDraft, renderPrompt } from "./prompt-choices";
+import { activeToken, chooseItem, editDraft, draftText, renderPrompt } from "./prompt-choices";
+import { draftWithPrompt } from "./InterruptedNotice";
 import { recentFolders, folderPath } from "./folder-choices";
 
 describe("prompt suggestions", () => {
@@ -7,17 +8,35 @@ describe("prompt suggestions", () => {
     for (const s of ["a@b", "#tag", "https://a/path", "/tmp/file", "$skill"]) expect(activeToken(s, s.length)).toBeNull();
     expect(activeToken("a\n/gr", 5)).toEqual({ start: 2, end: 5, kind: "slash", query: "gr" });
   });
-  it("keeps two chips and inserts quoted file paths at the caret", () => {
-    const first = chooseItem("hi /gr", 6, { kind: "skill", name: "grill-me" });
-    expect(renderPrompt(first.draft, "codex")).toBe("$grill-me\nhi ");
-    const draft = splitDraft(first.draft);
-    const second = chooseItem({ ...draft, text: draft.text + "/re" }, 6, { kind: "skill", name: "research" });
-    expect(renderPrompt(second.draft, "claude")).toBe("/grill-me\n/research\nhi ");
-    expect(renderPrompt(second.draft, "codex")).toBe("$grill-me\n$research\nhi ");
-    expect(splitDraft("/tmp\nplain text").tags).toEqual([]);
+  it("keeps editable arguments beside each selected skill and preserves the body", () => {
+    const first = chooseItem("/gr\n/re\n\nCheck /tmp and /research", 3, { kind: "skill", name: "grill-me" });
+    expect(draftText(first.draft)).toBe("/grill-me \n/re\n\nCheck /tmp and /research");
+    expect(first.caret).toBe(10);
+    const second = chooseItem(first.draft, 14, { kind: "skill", name: "research" });
+    const text = '/grill-me one\n/research "two words"\n\nCheck /tmp and /research';
+    const args = editDraft(second.draft, text.replace("one", ""), 32);
+    const draft = editDraft(args, text, 13);
+    expect(renderPrompt(draft, "claude")).toBe(text);
+    expect(renderPrompt(draft, "codex")).toBe(text.replace("/grill", "$grill").replace("/research", "$research"));
+    expect(renderPrompt(editDraft(draft, text.slice(14), 0), "codex")).toBe('$research "two words"\n\nCheck /tmp and /research');
+  });
+  it("preserves the selected skill when a rewind appends a previous prompt", () => {
+    const { draft } = chooseItem("/ha high ", 3, { kind: "skill", name: "handoff" });
+    const text = draftWithPrompt(draftText(draft), "Check /handoff");
+    const restored = editDraft(draft, text, text.length);
+    expect(renderPrompt(restored, "codex")).toBe("$handoff high\n\nCheck /handoff");
+    expect(renderPrompt(restored, "claude")).toBe("/handoff high\n\nCheck /handoff");
+  });
+  it("inserts at the caret and stops converting a skill changed into a path", () => {
+    const pick = chooseItem("hi /gr now", 6, { kind: "skill", name: "grill-me" });
+    expect(renderPrompt(pick.draft, "codex")).toBe("hi $grill-me now");
+    expect(pick.caret).toBe(13);
+    const path = "hi /grill-me/file now";
+    expect(renderPrompt(editDraft(pick.draft, path, 17), "codex")).toBe(path);
+    expect(renderPrompt("/tmp\nplain text", "codex")).toBe("/tmp\nplain text");
     expect(chooseItem("open @de now", 8, { kind: "file", name: "a b.md" }).draft).toBe('open @"a b.md" now');
     const command = chooseItem("/te", 3, { kind: "command", name: "test" });
-    expect(renderPrompt(command.draft, "codex")).toBe("/test\n");
+    expect(renderPrompt(command.draft, "codex")).toBe("/test ");
   });
 });
 

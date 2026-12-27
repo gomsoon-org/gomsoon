@@ -1,4 +1,4 @@
-import { type PromptDraft, renderPrompt } from "./prompt-choices";
+import { draftText, type PromptDraft, renderPrompt } from "./prompt-choices";
 import { MessageCopy } from "./MessageCopy";
 import { ToolActivity } from "./ToolActivity";
 import { PromptInput } from "./PromptInput";
@@ -235,7 +235,7 @@ export function ChatTimeline({
   }, []);
 
   const composing = useRef(false);
-  composing.current = typeof draft === "string" ? Boolean(draft.trim()) : Boolean(draft.text.trim() || draft.tags.length);
+  composing.current = Boolean(draftText(draft).trim());
 
   // Auto-follow streaming output only while user is anchored near bottom
   const lastMsgTextLen = replyLength(session.messages);

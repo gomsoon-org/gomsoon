@@ -9,33 +9,63 @@ export function activeToken(text: string, caret: number) {
   return { kind, start: caret - query.length - 1, end: caret, query } as const;
 }
 
-/** Typed paths and pasted text stay text. Only an explicit pick becomes a tag. */
-export type PromptDraft = string | { tags: PromptSuggestion[]; text: string };
+/** Only explicit skill picks use Codex syntax. Identical paths and pasted text stay literal. */
+type SkillPick = { start: number; name: string };
+export type PromptDraft = string | { text: string; skills: SkillPick[] };
 
-export function splitDraft(draft: PromptDraft) {
-  return typeof draft === "string" ? { tags: [], text: draft } : draft;
+export function draftText(draft: PromptDraft) {
+  return typeof draft === "string" ? draft : draft.text;
 }
 
-export function taggedText(tags: PromptSuggestion[], text: string): PromptDraft {
-  return tags.length ? { tags, text } : text;
+export function editDraft(draft: PromptDraft, text: string, caret: number): PromptDraft {
+  if (typeof draft === "string") return text;
+  if (text === draft.text) return draft;
+  // A textarea edit replaces one range. Anchor the suffix at the new caret
+  // so deleting one of two identical lines keeps the right occurrence.
+  const delta = text.length - draft.text.length;
+  const oldEnd = caret - delta;
+  const sameSuffix = oldEnd >= 0 && text.slice(caret) === draft.text.slice(oldEnd);
+  let prefix = 0;
+  while (prefix < Math.min(caret, oldEnd) && text[prefix] === draft.text[prefix]) prefix++;
+  const skills: SkillPick[] = [];
+  for (const pick of draft.skills) {
+    const end = pick.start + 1 + pick.name.length;
+    if (end <= prefix) skills.push(pick);
+    else if (sameSuffix && pick.start >= oldEnd) skills.push({ ...pick, start: pick.start + delta });
+  }
+  return skills.length ? { text, skills } : text;
 }
 
 export function renderPrompt(draft: PromptDraft, provider: ChatSessionProvider) {
-  const { tags, text } = splitDraft(draft);
-  const calls = tags.map(item => (provider === "codex" && item.kind === "skill" ? "$" : "/") + item.name);
-  return [...calls, text].join("\n");
+  if (typeof draft === "string" || provider !== "codex") return draftText(draft);
+  const { text, skills } = draft;
+  let result = "";
+  let from = 0;
+  for (const { start, name } of skills) {
+    const end = start + name.length + 1;
+    if ((start && !/\s/.test(text[start - 1]!)) || (end < text.length && !/\s/.test(text[end]!))) continue;
+    result += text.slice(from, start) + "$";
+    from = start + 1;
+  }
+  return result + text.slice(from);
 }
 
 export function chooseItem(draft: PromptDraft, caret: number, item: PromptSuggestion) {
-  const { text, tags } = splitDraft(draft);
+  const text = draftText(draft);
   const token = activeToken(text, caret);
   if (!token) return { draft, caret };
   const before = text.slice(0, token.start);
   const after = text.slice(caret);
-  if (item.kind === "file") {
-    const path = /[\s"\\]/.test(item.name) ? JSON.stringify(item.name) : item.name;
-    const left = before + "@" + path + (/^\s/.test(after) ? "" : " ");
-    return { draft: taggedText(tags, left + after), caret: left.length };
-  }
-  return { draft: taggedText([...tags, item], before + after), caret: before.length };
+  const file = item.kind === "file";
+  const name = file && /[\s"\\]/.test(item.name) ? JSON.stringify(item.name) : item.name;
+  const left = before + (file ? "@" : "/") + name;
+  const reuseSpace = file ? /^\s/.test(after) : after.startsWith(" ");
+  const value = left + (reuseSpace ? "" : " ") + after;
+  const next = editDraft(draft, value, left.length + (reuseSpace ? 0 : 1));
+  const position = left.length + (file && reuseSpace ? 0 : 1);
+  if (item.kind !== "skill") return { draft: next, caret: position };
+  const skills = typeof next === "string" ? [] : next.skills.filter(s => s.start !== token.start);
+  skills.push({ start: token.start, name });
+  skills.sort((a, b) => a.start - b.start);
+  return { draft: { text: value, skills }, caret: position };
 }
