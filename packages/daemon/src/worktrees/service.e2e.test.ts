@@ -757,3 +757,30 @@ describe("worktree workspaces", () => {
     expect(existsSync(made.cwd)).toBe(false);
   }, 30_000);
 });
+
+it("browses folders on this host and offers commands and files only for the chosen chat", async () => {
+  const root = join(sandbox.dir, "userhome");
+  mkdirSync(join(root, "My Projects"), { recursive: true });
+  writeFileSync(join(root, "private.txt"), "not a directory");
+  const folders = await api("GET", "/api/folders");
+  expect(folders.status).toBe(200);
+  expect(folders.body.folders).toContain(join(root, "My Projects"));
+  expect(folders.body.folders).not.toContain(join(root, "private.txt"));
+  expect((await api("GET", "/api/folders?path=relative")).status).toBe(400);
+  const added = await api("POST", "/api/workspaces", { cwd: sandbox.repo });
+  expect(added.body.workspace.git).toMatchObject({ root: true, linked: false });
+  const chat = (await api("POST", "/api/chat/sessions", { workspaceId: shop, provider: "claude" })).body.session;
+  const url = "/api/chat/sessions/" + chat.sessionId + "/suggestions?";
+  write(root, ".claude/skills/check/SKILL.md", "---\nname: check\ndescription: Run checks\n---\nprivate");
+  write(sandbox.repo, ".claude/commands/clean.md", "Do work");
+  write(sandbox.repo, ".claude/skills/hidden/SKILL.md", "---\nuser-invocable: false\n---\n");
+  write(sandbox.repo, "src/demo file.ts", "private");
+  const commands = await api("GET", url + "provider=claude&kind=slash");
+  expect(commands.body.items).toEqual([
+    { kind: "skill", name: "check", description: "Run checks" },
+    { kind: "command", name: "clean" },
+  ]);
+  expect((await api("GET", url + "provider=codex&kind=slash")).body.items).toEqual([]);
+  expect((await api("GET", url + "kind=file&q=demo")).body.items).toEqual([{ kind: "file", name: "src/demo file.ts" }]);
+  expect((await api("GET", "/api/chat/sessions/missing/suggestions?kind=file")).status).toBe(404);
+});

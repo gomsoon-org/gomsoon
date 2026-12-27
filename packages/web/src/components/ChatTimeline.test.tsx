@@ -371,3 +371,34 @@ it("explains first-send folder creation only for a private draft", () => {
   expect(html).toContain("Gomsoon creates a folder when you send your first message.");
   expect(render({ messages: [] })).toContain("/repo");
 });
+
+it("shows six input rows and one collapsed activity count, keeping failures visible", () => {
+  const html = render({ messages: [{
+    id: "a", role: "assistant", text: "", timestamp: T(1), streaming: true, attachments: [],
+    toolCalls: [
+      { id: "1", name: "Bash", status: "done", summary: "pwd" },
+      { id: "2", name: "Bash", status: "running", summary: "build" },
+      { id: "3", name: "Bash", status: "error", summary: "failed command" },
+    ],
+  }] });
+  expect(html).toContain('rows="6"');
+  expect(html).toContain("Working · 3 actions");
+  expect(html).toMatch(/<details class="ws-activity">/);
+  expect(html).toContain("failed command");
+  expect(html).not.toContain('class="ws-tool-card" open=""');
+  expect(html).not.toContain("Thinking…");
+});
+
+it("keeps reporting progress after the last tool and shows the count when all tools failed", () => {
+  const message = {
+    id: "a", role: "assistant" as const, text: "Reply", timestamp: T(1), streaming: true, attachments: [],
+    toolCalls: [{ id: "1", name: "Bash", status: "done" as const, summary: "pwd" }],
+  };
+  expect(render({ messages: [message] })).toContain("Working · 1 action");
+  const failed = render({ messages: [{ ...message, streaming: false, toolCalls: [
+    { id: "2", name: "Bash", status: "error", summary: "check failed" },
+  ] }] });
+  expect(failed).toContain("Finished with errors · 1 action");
+  expect(failed).toContain("check failed");
+  expect(failed).not.toContain('<details class="ws-activity">');
+});
