@@ -76,13 +76,12 @@ export const FEATURES: Feature[] = [
   },
   {
     id: "control",
-    title: "Control for each chat",
-    text: "Choose the AI, its model, the effort and the permissions under the message box, and change them during the chat.",
+    title: "Switch AI in the middle of a chat",
+    text: "Pick another AI under the message box and keep going. It gets the conversation so far.",
     points: [
-      "Move a chat to another AI. It gets the conversation so far.",
-      "Models and permissions have the names each command line tool uses.",
-      "A chat can ask before it acts, only plan, or work on its own.",
-      "Only you can give a chat more access. A message sent to it cannot.",
+      "Choose the AI, its model and the effort in one panel.",
+      "Switch while a reply is running, and the next message goes to the new AI.",
+      "A new chat starts with the model you used last.",
     ],
   },
   {
