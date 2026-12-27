@@ -1145,15 +1145,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     }
 
-    const archiveRecent = /^\/api\/chat\/sessions\/([^/]+)\/archive$/.exec(pathname);
-    if (method === "POST" && archiveRecent) {
-      const id = safeDecodePathParam(archiveRecent[1]!);
+    const chatArchiveMatch = /^\/api\/chat\/sessions\/([^/]+)\/archive$/.exec(pathname);
+    if (method === "POST" && chatArchiveMatch) {
+      const id = safeDecodePathParam(chatArchiveMatch[1]!);
       const session = chatRuntime.peekSession(id);
       if (!session) return { status: 404, body: { error: "chat_session_not_found" } };
-      // Project chats have their own import and workspace archive flows.
-      if (session.projectId !== null) {
-        return { status: 409, body: { error: "chat_assigned_to_project" } };
-      }
       if (!session.archivedAt) await agentTools.archiveChat(id);
       return { status: 200, body: { session: viewSession(chatRuntime.peekSession(id)!) } };
     }
@@ -2085,6 +2081,13 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     accountManager,
     turnRouterOptions: options.turnRouterOptions,
     modelsWithout: (provider, account, model) => providerRegistry.modelsWithout(provider, account, model),
+    createChatWorktree: async (workspaceId) => {
+      const service = worktrees!;
+      const { cwd } = service.workspace(workspaceId);
+      const made = await service.create(cwd, { branch: { kind: "new" } });
+      if (!made.created) throw new Error("Expected a new worktree");
+      return made.workspace;
+    },
     prepareBranchNaming: (workspaceId) => worktrees!.prepareBranchNaming(workspaceId),
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
     isRemoving: removing.has,

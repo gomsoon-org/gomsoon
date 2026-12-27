@@ -257,8 +257,8 @@ export class ChatWorkspaceNotFoundError extends Error {
 }
 
 export class ChatDirectoryError extends Error {
-  constructor(cause: unknown) {
-    super("The private chat folder could not be created or verified", { cause });
+  constructor(cause: unknown, message = "The private chat folder could not be created or verified") {
+    super(message, { cause });
   }
 }
 
@@ -274,6 +274,7 @@ export interface ChatRuntimeOptions {
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   /** See `ProviderRegistry.modelsWithout`. Without it no account is checked. */
   modelsWithout?: ProviderRegistry["modelsWithout"];
+  createChatWorktree?: (workspaceId: string) => Promise<WorkspaceRecord>;
   prepareBranchNaming?: (workspaceId: string) => Promise<StartBranchNaming | null>;
   resolveWorkspace: (workspaceId: string) => WorkspaceRecord | null;
   /** Whether a folder is being removed, so that nothing new may start in it. */
@@ -1441,6 +1442,7 @@ export class ChatRuntimeManager {
     // waiting on this write must keep the same in-memory session reference.
     const changes = {
       ...next,
+      newWorktreeOnSend: undefined,
       ...(state.cwd !== next.cwd ? { pendingDirectoryChange: true as const } : {}),
       updatedAt: new Date().toISOString(),
       revision: state.revision + 1,
@@ -1698,6 +1700,7 @@ export class ChatRuntimeManager {
       sessionId,
       workspaceId,
       projectId,
+      newWorktreeOnSend: projectId ? request.newWorktreeOnSend : undefined,
       createdAt: now,
       provider: request.provider,
       nativeId: null,
@@ -1724,6 +1727,22 @@ export class ChatRuntimeManager {
     await this.persistSession(state);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
     return cloneState(state);
+  }
+
+  private async startChatWorktree(state: ChatSessionState): Promise<void> {
+    try {
+      if (!this.options.createChatWorktree) throw new Error("Worktrees unavailable");
+      const workspace = await this.options.createChatWorktree(state.workspaceId);
+      state.workspaceId = state.projectId = workspace.id;
+      state.cwd = workspace.cwd;
+      delete state.newWorktreeOnSend;
+      this.allowedGrantsBySession.delete(state.sessionId);
+      this.bumpRevision(state);
+      await this.persistSession(state);
+      this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    } catch (cause) {
+      throw new ChatDirectoryError(cause, "Could not prepare the new worktree. The message was not sent.");
+    }
   }
 
   async sendTurn(
@@ -1823,6 +1842,27 @@ export class ChatRuntimeManager {
       if (this.deleting.has(sessionId) || this.moving.has(sessionId) || this.sessions.get(sessionId) !== state) throw new ChatTurnConflictError(sessionId);
       // The mode may have changed while this message waited.
       refuseWiderAccess();
+      const folderChoice = request.firstFolder;
+      if (folderChoice && (!state.newWorktreeOnSend || folderChoice.workspaceId !== state.workspaceId)) {
+        throw new ChatDirectoryError(null, "The chat folder changed. Check the folder before sending again.");
+      }
+      if (folderChoice?.target === "main") {
+        delete state.newWorktreeOnSend;
+      } else if (state.newWorktreeOnSend) {
+        // Use the move lock so a second send cannot allocate another checkout.
+        const start = this.startChatWorktree(state);
+        this.moving.set(sessionId, start.catch(() => undefined));
+        try {
+          await start;
+        } finally {
+          this.moving.delete(sessionId);
+        }
+        if (this.disposed || (this.stopRequests.get(sessionId) ?? 0) !== stopsBefore) {
+          throw new ChatTurnStoppedError(sessionId);
+        }
+        if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
+        refuseWiderAccess();
+      }
       if (isPrivateWorkspace(state)) {
         try {
           if (state.cwd) {

@@ -6,6 +6,7 @@ import type {
   AgentProfile,
   ChatSessionProvider,
   ChatSessionState,
+  SendTurnRequest,
   CreateScheduleRequest,
   DaemonConfigPatch,
   GitDiffScope,
@@ -306,6 +307,7 @@ export async function fetchChatSessions(): Promise<ChatSessionState[]> {
 }
 
 export async function createChatSession(input: {
+  newWorktreeOnSend?: true;
   workspaceId: string | null;
   provider: ChatSessionProvider;
   title?: string;
@@ -382,6 +384,7 @@ export async function sendChatTurn(
   sessionId: string,
   input: {
     prompt: string;
+    firstFolder?: SendTurnRequest["firstFolder"];
     provider?: ChatSessionProvider;
     mode?: PermissionMode;
     model?: string | null;
@@ -948,7 +951,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
   };
 }
 
-export function archiveRecentChat(id: string): Promise<ChatSessionState> {
+export function archiveChatSession(id: string): Promise<ChatSessionState> {
   return requestChat(`/api/chat/sessions/${encodeURIComponent(id)}/archive`, { method: "POST" });
 }
 

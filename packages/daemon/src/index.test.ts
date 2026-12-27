@@ -110,7 +110,7 @@ describe("@gomsoon/daemon", () => {
     }
   });
 
-  it("archives and restores global chats without creating a project or archiving a project chat", async () => {
+  it("archives and restores global and project chats independently", async () => {
     tempHome = await mkdtemp(join(tmpdir(), "gomsoon-recents-"));
     daemon = await startDaemon({
       homeDir: tempHome,
@@ -145,7 +145,13 @@ describe("@gomsoon/daemon", () => {
     const { workspace } = await (await post(`${api}/workspaces`, { cwd: tempHome })).json();
     const assigned = await create(workspace.id);
     expect(assigned.projectId).toBe(workspace.id);
-    expect((await post(`${chats}/${assigned.sessionId}/archive`)).status).toBe(409);
+    const projectChat = `${chats}/${assigned.sessionId}`;
+    const sibling = await create(workspace.id);
+    expect((await (await post(`${projectChat}/archive`)).json()).session.archivedAt).toEqual(expect.any(String));
+    const remaining = (await (await fetch(chats)).json()).sessions.map((s: { sessionId: string }) => s.sessionId);
+    expect(remaining).toContain(sibling.sessionId);
+    expect(remaining).not.toContain(assigned.sessionId);
+    expect((await (await post(`${projectChat}/unarchive`)).json()).session.archivedAt).toBeFalsy();
     expect((await post(`${chats}/absent/archive`)).status).toBe(404);
     const projectFile = join(tempHome, "project-file");
     await writeFile(projectFile, "keep this");

@@ -60,7 +60,7 @@
     <td width="45%" valign="middle">
       <h3>A folder for every branch</h3>
       <p>
-        Give each task its own git worktree so several agents can work on one repository without touching each other's files. Gomsoon copies ignored files listed in <code>.worktreeinclude</code>. With your approval, it runs setup commands from <code>gomsoon.json</code> in a new worktree and cleanup commands before deleting one.
+        Click <code>+</code> beside a Git repository to open a new chat. Gomsoon creates a worktree when you send the first message. To work in the main checkout instead, choose <code>Main folder</code> above the message box before sending. Gomsoon copies ignored files listed in <code>.worktreeinclude</code>. With your approval, it runs setup commands from <code>gomsoon.json</code> in a new worktree and cleanup commands before deleting one.
       </p>
       <p>
         With the built-in MCP tools, agents can create worktrees and start other agents, even across providers. The parent agent gets a message when a child finishes, fails, or needs input.

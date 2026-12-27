@@ -28,7 +28,7 @@ import { createAccountsStore } from "./accounts/accounts-store";
 import { WorkspaceAccountOrderModal } from "./accounts/WorkspaceAccountOrderModal";
 import {
   accountsApi,
-  archiveRecentChat,
+  archiveChatSession,
   moveChatSession,
   deleteChat,
   deletionFolder,
@@ -1055,9 +1055,10 @@ export function App() {
   }, [pendingMove, moveChat, adding, newWsPath, chatProvider, catalogOf, loadStateFromHttp, sidebarController]);
 
   const handleNewChatInWorkspace = useCallback(
-    async (workspaceId: string | null) => {
+    async (workspaceId: string | null, newWorktreeOnSend?: true) => {
       try {
         const created = await createChatSession({
+          newWorktreeOnSend,
           workspaceId,
           provider: chatProvider,
           ...newChatSettings(chatProvider, catalogOf(chatProvider)),
@@ -1172,8 +1173,8 @@ export function App() {
   const handleArchive = useCallback(
     async (sessionId: string) => {
       try {
-        if (chatSessionsMap[sessionId]?.projectId === null) {
-          const archived = await archiveRecentChat(sessionId);
+        if (chatSessionsMap[sessionId] && !chatSessionsMap[sessionId]?.importedAt) {
+          const archived = await archiveChatSession(sessionId);
           setChatSessionsMap(prev => mergeNewerSessionSnapshot(prev, archived));
           setLastArchived({ id: sessionId });
           setBanner({ kind: "info", text: `Archived "${archived.title}".` });
@@ -1445,6 +1446,7 @@ export function App() {
       onDeleteChat={openDeletion}
       onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
       places={worktrees.places}
+      onNewWorktreeChat={(id) => void handleNewChatInWorkspace(id, true)}
       onNewWorktree={worktrees.openNewWorktree}
       onArchiveWorkspace={(workspaceId) => void worktrees.archive(workspaceId)}
       onRestoreWorkspace={(id) => void handleRestoreSession(id)}

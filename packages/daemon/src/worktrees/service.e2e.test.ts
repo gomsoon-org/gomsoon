@@ -183,6 +183,75 @@ const removal = async (id: string) => (await api("GET", `/api/workspaces/${id}/r
 const archive = (id: string, body: unknown = {}) => api("POST", `/api/workspaces/${id}/archive`, body);
 
 describe("worktree workspaces", () => {
+  it("uses the main folder only for the draft that selected it", async () => {
+    const draft = async () => (await api("POST", "/api/chat/sessions", {
+      workspaceId: shop, provider: "claude", newWorktreeOnSend: true,
+    })).body.session.sessionId;
+    const id = await draft();
+    const turns = `/api/chat/sessions/${id}/turns`;
+    const gate = join(sandbox.dir, "start");
+    writeFileSync(gate, "");
+    const send = (workspaceId: string) => api("POST", turns, {
+      prompt: `WRITE ${gate} here.txt main`, firstFolder: { target: "main", workspaceId },
+    });
+    expect((await send("another-workspace")).status).toBe(409);
+    expect((await session(id)).newWorktreeOnSend).toBe(true);
+    expect((await send(shop)).status).toBe(202);
+    await idle(id);
+    expect(readFileSync(join(sandbox.repo, "here.txt"), "utf8")).toBe("main\n");
+    expect((await session(id)).newWorktreeOnSend).toBeUndefined();
+    expect((await send(shop)).status).toBe(409);
+    await say(id, "continue");
+    await idle(id);
+    expect((await session(id)).workspaceId).toBe(shop);
+    expect(await listed()).toHaveLength(1);
+    expect((await session(await draft())).newWorktreeOnSend).toBe(true);
+  }, 25_000);
+
+  it("waits for the first valid message and runs both turns in one new worktree", async () => {
+    const draft = async () => (await api("POST", "/api/chat/sessions", {
+      workspaceId: shop, provider: "claude", newWorktreeOnSend: true,
+    })).body.session.sessionId;
+    const before = git(sandbox.repo, "worktree", "list", "--porcelain");
+    const abandoned = await draft();
+    const id = await draft();
+    const turns = `/api/chat/sessions/${id}/turns`;
+    expect((await api("POST", turns, { prompt: "   " })).status).toBe(400);
+    expect(git(sandbox.repo, "worktree", "list", "--porcelain")).toBe(before);
+    await daemon.close();
+    daemon = await boot();
+    expect((await session(id)).newWorktreeOnSend).toBe(true);
+    expect(await listed()).toHaveLength(1);
+
+    const restoreGit = shimGit(sandbox.dir, "worktree add", "exit 1");
+    try {
+      expect((await api("POST", turns, { prompt: "try" })).status).toBe(409);
+      expect((await session(id)).messages).toEqual([]);
+      expect((await session(id)).newWorktreeOnSend).toBe(true);
+      expect(await listed()).toHaveLength(1);
+    } finally {
+      restoreGit();
+    }
+
+    const gate = join(sandbox.dir, "go");
+    writeFileSync(gate, "");
+    const send = () => api("POST", turns, { prompt: `WRITE ${gate} first.txt test`, firstFolder: { target: "worktree", workspaceId: shop } });
+    const responses = await Promise.all([send(), send()]);
+    expect(responses.map(r => r.status).sort()).toEqual([202, 409]);
+    await idle(id);
+    const first = await session(id);
+    expect(first.workspaceId).not.toBe(shop);
+    expect(first.projectId).toBe(first.workspaceId);
+    expect(first.newWorktreeOnSend).toBeUndefined();
+    expect(readFileSync(join(first.cwd, "first.txt"), "utf8")).toBe("test\n");
+    expect(existsSync(join(sandbox.repo, "first.txt"))).toBe(false);
+    await say(id, "continue");
+    await idle(id);
+    expect((await session(id)).workspaceId).toBe(first.workspaceId);
+    expect((await session(abandoned)).workspaceId).toBe(shop);
+    expect(await listed()).toHaveLength(2);
+  }, 25_000);
+
   it("lets two agents change the same file at once in separate worktrees", async () => {
     const [one, two] = [await newWorktree("feat/one"), await newWorktree("feat/two")];
     expect([one.git?.branch, two.git?.branch]).toEqual(["feat/one", "feat/two"]);
