@@ -13,10 +13,13 @@ import {
 } from "@gomsoon/relay/e2ee";
 import {
   RemoteRelayClient,
+  REMOTE_HOST_STORAGE_KEY,
   isLocalOnlyDaemonPath,
   parseStoredRemoteHost,
+  type RemoteConnectionPhase,
   type StoredRemoteHost,
 } from "./remote-client";
+import { REMOTE_SNAPSHOT_STORAGE_KEY } from "./remote-cache";
 
 function createInMemoryLinkedTransports() {
   let closed = false;
@@ -757,5 +760,87 @@ describe("RemoteRelayClient", () => {
     expect(seen).toEqual([true, false, true]);
     expect(newConnectCount).toBe(3);
     client.disconnectAndForget();
+  });
+
+  it("reports connecting phase while dialing a stored host and clears cached snapshot on disconnect", async () => {
+    const daemonKeys = generateKeyPair();
+    const daemonPublicKey = exportPublicKey(daemonKeys.publicKey);
+    const keyFingerprint = computePublicKeyFingerprint(daemonPublicKey);
+    const storedHost: StoredRemoteHost = {
+      hostName: "Demo Mac",
+      relayUrl: "wss://relay.gomsoon.dev/relay",
+      routeId: `rt-${"d".repeat(52)}`,
+      daemonPublicKey,
+      keyFingerprint,
+      deviceId: "dev_phase_test",
+      deviceName: "Test Phone",
+      deviceToken: "devtok_phase",
+    };
+
+    const backing = new Map<string, string>([
+      [REMOTE_HOST_STORAGE_KEY, JSON.stringify(storedHost)],
+      [REMOTE_SNAPSHOT_STORAGE_KEY, JSON.stringify({ v: 1, hostDeviceId: "dev_phase_test", savedAt: 1, workspaces: [], importedSessions: [], chatSessions: [] })],
+    ]);
+    const storage = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => { backing.set(k, v); },
+      removeItem: (k: string) => { backing.delete(k); },
+    };
+
+    const { clientTransport, daemonTransport } = createInMemoryLinkedTransports();
+    void openDaemonSecureChannel(daemonTransport, { daemonKeyPair: daemonKeys }).then((ch) => {
+      ch.onMessage((raw) => {
+        if (typeof raw !== "string") return;
+        const msg = JSON.parse(raw) as Record<string, unknown>;
+        if (msg["type"] === "device_auth") {
+          void ch.send(
+            JSON.stringify({
+              type: "auth_ok",
+              device: {
+                id: storedHost.deviceId,
+                name: storedHost.deviceName,
+                pairedAt: "2026-12-27T00:00:00.000Z",
+                lastSeenAt: "2026-12-27T00:00:00.000Z",
+              },
+              daemonInfo: {
+                hostName: storedHost.hostName,
+                protocolVersion: 1,
+                keyFingerprint,
+              },
+            }),
+          );
+          void ch.send(
+            JSON.stringify({
+              type: "hello",
+              workspaces: [{ id: "ws-early", name: "early", cwd: "/work/early", createdAt: "2026-12-27T00:00:00.000Z", updatedAt: "2026-12-27T00:00:00.000Z" }],
+            }),
+          );
+        }
+      });
+    });
+
+    const client = new RemoteRelayClient({
+      storage,
+      createTransport: async () => clientTransport,
+    });
+    expect(client.getConnectionPhase()).toBe("connecting");
+
+    // Connect BEFORE any daemon-message subscriber attaches (mirrors eager startup)
+    await client.connectStoredHost();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(client.getConnectionPhase()).toBe("connected");
+
+    const phases: RemoteConnectionPhase[] = [];
+    const received: Record<string, unknown>[] = [];
+    client.subscribe({
+      onPhaseChange: (phase) => phases.push(phase),
+      onDaemonMessage: (msg) => received.push(msg),
+    });
+    expect(phases).toEqual(["connected"]);
+    expect(received.some((m) => m["type"] === "hello")).toBe(true);
+
+    client.disconnectAndForget();
+    expect(client.getConnectionPhase()).toBe("offline");
+    expect(backing.has(REMOTE_SNAPSHOT_STORAGE_KEY)).toBe(false);
   });
 });

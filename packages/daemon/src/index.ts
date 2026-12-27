@@ -1106,7 +1106,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
     const suggestions = /^\/api\/chat\/sessions\/([^/]+)\/suggestions$/.exec(pathname);
     if (method === "GET" && suggestions) {
-      const session = chatRuntime.peekSession(safeDecodePathParam(suggestions[1]!));
+      const session = await chatRuntime.getSession(safeDecodePathParam(suggestions[1]!));
       if (!session || session.archivedAt) return { status: 404, body: { error: "chat_not_found" } };
       const kind = url.searchParams.get("kind");
       const provider = ChatSessionProviderSchema.safeParse(url.searchParams.get("provider"));
