@@ -121,10 +121,13 @@ export function track(actor: Actor, cancel: Activity["cancel"]): () => void {
  * access. Losing access ends the VM's network and leaves the VM and its files
  * to the run's own cancel. Returns how to forget a VM that is closed.
  */
-export async function bindGuest(actor: Actor, guest: Guest): Promise<() => void> {
+export async function bindGuest(
+  actor: Actor, guest: Guest, asked?: (origin: string) => (() => void) | undefined,
+): Promise<() => void> {
   if (!authorized(actor)) throw new TeamError("not_allowed");
   // Nothing runs between the check, the binding and the registration.
   const bound = configureGuest(guest, actor.share);
+  if (asked) guestEgress(guest).asked = asked;
   const forget = register(actor, {
     member: actor.member, network: true, cancel: () => guestEgress(guest).end(actor.share),
   });

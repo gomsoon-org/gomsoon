@@ -256,8 +256,11 @@ export const parents = (path: string) => {
   return parts.map((_, at) => parts.slice(0, at + 1).join("/"));
 };
 
-/** The paths among `paths` that git would ignore, and those it cannot answer for. */
-async function gitIgnores(view: TreeView, found: Survey, paths: string[]) {
+/**
+ * The paths among `paths` that git would ignore, and those it cannot answer for.
+ * Every source of exclusions counts, the host user's own global ones included.
+ */
+export async function gitIgnores(view: TreeView, found: Survey, paths: string[]) {
   const ignored = new Set<string>();
   const unknown = new Set<string>();
   const asked = new Map<string, string[]>();

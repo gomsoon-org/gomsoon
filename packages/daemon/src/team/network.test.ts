@@ -12,7 +12,7 @@ import { Duplex } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { allowDestination, dropShare, Egress, type Grant } from "./egress.js";
+import { allowDestination, allowedDestinations, dropShare, Egress, type Grant } from "./egress.js";
 import { configureGuest, configureProviderGuest } from "./guest-policy.js";
 import { configureGuestRuntime, openGuest, type Guest } from "./guest.js";
 import { decideNetwork, isPublicAddress } from "./network.js";
@@ -421,6 +421,58 @@ describe("egress gateway", () => {
     await dropShare(share);
     const net = await gateway({ share });
     expect((await net.tunnel(net.egress.grant(command), "api.example.com:443")).status).toBe(403);
+  });
+
+  async function asking(share = newShare()) {
+    const net = await gateway({ share });
+    const asked: string[] = [];
+    const withdrawn: string[] = [];
+    net.egress.asked = (origin) => {
+      asked.push(origin);
+      return () => withdrawn.push(origin);
+    };
+    const refused = async (authority: string, token = net.egress.grant(command)) =>
+      expect((await net.tunnel(token, authority)).status).toBe(403);
+    return { share, net, asked, withdrawn, refused };
+  }
+
+  it("asks the owner once about each destination a command was refused, and still refuses it", async () => {
+    const { net, asked, refused } = await asking();
+    for (const authority of ["api.example.com:443", "api.example.com:443", "api.example.com:8443"]) {
+      await refused(authority);
+    }
+    expect(asked).toEqual(["https://api.example.com", "https://api.example.com:8443"]);
+    expect(net.lookup).not.toHaveBeenCalled();
+    expect(net.connect).not.toHaveBeenCalled();
+  });
+
+  it("does not ask about what approval could not open", async () => {
+    const { net, asked, refused } = await asking();
+    for (const authority of ["192.168.1.1:443", "localhost:443", "build.internal:443"]) await refused(authority);
+    await refused("api.example.com:443", net.egress.grant({ kind: "install" }));
+    await refused("api.example.com:443", "guessed");
+    expect(asked).toEqual([]);
+  });
+
+  it("withdraws the question on approval, and asks again once the approval is taken back", async () => {
+    const { share, net, asked, withdrawn, refused } = await asking();
+    await refused("api.example.com:443");
+    await allowDestination(share, "https://api.example.com", true);
+    expect(withdrawn).toEqual(["https://api.example.com"]);
+    expect(allowedDestinations(share)).toEqual(["https://api.example.com"]);
+    expect((await net.tunnel(net.egress.grant(command), "api.example.com:443")).status).toBe(200);
+    await allowDestination(share, "https://api.example.com", false);
+    expect(allowedDestinations(share)).toEqual([]);
+    await refused("api.example.com:443");
+    expect(asked).toEqual(["https://api.example.com", "https://api.example.com"]);
+  });
+
+  it("keeps a bounded number of questions for a share, and none once it has ended", async () => {
+    const { share, asked, withdrawn, refused } = await asking();
+    for (let n = 0; n < 25; n++) await refused(`host-${n}.example.com:443`);
+    expect(asked).toHaveLength(20);
+    await dropShare(share);
+    expect(withdrawn).toEqual(asked);
   });
 
   it("gives a command no plain HTTP path, even to an approved host", async () => {

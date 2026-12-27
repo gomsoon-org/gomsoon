@@ -23,7 +23,7 @@ import { openGuest, type Guest } from "./guest.js";
 import { allHistory, teamFile, type Entry } from "./history.js";
 import { listAllowed } from "./ignore.js";
 import {
-  answer, answered, owe, TeamError, transact, type HeldReason, type RunState, type TeamErrorCode, type TeamRun,
+  answer, answered, committed, owe, TeamError, transact, type HeldReason, type RunState, type TeamErrorCode, type TeamRun,
   type TeamState,
 } from "./journal.js";
 import { ProviderRunError, runProvider, type ProviderRunFailure, type RunSharing, type ToolStep } from "./provider.js";
@@ -58,7 +58,7 @@ export interface TurnsHost {
   /** False when the chat was left alone, because a turn other than `stops` is running in it. */
   setArchived(chat: string, archived: boolean, stops?: string): Promise<boolean>;
   /** Puts a question to one member alone. Returns how to withdraw it. */
-  ask(share: string, member: string, question: TeamResponse): () => void;
+  ask(share: string, member: string, question: TeamResponse, stands?: () => boolean): () => void;
   /**
    * In place of publication: told of a run whose changes nothing holds, once
    * that is saved. A nudge only; `publicationQueue` is owed. When unset, such a
@@ -585,6 +585,7 @@ export function createTurns(host: TurnsHost) {
       if (run.state === "limited" && record.state === "cancelled") owe(state, run.request, after, givenUp(run));
     });
     await catchUp(share);
+    if (run.state === "limited") sayWaiting(share, run);
     if (run.state === "completed" && !run.held) handOn(share, run.id);
   }
 
@@ -635,6 +636,36 @@ export function createTurns(host: TurnsHost) {
     retrying.unref();
   }
 
+  /** A command was refused an address nobody approved: the owner alone is asked, and it stays refused. */
+  function askOwner(actor: Actor, run: TeamRun, origin: string): (() => void) | undefined {
+    const state = committed(actor.share);
+    const owner = state?.members.find((member) => member.role === "owner");
+    if (!state || !owner) return undefined;
+    return host.ask(actor.share, owner.id, {
+      version: 1, share: actor.share, request: run.request, type: "origin",
+      body: { origin, run: run.id, member: actor.member, policy: state.fileGrants?.policy ?? 0 },
+    } as TeamResponse);
+  }
+
+  /** How to withdraw what each waiting author is privately told. */
+  const waits = new Map<string, () => void>();
+
+  /**
+   * Tells the author alone what their run waits for, on each connection until
+   * the wait ends. The provider gives no time here, and nothing runs by itself.
+   */
+  function sayWaiting(share: string, run: TeamRun): void {
+    waits.get(run.id)?.();
+    waits.set(run.id, host.ask(share, run.member, {
+      version: 1, share, request: run.request, type: "limit",
+      body: { run: run.id, provider: run.provider, resumeAt: null },
+    } as TeamResponse, () => {
+      const state = committed(share);
+      const now = state?.runs?.find((found) => found.id === run.id);
+      return !closed && now?.state === "limited" && !lapsed(state!, now);
+    }));
+  }
+
   /** Asks the run's author about one call, and waits however long the answer takes. */
   async function permit(actor: Actor, run: TeamRun, live: Live, writer: Writer, tool: string, args: any) {
     const detail = tool === "run_command" ? JSON.stringify(args.argv) : `${JSON.stringify(args.path)}\n${args.content}`;
@@ -681,7 +712,7 @@ export function createTurns(host: TurnsHost) {
       });
       if (!stopped()) guest = await runtime.openGuest(run.id, "default");
       if (guest && !stopped()) {
-        bound.push(await runtime.bindGuest(actor, guest));
+        bound.push(await runtime.bindGuest(actor, guest, (origin) => askOwner(actor, run, origin)));
         const copies = (taken = await snapshot(actor, run.tree));
         await update(actor.share, run.id, (record) => void (record.snapshot = copies));
         await guest.stage(copies.root);
@@ -1115,6 +1146,8 @@ export function createTurns(host: TurnsHost) {
           return run.state === "limited" && role ? [{ share, member: run.member, role, epoch: run.epoch }] : [];
         }));
         for (const actor of limits) await watchWait(actor);
+        for (const run of await transact(share, (state) => structuredClone(
+          (state.runs ?? []).filter((run) => run.state === "limited")))) sayWaiting(share, run);
         await releaseDiscarded(share, true);
         await catchUp(share);
       });

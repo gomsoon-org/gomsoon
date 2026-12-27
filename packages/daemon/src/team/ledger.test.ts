@@ -158,7 +158,9 @@ describe("one-shot requests", () => {
 
     expect(await owner(share, "grantFile", { op: "grant", ...file, policy: 0 }, "file-1")).toMatchObject({ type: "accepted" });
     expect(granted(share)).toEqual([]);
-    expect(await owner(share, "grantOrigin", { op: "grant", ...origin }, "origin-1")).toMatchObject({ type: "accepted" });
+    // Approvals are in memory alone, so the repeat may not say that the address is allowed.
+    expect(await owner(share, "grantOrigin", { op: "grant", ...origin }, "origin-1"))
+      .toMatchObject({ type: "error", body: { code: "stale" } });
     expect(allowDestination).not.toHaveBeenCalled();
     // An invite's secret is kept nowhere, so its link cannot be shown a second time.
     expect(await owner(share, "invite", { op: "create" }, "invite-1")).toMatchObject({ type: "error", body: { code: "stale" } });

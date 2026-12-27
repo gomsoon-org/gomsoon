@@ -277,8 +277,19 @@ export const TeamRequestSchema = z.discriminatedUnion("action", [
   request("retry", z.object({ run: TeamIdSchema }).strict()),
   /** The shared files of a tree, one page at a time: those after `cursor` in the list's order. */
   request("files", z.object({ tree: TeamIdSchema, cursor: TeamPathSchema.nullable() }).strict()),
-  /** What a held change is, for its requester or the owner. */
-  request("held", z.object({ tree: TeamIdSchema, change: TeamIdSchema }).strict()),
+  /**
+   * What a held change is, for its requester or the owner. The files come one
+   * page at a time: those after `cursor` in the list's order.
+   */
+  request(
+    "held",
+    z.object({ tree: TeamIdSchema, change: TeamIdSchema, cursor: TeamPathSchema.nullable().optional() }).strict(),
+  ),
+  /** One file of a held change as the run left it, in the version of the change that was shown. */
+  request(
+    "heldFile",
+    z.object({ tree: TeamIdSchema, change: TeamIdSchema, revision: CounterSchema, path: TeamPathSchema }).strict(),
+  ),
 ]);
 export type TeamRequest = z.infer<typeof TeamRequestSchema>;
 
@@ -605,6 +616,24 @@ export const TeamResponseSchema = z.discriminatedUnion("type", [
         revision: CounterSchema,
         reason: HeldReasonSchema,
         files: FileChangesSchema,
+        /** Null on the last page. */
+        next: TeamPathSchema.nullable(),
+        /** The host could not tell which of the names are shared, so none is given. */
+        unlisted: z.literal(true).optional(),
+      })
+      .strict(),
+  ),
+  /** A held version of a file; its bytes follow separately, under the transfer's ID. */
+  response(
+    "heldFile",
+    z
+      .object({
+        transfer: TeamIdSchema,
+        tree: TeamIdSchema,
+        change: TeamIdSchema,
+        revision: CounterSchema,
+        path: TeamPathSchema,
+        size: CounterSchema,
       })
       .strict(),
   ),

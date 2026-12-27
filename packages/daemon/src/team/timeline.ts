@@ -24,7 +24,13 @@ interface Watcher {
 }
 
 const watchers = new Map<string, Set<Watcher>>();
-const questions = new Map<string, Set<{ member: string; message: TeamResponse }>>();
+interface Question {
+  member: string;
+  message: TeamResponse;
+  /** Says whether it still holds, for one that nobody withdraws. */
+  stands?: () => boolean;
+}
+const questions = new Map<string, Set<Question>>();
 
 /** Access is checked for every message, with nothing awaited before it is handed over. */
 function tell({ actor, listener }: Watcher, message: Message) {
@@ -44,11 +50,29 @@ export function deliver(share: string, events: TeamEvent[]): void {
   }
 }
 
-/** Puts a question to one member and to nobody else, until the returned function withdraws it. */
-export function ask(share: string, member: string, message: TeamResponse): () => void {
-  const question = { member, message };
+const listeners = new Set<(share: string, message: TeamResponse) => void>();
+
+/** For the host's own process: hears of every question as it is put. */
+export function onQuestion(listener: (share: string, message: TeamResponse) => void): () => void {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
+/**
+ * Puts a question, or something only this member is to know, to one member and
+ * to nobody else: until the returned function withdraws it, or `stands` says no.
+ */
+export function ask(share: string, member: string, message: TeamResponse, stands?: () => boolean): () => void {
+  const question: Question = { member, message, stands };
   const own = questions.get(share) ?? new Set();
   questions.set(share, own.add(question));
+  for (const listener of listeners) {
+    try {
+      listener(share, message);
+    } catch (error) {
+      console.error("A shared project's question could not be announced:", error);
+    }
+  }
   for (const watcher of watchers.get(share) ?? []) {
     if (watcher.actor.member === member) tell(watcher, message);
   }
@@ -70,8 +94,10 @@ export function watch(actor: Actor, listener: Listener): {
   const own = watchers.get(actor.share) ?? new Set();
   const forget = track(actor, close);
   watchers.set(actor.share, own.add(watcher));
-  for (const question of questions.get(actor.share) ?? []) {
-    if (question.member === actor.member) tell(watcher, question.message);
+  const asked = questions.get(actor.share);
+  for (const question of asked ?? []) {
+    if (question.stands && !question.stands()) asked!.delete(question);
+    else if (question.member === actor.member) tell(watcher, question.message);
   }
 
   function show(tree: string, chat: string, active: boolean) {

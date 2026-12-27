@@ -9,8 +9,8 @@ import {
   TeamRequestSchema, type Actor, type ChatSessionProvider, type TeamEvent, type TeamRequest, type TeamResponse,
 } from "@gomsoon/protocol";
 import { endedChanges, discardEnded, heldChange, type HeldChange } from "./conflicts.js";
-import { openAttachment, openDownload, type Download } from "./download.js";
-import { allowDestination } from "./egress.js";
+import { openAttachment, openDownload, openEnded, openHeld, type Download } from "./download.js";
+import { allowDestination, allowedDestinations } from "./egress.js";
 import { approveInvite, cancelInvite, claimant, createInvite, rejectInvite } from "./enrollment.js";
 import { grantFile } from "./files.js";
 import { allHistory, chatPage, recordHistory, refreshHistory } from "./history.js";
@@ -20,7 +20,7 @@ import { grantOnce, startOnce, withdrawOnce } from "./ledger.js";
 import { revokeLogin } from "./login.js";
 import { actorFor, authorized, endShare, leave, removeMember } from "./roster.js";
 import type { SharePreview } from "./share.js";
-import { replay } from "./timeline.js";
+import { replay, onQuestion } from "./timeline.js";
 import { createTree } from "./trees.js";
 import { accept, archive, restore } from "./turns.js";
 
@@ -207,9 +207,20 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
       return void await reply("files", { tree, files, next: rest.length > files.length ? files.at(-1)! : null });
     }
     case "held": {
-      const found = await heldChange(actor, request.body.change);
-      if (found.tree !== request.body.tree) throw new TeamError("not_found");
-      return void await reply("held", { ...found, files: found.files.slice(0, HELD_FILES) });
+      const { tree, change, cursor = null } = request.body;
+      const found = await heldChange(actor, change);
+      if (found.tree !== tree) throw new TeamError("not_found");
+      const rest = found.files.filter((file) => cursor === null || file.path > cursor);
+      const files = rest.slice(0, HELD_FILES);
+      return void await reply("held", { ...found, files, next: rest.length > files.length ? files.at(-1)!.path : null });
+    }
+    case "heldFile": {
+      const connection = live();
+      const { tree, change, revision, path } = request.body;
+      const file = await openHeld(actor, tree, change, revision, path);
+      const transfer = randomUUID();
+      await reply("heldFile", { transfer, tree, change, revision, path, size: file.size });
+      return connection.transfer(transfer, request.request, file);
     }
     case "typing": {
       const { tree, chat, active } = request.body;
@@ -296,7 +307,11 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
         });
         return accepted();
       };
-      return op === "grant" ? void await sink.answer(await granting(change)) : taking(change);
+      if (op === "withdraw") return taking(change);
+      const granted = await granting(change);
+      // Approvals last as long as the daemon: a repeat of an earlier one may name none.
+      if (!allowedDestinations(actor.share).includes(origin)) throw new TeamError("stale");
+      return void await sink.answer(granted);
     }
     case "share":
     case "claim":
@@ -366,6 +381,39 @@ export function ownerDesk(host: OwnerHost) {
       return found.flatMap((body) =>
         body ? [response({ share, request: "claims" }, "claimant", body) as Extract<TeamResponse, { type: "claimant" }>] : []);
     },
+
+    /**
+     * A file for the owner's own window to save or look at, under the checks a
+     * member's is under. Once sharing has ended only held results are left.
+     */
+    async file(share: string, action: string, body: unknown): Promise<Download> {
+      const parsed = TeamRequestSchema.safeParse({ version: 1, share, request: "owner-file", action, body });
+      const request = parsed.success ? parsed.data : undefined;
+      if (request?.action !== "download" && request?.action !== "attachment" && request?.action !== "heldFile") {
+        throw new TeamError("invalid");
+      }
+      if (committed(share)?.ended) {
+        if (request.action !== "heldFile") throw new TeamError("not_allowed");
+        return openEnded(share, request.body.change, request.body.revision, request.body.path);
+      }
+      const actor = await ownerOf(share);
+      if (request.action === "download") return openDownload(actor, request.body.tree, request.body.path);
+      if (request.action === "attachment") {
+        return openAttachment(actor, request.body.tree, request.body.chat, request.body.attachment);
+      }
+      const { tree, change, revision, path } = request.body;
+      return openHeld(actor, tree, change, revision, path);
+    },
+
+    /** The addresses approved just now, and the version a change of them has to name. */
+    async destinations(share: string): Promise<{ policy: number; allowed: string[] }> {
+      await ownerOf(share);
+      return { policy: committed(share)?.fileGrants?.policy ?? 0, allowed: allowedDestinations(share) };
+    },
+
+    /** Hears of each address a run was refused, whether or not a connection is open. */
+    onDestination: (listener: (share: string, message: TeamResponse) => void): (() => void) =>
+      onQuestion((share, message) => { if (message.type === "origin") listener(share, message); }),
 
     /** Results neither applied nor thrown away when sharing ended. */
     held: (share: string): Promise<HeldChange[]> => endedChanges(share),

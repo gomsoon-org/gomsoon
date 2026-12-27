@@ -14,7 +14,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AttachmentStore } from "../attachments/store.js";
 import { handoff } from "./context.js";
-import { Egress } from "./egress.js";
+import { allowDestination, Egress } from "./egress.js";
 import { approveInvite, createInvite, enroll } from "./enrollment.js";
 import { resultWriter, sourceFrames } from "./guest-files.js";
 import type { CliEvents, CommandIo } from "./guest.js";
@@ -1301,6 +1301,87 @@ describe("a run waiting for the limit of a member who is gone", () => {
     sharing = createSharing(h.host);
     await sharing.open();
     expect(await lapsed(h.share, run)).toEqual(givenUp);
+  });
+});
+
+describe("what only one person is told", () => {
+  /** What a new connection of this actor is told of one kind. */
+  function hears(actor: Actor, type: TeamResponse["type"]) {
+    const heard: TeamResponse[] = [];
+    const connection = watch(actor, (message) => {
+      // A kept event of the same name has a number; what is private has none.
+      if (message.type === type && !("seq" in message)) heard.push(message as TeamResponse);
+    });
+    return { heard, close: () => connection.close() };
+  }
+  const once = (actor: Actor, type: TeamResponse["type"]) => {
+    const connection = hears(actor, type);
+    connection.close();
+    return connection.heard;
+  };
+  /** A command in the project VM asks for an address, over the guest's only way out. */
+  function reach(vm: FakeVm, authority: string) {
+    const token = vm.egress.grant({ kind: "command" });
+    const auth = Buffer.from("run:" + token).toString("base64");
+    vm.egress.receive({ t: "open", id: 1 });
+    vm.egress.receive({
+      t: "data", id: 1,
+      data: Buffer.from(`CONNECT ${authority} HTTP/1.1\r\nProxy-Authorization: Basic ${auth}\r\n\r\n`)
+        .toString("base64"),
+    });
+  }
+
+  it("asks the owner alone about an address a run was refused, until it is approved", async () => {
+    const h = await shared();
+    const owner = hears(h.owner, "origin");
+    const member = hears(h.member, "origin");
+    const run = await accept(h.member, send(h.member, "Fetch something"));
+    const only = await turn(0);
+    reach(projectVms()[0]!, "api.example.com:443");
+    await until(() => owner.heard[0]);
+    expect(owner.heard[0]).toMatchObject({
+      type: "origin", body: { origin: "https://api.example.com", run, member: h.member.member, policy: 0 },
+    });
+    expect(TeamResponseSchema.safeParse(owner.heard[0]).success).toBe(true);
+    only.finish();
+    await ended(h.share, run);
+    // A connection that comes later still hears it.
+    expect(once(h.owner, "origin")).toHaveLength(1);
+    expect(member.heard).toEqual([]);
+    expect(once(h.member, "origin")).toEqual([]);
+
+    await allowDestination(h.share, "https://api.example.com", true);
+    expect(once(h.owner, "origin")).toEqual([]);
+    // Approval starts nothing by itself.
+    await settle();
+    expect(turns).toHaveLength(1);
+    owner.close();
+    member.close();
+  });
+
+  it("tells the author alone what a waiting run waits for, also after a restart, and until it ends", async () => {
+    const h = await shared();
+    const author = hears(h.member, "limit");
+    const run = await accept(h.member, send(h.member, "Costly job"));
+    (await turn(0)).finish("failed", "usageLimitExceeded");
+    await ended(h.share, run);
+    await until(() => author.heard[0]);
+    const told = { type: "limit", body: { run, provider: "codex", resumeAt: null } };
+    expect(author.heard).toMatchObject([told]);
+    expect(TeamResponseSchema.safeParse(author.heard[0]).success).toBe(true);
+    expect(once(h.owner, "limit")).toEqual([]);
+    expect(once(h.member, "limit")).toMatchObject([told]);
+
+    author.close();
+    await sharing!.close();
+    sharing = createSharing(h.host);
+    await sharing.open();
+    expect(once(h.member, "limit")).toMatchObject([told]);
+
+    await accept(h.member, cancel(h.member, run));
+    expect(once(h.member, "limit")).toEqual([]);
+    await settle();
+    expect(turns).toHaveLength(1);
   });
 });
 

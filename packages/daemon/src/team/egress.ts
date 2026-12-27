@@ -11,7 +11,7 @@ import { connect as dial, isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { Duplex, pipeline } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
-import type { ChatSessionProvider } from "@gomsoon/protocol";
+import { TeamOriginSchema, type ChatSessionProvider } from "@gomsoon/protocol";
 import { decideNetwork, isPublicAddress, providerOrigins, registryOrigin, type NetworkTarget } from "./network.js";
 
 export type Grant = { kind: "provider"; provider: ChatSessionProvider } | { kind: "install" } | { kind: "command" };
@@ -34,6 +34,10 @@ const maxStreams = 256;
 const maxHello = 32 * 1024;
 const approvals = new Map<string, Set<string>>();
 const gateways = new Set<Egress>();
+/** Destinations the owner is being asked about, and how to withdraw each question. */
+const questions = new Map<string, Map<string, () => void>>();
+/** A project chooses the names it asks for, so only so many wait at once. */
+const maxQuestions = 20;
 
 export function assertShare(share: string) {
   if (typeof share !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(share)) throw new Error("Invalid share");
@@ -67,11 +71,16 @@ export async function allowDestination(share: string, origin: string, enabled: b
   approvals.set(share, allowed);
   if (enabled) {
     allowed.add(url.origin);
+    questions.get(share)?.get(url.origin)?.();
+    questions.get(share)?.delete(url.origin);
     return;
   }
   allowed.delete(url.origin);
   for (const gateway of gateways) gateway.withdraw(share, url.origin);
 }
+
+/** What the owner has approved for a share, as long as this daemon runs: none of it is kept. */
+export const allowedDestinations = (share: string): string[] => [...(approvals.get(share) ?? [])].sort();
 
 /**
  * Ends a share's network access: its approvals are forgotten, and every VM it
@@ -81,6 +90,8 @@ export async function allowDestination(share: string, origin: string, enabled: b
 export async function dropShare(share: string): Promise<void> {
   assertShare(share);
   approvals.delete(share);
+  for (const withdraw of questions.get(share)?.values() ?? []) withdraw();
+  questions.delete(share);
   for (const gateway of gateways) gateway.end(share);
 }
 
@@ -159,6 +170,12 @@ export class Egress {
   private readonly streams = new Map<number, Duplex>();
   private readonly waiting = new Map<number, () => void>();
   private readonly server = createServer();
+
+  /**
+   * Asks the owner about a destination that a command of this VM was refused for
+   * want of approval. Returns how to withdraw the question.
+   */
+  asked?: (origin: string) => (() => void) | undefined;
 
   constructor(
     private readonly send: (message: StreamMessage) => Promise<void>,
@@ -298,6 +315,13 @@ export class Egress {
     return { token, grant: this.grants.get(token) };
   }
 
+  private ask(share: string, origin: string) {
+    const own = questions.get(share) ?? new Map<string, () => void>();
+    if (own.has(origin) || own.size >= maxQuestions || !TeamOriginSchema.safeParse(origin).success) return;
+    const withdraw = this.asked?.(origin);
+    if (withdraw) questions.set(share, own.set(origin, withdraw));
+  }
+
   private async authorize(request: IncomingMessage, origin: string) {
     const { token, grant } = this.grantOf(request);
     const share = this.share;
@@ -310,7 +334,10 @@ export class Egress {
     const permitted = (to: NetworkTarget) =>
       this.grants.has(token) && decideNetwork(grant.kind, to, approvals.get(share)?.has(origin) === true) === "allow";
     // Decide before resolving: a refused name must not reach any DNS server.
-    if (!permitted(target)) return;
+    if (!permitted(target)) {
+      if (this.grants.has(token) && decideNetwork(grant.kind, target, false) === "ask") this.ask(share, origin);
+      return;
+    }
     const link: Link = { token, share, origin, byApproval: grant.kind === "command", dead: false, streams: [] };
     this.links.add(link);
     const addresses = isIP(host) ? [host] : await this.network.lookup(host).catch(() => []);

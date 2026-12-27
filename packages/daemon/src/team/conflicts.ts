@@ -10,13 +10,14 @@
 import { dirname, join } from "node:path";
 import { TeamPathSchema, type Actor, type TeamRequest, type TeamResponse } from "@gomsoon/protocol";
 import {
-  answer, answered, owe, TeamError, transact, type HeldReason, type Publication, type TeamRun, type TeamState,
+  answer, answered, committed, owe, TeamError, transact, type HeldReason, type Publication, type TeamRun, type TeamState,
 } from "./journal.js";
 import { planPublication, resultLinks, type ReadyPlan } from "./merge.js";
 import { authorized, lapsed, permits } from "./roster.js";
-import { changedFiles, releaseSnapshot, reviewChanges, type FileChange, type Snapshot } from "./snapshot.js";
+import { changedFiles, releaseSnapshot, reviewChanges, type FileChange, type Review, type Snapshot } from "./snapshot.js";
 
-export type HeldChange = Extract<TeamResponse, { type: "held" }>["body"];
+/** A held change with all of its files; a response carries them a page at a time. */
+export type HeldChange = Omit<Extract<TeamResponse, { type: "held" }>["body"], "next">;
 
 /**
  * A plan to write now. It depends on the access of `authority`, its requester or
@@ -24,9 +25,6 @@ export type HeldChange = Extract<TeamResponse, { type: "held" }>["body"];
  * with the plan's `policy` and every expected state.
  */
 export type PreparedPlan = ReadyPlan & { authority: { member: string; epoch: number } };
-
-/** What one `held` response can carry. */
-const shownLimit = 10_000;
 
 const published = (state: Readonly<TeamState>, run: string) => state.publications.find((entry) => entry.run === run);
 
@@ -93,7 +91,7 @@ function hold(state: TeamState, run: TeamRun, reason: HeldReason, request?: stri
   }]);
 }
 
-const resultOf = (taken: Snapshot): Snapshot => ({ ...taken, root: join(dirname(taken.root), "result") });
+export const resultOf = (taken: Snapshot): Snapshot => ({ ...taken, root: join(dirname(taken.root), "result") });
 
 /**
  * Removes the copies of the results that were thrown away. A run that was not
@@ -172,10 +170,12 @@ export async function resolveHeld(
 }
 
 /**
- * What a held change is, for its requester or the owner: why, and which files.
- * A file that is not shared now is left out by name.
+ * A held change as its requester or the owner may see it now: its version, its
+ * copies and what comparing them against what is shared now says. `review` is
+ * missing when not all of the work was collected, and also when the host cannot
+ * compare (`unlisted`), in which case no name of it can be given.
  */
-export async function heldChange(actor: Actor, runId: string): Promise<HeldChange> {
+export async function reviewHeld(actor: Actor, runId: string) {
   const found = await transact(actor.share, (state) => {
     const run = reachable(state, actor, runId);
     const owner = state.members.find((member) => member.role === "owner")!;
@@ -185,16 +185,36 @@ export async function heldChange(actor: Actor, runId: string): Promise<HeldChang
     };
   });
   const { snapshot, collected, tree } = found.run;
-  let files: FileChange[] = [];
+  let review: Review | undefined;
+  let unlisted = false;
   if (collected && snapshot) {
-    // When nothing can be said about which names are shared, none is given.
-    files = await resultLinks(snapshot)
+    review = await resultLinks(snapshot)
       .then((links) => reviewChanges(found.host, snapshot, resultOf(snapshot).root, links))
-      .then((review) => review.files.filter((file) =>
-        !review.unnamed.has(file.path) && TeamPathSchema.safeParse(file.path).success), () => []);
+      .catch(() => { unlisted = true; return undefined; });
   }
   if (!authorized(actor)) throw new TeamError("not_allowed");
-  return { tree, change: runId, revision: found.revision, reason: found.reason, files: files.slice(0, shownLimit) };
+  return { tree, revision: found.revision, reason: found.reason, snapshot, review, unlisted };
+}
+
+/** Whether a file of the review may be named to members: shared now, and a name the protocol carries. */
+export const nameable = (review: Review, path: string) =>
+  !review.unnamed.has(path) && TeamPathSchema.safeParse(path).success;
+
+/** Throws once the actor may no longer see this version of the held change. Nothing is awaited. */
+export function stillHeld(actor: Actor, runId: string, revision: number): void {
+  const state = committed(actor.share);
+  if (!state) throw new TeamError("not_allowed");
+  shown(state, reachable(state, actor, runId), revision);
+}
+
+/**
+ * What a held change is, for its requester or the owner: why, and which files.
+ * A file that is not shared now is left out by name.
+ */
+export async function heldChange(actor: Actor, runId: string): Promise<HeldChange> {
+  const { tree, revision, reason, review, unlisted } = await reviewHeld(actor, runId);
+  const files = review?.files.filter((file) => nameable(review, file.path)) ?? [];
+  return { tree, change: runId, revision, reason, files, ...(unlisted ? { unlisted: true as const } : {}) };
 }
 
 /** Results that were neither applied nor thrown away when sharing ended. */
@@ -219,9 +239,30 @@ export async function endedChanges(share: string): Promise<HeldChange[]> {
       .catch(() => []);
     return {
       tree: run.tree, change: run.id, revision, reason: run.held ?? "requester_removed",
-      files: files.filter((file) => TeamPathSchema.safeParse(file.path).success).slice(0, shownLimit),
+      files: files.filter((file) => TeamPathSchema.safeParse(file.path).success),
     };
   }));
+}
+
+/** One of them, in the version that was shown. For the host's own owner, like `endedChanges`. */
+export async function endedRun(share: string, id: string, revision: number): Promise<Snapshot> {
+  const run = await transact(share, (state) => structuredClone(endedAt(state, id, revision)));
+  if (!run.collected || !run.snapshot) throw new TeamError("not_found");
+  return run.snapshot;
+}
+
+function endedAt(state: Readonly<TeamState>, id: string, revision: number): TeamRun {
+  const run = orphaned(state).find((found) => found.id === id);
+  if (!run) throw new TeamError("not_found");
+  if ((published(state, id)?.revision ?? 0) !== revision) throw new TeamError("stale");
+  return run;
+}
+
+/** Throws once that version is no longer there to be looked at. Nothing is awaited. */
+export function stillEnded(share: string, id: string, revision: number): void {
+  const state = committed(share);
+  if (!state) throw new TeamError("not_found");
+  endedAt(state, id, revision);
 }
 
 /** The owner throws one of those away. Nothing of it is ever applied afterwards. */

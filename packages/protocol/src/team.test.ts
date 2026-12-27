@@ -141,6 +141,8 @@ const requests: [action: string, body: Json][] = [
   ["files", { tree: "tree-1", cursor: null }],
   ["files", { tree: "tree-1", cursor: "src/app.ts" }],
   ["held", { tree: "tree-1", change: "change-1" }],
+  ["held", { tree: "tree-1", change: "change-1", cursor: "src/app.ts" }],
+  ["heldFile", { tree: "tree-1", change: "change-1", revision: 1, path: "src/app.ts" }],
 ];
 
 const message = { message: "message-1", member: "member-1", run: null, role: "user", text: "Hi", createdAt: at };
@@ -190,8 +192,12 @@ const responses: [type: string, body: Json][] = [
   ["permission", { run: "run-1", permission: "permission-1", tool: "shell", detail: "pnpm test" }],
   ["held", {
     tree: "tree-1", change: "change-1", revision: 1, reason: "conflict",
-    files: [{ path: "src/app.ts", change: "deleted" }],
+    files: [{ path: "src/app.ts", change: "deleted" }], next: null,
   }],
+  ["held", {
+    tree: "tree-1", change: "change-1", revision: 1, reason: "conflict", files: [], next: null, unlisted: true,
+  }],
+  ["heldFile", { transfer: "transfer-1", tree: "tree-1", change: "change-1", revision: 1, path: "src/app.ts", size: 12 }],
   ["origin", { origin: "https://api.example.com", run: "run-1", member: "member-1", policy: 2 }],
   ["history", {
     ...place, next: "cursor-1",
@@ -277,7 +283,7 @@ describe("team messages", () => {
     const actions = [
       "share", "invite", "claim", "approve", "revoke", "leave", "end", "login", "logout", "history", "send",
       "typing", "cancel", "consent", "archive", "restore", "download", "attachment", "createTree", "resolve", "grantFile",
-      "grantOrigin", "retry", "files", "held",
+      "grantOrigin", "retry", "files", "held", "heldFile",
     ];
     expect(new Set(requests.map(([action]) => action))).toEqual(new Set(actions));
     expect(TeamRequestSchema.options.map((option) => option.shape.action.value).sort()).toEqual(actions.sort());

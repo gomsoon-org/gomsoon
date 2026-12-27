@@ -16,7 +16,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { TeamEventSchema, TeamResponseSchema, type Actor, type TeamRequest } from "@gomsoon/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetTeamRequests, ownerDesk } from "./commands.js";
 import { heldChange, heldRuns, publicationQueue, resolveHeld } from "./conflicts.js";
+import { openEnded, openHeld, type Download } from "./download.js";
+import { dropShare } from "./egress.js";
 import { approveInvite, createInvite, enroll } from "./enrollment.js";
 import { grantFile } from "./files.js";
 import { resultWriter, sourceFrames } from "./guest-files.js";
@@ -570,7 +573,8 @@ describe("what is shared, at the time of comparing", () => {
     expect(await runOf(run)).toMatchObject({ held: "excluded" });
     const shown = await heldChange(member, run);
     expect(shown.files).toEqual([{ path: "src/other.ts", change: "modified" }]);
-    expect(TeamResponseSchema.safeParse({ version: 1, share, request: "r", type: "held", body: shown }).success)
+    expect(TeamResponseSchema.safeParse(
+      { version: 1, share, request: "r", type: "held", body: { ...shown, next: null } }).success)
       .toBe(true);
   });
 
@@ -579,7 +583,8 @@ describe("what is shared, at the time of comparing", () => {
     expect(await runOf(run)).toMatchObject({ held: "unsupported" });
     const shown = await heldChange(member, run);
     expect(shown.files).toEqual([{ path: "notes.txt", change: "modified" }]);
-    expect(TeamResponseSchema.safeParse({ version: 1, share, request: "r", type: "held", body: shown }).success)
+    expect(TeamResponseSchema.safeParse(
+      { version: 1, share, request: "r", type: "held", body: { ...shown, next: null } }).success)
       .toBe(true);
   });
 
@@ -927,5 +932,156 @@ describe("whether the files a conversation used have changed", () => {
       .rejects.toMatchObject({ code: "not_found" });
     await removeMember(owner, member.member);
     await expect(relatedVersion(member, "ws-1", ["notes.txt"])).rejects.toMatchObject({ code: "not_allowed" });
+  });
+});
+
+describe("the content of a held change", () => {
+  async function conflicted(files: Record<string, string | Buffer> = {}) {
+    const run = await done(member, edit({ "notes.txt": "run\n", ...files }));
+    await write(repo, { "notes.txt": "mine\n" });
+    expect(await prepare(share, run)).toBeUndefined();
+    return run;
+  }
+  async function all(opening: Promise<Download>) {
+    const parts: Uint8Array[] = [];
+    for await (const part of (await opening).chunks()) parts.push(part);
+    return Buffer.concat(parts).toString();
+  }
+  const read = (actor: Actor, run: string, path = "notes.txt", revision = 1, tree = "ws-1") =>
+    all(openHeld(actor, tree, run, revision, path));
+  /** The first part of a three-part file is already handed over. */
+  async function started() {
+    const run = await conflicted({ "big.txt": "x".repeat(600 * 1024) });
+    const parts = (await openHeld(member, "ws-1", run, 1, "big.txt")).chunks()[Symbol.asyncIterator]();
+    expect((await parts.next()).done).toBe(false);
+    return { run, parts };
+  }
+
+  it("is given to its requester and the owner as the run left it, and to nobody else", async () => {
+    const run = await conflicted();
+    for (const actor of [member, owner]) expect(await read(actor, run)).toBe("run\n");
+    await expect(read(other, run)).rejects.toMatchObject({ code: "not_allowed" });
+    expect(await at("notes.txt")).toBe("mine\n");
+  });
+
+  it("is given only for the version, tree and files that were shown", async () => {
+    const run = await conflicted();
+    await expect(read(member, run, "notes.txt", 0)).rejects.toMatchObject({ code: "stale" });
+    await expect(read(member, run, "notes.txt", 1, "ws-2")).rejects.toMatchObject({ code: "not_found" });
+    for (const path of ["src/app.ts", ".env", "missing.txt", "../notes.txt"]) {
+      await expect(read(member, run, path), path).rejects.toMatchObject({ code: "not_found" });
+    }
+  });
+
+  it("is not given for a file that is not shared now, or that the run deleted", async () => {
+    const run = await done(member, async (work) => {
+      await write(work, { "notes.txt": "run\n", "src/other.ts": "run\n" });
+      await unlink(join(work, "src/app.ts"));
+    });
+    await write(repo, { ".gomsoonignore": "notes.txt\n" });
+    expect(await prepare(share, run)).toBeUndefined();
+    await expect(read(member, run)).rejects.toMatchObject({ code: "not_found" });
+    await expect(read(owner, run)).rejects.toMatchObject({ code: "not_found" });
+    await expect(read(member, run, "src/app.ts")).rejects.toMatchObject({ code: "not_found" });
+    expect(await read(member, run, "src/other.ts")).toBe("run\n");
+  });
+
+  it.each([
+    ["the requester is removed", "not_allowed", async () => { await removeMember(owner, member.member); }],
+    ["the change is thrown away", "stale", async (run: string) => { await ask(owner, run, 1, "discard"); }],
+    ["the file is excluded", "stale", async () => { await write(repo, { ".gomsoonignore": "big.txt\n" }); }],
+    ["the host user's own exclusions cover the file", "stale", async () => {
+      await write(process.env["XDG_CONFIG_HOME"]!, { "git/ignore": "big.txt\n" });
+    }],
+  ] as const)("stops between parts when %s", async (_what, code, change) => {
+    const { run, parts } = await started();
+    await change(run);
+    await expect(parts.next()).rejects.toMatchObject({ code });
+  });
+
+  it("says when it cannot tell which names are shared, instead of listing none", async () => {
+    const run = await conflicted();
+    expect((await heldChange(member, run)).unlisted).toBeUndefined();
+    await rename(repo, repo + "-away");
+    try {
+      expect(await heldChange(member, run)).toMatchObject({ files: [], unlisted: true });
+    } finally {
+      await rename(repo + "-away", repo);
+    }
+  });
+
+  it("pages a long list instead of cutting it off", async () => {
+    const many = Object.fromEntries(Array.from({ length: 2_001 }, (_, n) =>
+      [`many/f${String(n).padStart(4, "0")}.txt`, "x\n"]));
+    const job = await begin(member, edit({ "notes.txt": "run\n", ...many }));
+    // Collecting this many files takes longer than the usual wait.
+    job.finish().catch(() => {});
+    const run = job.run;
+    for (let n = 0; n < 600 && !(await runOf(run)).reported; n++) await new Promise((next) => setTimeout(next, 50));
+    await write(repo, { "notes.txt": "mine\n" });
+    expect(await prepare(share, run)).toBeUndefined();
+    const desk = ownerDesk({} as Parameters<typeof ownerDesk>[0]);
+    const page = async (cursor?: string) => (await desk.request({
+      version: 1, share, request: "held-" + ++requests, action: "held",
+      body: { tree: "ws-1", change: run, ...(cursor ? { cursor } : {}) },
+    }))[0] as { type: string; body: { files: { path: string }[]; next: string | null } };
+    const first = await page();
+    expect(first.body.files).toHaveLength(2_000);
+    expect(first.body.next).toBe(first.body.files.at(-1)!.path);
+    const rest = await page(first.body.next!);
+    expect(rest.body.files.map((file) => file.path)).toEqual(["many/f2000.txt", "notes.txt"]);
+    expect(rest.body.next).toBeNull();
+  }, 60_000);
+
+  it("is opened for the owner's own window under the same checks, also after sharing ended", async () => {
+    const run = await conflicted();
+    const desk = ownerDesk({} as Parameters<typeof ownerDesk>[0]);
+    const held = { tree: "ws-1", change: run, revision: 1, path: "notes.txt" };
+    expect(await all(desk.file(share, "heldFile", held))).toBe("run\n");
+    expect(await all(desk.file(share, "download", { tree: "ws-1", path: "notes.txt" }))).toBe("mine\n");
+    await expect(desk.file(share, "download", { tree: "ws-1", path: ".env" })).rejects.toMatchObject({ code: "not_found" });
+    await expect(desk.file(share, "download", { tree: "ws-1" })).rejects.toMatchObject({ code: "invalid" });
+    await expect(desk.file(share, "send", {})).rejects.toMatchObject({ code: "invalid" });
+
+    await endShare(owner);
+    expect(await all(desk.file(share, "heldFile", held))).toBe("run\n");
+    await expect(desk.file(share, "download", { tree: "ws-1", path: "notes.txt" }))
+      .rejects.toMatchObject({ code: "not_allowed" });
+  });
+
+  it("is left to the owner's own window alone once sharing has ended", async () => {
+    const run = await conflicted();
+    await expect(openEnded(share, run, 1, "notes.txt")).rejects.toMatchObject({ code: "not_allowed" });
+    await endShare(owner);
+    expect(await all(openEnded(share, run, 1, "notes.txt"))).toBe("run\n");
+    await expect(openEnded(share, run, 0, "notes.txt")).rejects.toMatchObject({ code: "stale" });
+    await expect(openEnded(share, run, 1, "src/app.ts")).rejects.toMatchObject({ code: "not_found" });
+    for (const actor of [member, owner]) await expect(read(actor, run)).rejects.toMatchObject({ code: "not_allowed" });
+  });
+});
+
+describe("an approved address", () => {
+  it("is not called allowed by a repeat once the approval is gone", async () => {
+    const desk = ownerDesk({} as Parameters<typeof ownerDesk>[0]);
+    const origin = "https://api.example.com";
+    const decide = async (op: "grant" | "withdraw", request: string) => (await desk.request({
+      version: 1, share, request, action: "grantOrigin",
+      body: op === "grant" ? { op, origin, purpose: "Test data", policy: 0 } : { op, origin, policy: 0 },
+    }))[0];
+    const stale = { type: "error", body: { code: "stale" } };
+
+    expect(await decide("grant", "grant-1")).toMatchObject({ type: "accepted" });
+    expect(await decide("grant", "grant-1")).toMatchObject({ type: "accepted" });
+    expect(await desk.destinations(share)).toEqual({ policy: 0, allowed: [origin] });
+    expect(await decide("withdraw", "withdraw-1")).toMatchObject({ type: "accepted" });
+    expect(await decide("grant", "grant-1")).toMatchObject(stale);
+    expect(await desk.destinations(share)).toEqual({ policy: 0, allowed: [] });
+
+    // A restart keeps the record of the request and none of the approvals.
+    expect(await decide("grant", "grant-2")).toMatchObject({ type: "accepted" });
+    await dropShare(share);
+    forgetTeamRequests();
+    expect(await decide("grant", "grant-2")).toMatchObject(stale);
+    expect(await desk.destinations(share)).toEqual({ policy: 0, allowed: [] });
   });
 });

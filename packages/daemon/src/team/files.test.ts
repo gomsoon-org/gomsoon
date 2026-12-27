@@ -14,6 +14,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Actor } from "@gomsoon/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openDownload } from "./download.js";
 import { configureTeamFiles, fileScope, grantFile } from "./files.js";
 import { resultWriter, sourceFrames } from "./guest-files.js";
 import { listAllowed, previewFiles } from "./ignore.js";
@@ -900,4 +901,39 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("a snapshot in a real Lin
     }
     await releaseSnapshot(taken);
   }, 300_000);
+});
+
+describe("a download under way, and the host user's own git exclusions", () => {
+  /** A file of three parts, with the first part already handed over. */
+  async function started() {
+    const root = await tree({ "data.bin": randomBytes(600 * 1024) });
+    git(root, "init", "-q");
+    const file = await openDownload(member, "main", "data.bin");
+    const parts = file.chunks()[Symbol.asyncIterator]();
+    expect((await parts.next()).done).toBe(false);
+    return parts;
+  }
+
+  it("stops when the default global ignore file starts to cover the file", async () => {
+    const parts = await started();
+    await write(process.env["XDG_CONFIG_HOME"]!, { "git/ignore": "data.bin\n" });
+    await expect(parts.next()).rejects.toMatchObject({ code: "stale" });
+  });
+
+  it("stops when the global settings come to name an ignore file that covers it", async () => {
+    const parts = await started();
+    const settings = await folder("settings");
+    await write(settings, { ignore: "*.bin\n" });
+    await write(settings, { config: `[core]\n\texcludesFile = ${join(settings, "ignore")}\n` });
+    vi.stubEnv("GIT_CONFIG_GLOBAL", join(settings, "config"));
+    await expect(parts.next()).rejects.toMatchObject({ code: "stale" });
+  });
+
+  it("goes on when the exclusions do not cover it", async () => {
+    const parts = await started();
+    await write(process.env["XDG_CONFIG_HOME"]!, { "git/ignore": "*.log\n" });
+    expect((await parts.next()).done).toBe(false);
+    expect((await parts.next()).done).toBe(false);
+    expect((await parts.next()).done).toBe(true);
+  });
 });
