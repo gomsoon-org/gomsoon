@@ -6,6 +6,8 @@ import { isRecord } from "../providers/launch-config.js";
 
 export const AGENT_TOOLS_SERVER = "gomsoon";
 const TOKEN_ENV = "GOMSOON_MCP_TOKEN";
+export const SESSION_ID_ENV = "GOMSOON_SESSION_ID";
+export const WORKSPACE_ID_ENV = "GOMSOON_WORKSPACE_ID";
 
 export interface AgentToolsConnection {
   url: string;
@@ -25,6 +27,21 @@ export function withToolToken(
   // A daemon started from inside an agent must not pass that agent's token on.
   delete next[TOKEN_ENV];
   if (connection) next[TOKEN_ENV] = connection.token;
+  return next;
+}
+
+/** Exposes the current chat and workspace IDs to the spawned CLI, or strips inherited ones. */
+export function withSessionEnv(
+  env: Record<string, string>,
+  identity: { sessionId: string; workspaceId: string } | null | undefined,
+): Record<string, string> {
+  const next = { ...env };
+  delete next[SESSION_ID_ENV];
+  delete next[WORKSPACE_ID_ENV];
+  if (identity) {
+    next[SESSION_ID_ENV] = identity.sessionId;
+    next[WORKSPACE_ID_ENV] = identity.workspaceId;
+  }
   return next;
 }
 

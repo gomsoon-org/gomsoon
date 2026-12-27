@@ -138,3 +138,198 @@ describe("gomsoon plugin", () => {
     expect((await run(["update", "word-count", "--apply"], {})).code).toBe(2);
   });
 });
+
+describe("gomsoon chat and provider", () => {
+  async function runWithServer(
+    argv: string[],
+    handler: (req: { method: string; url: string; body: string }) => { status?: number; body: unknown },
+    stdinText?: string,
+  ) {
+    const sent: Array<{ method: string; url: string; body: string }> = [];
+    const server = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", () => {
+        const entry = { method: request.method!, url: request.url!, body };
+        sent.push(entry);
+        const reply = handler(entry);
+        response.writeHead(reply.status ?? 200, { "content-type": "application/json" });
+        response.end(JSON.stringify(reply.body));
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const lines: string[] = [];
+    const errors: string[] = [];
+    const code = await runCli(argv, {
+      env: { GOMSOON_PORT: String((server.address() as AddressInfo).port) },
+      out: (line) => lines.push(line),
+      error: (line) => errors.push(line),
+      ...(stdinText === undefined ? {} : { stdin: async () => stdinText }),
+    });
+    server.close();
+    return { code, sent, lines, errors };
+  }
+
+  const sampleSession = {
+    sessionId: "chat-11111111-1111-1111-1111-111111111111",
+    workspaceId: "ws-1",
+    provider: "codex",
+    model: "gpt-6.3-astra",
+    reasoningEffort: "medium",
+    mode: "full",
+    status: "idle",
+    title: "Fix login",
+    cwd: "/tmp/repo",
+    updatedAt: "2026-12-27T00:00:00.000Z",
+    messages: [],
+    pendingPermissions: [],
+  };
+
+  it("lists chats as JSON and as one-line text", async () => {
+    const jsonRes = await runWithServer(["chat", "list", "--json"], () => ({
+      body: { sessions: [sampleSession] },
+    }));
+    expect(jsonRes.code).toBe(0);
+    expect(JSON.parse(jsonRes.lines.join("\n"))).toEqual([sampleSession]);
+
+    const textRes = await runWithServer(["chat", "list"], () => ({
+      body: { sessions: [sampleSession] },
+    }));
+    expect(textRes.code).toBe(0);
+    expect(textRes.lines[0]).toContain("chat-11111111-1111-1111-1111-111111111111");
+    expect(textRes.lines[0]).toContain("Fix login");
+  });
+
+  it("inspects one chat by id", async () => {
+    const res = await runWithServer(["chat", "inspect", sampleSession.sessionId, "--json"], () => ({
+      body: { session: sampleSession },
+    }));
+    expect(res.code).toBe(0);
+    expect(res.sent[0]!.url).toBe(`/api/chat/sessions/${sampleSession.sessionId}`);
+    expect(JSON.parse(res.lines.join("\n"))).toEqual(sampleSession);
+  });
+
+  it("creates an independent chat and starts a turn with prompt from stdin", async () => {
+    const res = await runWithServer(
+      [
+        "chat",
+        "run",
+        "--workspace",
+        "ws-1",
+        "--provider",
+        "antigravity",
+        "--model",
+        "gemini-4-neon",
+        "--effort",
+        "medium",
+        "--mode",
+        "auto",
+        "--title",
+        "[handoff] Fix login",
+        "--prompt-stdin",
+        "--json",
+      ],
+      (req) => {
+        if (req.method === "POST" && req.url === "/api/chat/sessions") {
+          return {
+            status: 201,
+            body: {
+              session: {
+                ...sampleSession,
+                sessionId: "chat-22222222-2222-2222-2222-222222222222",
+                provider: "antigravity",
+                model: "gemini-4-neon",
+                reasoningEffort: "medium",
+                mode: "auto",
+                title: "[handoff] Fix login",
+              },
+            },
+          };
+        }
+        return {
+          status: 202,
+          body: {
+            turnId: "turn-1",
+            session: {
+              ...sampleSession,
+              sessionId: "chat-22222222-2222-2222-2222-222222222222",
+              status: "running",
+            },
+          },
+        };
+      },
+      "Continue from handoff brief",
+    );
+    expect(res.code).toBe(0);
+    expect(res.sent).toHaveLength(2);
+    expect(res.sent[0]!.url).toBe("/api/chat/sessions");
+    expect(JSON.parse(res.sent[0]!.body)).toEqual({
+      workspaceId: "ws-1",
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      reasoningEffort: "medium",
+      mode: "auto",
+      title: "[handoff] Fix login",
+    });
+    expect(res.sent[1]!.url).toBe("/api/chat/sessions/chat-22222222-2222-2222-2222-222222222222/turns");
+    expect(JSON.parse(res.sent[1]!.body)).toEqual({ prompt: "Continue from handoff brief" });
+    const output = JSON.parse(res.lines.join("\n"));
+    expect(output.sessionId).toBe("chat-22222222-2222-2222-2222-222222222222");
+    expect(output.turnId).toBe("turn-1");
+  });
+
+  it("renames a chat via POST /api/chat/sessions/:id/title", async () => {
+    const res = await runWithServer(
+      ["chat", "rename", sampleSession.sessionId, "Fix login (continued)", "--json"],
+      () => ({
+        body: {
+          renamed: true,
+          session: { ...sampleSession, title: "Fix login (continued)" },
+        },
+      }),
+    );
+    expect(res.code).toBe(0);
+    expect(res.sent[0]).toEqual({
+      method: "POST",
+      url: `/api/chat/sessions/${sampleSession.sessionId}/title`,
+      body: JSON.stringify({ title: "Fix login (continued)" }),
+    });
+    expect(JSON.parse(res.lines.join("\n")).session.title).toBe("Fix login (continued)");
+  });
+
+  it("lists provider models for all providers or a single provider", async () => {
+    const providers = [
+      {
+        provider: "antigravity",
+        installed: true,
+        enabled: true,
+        models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", reasoningLevels: ["low", "medium", "high"] }],
+      },
+      {
+        provider: "gemini",
+        installed: true,
+        enabled: true,
+        models: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", reasoningLevels: [] }],
+      },
+    ];
+    const allRes = await runWithServer(["provider", "models", "--json"], () => ({
+      body: { providers },
+    }));
+    expect(allRes.code).toBe(0);
+    expect(allRes.sent[0]!.url).toBe("/api/providers");
+    expect(JSON.parse(allRes.lines.join("\n"))).toEqual(providers);
+
+    const oneRes = await runWithServer(["provider", "models", "antigravity", "--json"], () => ({
+      body: { providers },
+    }));
+    expect(oneRes.code).toBe(0);
+    expect(JSON.parse(oneRes.lines.join("\n"))).toEqual(providers[0]!.models);
+  });
+
+  it("refuses malformed chat and provider commands", async () => {
+    expect((await runWithServer(["chat", "inspect"], () => ({ body: {} }))).code).toBe(2);
+    expect((await runWithServer(["chat", "rename", "chat-1"], () => ({ body: {} }))).code).toBe(2);
+    expect((await runWithServer(["chat", "run", "--provider", "codex"], () => ({ body: {} }))).code).toBe(2);
+    expect((await runWithServer(["provider"], () => ({ body: {} }))).code).toBe(2);
+  });
+});
