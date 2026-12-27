@@ -1,3 +1,4 @@
+import { createChatMemory } from "./state";
 import { Sheet } from "./Sheet";
 import { TeamChat } from "./TeamChat";
 import { Changes } from "./Changes";
@@ -278,6 +279,8 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   };
   const shown = useRef<string | null>(null);
   const workspaceIds = JSON.stringify(projects.map((p) => p.id));
+  const [memory] = useState(createChatMemory);
+  const [accountRevision, changeAccount] = useState(0);
   const [room, setRoom] = useState<{ share: string; owner: boolean }>();
   const ownerId = room?.owner ? room.share : view?.kind === "owner" ? view.share : undefined;
   const enter = (share: string, owner: boolean) => {
@@ -311,6 +314,9 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       } else if ((u.type === "owner" || u.type === "message") && u.share === u.message.share) {
         const message = u.message;
         const key = u.type + ":" + u.share;
+        if (message.type === "state" && message.body.of === "share" && message.body.state === "ended") {
+          memory.forget({ share: u.share, owner: u.type === "owner" });
+        }
         if (message.type === "limit") {
           if ("seq" in message && message.body.state !== "cleared") return;
           setLimits((prev) => ({
@@ -330,6 +336,8 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
           setNames((prev) => ({ ...prev, [u.share]: name }));
         }
       } else if (u.type === "status" && u.share) {
+        if (u.state === "leaving" || u.state === "left" || u.state === "refused")
+          memory.forget({ share: u.share, owner: false });
         if (u.state !== "connected") setLimits((prev) => ({ ...prev, ["message:" + u.share]: [] }));
         if (u.state === "left" || u.state === "refused")
           setRoom((r) => (!r?.owner && r?.share === u.share ? undefined : r));
@@ -357,6 +365,8 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
           setView(undefined);
           return;
         }
+        for (const project of next.owned)
+          if (project.ended) memory.forget({ share: project.share, owner: true });
         if (next.invitation && shown.current !== next.invitation) {
           shown.current = next.invitation;
           setView({ kind: "join", link: next.invitation });
@@ -477,7 +487,8 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   );
   const chat = room && (
     <TeamChat
-      key={room.owner + ":" + room.share}
+      key={room.owner + ":" + room.share + ":" + accountRevision}
+      memory={memory}
       session={room}
       connected={
         !statusError &&
@@ -622,6 +633,10 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
             key={kind + share}
             share={share}
             owner={kind === "owner"}
+            onSignOut={() => {
+              memory.forget({ share, owner: kind === "owner" });
+              changeAccount((v) => v + 1);
+            }}
             limits={limits[(kind === "owner" ? "owner" : "message") + ":" + share]}
           />
         </>

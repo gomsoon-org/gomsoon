@@ -183,10 +183,12 @@ export function Account({
   share,
   owner,
   limits = [],
+  onSignOut,
 }: {
   share: string;
   owner: boolean;
   limits?: Body<"limit">[];
+  onSignOut?: () => void;
 }) {
   const [login, setLogin] = useState<Body<"login">>();
   const [error, setError] = useState("");
@@ -226,6 +228,7 @@ export function Account({
       if (result?.type === "error") throw new Error(result.body.code);
       if (result?.type === "accepted" && action === "consent") return void send("login");
       if (result?.type !== "login") throw new Error("invalid");
+      if (result.body.state === "signed_out") onSignOut?.();
       setLogin((previous) =>
         result.body.state === "pending" && previous?.state === "ready" ? previous : result.body
       );

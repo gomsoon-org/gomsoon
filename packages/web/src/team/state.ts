@@ -100,3 +100,60 @@ export function taskTitles(view: TeamView, tree: string, chat: string | null) {
   }
   return titles;
 }
+
+type Room = { share: string; owner: boolean };
+type Draft = { text: string; id: string; mode: string; checked?: string | null };
+const roomId = ({ share, owner }: Room) => JSON.stringify([share, owner]);
+
+/** Owned by the workbench, not an individual mounted room. Only opaque version markers go to storage. */
+export function createChatMemory() {
+  const rooms = new Map<string, { member: string; drafts: Map<string, Draft> }>();
+  const versions = new Map<string, string | null>();
+  function forget(room: Room) {
+    const id = roomId(room);
+    rooms.get(id)?.drafts.clear();
+    rooms.delete(id);
+  }
+  function open(room: Room, member: string) {
+    const id = roomId(room);
+    if (rooms.get(id)?.member !== member) {
+      forget(room);
+      rooms.set(id, { member, drafts: new Map() });
+    }
+    const entry = rooms.get(id)!;
+    const key = (tree: string, chat: string | null) => JSON.stringify([tree, chat]);
+    const marker = (tree: string, chat: string) =>
+      "team.checked.v1:" + JSON.stringify([room.share, member, tree, chat]);
+    return {
+      member,
+      draft: (tree: string, chat: string | null) => entry.drafts.get(key(tree, chat)),
+      edit(tree: string, chat: string | null, draft?: Draft) {
+        if (rooms.get(id) !== entry) return;
+        if (draft) entry.drafts.set(key(tree, chat), draft);
+        else entry.drafts.delete(key(tree, chat));
+      },
+      last(tree: string, chat: string) {
+        const at = marker(tree, chat);
+        if (versions.has(at)) return versions.get(at) ?? null;
+        try {
+          return globalThis.localStorage?.getItem(at) ?? null;
+        } catch {
+          return null;
+        }
+      },
+      confirm(tree: string, chat: string, version: string | null) {
+        if (rooms.get(id) !== entry) return;
+        const at = marker(tree, chat);
+        versions.set(at, version);
+        try {
+          if (version === null) globalThis.localStorage?.removeItem(at);
+          else globalThis.localStorage?.setItem(at, version);
+        } catch {
+          // Storage may be disabled or full. The workbench still remembers this review.
+        }
+      },
+    };
+  }
+  return { open, forget };
+}
+export type ChatMemory = ReturnType<typeof createChatMemory>;

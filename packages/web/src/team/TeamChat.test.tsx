@@ -177,3 +177,50 @@ it("replays owner pages and asks for pending once without opening a second conne
   expect(sizes).toEqual([500, 1]);
   expect(operations).toEqual(["owner.request:events", "owner.request:events", "owner.send:pending"]);
 });
+
+import { createChatMemory } from "./state";
+const room = { share: "one", owner: false };
+const sampleDraft = { id: "unique", text: "Do not persist this note.txt", mode: "ask" };
+it("remembers reviewed versions after remount and reload without persisting drafts", () => {
+  const disk = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => disk.get(key) ?? null,
+    setItem: (key: string, value: string) => disk.set(key, value),
+  });
+  const app = createChatMemory();
+  const opened = app.open(room, "sam");
+  opened.edit("main", "chat", sampleDraft);
+  opened.confirm("main", "chat", "rev1");
+  const reopened = app.open(room, "sam");
+  expect(reopened.draft("main", "chat")).toEqual(sampleDraft);
+  expect(reopened.last("main", "chat")).toBe("rev1");
+  const reload = createChatMemory();
+  const session = reload.open(room, "sam");
+  expect(session.draft("main", "chat")).toBeUndefined();
+  expect(shouldWarn(session.last("main", "chat"), "rev1")).toBe(false);
+  expect(shouldWarn(session.last("main", "chat"), "rev2")).toBe(true);
+  expect(session.last("else", "chat")).toBeNull();
+  expect(session.last("main", "else")).toBeNull();
+  expect(reload.open({ ...room, share: "two" }, "sam").last("main", "chat")).toBeNull();
+  expect(reload.open(room, "kim").last("main", "chat")).toBeNull();
+  expect([...disk.values()]).toEqual(["rev1"]);
+  expect(JSON.stringify([...disk])).not.toContain("note.txt");
+});
+it("keeps checks in memory when storage fails and rejects stale draft writes after a membership change", () => {
+  const unavailable = () => {
+    throw new Error("storage blocked");
+  };
+  vi.stubGlobal("localStorage", { getItem: unavailable, setItem: unavailable });
+  const app = createChatMemory();
+  const old = app.open(room, "sam");
+  expect(old.last("main", "chat")).toBeNull();
+  old.confirm("main", "chat", "rev");
+  expect(app.open(room, "sam").last("main", "chat")).toBe("rev");
+  old.edit("main", "chat", sampleDraft);
+  expect(app.open(room, "kim").draft("main", "chat")).toBeUndefined();
+  old.edit("main", "chat", sampleDraft);
+  expect(app.open(room, "sam").draft("main", "chat")).toBeUndefined();
+  app.open(room, "sam").edit("main", null, sampleDraft);
+  app.forget(room);
+  expect(app.open(room, "sam").draft("main", null)).toBeUndefined();
+});

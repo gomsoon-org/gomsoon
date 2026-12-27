@@ -12,7 +12,16 @@ import {
   type Body,
   type Session,
 } from "./client";
-import { completeHistory, taskTitles, active, canReview, reduceTeam, shouldWarn, type Run } from "./state";
+import {
+  completeHistory,
+  taskTitles,
+  active,
+  canReview,
+  reduceTeam,
+  shouldWarn,
+  type Run,
+  type ChatMemory,
+} from "./state";
 
 type Act = (action: TeamRequest["action"], body: object) => void;
 export function RunControls({
@@ -72,17 +81,19 @@ export function RunControls({
 
 type Props = {
   session: Session;
+  memory: ChatMemory;
   connected: boolean;
   close: () => void;
   account: () => void;
   refresh: () => void;
 };
 type Panel = "tasks" | "files" | "create" | "archive" | "warning" | { run: string };
-type Draft = { text: string; id: string; mode: string; checked?: string | null };
-export function TeamChat({ session, connected, close, account, refresh }: Props) {
+export function TeamChat({ session, memory, connected, close, account, refresh }: Props) {
   const { share, owner } = session;
   const [events, setEvents] = useState<TeamEvent[]>([]);
-  const [member, setMember] = useState<string | null>(null);
+  const [author, setAuthor] = useState<ReturnType<ChatMemory["open"]>>();
+  const member = author?.member ?? null;
+  const [, refreshDraft] = useState(0);
   const [latest, setLatest] = useState(0);
   const [offline, setOffline] = useState(false);
   const [version, reload] = useState(0);
@@ -97,8 +108,6 @@ export function TeamChat({ session, connected, close, account, refresh }: Props)
   const [permissions, setPermissions] = useState(new Map<string, Body<"permission">>());
   const [limits, setLimits] = useState(new Map<string, Body<"limit">>());
   const [pendingRun, setPendingRun] = useState("");
-  const [drafts, setDrafts] = useState(new Map<string, Draft>());
-  const confirmed = useRef(new Map<string, string | null>());
   const epoch = useRef(0);
   const action = useAction();
   const view = useMemo(() => reduceTeam(events), [events]);
@@ -110,7 +119,7 @@ export function TeamChat({ session, connected, close, account, refresh }: Props)
     chatId === undefined ? chats.find((c) => !c.archived) : chats.find((c) => c.chat === chatId);
   const chat = current?.chat || null;
   const key = JSON.stringify([member, tree, chat]);
-  const draft = drafts.get(key);
+  const draft = author?.draft(tree, chat);
   const mode = draft?.mode || "ask";
   const text = draft?.text || "";
   const runs = [...view.runs.values()].filter((r) => r.tree === tree && r.chat === chat);
@@ -148,7 +157,7 @@ export function TeamChat({ session, connected, close, account, refresh }: Props)
     const generation = ++epoch.current;
     const here = () => epoch.current === generation;
     setEvents([]);
-    setMember(null);
+    setAuthor(undefined);
     setTyping([]);
     setPermissions(new Map());
     setLimits(new Map());
@@ -171,7 +180,7 @@ export function TeamChat({ session, connected, close, account, refresh }: Props)
         }
         ++epoch.current;
         setOffline(true);
-        setMember(null);
+        setAuthor(undefined);
         setTyping([]);
         setPermissions(new Map());
         setLimits(new Map());
@@ -197,7 +206,7 @@ export function TeamChat({ session, connected, close, account, refresh }: Props)
       if (!here()) return;
       if (answer.type !== "context" || !answer.body.member || !history.size) throw new Error("stale");
       setLatest(answer.body.latest ?? 0);
-      setMember(answer.body.member);
+      setAuthor(memory.open(session, answer.body.member));
     })().catch((e) => {
       if (here()) setError(issue(e));
     });
@@ -205,7 +214,7 @@ export function TeamChat({ session, connected, close, account, refresh }: Props)
       ++epoch.current;
       off?.();
     };
-  }, [connected, share, owner, version]);
+  }, [connected, share, owner, version, memory]);
 
   useEffect(() => {
     if (!canSend || !chat || !text) return;
@@ -224,11 +233,13 @@ export function TeamChat({ session, connected, close, account, refresh }: Props)
     };
   }, [canSend, tree, chat, share, owner, text]);
 
-  const edit = (text: string, mode: string) =>
-    setDrafts((prev) => new Map(prev).set(key, { id: crypto.randomUUID(), text, mode }));
+  const edit = (text: string, mode: string) => {
+    author?.edit(tree, chat, { id: crypto.randomUUID(), text, mode });
+    refreshDraft((v) => v + 1);
+  };
   const send = (continued = false) =>
     action.run(async () => {
-      if (!canSend || !draft || !text.trim()) return;
+      if (!author || !canSend || !draft || !text.trim()) return;
       const generation = epoch.current;
       let checked = draft.checked;
       if (chat && checked === undefined) {
@@ -237,7 +248,7 @@ export function TeamChat({ session, connected, close, account, refresh }: Props)
         if (answer.type !== "context" || answer.body.member !== member) throw new Error("stale");
         const context = answer.body;
         if (
-          shouldWarn(confirmed.current.get(key) ?? null, context.version) &&
+          shouldWarn(author.last(tree, chat), context.version) &&
           (!continued || warning?.version !== context.version)
         ) {
           setWarning(context);
@@ -245,8 +256,8 @@ export function TeamChat({ session, connected, close, account, refresh }: Props)
           return;
         }
         checked = context.version;
-        confirmed.current.set(key, checked);
-        setDrafts((prev) => new Map(prev).set(key, { ...draft, checked }));
+        author.confirm(tree, chat, checked);
+        author.edit(tree, chat, { ...draft, checked });
       }
       hide();
       try {
@@ -256,13 +267,10 @@ export function TeamChat({ session, connected, close, account, refresh }: Props)
           { tree, chat, text, mode, provider: "codex", checked },
           draft.id
         );
-        if (generation !== epoch.current) return;
         if (answer.type !== "accepted" || !answer.body.run) throw new Error("invalid");
-        setDrafts((prev) => {
-          const next = new Map(prev);
-          if (next.get(key)?.id === draft.id) next.delete(key);
-          return next;
-        });
+        if (author.draft(tree, chat)?.id === draft.id) author.edit(tree, chat);
+        if (generation !== epoch.current) return;
+        refreshDraft((v) => v + 1);
         if (!chat) setPendingRun(answer.body.run);
         bottom.current = true;
       } catch (e) {
