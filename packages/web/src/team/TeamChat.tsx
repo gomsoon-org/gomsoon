@@ -1,4 +1,5 @@
 import { MarkdownContent } from "../components/MarkdownContent";
+import { scrollElementToBottom } from "../components/scroll-on-send";
 import { type ReactNode, useState, useRef, useEffect, useMemo, useLayoutEffect } from "react";
 import type { TeamEvent, TeamRequest, TeamTyping } from "@gomsoon/protocol";
 import { Changes, Downloads, FileActions } from "./Changes";
@@ -299,6 +300,8 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
         author.edit(tree, chat, { ...draft, checked });
       }
       hide();
+      bottom.current = true;
+      scrollElementToBottom(list.current, "auto");
       try {
         const answer = await teamRequest(
           session,
@@ -311,7 +314,7 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
         if (generation !== epoch.current) return;
         refreshDraft((v) => v + 1);
         if (!chat) setPendingRun(answer.body.run);
-        bottom.current = true;
+        if (bottom.current) scrollElementToBottom(list.current, "auto");
       } catch (e) {
         if (e instanceof Error && e.message === "stale" && generation === epoch.current) edit(text, mode);
         throw e;
