@@ -1734,6 +1734,8 @@ export function App() {
                 onRetryAccount={async () => null} onRespondPermission={async () => {}} />
             ) : selectedWorkspace && selectedLiveSession ? (
               <WorkspaceWorkbench
+                key={JSON.stringify([hostKey, selectedLiveSession.sessionId])}
+                hostKey={hostKey}
                 teamAction={team.trigger}
                 workspace={selectedWorkspace}
                 privateFolder={!workspaces.some(w => w.id === selectedWorkspace.id)}

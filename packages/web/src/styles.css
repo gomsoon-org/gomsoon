@@ -601,39 +601,49 @@ dialog.gm-dialog[open] {
   flex: 1 1 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 42%;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
 
-.va-upper.no-diff {
-  grid-template-columns: minmax(0, 1fr);
+@media (min-width: 861px) {
+  .va-upper.with-tools {
+    grid-template-columns: minmax(0, 1fr) 8px clamp(min(340px, 48%), var(--tool-width), 65%);
+  }
 }
 
-.va-chat-col {
+.va-chat-col,
+.va-diff-col,
+.va-term-dock {
   display: flex;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  border-right: 1px solid var(--gm-border);
   position: relative;
 }
 
-.va-upper.no-diff .va-chat-col {
-  border-right: none;
-}
-
-.va-diff-col,
-.va-mobile-term-col {
-  min-height: 0;
+.va-tools {
+  display: grid;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
+  min-height: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
 
-.va-term-dock {
-  height: 260px;
-  min-height: 180px;
-  flex: none;
-  border-top: 1px solid var(--gm-border-strong);
+.va-tools.split {
+  grid-template-rows: clamp(min(150px, 40%), var(--diff-height), max(50%, 100% - 200px)) 8px minmax(0, 1fr);
+}
+
+.va-divider {
+  touch-action: none;
+  cursor: col-resize;
+  background: linear-gradient(90deg, transparent 3px, var(--gm-border-strong) 3px 5px, transparent 5px);
+}
+
+.va-divider[aria-orientation="horizontal"] {
+  cursor: row-resize;
+  background: linear-gradient(transparent 3px, var(--gm-border-strong) 3px 5px, transparent 5px);
+}
+
+.va-divider:hover, .va-divider:focus-visible {
+  background: var(--gm-accent);
 }
 
 .gm-mobile-topbar {
@@ -770,6 +780,45 @@ dialog.gm-dialog[open] {
 
 .ws-msg-assistant {
   padding: 2px;
+}
+
+.ws-copy {
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  margin: -14px 0 -8px -8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--gm-ink-soft);
+  cursor: pointer;
+}
+
+.ws-copy-user {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+  margin-inline: 0 -8px;
+}
+
+.ws-copy:hover,
+.ws-copy:focus-visible {
+  background: var(--gm-border);
+  color: var(--gm-ink);
+}
+
+.ws-copy span:not(:empty) {
+  margin-inline: 6px;
+}
+
+@media (pointer: coarse) {
+  .ws-copy {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 .ws-msg-head {
@@ -1948,7 +1997,15 @@ dialog.gm-dialog[open] {
   background: #0d0d0f;
 }
 
+.ws-term-tabs > span {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
 .ws-term-tabs {
+  overflow-x: auto;
+  flex: none;
   display: flex;
   gap: 6px;
   padding: 6px;
@@ -1961,7 +2018,7 @@ dialog.gm-dialog[open] {
 }
 
 .ws-term-tabs + .ws-term-bar .ws-term-title {
-  flex-shrink: 0;
+  overflow-wrap: anywhere;
 }
 
 .ws-term-bar {
@@ -2788,7 +2845,7 @@ dialog.gm-dialog[open] {
     padding-right: 376px;
   }
   .app-shell:has(dialog.team-sheet[open]) .app-desktop-sidebar,
-  .app-main:has(dialog.team-sheet[open]) .va-diff-col { display: none; }
+  .app-main:has(dialog.team-sheet[open]) :is(.va-tools, .va-divider) { display: none; }
   .app-main:has(dialog.team-sheet[open]) .va-upper { grid-template-columns: minmax(0, 1fr); }
   .app-main:has(dialog.team-sheet[open]) .va-chat-col { border-right: none; }
   .team-sheet::backdrop { background: transparent; }

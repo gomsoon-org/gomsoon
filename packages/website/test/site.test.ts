@@ -73,6 +73,9 @@ describe("the built site", () => {
 
   test("the download page links to the files of the newest release", () => {
     const html = read("download/index.html");
+    const installers = [...html.matchAll(/href="([^"]+\.dmg)"/g)].map((match) => match[1]);
+    expect(installers).toEqual([DOWNLOADS.appleSilicon]);
+    expect(DOWNLOADS.appleSilicon).toMatch(/-arm64\.dmg$/);
     for (const url of Object.values(DOWNLOADS)) {
       expect(url).toContain(`/v${LATEST.version}/Gomsoon-${LATEST.version}-`);
       expect(html).toContain(`href="${url}"`);

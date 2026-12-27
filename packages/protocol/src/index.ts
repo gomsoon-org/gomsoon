@@ -971,6 +971,7 @@ export const WorkspaceDiffResponseSchema = z.object({
 export type WorkspaceDiffResponse = z.infer<typeof WorkspaceDiffResponseSchema>;
 
 export const CreateTerminalRequestSchema = z.object({
+  sessionId: z.string().min(1).optional(),
   workspaceId: z.string().min(1),
   cols: z.number().int().min(20).max(400).default(80),
   rows: z.number().int().min(5).max(160).default(24),
@@ -978,6 +979,7 @@ export const CreateTerminalRequestSchema = z.object({
 export type CreateTerminalRequest = z.infer<typeof CreateTerminalRequestSchema>;
 
 export const TerminalSessionSummarySchema = z.object({
+  sessionId: z.string().min(1).optional(),
   purpose: z.literal("setup").optional(),
   id: z.string().min(1),
   workspaceId: z.string().min(1),

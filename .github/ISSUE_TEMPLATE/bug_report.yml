@@ -11,8 +11,7 @@ body:
     attributes:
       label: Platform
       options:
-        - macOS (Apple silicon)
-        - macOS (Intel)
+        - macOS
         - Android
         - Self-hosted relay
         - Multiple / Other

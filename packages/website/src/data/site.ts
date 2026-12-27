@@ -188,12 +188,11 @@ const asset = (name: string) =>
 
 export const DOWNLOADS = {
   appleSilicon: asset("arm64.dmg"),
-  intel: asset("x64.dmg"),
   android: asset("android.apk"),
 };
 
 export const SPECS: [string, string][] = [
-  ["Mac", "macOS 13 or later, Apple silicon or Intel"],
+  ["Mac", "Apple silicon and macOS 13 or later"],
   ["Phone", "Android 7 or later"],
   ["Agents", "Claude Code, Codex, Antigravity and Gemini CLI, with your own accounts"],
   ["Where agents run", "On your Mac, which has to stay awake"],
