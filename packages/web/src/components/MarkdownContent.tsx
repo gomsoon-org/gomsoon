@@ -14,9 +14,14 @@ function InlineText({ text, localLinks }: { text: string; localLinks: boolean })
               </code>
             );
           case "bold":
-            return <strong key={idx}>{tok.value}</strong>;
-          case "italic":
-            return <em key={idx}>{tok.value}</em>;
+          case "italic": {
+            const Tag = tok.kind === "bold" ? "strong" : "em";
+            return (
+              <Tag key={idx}>
+                {tok.value.includes("](") ? <InlineText text={tok.value} localLinks={localLinks} /> : tok.value}
+              </Tag>
+            );
+          }
           case "local":
             return localLinks && (globalThis as { gomsoonDesktop?: { localLinks?: boolean } }).gomsoonDesktop?.localLinks ? (
               <button key={idx} type="button" className="ws-link ws-local-link" title={tok.path} data-local-path={tok.path}>
