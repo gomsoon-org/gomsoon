@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { UsageSnapshotSchema, type ProviderAccount } from "@gomsoon/protocol";
 import { agyLimits, claudeLimits, codexLimits, terminalLimits } from "./readings.js";
+import { probe } from "./probe.js";
 import { forecast, UsageService } from "./service.js";
 
 const homes: string[] = [];
@@ -129,4 +130,38 @@ it("does not overwrite a newer event with a late poll or expose a disabled accou
   a.enabled = false;
   expect((await service.snapshot()).accounts[0]).toMatchObject({ status: "disconnected", windows: [] });
   await service.close();
+});
+
+it("runs Antigravity usage with the isolated home and no ACP-only flags", async () => {
+  const dir = await home();
+  const script = `
+    const args = process.argv.slice(1);
+    if (args.join(" ") !== "--no-server usage --json" || process.env.HOME !== process.env.EXPECTED) process.exit(1);
+    console.log(JSON.stringify({command:{data:{groups:[{buckets:[
+      {id:"gemini-5h",window:"5h",remaining_fraction:0.55}
+    ]}]}}}));
+  `;
+  const result = await probe(
+    {
+      provider: "antigravity",
+      command: process.execPath,
+      args: [
+        "-e",
+        script,
+        "--",
+        "--no-server",
+        "acp",
+        "--stdio",
+        "--gemini-dir",
+        dir,
+        "--app-data-dir",
+        "antigravity-cli",
+      ],
+      env: { HOME: dir, EXPECTED: dir },
+      supportsAppendSystemPrompt: false,
+      systemPromptDelivery: "prepend_first_prompt",
+    },
+    AbortSignal.timeout(5000),
+  );
+  expect(result).toMatchObject([{ id: "gemini-5h", remaining: 55 }]);
 });

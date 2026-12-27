@@ -25,7 +25,8 @@ export async function probe(spec: ProviderLaunchSpec, signal: AbortSignal): Prom
     const argv = [...args];
     const i = argv.lastIndexOf("acp");
     if (i < 0 || argv[i + 1] !== "--stdio") return [];
-    argv.splice(i, 2, "usage", "--json");
+    // usage rejects ACP-only flags. Account isolation is supplied by HOME and --no-server.
+    argv.splice(i, argv.length - i, "usage", "--json");
     const { stdout } = await promisify(execFile)(command, argv, { cwd, env, signal, timeout: 12000 });
     return agyLimits(JSON.parse(stdout));
   }
