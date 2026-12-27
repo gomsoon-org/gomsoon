@@ -17,6 +17,10 @@
     "./route-auth": {
       "types": "./dist/route-auth.d.ts",
       "default": "./dist/route-auth.js"
+    },
+    "./signaling": {
+      "types": "./dist/signaling/service.d.ts",
+      "default": "./dist/signaling/service.js"
     }
   },
   "scripts": {
@@ -24,6 +28,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "start": "node dist/bin.js",
+    "start:signaling": "node dist/signaling/bin.js",
     "clean": "rm -rf dist tsconfig.tsbuildinfo"
   },
   "dependencies": {

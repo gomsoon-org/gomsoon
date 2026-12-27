@@ -6,7 +6,8 @@
   "type": "module",
   "main": "./dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-native.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-team-peer.mjs && node scripts/build-native.mjs",
+    "build:team-guest": "node scripts/build-team-guest.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",
     "dist:mac": "electron-builder --config electron-builder.yml --mac --publish never",
@@ -15,6 +16,7 @@
   "dependencies": {
     "@gomsoon/daemon": "workspace:*",
     "@gomsoon/protocol": "workspace:*",
+    "@gomsoon/relay": "workspace:*",
     "electron-updater": "^6.8.11"
   },
   "devDependencies": {

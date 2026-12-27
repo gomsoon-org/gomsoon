@@ -31,4 +31,19 @@ describe("attachPowerMonitorReconnect", () => {
     emitter.emit("resume");
     expect(reconnectRelayNow).toHaveBeenCalledTimes(2);
   });
+
+  it("runs the other wake work together with the relay reconnect, under the same debounce", () => {
+    const emitter = new EventEmitter();
+    let now = 10_000;
+    const reconnectRelayNow = vi.fn();
+    const onWake = vi.fn();
+    attachPowerMonitorReconnect(emitter, { reconnectRelayNow }, { debounceMs: 500, now: () => now, onWake });
+
+    emitter.emit("resume");
+    now += 100;
+    emitter.emit("unlock-screen");
+
+    expect(reconnectRelayNow).toHaveBeenCalledTimes(1);
+    expect(onWake).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, Notification, powerMonitor, shell } from "electron";
+import { randomUUID } from "node:crypto";
+import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, shell } from "electron";
 import { resolveGomsoonHome, startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
+import { configureGuestRuntime } from "@gomsoon/daemon/dist/team/guest.js";
 import { openLocalLink } from "./local-links.js";
 import { openOutside } from "./external-links.js";
 import { logToFile } from "./log-file.js";
@@ -11,6 +13,9 @@ import { systemPermission } from "./notification-permission.js";
 import { macNotificationSender, targetFragment } from "./notifications.js";
 import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
+import { linkKind } from "./team/invite.js";
+import { peerWindow } from "./team/peer-window.js";
+import { startShared, type Shared, type SharedUpdate } from "./team/wiring.js";
 import { startMacUpdates } from "./update-wiring.js";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -21,6 +26,9 @@ let detachPowerMonitor: (() => void) | undefined;
 let mainWindow: BrowserWindow | undefined;
 let pendingDeepLinkUrl: string | undefined;
 let pendingTargetFragment: string | undefined;
+/** A team link holds an invite secret: it goes to the team side only, never into the app's page. */
+let pendingTeamLink: string | undefined;
+let shared: Shared | undefined;
 let quitting = false;
 let cleanupDone = false;
 
@@ -51,6 +59,18 @@ function setWindowFragment(window: BrowserWindow, fragment: string): void {
     .catch(() => {
       // ignore if window is closing
     });
+}
+
+let sender: ReturnType<typeof macNotificationSender> | undefined;
+
+/** One way to the system's notifications, so that what it allows counts for all of them. */
+function notifications(): ReturnType<typeof macNotificationSender> {
+  return (sender ??= macNotificationSender({
+    isSupported: () => Notification.isSupported(),
+    permission: systemPermission(),
+    create: (content) => new Notification(content),
+    open: openTarget,
+  }));
 }
 
 /** Brings the app forward, on what the notification was about if it names something. */
@@ -116,6 +136,13 @@ async function createMainWindow(daemonPort: number): Promise<void> {
 
 app.on("open-url", (event, url) => {
   event.preventDefault();
+  if (linkKind(url) === "team") {
+    if (shared) shared.openLink(url);
+    else pendingTeamLink = url;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+    else if (runningDaemon) void createMainWindow(runningDaemon.port);
+    return;
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     forwardDeepLinkToWindow(mainWindow, url);
     mainWindow.focus();
@@ -131,6 +158,11 @@ logToFile(join(resolveGomsoonHome(), "logs"));
 
 app.whenReady().then(async () => {
   hydrateGuiProcessPath();
+  configureGuestRuntime({
+    resources: app.isPackaged ? join(process.resourcesPath, "team") : join(currentDir, "native", "team"),
+    cache: join(app.getPath("userData"), app.isPackaged ? "team-images" : "team-images-dev"),
+    packaged: app.isPackaged,
+  });
   const staticDir = resolveWebDistDir();
   try {
     runningDaemon = await startDaemon({
@@ -138,12 +170,7 @@ app.whenReady().then(async () => {
       // What plugins' version requirements are checked against.
       appVersion: app.getVersion(),
       loginItem: loginItemFor(app),
-      notificationSender: macNotificationSender({
-        isSupported: () => Notification.isSupported(),
-        permission: systemPermission(),
-        create: (content) => new Notification(content),
-        open: openTarget,
-      }),
+      notificationSender: notifications(),
       userIsHere: () => powerMonitor.getSystemIdleState(AWAY_SECONDS) === "active",
     });
   } catch (error) {
@@ -153,7 +180,10 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
-  detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon);
+  startTeamSide(runningDaemon);
+  detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon, {
+    onWake: () => shared?.wake(),
+  });
   powerMonitor.on("lock-screen", () => runningDaemon?.userLeftMac());
   powerMonitor.on("suspend", () => runningDaemon?.userLeftMac());
   // Only a packaged build has a version and a signature that a release can replace.
@@ -161,12 +191,14 @@ app.whenReady().then(async () => {
     startMacUpdates({ appOrigin: `http://127.0.0.1:${runningDaemon.port}`, beforeInstall: shutDownDaemon });
   }
   // Started at login, the app only runs schedules until someone opens it or follows a link.
-  if (!startedAtLogin(app) || pendingDeepLinkUrl || pendingTargetFragment) {
+  if (!startedAtLogin(app) || pendingDeepLinkUrl || pendingTargetFragment || pendingTeamLink) {
+    pendingTeamLink = undefined;
     await createMainWindow(runningDaemon.port);
   }
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0 && runningDaemon) {
+    // The hidden team window does not count: only the app's own window is one to come back to.
+    if (!mainWindow && runningDaemon) {
       void createMainWindow(runningDaemon.port);
     }
   });
@@ -178,9 +210,51 @@ app.on("window-all-closed", () => {
   }
 });
 
+/** Only the app's own page is told: not another window, and nothing it was led to. */
+function tellPage(appOrigin: string, update: SharedUpdate): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const page = mainWindow.webContents;
+  if (page.getURL().startsWith(`${appOrigin}/`)) page.send("gomsoon:team-update", update);
+}
+
+function notifyTeam(title: string, body: string): void {
+  void notifications().send({ id: randomUUID(), kind: "agent_message", title, body });
+}
+
+async function chooseSave(name: string): Promise<string | undefined> {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, { defaultPath: name });
+  return canceled ? undefined : filePath || undefined;
+}
+
+/** Off unless a setup server is configured. Whatever fails here leaves the rest of the app as it was. */
+function startTeamSide(daemon: RunningDaemon): void {
+  try {
+    const appOrigin = new URL(process.env["GOMSOON_WEB_DEV_URL"] || `http://127.0.0.1:${daemon.port}`).origin;
+    shared = startShared({
+      env: process.env,
+      folder: join(app.getPath("userData"), "team-keys"),
+      vault: safeStorage,
+      engine: peerWindow(),
+      daemon: daemon.team,
+      tell: (update) => tellPage(appOrigin, update),
+      notify: notifyTeam,
+      chooseSave,
+    });
+    // Over this window alone: neither the daemon's HTTP API nor a paired phone reaches it.
+    ipcMain.handle("gomsoon:team", (event, message: unknown) =>
+      event.senderFrame?.url.startsWith(`${appOrigin}/`) === true ? shared?.handle(message) : undefined);
+    if (pendingTeamLink) shared.openLink(pendingTeamLink);
+  } catch {
+    console.warn("Team connections are unavailable");
+  }
+}
+
 async function shutDownDaemon(): Promise<void> {
   detachPowerMonitor?.();
   detachPowerMonitor = undefined;
+  shared?.close();
+  shared = undefined;
   const daemon = runningDaemon;
   if (daemon) {
     await Promise.race([

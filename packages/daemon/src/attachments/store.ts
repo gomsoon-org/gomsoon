@@ -183,6 +183,15 @@ export class AttachmentStore {
     });
   }
 
+  /** The uploads a chat has, sent or not. */
+  async ids(sessionId: string): Promise<string[]> {
+    const found = await readdir(this.sessionDir(sessionId)).catch((err: unknown) => {
+      if (isEnoentError(err)) return [];
+      throw err;
+    });
+    return found.filter((id) => AttachmentIdSchema.safeParse(id).success);
+  }
+
   async status(sessionId: string, id: string): Promise<AttachmentStatus> {
     const dir = this.itemDir(sessionId, id);
     return this.describe(dir, (await this.requireMeta(dir)).attachment);

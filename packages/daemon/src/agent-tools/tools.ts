@@ -46,6 +46,8 @@ export interface AgentToolDeps {
   terminals: PtyTerminalManager;
   notifications: AgentNotifications;
   getConfig: () => DaemonConfig;
+  /** Shared projects, which these tools have no part in: they run with the host's own access. */
+  sharing?: { shared(folder: string): boolean; blocks(folder: string): boolean };
   /** Ends every token of a chat. */
   revoke: (sessionId: string) => void;
 }
@@ -188,10 +190,25 @@ function blockedMessage(removal: WorkspaceRemoval): string {
 export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
   const { chat, workspaces, worktrees, terminals, notifications } = deps;
 
+  const isShared = (folder: string): boolean => deps.sharing?.shared(folder) ?? false;
+  /** A shared project's chats are its members'; their words never reach a personal one. */
+  const ownChat = (state: ChatSessionState): ChatSessionState => {
+    if (isShared(state.cwd)) {
+      throw new AgentToolError("That chat is part of a shared project, which these tools cannot reach");
+    }
+    return state;
+  };
+  /** Nothing new is started or changed there with the host's own access. */
+  const refuseShared = (folder: string): void => {
+    if (deps.sharing?.blocks(folder)) {
+      throw new AgentToolError("That folder is part of a shared project, which these tools cannot change");
+    }
+  };
+
   const agent = (agentId: unknown): ChatSessionState => {
     const state = chat.peekSession(String(agentId));
     if (!state) throw new AgentToolError(`Agent not found: ${String(agentId)}`);
-    return state;
+    return ownChat(state);
   };
   const otherAgent = (agentId: unknown, context: ToolContext): ChatSessionState => {
     const state = agent(agentId);
@@ -330,7 +347,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         if (deps.getConfig().providers?.[provider]?.enabled === false) {
           throw new AgentToolError(`${provider} is turned off in Gomsoon`);
         }
-        chosenWorkspace(args, context);
+        refuseShared(chosenWorkspace(args, context).cwd);
       },
       preview: (args, context) => ({
         summary: `Start a ${String(args["provider"])} agent in ${newAgentMode(args, context)} mode`,
@@ -378,7 +395,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         yourAgentId: context.callerSessionId,
         agents: chat
           .listSessions()
-          .filter((s) => !chat.isArchived(s.sessionId))
+          .filter((s) => !chat.isArchived(s.sessionId) && !isShared(s.cwd))
           .filter((s) => !args["workspaceId"] || s.workspaceId === args["workspaceId"])
           .slice(0, 50)
           .map(summary),
@@ -392,6 +409,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       handler: async (args) => {
         const state = await chat.getSession(String(args["agentId"]));
         if (!state) throw new AgentToolError(`Agent not found: ${String(args["agentId"])}`);
+        ownChat(state);
         return {
           ...summary(state),
           error: state.error,
@@ -417,6 +435,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       handler: async (args) => {
         const state = await chat.getSession(String(args["agentId"]));
         if (!state) throw new AgentToolError(`Agent not found: ${String(args["agentId"])}`);
+        ownChat(state);
         // A plugin's note is for the person reading the chat, not for an agent.
         const said = state.messages.filter((m) => !m.plugin);
         if (args["messageId"] !== undefined) {
@@ -550,7 +569,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       handler: (_args, context) => ({
         requests: chat
           .listSessions()
-          .filter((s) => isStartedBy(s.sessionId, context.callerSessionId))
+          .filter((s) => isStartedBy(s.sessionId, context.callerSessionId) && !isShared(s.cwd))
           .flatMap((s) =>
             s.pendingPermissions.map((p) => ({
               agentId: s.sessionId,
@@ -679,6 +698,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       },
       handler: async (args, context) => {
         const name = (args["name"] as string | undefined)?.trim().slice(0, 140);
+        refuseShared(String(args["path"] ?? chosenWorkspace({}, context).cwd));
         try {
           if (args["worktree"] !== true) {
             const result = await workspaces.createWorkspace({ cwd: String(args["path"]), name });
@@ -749,6 +769,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       ),
       check: (args, context) => {
         const { id, cwd, worktree } = workspace(args["workspaceId"]);
+        refuseShared(cwd);
         const caller = agent(context.callerSessionId);
         // By folder too: the caller's workspace may have been taken off the list.
         const inside = worktree && (caller.cwd === cwd || caller.cwd?.startsWith(`${cwd}/`));
@@ -780,6 +801,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         };
       },
       handler: async (args, context) => {
+        refuseShared(workspace(args["workspaceId"]).cwd);
         try {
           // A card that was shown allows what it listed, not whatever is there by now.
           const result = await worktrees.archive(
@@ -853,13 +875,14 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       name: "create_terminal",
       description: "Open a shell in a workspace. The user sees it too.",
       inputSchema: object({ workspaceId: text("Workspace to open it in. Defaults to yours") }),
-      check: (args, context) => void chosenWorkspace(args, context),
+      check: (args, context) => refuseShared(chosenWorkspace(args, context).cwd),
       preview: (args, context) => ({
         summary: "Open a terminal",
         cwd: chosenWorkspace(args, context).cwd,
       }),
       handler: (args, context) => {
         const { id, cwd } = chosenWorkspace(args, context);
+        refuseShared(cwd);
         const created = terminals.create({ workspaceId: id, cwd });
         return { terminal: { id: created.id, cwd } };
       },
@@ -900,7 +923,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         ["terminalId"],
       ),
       check: (args) => {
-        terminal(args["terminalId"]);
+        refuseShared(terminal(args["terminalId"]).cwd);
         if (!args["text"] && !(args["keys"] as string[] | undefined)?.length) {
           throw new AgentToolError("Give 'text', 'keys', or both");
         }
@@ -920,6 +943,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       handler: (args) => {
         const keys = (args["keys"] as string[] | undefined) ?? [];
         const input = `${(args["text"] as string | undefined) ?? ""}${keys.map((k) => KEYS[k]).join("")}`;
+        refuseShared(terminal(args["terminalId"]).cwd);
         if (!terminals.write(terminal(args["terminalId"]).id, input)) {
           throw new AgentToolError("That terminal has exited");
         }

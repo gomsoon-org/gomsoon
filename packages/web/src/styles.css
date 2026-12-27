@@ -2530,6 +2530,202 @@ dialog.gm-dialog[open] {
   margin-top: 10px;
 }
 
+/* Shared projects use the workbench palette and a keyboard-contained side sheet. */
+.team-launch { display: flex; justify-content: flex-end; padding: 10px 16px; }
+.team-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.team-sheet {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(376px, calc(100vw - 16px));
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: 0 clamp(18px, 3vw, 25px);
+  border: 0;
+  border-left: 1px solid var(--gm-border-strong);
+  background: var(--gm-surface);
+  color: var(--gm-ink);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--gm-border-strong) transparent;
+  scrollbar-width: thin;
+}
+.team-sheet[open] { display: flex; flex-direction: column; }
+.team-sheet::backdrop { background: rgb(0 0 0 / 12%); }
+.team-sheet > * { flex: none; min-width: 0; }
+.team-sheet > header, .team-sheet > footer {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  position: sticky;
+  z-index: 1;
+  background: var(--gm-surface);
+}
+.team-sheet > header { top: 0; padding: 16px 0 6px; color: var(--gm-accent-ink); }
+.team-sheet > header > svg { flex: none; }
+.team-sheet h2 { font-size: 18px; letter-spacing: -.02em; color: var(--gm-ink); margin: 0; }
+.team-sheet h3 { font-size: 13px; font-weight: 500; color: var(--gm-ink-soft); margin: 12px 0 8px; }
+.team-sheet > header button, .team-link {
+  border: 0;
+  background: transparent;
+  color: var(--gm-accent-ink);
+  font-size: inherit;
+  cursor: pointer;
+  padding: 8px 0;
+  text-align: left;
+}
+.team-sheet > header button { color: var(--gm-muted); margin-left: auto; display: grid; padding: 10px; }
+.team-sheet > header button:hover, .team-link:hover { color: var(--gm-ink); }
+.team-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.team-sheet > footer {
+  bottom: 0;
+  margin-top: auto;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding: 16px 0 20px;
+  border-top: 1px solid var(--gm-border);
+}
+.team-sheet .ws-btn { min-height: 36px; max-width: 100%; white-space: normal; font-size: 13px; }
+.team-sheet .ws-btn.primary { background: var(--gm-success); color: var(--gm-panel); }
+.team-sheet .ws-btn.primary:hover:not(:disabled) { background: var(--gm-accent-ink); }
+.team-sheet :focus-visible { scroll-margin-block: 80px; }
+.team-sheet p { margin: 0 0 18px; color: var(--gm-ink-soft); }
+.team-sheet small { display: block; margin: 4px 0; color: var(--gm-ink-soft); font-size: 13px; font-weight: 400; }
+.team-sheet [role="alert"], .team-sheet .team-warning { color: #f5c47a; }
+.team-sheet .team-actions { margin: 12px 0; }
+.team-sheet label { display: block; margin: 12px 0; font-size: 13px; }
+.team-sheet input:not([type="checkbox"]), .team-sheet select {
+  display: block;
+  margin-top: 6px;
+  padding: 9px;
+  width: 100%;
+  background: var(--gm-surface-deep);
+  color: var(--gm-ink);
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 7px;
+  font-size: 14px;
+}
+.team-sheet input[type="checkbox"] { vertical-align: middle; margin: 0 8px 2px 0; width: 16px; height: 16px; accent-color: var(--gm-success); }
+.team-row, .team-sheet details { padding: 14px 0; border-top: 1px solid var(--gm-border-strong); }
+.team-sheet summary { cursor: pointer; position: relative; padding-right: 18px; font-weight: 600; list-style: none; }
+.team-sheet summary::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  top: 35%;
+  width: 7px;
+  height: 7px;
+  border-top: 1.5px solid var(--gm-muted);
+  border-right: 1.5px solid var(--gm-muted);
+  transform: rotate(45deg);
+}
+.team-sheet details[open] summary::after { transform: rotate(135deg); }
+.team-sheet details[open] summary { margin-bottom: 12px; }
+.team-code { display: block; margin: 14px 0; color: var(--gm-accent-ink); font-size: 26px; letter-spacing: .1em; }
+
+@media (min-width: 861px) {
+  .app-shell:has(dialog.team-sheet[open]) {
+    grid-template-columns: minmax(0, 1fr);
+    padding-right: 376px;
+  }
+  .app-shell:has(dialog.team-sheet[open]) .app-desktop-sidebar,
+  .app-main:has(dialog.team-sheet[open]) .va-diff-col { display: none; }
+  .app-main:has(dialog.team-sheet[open]) .va-upper { grid-template-columns: minmax(0, 1fr); }
+  .app-main:has(dialog.team-sheet[open]) .va-chat-col { border-right: none; }
+  .team-sheet::backdrop { background: transparent; }
+}
+.team-sheet a { color: var(--gm-accent-ink); text-underline-offset: 3px; }
+
+/* Shared work stays in its own conversation and never invokes the personal composer. */
+.team-chat {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--gm-canvas);
+  font-size: 14px;
+}
+.team-chat > header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--gm-border);
+  background: var(--gm-surface);
+}
+.team-chat select {
+  max-width: min(100%, 180px);
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 7px;
+  padding: 6px;
+  font-size: 12px;
+}
+.team-timeline {
+  min-height: 0;
+  overflow: auto;
+  flex: 1;
+  padding: 20px clamp(12px, 3vw, 28px);
+  line-height: 1.65;
+}
+.team-timeline article {
+  white-space: pre-wrap;
+  margin-bottom: 16px;
+  padding: 4px;
+}
+.team-timeline article header {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: var(--gm-accent-ink);
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.team-timeline .user {
+  background: var(--gm-elevated);
+  border: 1px solid var(--gm-border);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+.team-timeline .user header { color: #99caff; }
+.team-timeline time, .team-result, .team-timeline summary { color: var(--gm-muted); font-size: 12px; }
+.team-result { margin-top: 8px; }
+.team-result button { margin-left: 10px; }
+.team-chat > form {
+  padding: 12px;
+  margin: 10px 14px 14px;
+  background: var(--gm-surface-deep);
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 14px;
+}
+.team-chat textarea {
+  background: transparent;
+  width: 100%;
+  color: inherit;
+  border: none;
+  resize: vertical;
+  min-height: 54px;
+  max-height: 28vh;
+}
+.team-chat > form .team-actions { font-size: 12px; color: var(--gm-ink-soft); }
+.team-chat > form button { margin-left: auto; color: var(--gm-bg); background: var(--gm-success); }
+.team-chat > p, .team-chat > [role="status"] { margin: 0 16px; }
+.team-chat > [role="alert"] { color: #f5c47a; }
+.team-preview { white-space: pre-wrap; background: var(--gm-surface-deep); padding: 12px; max-height: 40vh; overflow: auto; }
+.team-file { text-align: left; padding: 16px; color: inherit; border: none; background: transparent; border-top: 1px solid var(--gm-border-strong); }
+.team-file:hover { background: var(--gm-elevated); }
+.team-file[aria-pressed="true"] { color: var(--gm-accent-ink); background: var(--gm-accent-soft); }
+.team-file + p { margin-top: 20px; }
+
 .gm-delete-folder {
   min-width: 0;
   border: 0;

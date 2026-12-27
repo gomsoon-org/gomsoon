@@ -20,6 +20,18 @@
 7. macOS DMG and Android APK release builds.
 8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider. Antigravity accepts the default `agy` login and additional personal Google accounts. Each has one cooldown across models. A switch starts a fresh conversation with recent context, the current request and any partial progress. Only the default login is scanned for native imports.
 
+## Shared projects (experimental)
+
+The desktop app shows sharing controls when configured with a team signaling endpoint
+(`GOMSOON_TEAM_SIGNALING_URL`). The host Mac keeps the project and must stay online.
+Signaling sets up a direct connection. If the two Macs cannot connect directly, the app
+does not relay project data through the signaling server.
+
+- Choose **Share…** in the workspace header. Review the files, chat history, command output and attachments before inviting someone you trust. The project includes its worktrees, including ones added later. Check the joining device and code before approving it.
+- Members can download permitted files and run tasks using their own provider login. Shared runs use an isolated Linux environment. The current provider path is Codex. Live account and multi-provider support still need release verification.
+- Use **Team** to manage access and shared chats. Personal chat actions cannot move chats into or out of a shared folder or delete a shared chat. Review conflicting edits together before applying them. Changes made outside Gomsoon, including deletions, remain the host’s responsibility.
+- Ending sharing stops access. It cannot recall files already downloaded by a member.
+
 ## Moving chats
 
 Drag a chat by its handle to see projects and Recents, or choose **Move to…** in the chat menu. In manual order, drag within a list to reorder it or past the top or bottom of the list to show destinations. Empty projects and empty Recents accept chats. **New project** opens the folder dialog. Cancelling leaves the chat in place.

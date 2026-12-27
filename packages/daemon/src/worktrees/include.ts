@@ -15,7 +15,15 @@ export interface Copied {
   warnings: string[];
 }
 
-export async function copyIncluded(source: string, target: string): Promise<Copied> {
+/** The listed files a shared project lets into a new worktree, and how each is copied. */
+export interface IncludedFiles {
+  has(path: string): boolean;
+  /** Writes `destination`, a new file. False when something is there already. */
+  copy(path: string, destination: string): Promise<boolean>;
+}
+
+/** `shared` narrows the listed files and takes over their copying. */
+export async function copyIncluded(source: string, target: string, shared?: IncludedFiles): Promise<Copied> {
   const result: Copied = { copied: [], warnings: [] };
   const include = join(source, INCLUDE_FILE);
   let patterns: string | undefined;
@@ -44,19 +52,25 @@ export async function copyIncluded(source: string, target: string): Promise<Copi
     return folder !== undefined && named.some((line) => line.startsWith(folder));
   };
 
+  let withheld = false;
   for (const path of await list([`--exclude-from=${include}`])) {
     if (!wanted(path)) continue;
+    if (shared && !shared.has(path)) {
+      withheld = true;
+      continue;
+    }
     try {
-      if (await copy(source, target, path)) result.copied.push(path);
+      if (await copy(source, target, path, shared)) result.copied.push(path);
     } catch (error) {
       result.warnings.push(`${path} was not copied: ${(error as Error).message}`);
     }
   }
+  if (withheld) result.warnings.push(`Files listed in ${INCLUDE_FILE} were not copied: this project is shared`);
   return result;
 }
 
-async function copy(source: string, target: string, path: string): Promise<boolean> {
-  if (!(await lstat(join(source, path))).isFile()) return false;
+async function copy(source: string, target: string, path: string, shared?: IncludedFiles): Promise<boolean> {
+  if (!shared && !(await lstat(join(source, path))).isFile()) return false;
   // Each folder on the way must be a real one, so a link in the checkout cannot lead outside.
   let folder = target;
   for (const part of dirname(path).split("/")) {
@@ -67,6 +81,7 @@ async function copy(source: string, target: string, path: string): Promise<boole
     });
     if (!(await lstat(folder)).isDirectory()) throw new Error(`${folder} is not a folder`);
   }
+  if (shared) return shared.copy(path, join(target, path));
   try {
     await copyFile(join(source, path), join(target, path), constants.COPYFILE_EXCL);
   } catch (error) {

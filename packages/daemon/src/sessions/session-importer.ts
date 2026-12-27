@@ -84,6 +84,10 @@ export interface SessionImportServiceOptions {
   scannerRoots?: ScannerRoots;
   /** Whether a folder is being removed, so that it cannot be opened meanwhile. */
   isRemoving?: (folder: string) => boolean;
+  /** Whether a folder is shared, so that no personal chat is brought into it. */
+  isShared?: (folder: string) => boolean;
+  /** Told of each folder opened as a workspace, before whoever opened it is answered. */
+  onWorkspaceOpened?: (workspace: WorkspaceRecord) => Promise<unknown>;
   onStateChanged?: (snapshot: {
     workspaces: WorkspaceRecord[];
     importedSessions: ImportedSessionRecord[];
@@ -152,6 +156,8 @@ export class SessionImportService {
   private readonly scannerRoots: ScannerRoots;
   private readonly onStateChanged?: SessionImportServiceOptions["onStateChanged"];
   private readonly isRemoving?: SessionImportServiceOptions["isRemoving"];
+  private readonly isShared?: SessionImportServiceOptions["isShared"];
+  private readonly onWorkspaceOpened?: SessionImportServiceOptions["onWorkspaceOpened"];
 
   private workspaces: WorkspaceRecord[];
   private importedSessions: ImportedSessionRecord[];
@@ -171,6 +177,8 @@ export class SessionImportService {
     this.scannerRoots = options.scannerRoots ?? {};
     this.onStateChanged = options.onStateChanged;
     this.isRemoving = options.isRemoving;
+    this.isShared = options.isShared;
+    this.onWorkspaceOpened = options.onWorkspaceOpened;
     this.workspaces = workspaces;
     this.importedSessions = importedSessions;
   }
@@ -215,6 +223,16 @@ export class SessionImportService {
     return this.workspaces
       .filter((w) => !w.archivedAt)
       .map((w) => ({ ...w, git: describeGit(w.cwd) }));
+  }
+
+  /** Every workspace, archived ones too. */
+  allWorkspaces(): WorkspaceRecord[] {
+    return this.workspaces.map((w) => ({ ...w }));
+  }
+
+  /** Ends once no change that was under way still is. */
+  settled(): Promise<void> {
+    return this.mutationQueue;
   }
 
   /** Whether any workspace, archived or not, already stands for this folder. */
@@ -275,7 +293,7 @@ export class SessionImportService {
       throw new WorkspaceMismatchError(`Workspace path is not a directory: ${input.cwd}`);
     }
 
-    return this.enqueueMutation(async () => {
+    const opened = await this.enqueueMutation(async () => {
       const canonicalCwd = await canonicalizePath(input.cwd);
       if (this.isRemoving?.(canonicalCwd)) {
         throw new WorkspaceMismatchError(`This folder is being removed: ${canonicalCwd}`);
@@ -304,6 +322,11 @@ export class SessionImportService {
       this.notifyChanged();
       return { workspace: { ...workspace }, created: true };
     });
+    // Told outside the queue, as whoever listens may look at the list.
+    await this.onWorkspaceOpened?.(opened.workspace)?.catch((error: unknown) => {
+      console.error("Could not check an opened folder:", error);
+    });
+    return opened;
   }
 
   private async updateWorkspace(
@@ -523,6 +546,9 @@ export class SessionImportService {
       const folder = await canonicalizePath(cwd);
       if (this.isRemoving?.(folder)) {
         throw new WorkspaceMismatchError(`This folder is being removed: ${folder}`);
+      }
+      if (this.isShared?.(folder)) {
+        throw new WorkspaceMismatchError("This folder is part of a shared project, so chats cannot be imported into it");
       }
     };
     await assertStays();

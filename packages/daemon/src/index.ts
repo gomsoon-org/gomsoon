@@ -28,6 +28,7 @@ export type {
 import { homedir, hostname } from "node:os";
 import { extname, join, resolve } from "node:path";
 import {
+  type Actor,
   ACCOUNT_ID_PATTERN,
   AgentProfileSchema,
   CancelTurnRequestSchema,
@@ -140,6 +141,7 @@ import {
   ChatDirectoryError,
   ChatSessionArchivedError,
   ChatSettingsHeldError,
+  ChatSharedError,
   ChatRevisionConflictError,
   ChatTurnConflictError,
   ChatWorkspaceNotFoundError,
@@ -185,6 +187,10 @@ import {
 import { PtyTerminalManager } from "./terminal/pty-manager.js";
 import { handleWorktreeApi } from "./worktrees/routes.js";
 import { RemovingFolders } from "./worktrees/removing.js";
+import { serveMember, serveOwner } from "./team/channel.js";
+import { forgetTeamRequests, ownerDesk, type OwnerDesk } from "./team/commands.js";
+import { createSharing, type SharePreview } from "./team/share.js";
+import type { Frames } from "./team/wire.js";
 import { WorktreeService } from "./worktrees/service.js";
 import {
   REMOTE_SIZE_GRACE_MS,
@@ -359,6 +365,26 @@ export interface RunningDaemon {
   listChatSessions(): ChatSessionState[];
   getWorkspaceDiff(workspaceId: string, scope?: "uncommitted" | "branch"): Promise<WorkspaceDiffResponse | null>;
   listTerminals(workspaceId?: string): TerminalSessionSummary[];
+  /** What sharing a project would take in. Records nothing. */
+  previewShare(project: string): Promise<SharePreview>;
+  /**
+   * Shares a project as the owner saw it in the preview `consentRevision` names,
+   * and returns the share's ID. The host's own screens alone may ask for this:
+   * there is no HTTP or phone route to it.
+   */
+  startShare(project: string, consentRevision: string): Promise<string>;
+  /**
+   * Shared projects over team connections. None of it is on the HTTP API or the
+   * phone relay, so personal pairing never reaches a shared project's commands.
+   */
+  team: {
+    /** Serves a connection for the member it was authenticated as, until the returned `close`. */
+    serve(actor: Actor, channel: Frames): () => void;
+    /** For the host's own window alone: sharing, approvals, removal and what is left after the end. */
+    owner: OwnerDesk;
+    /** The same window as the owner who chats: events, typing, sign-in and files. */
+    connectOwner: typeof serveOwner;
+  };
   close(): Promise<void>;
 }
 
@@ -463,6 +489,9 @@ function agentToolsUrl(address: AddressInfo | string | null): string | null {
         : null;
   return host ? `http://${host}:${address.port}/mcp` : null;
 }
+
+/** The answer to any request that would have run the host's own work in a shared project. */
+const sharedProject = (error: ChatSharedError) => ({ error: "shared_project", message: error.message });
 
 class HttpRequestError extends Error {
   constructor(
@@ -870,10 +899,67 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   const removing = new RemovingFolders();
   /** What paired devices were last told about. */
   let knownImportedSessions: ImportedSessionRecord[] = [];
+  /** Shared projects. Nothing of the host's own runs in one. */
+  const sharing = createSharing({
+    homeDir: resolve(homeDir),
+    workspaces: {
+      allWorkspaces: () => sessionImportService.allWorkspaces(),
+      settled: () => sessionImportService.settled(),
+    },
+    chats: {
+      list: () => {
+        const loaded = chatRuntime.allSessions().map(({ sessionId, cwd }) => ({ id: sessionId, cwd }));
+        const open = new Set(loaded.map((chat) => chat.id));
+        const imported = sessionImportService
+          .listImportedSessions({ includeArchived: true })
+          .filter((record) => !open.has(record.id));
+        return [...loaded, ...imported.map(({ id, cwd }) => ({ id, cwd }))].map((chat) => ({
+          ...chat,
+          archived: chatRuntime.isArchived(chat.id),
+        }));
+      },
+      read: async (sessionId) => {
+        const state = await chatRuntime.readSession(sessionId);
+        if (!state) return null;
+        const record = sessionImportService
+          .listImportedSessions({ includeArchived: true })
+          .find((found) => found.id === sessionId);
+        // There were messages at import and none can be read now.
+        const lost = !!record && record.messageCount > 0 && state.messages.length === 0;
+        return { state, truncated: state.transcriptTruncated || lost };
+      },
+      isBusy: (sessionId) => chatRuntime.isBusy(sessionId),
+      isArchived: (sessionId) => chatRuntime.isArchived(sessionId),
+      waitForIdle: (sessionId) => chatRuntime.waitForIdle(sessionId),
+      activeTurn: (sessionId) =>
+        chatRuntime.isBusy(sessionId) ? chatRuntime.peekSession(sessionId)?.activeTurnId ?? null : null,
+      setArchived: async (sessionId, archived, stops) => {
+        // Nothing is awaited from this look until the chat is marked, so no other turn gets in between.
+        const turn = chatRuntime.isBusy(sessionId) ? chatRuntime.peekSession(sessionId)?.activeTurnId : null;
+        if (archived && turn && turn !== stops) return false;
+        if (chatRuntime.peekSession(sessionId)) {
+          if (archived) await agentTools.archiveChat(sessionId);
+          else await chatRuntime.unarchiveSession(sessionId);
+        }
+        // An imported chat keeps its mark in the importer, whether or not it is open.
+        await agentTools.setImportedArchived(sessionId, archived);
+        return true;
+      },
+    },
+    automations: () => schedules!.folders(),
+    setups: () => worktrees?.runningSetups() ?? [],
+    trees: {
+      knows: (cwd) => sessionImportService.knowsFolder(cwd),
+      add: (input) => sessionImportService.addWorktreeWorkspace(input),
+      removing: removing.has,
+    },
+  });
   const sessionImportService = await SessionImportService.create({
     homeDir,
     scannerRoots: options.scannerRoots,
     isRemoving: removing.has,
+    isShared: sharing.blocks,
+    onWorkspaceOpened: (workspace) => sharing.trees.opened(workspace),
     onStateChanged: (snapshot) => {
       const message = { type: "sessions_updated", workspaces: snapshot.workspaces };
       broadcast({ ...message, importedSessions: snapshot.importedSessions });
@@ -893,6 +979,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     },
   });
   knownImportedSessions = sessionImportService.listImportedSessions({ includeArchived: true });
+  // Before anything can ask for work.
+  await sharing.open();
 
   const daemonKeyPairBundle = await loadOrCreateDaemonKeyPair(homeDir);
   let relayRouteIdentity = await loadOrCreateRelayRoute(homeDir);
@@ -940,6 +1028,13 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       lastConnectedAt: null,
       lastError: relayInitError,
     };
+  };
+
+  /** A shared project's chats are put away and brought back for the whole team, by a team request only. */
+  const refuseSharedChat = (sessionId: string): void => {
+    const cwd = chatRuntime.peekSession(sessionId)?.cwd ??
+      sessionImportService.listImportedSessions({ includeArchived: true }).find((s) => s.id === sessionId)?.cwd;
+    if (cwd && sharing.blocks(cwd)) throw new ChatSharedError();
   };
 
   /** Workspaces, chat, diffs, and terminals: the same routes for local HTTP and paired devices. */
@@ -1131,6 +1226,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         return { status: 200, body: { folder: await chatRuntime.deletionFolder(id) } };
       }
       const choice = DeleteChatRequestSchema.safeParse(await readBody());
+      refuseSharedChat(id);
       if (!choice.success) return { status: 400, body: { error: "invalid_chat_deletion" } };
       try {
         const outcome = await chatRuntime.deleteSession(id, choice.data.trash);
@@ -1161,6 +1257,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (!chatRuntime.peekSession(sessionId)) {
         return { status: 404, body: { error: "chat_session_not_found" } };
       }
+      refuseSharedChat(sessionId);
       await chatRuntime.unarchiveSession(sessionId);
       return { status: 200, body: { session: viewSession(chatRuntime.peekSession(sessionId)!) } };
     }
@@ -1549,6 +1646,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (!isImported) {
         return { status: 404, body: { error: "session_not_found" } };
       }
+      refuseSharedChat(sessionId);
       const updated = await agentTools.setImportedArchived(sessionId, action === "archive");
       if (!updated) {
         return { status: 404, body: { error: "session_not_found" } };
@@ -1831,6 +1929,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           });
         })
         .catch((err: unknown) => {
+          if (err instanceof ChatSharedError) {
+            sendFrame({ type: "rpc_response", id: frame.id, status: 409, body: sharedProject(err) });
+            return;
+          }
           if (err instanceof HttpRequestError) {
             sendFrame({
               type: "rpc_response",
@@ -2052,6 +2154,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     workspaces: sessionImportService,
     providers: providerRegistry,
     terminals: ptyManager,
+    sharing,
     serverVersion: "0.1.0",
     getUrl: () => agentToolsUrl(server.address()),
   });
@@ -2091,6 +2194,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     prepareBranchNaming: (workspaceId) => worktrees!.prepareBranchNaming(workspaceId),
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
     isRemoving: removing.has,
+    sharing,
     hideImport: id => sessionImportService.hideImport(id),
     folderInUse: path =>
       sessionImportService.protectsFolder(other => overlapsFolder(path, other)) ||
@@ -2132,6 +2236,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     },
     terminals: ptyManager,
     removing,
+    refusesSetup: sharing.blocksSetup,
+    team: sharing.trees,
   });
   await agentTools.attach(chatRuntime, worktrees);
   schedules = createSchedules({
@@ -2139,6 +2245,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     chat: chatRuntime,
     workspaces: sessionImportService,
     getConfig: () => config,
+    isShared: sharing.blocks,
     agentTools,
     onChange: () => broadcastEverywhere({ type: "schedules_updated" }),
     onRunFinished: (schedule, run) => {
@@ -2902,6 +3009,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (method === "POST" && archiveMatch) {
       const sessionId = safeDecodePathParam(archiveMatch[1]!);
       const action = archiveMatch[2];
+      refuseSharedChat(sessionId);
       const updated = await agentTools.setImportedArchived(sessionId, action === "archive");
       if (!updated) {
         sendJson(req, res, 404, { error: "session_not_found" });
@@ -3356,6 +3464,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         res.end();
         return;
       }
+      if (err instanceof ChatSharedError) {
+        sendJson(req, res, 409, sharedProject(err));
+        return;
+      }
       if (err instanceof HttpRequestError) {
         sendJson(req, res, err.statusCode, { error: err.code, message: err.message });
         return;
@@ -3600,11 +3712,26 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return computeWorkspaceGitDiff({ workspaceId: ws.id, cwd: ws.cwd, scope });
     },
     listTerminals: (workspaceId) => ptyManager.list(workspaceId),
+    previewShare: (project) => sharing.preview(project),
+    startShare: (project, consentRevision) => sharing.startShare(project, consentRevision),
+    team: {
+      serve: serveMember,
+      connectOwner: serveOwner,
+      owner: ownerDesk({
+        preview: (project) => sharing.preview(project),
+        startShare: (project, revision, cancel) => sharing.startShare(project, revision, cancel),
+        covered: (share) => sharing.covered(share),
+        // Beside the folder of share records, which holds nothing but those.
+        requests: join(homeDir, "team-share-requests.json"),
+      }),
+    },
     close() {
       if (closePromise) return closePromise;
       closing = true;
       closePromise = (async () => {
         clearInterval(heartbeatTimer);
+        // Before the turns are stopped, so that a share still waiting for them is not started.
+        sharing.abandon();
         worktrees?.close();
         // Cut remote access first so paired devices cannot start work during teardown.
         for (const channel of authenticatedRemoteChannels.keys()) {
@@ -3649,6 +3776,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           providerRegistry.dispose(),
         ]);
         await Promise.allSettled([accountManager.dispose(), agentTools.settle()]);
+        // After the turns: nothing reads or asks about shared work any more.
+        await sharing.close().finally(forgetTeamRequests).catch((err) => {
+          console.error("[gomsoon] the shared project records could not be saved:", err);
+        });
         server.closeAllConnections?.();
         await Promise.allSettled([
           wsClose,

@@ -256,6 +256,14 @@ export class ChatWorkspaceNotFoundError extends Error {
   }
 }
 
+/** A shared project's work runs isolated, which nothing here does: it uses the host's own access. */
+export class ChatSharedError extends Error {
+  constructor() {
+    super("This folder is part of a shared project, so personal chats cannot run in it.");
+    this.name = "ChatSharedError";
+  }
+}
+
 export class ChatDirectoryError extends Error {
   constructor(cause: unknown, message = "The private chat folder could not be created or verified") {
     super(message, { cause });
@@ -268,6 +276,8 @@ export interface ChatRuntimeOptions {
   moveToTrash?: (path: string) => void;
   hideImport?: (id: string) => void;
   homeDir: string;
+  /** Which folders are shared (`shared`), and which also are about to be (`blocks`). */
+  sharing?: { shared(folder: string): boolean; blocks(folder: string): boolean };
   getConfig: () => DaemonConfig;
   baseEnv?: NodeJS.ProcessEnv;
   accountManager?: AccountManager;
@@ -1290,6 +1300,7 @@ export class ChatRuntimeManager {
     if (this.disposed) throw new Error("Chat runtime is shutting down");
     if (!state || this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
+    this.refuseShared(state.cwd);
     const line = note.text.replace(/\s+/g, " ").trim();
     const text = line.length > PLUGIN_NOTE_CHARS ? `${line.slice(0, PLUGIN_NOTE_CHARS - 1)}…` : line;
     if (!text) throw new Error("A note needs text");
@@ -1333,6 +1344,7 @@ export class ChatRuntimeManager {
     if (this.disposed) throw new Error("Chat runtime is shutting down");
     if (!state || this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
+    this.refuseShared(state.cwd);
     if (state.status === "waiting_for_quota") {
       throw new ChatSettingsHeldError(
         "A reply is waiting for quota and keeps its settings. Cancel the wait to change them.",
@@ -1425,6 +1437,8 @@ export class ChatRuntimeManager {
       next.cwd = target.cwd;
     }
     const checkFolders = () => {
+      if (state.cwd) this.refuseShared(state.cwd);
+      if (next.cwd && next.cwd !== state.cwd) this.refuseShared(next.cwd);
       if (this.options.isRemoving?.(state.cwd) || this.options.isRemoving?.(next.cwd)) {
         throw new ChatFolderRemovingError(sessionId);
       }
@@ -1538,6 +1552,21 @@ export class ChatRuntimeManager {
     }
   }
 
+  /** Where every loaded chat works, archived ones too. */
+  allSessions(): { sessionId: string; cwd: string }[] {
+    return [...this.sessions.values()].map(({ sessionId, cwd }) => ({ sessionId, cwd }));
+  }
+
+  /** A chat as recorded. An imported one that is not open is read without opening it. */
+  async readSession(sessionId: string): Promise<ChatSessionState | null> {
+    const state = this.sessions.get(sessionId);
+    return state ? cloneState(state) : this.buildImportedTranscriptState(sessionId);
+  }
+
+  private refuseShared(folder: string): void {
+    if (this.options.sharing?.blocks(folder)) throw new ChatSharedError();
+  }
+
   async archiveSession(sessionId: string): Promise<void> {
     while (this.moving.has(sessionId)) await this.moving.get(sessionId);
     if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
@@ -1588,7 +1617,7 @@ export class ChatRuntimeManager {
   ): Promise<PermissionDecision> {
     const state = this.sessions.get(sessionId);
     const run = this.activeTurns.get(sessionId);
-    if (!state || !run || run.cancelled) return Promise.resolve("deny");
+    if (!state || !run || run.cancelled || this.options.sharing?.shared(state.cwd)) return Promise.resolve("deny");
     return this.requestPermissionFromUser(state, run.turnId, "ask", info);
   }
 
@@ -1695,6 +1724,7 @@ export class ChatRuntimeManager {
       cwd = workspace.cwd;
     }
     if (cwd && this.options.isRemoving?.(cwd)) throw new ChatWorkspaceNotFoundError(workspaceId);
+    if (cwd) this.refuseShared(cwd);
 
     const state: ChatSessionState = ChatSessionStateSchema.parse({
       sessionId,
@@ -1776,6 +1806,7 @@ export class ChatRuntimeManager {
     if (this.options.isRemoving?.(state.cwd) || (folder && this.options.isRemoving?.(folder))) {
       throw new ChatFolderRemovingError(sessionId);
     }
+    if (state.cwd) this.refuseShared(state.cwd);
     const chat = state;
     const refuseWiderAccess = (): void => {
       const current = chat.mode ?? "auto";
@@ -1849,6 +1880,8 @@ export class ChatRuntimeManager {
       if (folderChoice?.target === "main") {
         delete state.newWorktreeOnSend;
       } else if (state.newWorktreeOnSend) {
+        // The original project may have been shared while this message waited.
+        this.refuseShared(state.cwd);
         // Use the move lock so a second send cannot allocate another checkout.
         const start = this.startChatWorktree(state);
         this.moving.set(sessionId, start.catch(() => undefined));
@@ -1877,6 +1910,8 @@ export class ChatRuntimeManager {
           throw new ChatDirectoryError(error);
         }
       }
+      // Check the final folder after any worktree creation, just before taking the turn.
+      this.refuseShared(chat.cwd);
     } catch (err) {
       hold?.release();
       throw err;
@@ -1913,6 +1948,8 @@ export class ChatRuntimeManager {
       streaming: true,
       provider: state.provider,
       toolCalls: [],
+      // Says that the text is the reply's own, whatever it starts with.
+      hostError: false,
     };
 
     const previousRecovery = state.restartRecovery;
@@ -2084,6 +2121,9 @@ export class ChatRuntimeManager {
     if (!entry || entry.request.sessionId !== sessionId) {
       throw new PermissionNotFoundError(permissionId);
     }
+    // A run that is being waited for may still be answered; a shared project's may only be refused.
+    const asking = this.sessions.get(sessionId);
+    if (decision !== "deny" && asking && this.options.sharing?.shared(asking.cwd)) throw new ChatSharedError();
     this.pendingPermissions.delete(permissionId);
 
     if (decision === "allow_session") {
@@ -2468,6 +2508,7 @@ export class ChatRuntimeManager {
       state.error = safeMessage;
       if (!assistantMessage.text.trim()) {
         assistantMessage.text = `Error: ${safeMessage}`;
+        assistantMessage.hostError = true;
       }
       const rev = this.bumpRevision(state);
       this.emit({

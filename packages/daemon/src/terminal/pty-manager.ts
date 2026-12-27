@@ -54,6 +54,8 @@ export interface TerminalView {
 interface ActiveTerminal {
   summary: TerminalSessionSummary;
   proc: pty.IPty;
+  /** Resolves once the process has ended, also after the terminal was dropped from the list. */
+  exit: Promise<void>;
   output: TerminalOutput;
   redrawTimer?: ReturnType<typeof setTimeout>;
   subscribers: Set<TerminalSubscriber>;
@@ -149,6 +151,11 @@ export class PtyTerminalManager {
     return entry ? { ...entry.summary } : null;
   }
 
+  /** Ends when the terminal's process does; at once for a terminal that is not there. */
+  exited(terminalId: string): Promise<void> {
+    return this.terminals.get(terminalId)?.exit ?? Promise.resolve();
+  }
+
   getSnapshot(
     terminalId: string,
   ): { data: string; status: "running" | "exited"; exitCode?: number | null } | null {
@@ -228,9 +235,11 @@ export class PtyTerminalManager {
       createdAt: new Date().toISOString(),
     };
 
+    let ended!: () => void;
     const active: ActiveTerminal = {
       summary,
       proc,
+      exit: new Promise<void>((resolve) => (ended = resolve)),
       output: new TerminalOutput(KEPT_CHARS),
       subscribers: new Set(),
       sizeOwner: null,
@@ -251,6 +260,7 @@ export class PtyTerminalManager {
         sub.onExit?.({ exitCode: active.summary.exitCode, signal });
       }
       this.onListChanged?.(this.list());
+      ended();
     });
 
     this.terminals.set(id, active);

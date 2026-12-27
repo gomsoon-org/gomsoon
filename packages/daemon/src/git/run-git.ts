@@ -60,10 +60,10 @@ export function runGit(
   args: string[],
   maxBuffer = 16 * 1024 * 1024,
   extraEnv?: Record<string, string>,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; input?: string } = {},
 ): Promise<GitExecResult> {
   return new Promise((resolvePromise) => {
-    execFile(
+    const child = execFile(
       "git",
       [...BASE_SAFE_GIT_ARGS, ...args],
       {
@@ -91,6 +91,11 @@ export function runGit(
         });
       },
     );
+    if (options.input !== undefined) {
+      // Git that ended early says why through its exit, not through this pipe.
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(options.input);
+    }
   });
 }
 
