@@ -289,9 +289,9 @@ export function Sidebar({
                 setOpenRowMenu(null);
                 onArchiveChat(ws.id);
               }}>
-              <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 3v11m-5-5 5 5 5-5M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
+              <svg aria-hidden="true" width="17" height="17" viewBox="0 0 16 16" fill="none"
+                stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M2 5h4l1 1h7v6.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM4 5V2.5h8V6M6.5 9h3" />
               </svg>
             </button>
           )}
