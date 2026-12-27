@@ -1,3 +1,4 @@
+import type { PromptDraft } from "./prompt-choices";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   accountOrderScopeId,
@@ -41,8 +42,8 @@ export interface WorkspaceWorkbenchProps {
   isMobileViewport: boolean;
   session: ChatSessionState;
   catalogs: readonly ProviderCatalogSnapshot[];
-  draft: string;
-  onDraftChange: (value: string) => void;
+  draft: PromptDraft;
+  onDraftChange: (value: PromptDraft) => void;
   sessionLoading: boolean;
   sendError: string | null;
   isImported: boolean;

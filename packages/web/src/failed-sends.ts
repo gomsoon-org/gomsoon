@@ -1,3 +1,4 @@
+import { type PromptDraft, renderPrompt } from "./components/prompt-choices";
 import type { ChatSessionState } from "@gomsoon/protocol";
 
 // crypto.randomUUID is missing on plain-HTTP pages; getRandomValues is not.
@@ -47,9 +48,11 @@ export class FailedSends {
 
 /** The message boxes after a send: what was typed while it was on its way stays. */
 export function withoutSentDraft(
-  drafts: Record<string, string>,
+  drafts: Record<string, PromptDraft>,
   sessionId: string,
   prompt: string,
-): Record<string, string> {
-  return drafts[sessionId]?.trim() === prompt ? { ...drafts, [sessionId]: "" } : drafts;
+  provider: ChatSessionState["provider"] = "claude",
+): Record<string, PromptDraft> {
+  const draft = drafts[sessionId];
+  return draft !== undefined && renderPrompt(draft, provider).trim() === prompt ? { ...drafts, [sessionId]: "" } : drafts;
 }
