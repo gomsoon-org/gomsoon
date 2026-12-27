@@ -7,8 +7,9 @@
  * Leaving closes a share here at once. The wish is kept with the link until the
  * host says the membership is over, and nothing short of that says it is.
  */
-import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
+import { lstat, mkdir, open, readFile, rename, rm, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
 import { TeamError } from "@gomsoon/daemon/dist/team/journal.js";
 import { teamPipe, type TeamPipe } from "@gomsoon/daemon/dist/team/wire.js";
@@ -142,15 +143,29 @@ export function teamMember(options: MemberOptions) {
     tell({ type: "status", share, state, ...more });
 
   /**
-   * Says by being there that a share was left, for when the sealed list cannot
-   * be written. It holds nothing, and needs no key store.
+   * Says by being there that a membership was left, for when the sealed list
+   * cannot be written. It holds nothing and needs no key store. It is named after
+   * the return link, so that it speaks of that one membership and of no later one.
    */
-  const leftMark = (share: string) => `${file}.left-${share}`;
-  /** Whether a share bears that mark. Throws when this cannot be told. */
-  const marked = (share: string) => lstat(leftMark(share)).then(() => true, (error: NodeJS.ErrnoException) => {
+  const leftMark = (link: string) => `${file}.left-${createHash("sha256").update(link).digest("hex")}`;
+  /** Whether a membership bears that mark. Throws when this cannot be told. */
+  const marked = (link: string) => lstat(leftMark(link)).then(() => true, (error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return false;
     throw error;
   });
+  /**
+   * Takes the mark away, and says whether it is surely gone. Marks are written and
+   * removed with nothing awaited, so that what a join removes cannot come back
+   * from a leave that was still under way.
+   */
+  function unmark(link: string): boolean {
+    try {
+      rmSync(leftMark(link), { force: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   async function saved(): Promise<Saved[]> {
     let bytes: Buffer;
@@ -191,11 +206,15 @@ export function teamMember(options: MemberOptions) {
     return next;
   }
 
-  const unmark = (share: string) => rm(leftMark(share), { force: true });
-  const unsave = async (share: string) => {
-    await keep((list) => list.filter((entry) => entry.share !== share));
-    await unmark(share);
-  };
+  async function unsave(share: string): Promise<void> {
+    let links: string[] = [];
+    await keep((list) => {
+      links = list.filter((entry) => entry.share === share).map((entry) => entry.link);
+      return list.filter((entry) => entry.share !== share);
+    });
+    // One that stays behind is of that membership alone, and a join of it removes it first.
+    links.forEach(unmark);
+  }
 
   /** Writes down where one share stands. A leave given up on gets a fresh round at the next start. */
   const record = ({ share, link, leaving, stopped }: Joined) => keep((list) => [
@@ -335,12 +354,13 @@ export function teamMember(options: MemberOptions) {
   }
 
   async function reach(at: Joined): Promise<void> {
-    if (closed || at.pipe || at.opening) return;
+    // One that a join has replaced, or that was forgotten, has nothing left to say.
+    if (closed || at.pipe || at.opening || shares.get(at.share) !== at) return;
     clearTimeout(at.timer);
     const opening = (at.opening = new AbortController());
     // Looked at before the host is told anything. Not knowing is no wish to leave,
     // and no ground to connect on either.
-    const left = at.leaving || await marked(at.share).catch(() => undefined);
+    const left = at.leaving || await marked(at.link).catch(() => undefined);
     // Given up on meanwhile.
     if (at.opening !== opening) return;
     if (left !== false) {
@@ -531,9 +551,10 @@ export function teamMember(options: MemberOptions) {
           },
         });
         const share = parseTeamLink(link)?.share;
-        // Before the link is saved: an earlier leave says nothing about this membership.
-        if (share) await unmark(share).catch(() => {});
-        if (!share || closed) {
+        // A leave of this very membership has to be gone before it is taken up
+        // again, or a later start would carry it out. Nothing is awaited from here
+        // until the new one has its place.
+        if (!share || closed || !unmark(link)) {
           channel.close();
           throw unavailable();
         }
@@ -543,8 +564,20 @@ export function teamMember(options: MemberOptions) {
         at.attempt = attempt;
         shares.set(share, at);
         // Joined either way; without a key store it lasts only as long as the app.
-        await keep((list) => [...list.filter((entry) => entry.share !== share), { share, link }])
-          .catch(() => at?.attempt === attempt && status(share, "connecting", { reason: "unsaved" }));
+        // Except where the list still asks to leave this membership: a later start would.
+        let leaving = false;
+        await keep((list) => {
+          leaving = list.some((entry) => entry.link === link && entry.leaving);
+          return [...list.filter((entry) => entry.share !== share), { share, link }];
+        }).catch((error: unknown) => {
+          if (leaving) {
+            channel.close();
+            if (shares.get(share) === at) shares.delete(share);
+            status(share, "refused", { reason: "unsaved" });
+            throw new TeamError("unavailable", { cause: error });
+          }
+          if (at?.attempt === attempt) status(share, "connecting", { reason: "unsaved" });
+        });
         // Left, disconnected, joined again or closed while the link was being saved.
         if (at.attempt !== attempt) channel.close();
         else if (gone) lost(at);
@@ -579,9 +612,9 @@ export function teamMember(options: MemberOptions) {
     },
 
     async shares(): Promise<{ share: string; connected: boolean; leaving?: true; stopped?: true }[]> {
-      return Promise.all((await saved()).map(async ({ share, leaving, stopped }) => {
+      return Promise.all((await saved()).map(async ({ share, link, leaving, stopped }) => {
         const at = shares.get(share);
-        const left = at?.leaving || leaving || await marked(share).catch(() => false);
+        const left = at?.leaving || leaving || await marked(link).catch(() => false);
         return {
           share, connected: !!at?.pipe,
           ...(left ? { leaving: true as const } : {}),
@@ -633,8 +666,16 @@ export function teamMember(options: MemberOptions) {
       try {
         await record(at);
       } catch (error) {
-        // The saved list still says joined, and must not be taken at that after a restart.
-        await writeFile(leftMark(share), "", { mode: 0o600 }).catch(() => {});
+        // The saved list still says joined, and must not be taken at that after a
+        // restart. Not so where the same membership was taken up again meanwhile.
+        const now = shares.get(share);
+        if (now === at || now?.link !== at.link) {
+          try {
+            writeFileSync(leftMark(at.link), "", { mode: 0o600 });
+          } catch {
+            // The caller hears that the leave was not written down.
+          }
+        }
         throw error;
       } finally {
         // Said even when it cannot be written down; the caller hears of that.

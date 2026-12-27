@@ -40,11 +40,26 @@ const vault: Vault = {
   decryptString: (bytes) => Buffer.from(bytes.map((byte) => byte ^ 0x5a)).toString(),
 };
 
-/** How looking for a leave mark goes wrong, and what runs in the middle of looking. */
+/** How looking for or removing a leave mark goes wrong, and what runs in the middle of looking. */
 const marks = vi.hoisted(() => ({
   fails: undefined as undefined | string,
   during: undefined as undefined | (() => void),
+  /** No mark can be removed. */
+  stuck: false,
+  /** The next save of the list waits for this, and fails when it rejects. */
+  hold: undefined as undefined | Promise<void>,
 }));
+vi.mock("node:fs", async (original) => {
+  const real = await original<typeof import("node:fs")>();
+  const rmSync = (...args: Parameters<typeof real.rmSync>) => {
+    // What is not there is removed by doing nothing, stuck or not.
+    if (marks.stuck && String(args[0]).includes(".left-") && real.existsSync(args[0])) {
+      throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+    }
+    return real.rmSync(...args);
+  };
+  return { ...real, rmSync };
+});
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
   const lstat = async (...args: Parameters<typeof real.lstat>) => {
@@ -56,7 +71,22 @@ vi.mock("node:fs/promises", async (original) => {
     }
     return real.lstat(...args);
   };
-  return { ...real, lstat };
+  const { existsSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const rm = async (...args: Parameters<typeof real.rm>) => {
+    if (marks.stuck && String(args[0]).includes(".left-") && existsSync(args[0])) {
+      throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+    }
+    return real.rm(...args);
+  };
+  const open = async (...args: Parameters<typeof real.open>) => {
+    const held = args[1] === "wx" && String(args[0]).includes("shares.sealed.") ? marks.hold : undefined;
+    if (held) {
+      marks.hold = undefined;
+      await held;
+    }
+    return real.open(...args);
+  };
+  return { ...real, lstat, rm, open };
 });
 
 type Json = Record<string, any>;
@@ -143,7 +173,7 @@ afterEach(async () => {
   await daemon.close();
   await rm(dir, { recursive: true, force: true });
   expect(refused).toEqual([]);
-  [marks.fails, marks.during] = [undefined, undefined];
+  [marks.fails, marks.during, marks.stuck, marks.hold] = [undefined, undefined, false, undefined];
 });
 
 interface Options {
@@ -161,13 +191,16 @@ function computer(name: string, { tries, depart, onSave }: Options = {}) {
   const device = peer();
   /** How often a saved link was used to reach the host again. */
   const reached = { again: 0, leaving: 0 };
+  /** How many joins the host has admitted. */
+  const admissions = { count: 0 };
   const updates: MemberUpdate[] = [];
   let invitation = "";
   const file = join(dir, name, "shares.sealed");
   const make = () => {
     const member = teamMember({
       file, vault: sealing, retryMs: 20, tries,
-      join: (_held, signal, events) => device.connect(invitation, signal, events),
+      join: (_held, signal, events) => device.connect(invitation, signal, events)
+        .then((channel) => (admissions.count++, channel)),
       resume: (link, signal, events) => (reached.again++, device.connect(link, signal, events)),
       depart: (link, signal) => {
         reached.leaving++;
@@ -199,7 +232,7 @@ function computer(name: string, { tries, depart, onSave }: Options = {}) {
     expect(await joined).toBe(share);
   };
   const reasons = () => updates.flatMap((update) => update.type === "status" && update.reason ? [update.reason] : []);
-  return { make, updates, events, state, reasons, reached, join: join_, file };
+  return { make, updates, events, state, reasons, reached, admissions, join: join_, file };
 }
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -520,19 +553,119 @@ describe("a member's computer", () => {
     expect(await readdir(join(dir, "Sam"))).toEqual(["shares.sealed"]);
   }, 30_000);
 
-  it("takes a share it joins anew for joined, whatever an earlier leave left behind", async () => {
-    const sam = computer("Sam");
-    await mkdir(join(dir, "Sam"), { recursive: true });
-    await writeFile(`${sam.file}.left-${share}`, "");
+  /**
+   * Joined, then left in a way the list could not record: only the mark says so,
+   * and the host has not heard.
+   */
+  async function leftUnrecorded() {
+    let broken = false;
+    const sam = computer("Sam", {
+      onSave: () => { if (broken) throw new Error("No room"); },
+      depart: () => new Promise(() => {}),
+    });
     const member = sam.make();
     await sam.join(member);
+    broken = true;
+    await expect(member.leave(share)).rejects.toThrow("No room");
     member.close();
+    broken = false;
+    sam.updates.length = 0;
+    return { sam, breaks: () => { broken = true; } };
+  }
+
+  /** The app starts again with what it saved, and stays connected. */
+  async function startsConnected(sam: ReturnType<typeof computer>) {
+    const leaving = sam.reached.leaving;
+    sam.updates.length = 0;
+    const later = sam.make();
+    // Not awaited: a leave sent here would never be answered.
+    void later.resumeAll();
+    await until(() => sam.reached.leaving > leaving || sam.state() === "connected");
+    expect(sam.reached.leaving).toBe(leaving);
+    expect(await later.shares()).toEqual([{ share, connected: true }]);
+    expect(await actorFor(share, devices.get("Sam")!)).toBeDefined();
+  }
+
+  it.each([false, true])(
+    "never leaves a new membership for what an earlier one left behind, mark stuck: %s", async (stuck) => {
+      const { sam } = await leftUnrecorded();
+      await owner("revoke", { member: (await actorFor(share, devices.get("Sam")!))!.member });
+      marks.stuck = stuck;
+      const again = sam.make();
+      await sam.join(again);
+      again.close();
+      await startsConnected(sam);
+    }, 30_000);
+
+  it("takes the same membership up again once its mark is gone", async () => {
+    const { sam } = await leftUnrecorded();
     const again = sam.make();
-    await again.resumeAll();
-    await until(() => sam.state() === "connected");
-    expect(await again.shares()).toEqual([{ share, connected: true }]);
-    expect(sam.reached.leaving).toBe(0);
+    expect(await again.join("held-link", "Sam")).toBe(share);
+    again.close();
+    await startsConnected(sam);
+    expect(await readdir(join(dir, "Sam"))).toEqual(["shares.sealed"]);
   }, 30_000);
+
+  it("refuses the same membership while its mark cannot be removed, and the leave stands", async () => {
+    const { sam } = await leftUnrecorded();
+    const saved = await readFile(sam.file);
+    marks.stuck = true;
+    const again = sam.make();
+    await expect(again.join("held-link", "Sam")).rejects.toMatchObject({ code: "unavailable" });
+    expect(sam.state()).toBe("refused");
+    await expect(again.request(share, "files", { tree, cursor: null })).rejects.toMatchObject({ code: "unavailable" });
+    expect(await readFile(sam.file)).toEqual(saved);
+    again.close();
+
+    const later = sam.make();
+    void later.resumeAll();
+    await until(() => sam.reached.leaving > 1);
+    expect(await later.shares()).toEqual([{ share, connected: false, leaving: true }]);
+    expect(sam.reached.again).toBe(0);
+  }, 30_000);
+
+  it("refuses the same membership when a saved leave of it cannot be written over", async () => {
+    let broken = false;
+    const sam = computer("Sam", {
+      onSave: () => { if (broken) throw new Error("No room"); },
+      depart: () => new Promise(() => {}),
+    });
+    const member = sam.make();
+    await sam.join(member);
+    await member.leave(share);
+    broken = true;
+    await expect(member.join("held-link", "Sam")).rejects.toMatchObject({ code: "unavailable" });
+    await sleep(100);
+    await expect(member.request(share, "files", { tree, cursor: null })).rejects.toMatchObject({ code: "unavailable" });
+    expect(await member.shares()).toEqual([{ share, connected: false, leaving: true }]);
+  }, 30_000);
+
+  it.each(["fails", "succeeds"])(
+    "sends no leave for a membership joined again while the leave was being saved, when that save %s", async (how) => {
+      const sam = computer("Sam");
+      const member = sam.make();
+      await sam.join(member);
+      let release!: () => void;
+      let fail!: (error: Error) => void;
+      marks.hold = new Promise<void>((resolve, reject) => { [release, fail] = [resolve, reject]; });
+      const leaving = member.leave(share);
+      leaving.catch(() => {});
+      await until(() => !marks.hold);
+      const joining = member.join("held-link", "Sam");
+      await until(() => sam.admissions.count === 2);
+      await sleep(20);
+      if (how === "fails") fail(new Error("No room"));
+      else release();
+      if (how === "fails") await expect(leaving).rejects.toThrow("No room");
+      else await leaving;
+      expect(await joining).toBe(share);
+      await sleep(200);
+      expect(sam.reached.leaving).toBe(0);
+      expect(await member.shares()).toEqual([{ share, connected: true }]);
+      member.close();
+      await startsConnected(sam);
+      expect(await readdir(join(dir, "Sam"))).toEqual(["shares.sealed"]);
+    }, 30_000);
 
   it("tells a page loaded again what still waits for this member, and not what has ended", async () => {
     const sam = computer("Sam");
