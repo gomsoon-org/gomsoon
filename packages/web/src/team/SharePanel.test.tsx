@@ -197,3 +197,10 @@ it("shows a private wait without mixing in credentials", () => {
   expect(html).toMatch(/limit/i);
   expect(html).toMatch(/unknown/i);
 });
+
+it("labels temporary access and keeps leave available", () => {
+  const html = render(<Connection entry={{ share: "s", connected: true, unsaved: true }} refresh={noop} />);
+  expect(html).toMatch(/temporary/i);
+  expect(html).toMatch(/restart/i);
+  expect(html).toContain("Leave project");
+});

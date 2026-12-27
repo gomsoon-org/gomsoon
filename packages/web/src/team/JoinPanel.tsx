@@ -116,6 +116,11 @@ export function Connection({ entry, refresh }: { entry: Entry; refresh: () => vo
     });
   return (
     <>
+      {entry.unsaved && !leaving && (
+        <p className="team-warning" role="status">
+          Temporary access. This Mac couldn’t save your membership. You may need to join again after a restart.
+        </p>
+      )}
       {leaving ? (
         <p role="status">Access is closed here. The host has not confirmed your departure or sign-out.</p>
       ) : connected ? (

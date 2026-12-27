@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from "react";
 export type Body<T extends TeamResponse["type"]> = Extract<TeamResponse, { type: T }>["body"];
 export type Preview = Body<"preview">;
 export type Owned = { share: string; project: string; ended: boolean; policy: number };
-export type Entry = { share: string; connected: boolean; stopped?: boolean; leaving?: boolean; reason?: string };
+export type Entry = { share: string; connected: boolean; unsaved?: boolean; stopped?: boolean; leaving?: boolean; reason?: string };
 export type TeamStatus = {
   configured: true;
   ordinary?: boolean;

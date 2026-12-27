@@ -705,6 +705,66 @@ describe("a member's computer", () => {
     expect(await member.request(share, "files", { tree, cursor: null })).toMatchObject({ type: "files" });
   }, 30_000);
 
+  it("lists a temporary membership without the return link and can leave it", async () => {
+    let fail = true;
+    const sam = computer("Sam", { onSave: () => { if (fail) throw new Error("No room"); } });
+    const member = sam.make();
+    await sam.join(member);
+    expect(await member.shares()).toEqual([{ share, connected: true, unsaved: true }]);
+    expect(await member.request(share, "files", { tree, cursor: null })).toMatchObject({ type: "files" });
+    member.disconnect(share);
+    expect(await member.shares()).toEqual([{ share, connected: false, unsaved: true }]);
+    await member.connect(share);
+    expect(await member.shares()).toEqual([{ share, connected: true, unsaved: true }]);
+    fail = false;
+    await member.leave(share);
+    await until(() => sam.state() === "left");
+    expect(await member.shares()).toEqual([]);
+    expect(await actorFor(share, devices.get("Sam")!)).toBeUndefined();
+    member.close();
+    const next = sam.make();
+    await next.resumeAll();
+    expect(await next.shares()).toEqual([]);
+  });
+
+  it("never resumes a temporary membership on the next launch", async () => {
+    const sam = computer("Sam", { onSave: () => { throw new Error("No room"); } });
+    const member = sam.make();
+    await sam.join(member);
+    expect(await member.shares()).toEqual([{ share, connected: true, unsaved: true }]);
+    member.close();
+    const next = sam.make();
+    await next.resumeAll();
+    expect(await next.shares()).toEqual([]);
+    expect(sam.reached.again).toBe(0);
+  });
+
+  it("lists a temporary replacement once without inheriting the previous membership’s leave", async () => {
+    const { sam, breaks } = await leftUnrecorded();
+    await owner("revoke", { member: (await actorFor(share, devices.get("Sam")!))!.member });
+    breaks();
+    const member = sam.make();
+    await sam.join(member);
+    expect(await member.shares()).toEqual([{ share, connected: true, unsaved: true }]);
+    expect(await member.request(share, "files", { tree, cursor: null })).toMatchObject({ type: "files" });
+    member.close();
+    const next = sam.make();
+    expect(await next.shares()).toEqual([{ share, connected: false, leaving: true }]);
+  });
+
+  it("shows one durable membership when a temporary join is saved on rejoin", async () => {
+    let fail = true;
+    const sam = computer("Sam", { onSave: () => { if (fail) throw new Error("No room"); } });
+    const member = sam.make();
+    await sam.join(member);
+    expect(await member.shares()).toEqual([{ share, connected: true, unsaved: true }]);
+    fail = false;
+    await member.join("held-link", "Sam");
+    expect(await member.shares()).toEqual([{ share, connected: true }]);
+    member.close();
+    await startsConnected(sam);
+  });
+
   it.each(["cannot be read", "cannot be written"])(
     "keeps a leave whose save fails during a rejoin, when the list then %s", async (fault) => {
       const faults = { save: false };

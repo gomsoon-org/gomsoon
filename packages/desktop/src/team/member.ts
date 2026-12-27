@@ -74,6 +74,8 @@ interface Incoming {
 }
 
 interface Joined {
+  /** Admitted despite a failed write, after checking the list and leave mark. */
+  temporary?: boolean;
   share: string;
   link: string;
   wanted: boolean;
@@ -387,6 +389,7 @@ export function teamMember(options: MemberOptions) {
       status(at.share, reason === "refused" ? "refused" : "disconnected", { reason });
       // The host answers, and says this membership is over: the link is of no more use.
       if (reason === "refused") {
+        at.temporary = false;
         at.wanted = false;
         await unsave(at.share).catch(() => {});
       } else if (reason === "unanswered" && silentEnough(at)) {
@@ -568,15 +571,20 @@ export function teamMember(options: MemberOptions) {
         // later start would carry it out.
         /** Whether the saved list asks to leave it. Unknown until the list is read. */
         let asked: boolean | undefined;
+        let unsaved = false;
         await keep((list) => {
           asked = list.some((entry) => entry.link === link && entry.leaving);
           return [...list.filter((entry) => entry.share !== share), { share, link }];
         }).catch(async (error: unknown) => {
           if (asked !== false || await marked(link).catch(() => true)) throw held(error);
-          if (at?.attempt === attempt) status(share, "connecting", { reason: "unsaved" });
+          unsaved = true;
         });
         // The mark goes only now that the list says joined, and stays for a leave asked for since.
         if (!at.leaving && !unmark(link)) throw held();
+        if (unsaved && at.attempt === attempt) {
+          at.temporary = true;
+          status(share, "connecting", { reason: "unsaved" });
+        }
         // Left, disconnected, joined again or closed while the link was being saved.
         if (at.attempt !== attempt) channel.close();
         else if (gone) lost(at);
@@ -610,12 +618,22 @@ export function teamMember(options: MemberOptions) {
       status(share, "stopped");
     },
 
-    async shares(): Promise<{ share: string; connected: boolean; leaving?: true; stopped?: true }[]> {
-      return Promise.all((await saved()).map(async ({ share, link, leaving, stopped }) => {
-        const at = shares.get(share);
+    async shares(): Promise<{ share: string; connected: boolean; leaving?: true; stopped?: true; unsaved?: true }[]> {
+      // Keep the saved list authoritative for reconnects. Only the window sees this overlay.
+      const entries = new Map<string, Saved & { unsaved?: true }>((await saved()).map(entry => [entry.share, entry]));
+      for (const at of shares.values()) {
+        if (!closed && at.temporary && entries.get(at.share)?.link !== at.link) {
+          entries.set(at.share, { share: at.share, link: at.link, unsaved: true });
+        }
+      }
+      return Promise.all([...entries.values()].map(async entry => {
+        const { share, link, leaving, stopped } = entry;
+        const current = shares.get(share);
+        const at = current?.link === link ? current : undefined;
         const left = at?.leaving || leaving || await marked(link).catch(() => false);
         return {
-          share, connected: !!at?.pipe,
+          share, connected: !!at?.pipe && !left,
+          ...("unsaved" in entry ? { unsaved: true as const } : {}),
           ...(left ? { leaving: true as const } : {}),
           ...((at ? at.stopped : stopped) ? { stopped: true as const } : {}),
         };

@@ -327,7 +327,6 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
           setNotice(u.reason ? issue(u.reason) : "You left the project.");
           setView((v) => (v?.kind === "member" && v.share === u.share ? { kind: "menu" } : v));
         }
-        if (u.reason === "unsaved") setNotice(issue(u.reason));
         refresh();
       }
     });
@@ -489,7 +488,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
         ))}
         {status.shares.map((e) => (
           <button className="team-link" key={e.share} onClick={() => setView({ kind: "member", share: e.share })}>
-            {names[e.share] || e.share} · {e.leaving ? "Leaving" : e.connected ? "Connected" : "Disconnected"}
+            {names[e.share] || e.share} · {e.unsaved && !e.leaving && "Temporary · "}{e.leaving ? "Leaving" : e.connected ? "Connected" : "Disconnected"}
           </button>
         ))}
         {!other && <p>Open an invitation on this Mac to join a workspace.</p>}
