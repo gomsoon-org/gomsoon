@@ -383,12 +383,14 @@ console.log(JSON.stringify({ type: "turn.completed" }));
 import { appendFileSync } from "node:fs";
 import readline from "node:readline";
 const log = (entry) => appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(entry) + "\\n");
-log({ method: "spawn", args: process.argv.slice(2) });
+
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   const reply = (result) => console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
   log({ method: msg.method, params: msg.params });
   if (msg.method === "initialize") {
+    // The background naming CLI never initializes an ACP session.
+    log({ method: "acp-launch", args: process.argv.slice(2) });
     reply({ protocolVersion: 1, agentCapabilities: {
       promptCapabilities: { image: true },
       sessionCapabilities: { additionalDirectories: {} },
@@ -428,7 +430,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const directory = join(harness.homeDir, "attachments", sessionId);
     expect(params("session/new")["additionalDirectories"]).toEqual([directory]);
     expect(params("session/new")["mcpServers"]).toMatchObject([{ name: "gomsoon" }]);
-    const spawnArgs = calls.find((c) => c["method"] === "spawn")!["args"] as string[];
+    const spawnArgs = calls.find((c) => c["method"] === "acp-launch")!["args"] as string[];
     if (provider === "gemini") {
       expect(spawnArgs).toContain(`--include-directories=${directory}`);
     } else {

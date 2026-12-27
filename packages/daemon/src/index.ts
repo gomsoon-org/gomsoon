@@ -62,6 +62,7 @@ import {
   RespondPermissionRequestSchema,
   RevealEnvRequestSchema,
   SendTurnRequestSchema,
+  FollowUpActionSchema,
   MoveChatSessionRequestSchema,
   DeleteChatRequestSchema,
   UpdateChatSettingsRequestSchema,
@@ -1303,6 +1304,20 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (method === "POST" && resumeMatch) {
       const accepted = chatRuntime.resumeInterrupted(safeDecodePathParam(resumeMatch[1]!));
       return { status: accepted ? 200 : 409, body: { accepted } };
+    }
+
+    const followUpMatch = /^\/api\/chat\/sessions\/([^/]+)\/follow-ups$/.exec(pathname);
+    if (method === "POST" && followUpMatch) {
+      const parsed = FollowUpActionSchema.safeParse(await readBody());
+      if (!parsed.success) return { status: 400, body: { error: "invalid_follow_up" } };
+      try {
+        const session = await chatRuntime.followUp(safeDecodePathParam(followUpMatch[1]!), parsed.data);
+        return { status: 200, body: { session: viewSession(session) } };
+      } catch (error) {
+        if (error instanceof ChatSessionNotFoundError) return { status: 404, body: { error: "session_not_found" } };
+        if (error instanceof ChatTurnConflictError) return { status: 409, body: { error: "queue_changed" } };
+        return { status: 409, body: { error: "follow_up_failed", message: "Could not apply the change. Check the queue." } };
+      }
     }
 
     const chatTurnMatch = /^\/api\/chat\/sessions\/([^/]+)\/turns$/.exec(pathname);

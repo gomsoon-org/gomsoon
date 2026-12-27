@@ -460,6 +460,24 @@ describe("Antigravity chat turns", () => {
     expect(JSON.stringify(second.params.prompt)).toContain("Continue fulfilling");
   });
 
+  it("folds a steer into the quota retry and leaves later queue items for completion", async () => {
+    const h = await start();
+    const id = await createChat(h);
+    const path = `/api/chat/sessions/${id}`;
+    await send(h, id, { prompt: "quota-long" });
+    await waitFor(h, id, waiting);
+    await send(h, id, { prompt: "first", behavior: "queue" });
+    await send(h, id, { prompt: "change direction", behavior: "steer" });
+    await send(h, id, { prompt: "later", behavior: "queue" });
+    expect(await h.calls("session/prompt")).toHaveLength(1);
+    await api(h, "POST", path + "/retry-quota");
+    await vi.waitFor(async () => expect(await h.calls("session/prompt")).toHaveLength(3), { timeout: 6000 });
+    const [, retry, last] = await h.calls("session/prompt");
+    expect(JSON.stringify(retry?.params.prompt)).toMatch(/quota-long.*first.*change direction/);
+    expect(JSON.stringify(retry?.params.prompt)).not.toContain("later");
+    expect(JSON.stringify(last?.params.prompt)).toContain("later");
+  }, 12000);
+
   it("retries at once when asked", async () => {
     const harness = await start();
     const sessionId = await createChat(harness);
