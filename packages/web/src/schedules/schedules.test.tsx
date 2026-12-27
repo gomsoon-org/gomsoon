@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CreateScheduleRequestSchema,
   ScheduleSchema,
+  accessModesFor,
   type ChatSessionState,
   type ProviderCatalogSnapshot,
   type Schedule,
@@ -47,6 +48,7 @@ const catalog = (
   binaryPath: null,
   models,
   discoveredAt: NOW.toISOString(),
+  accessModes: accessModesFor(provider),
 });
 const catalogs = [
   catalog("claude", true, [
@@ -131,7 +133,7 @@ describe("a schedule's details", () => {
     expect(html).toContain("Every day at 09:00 · next Tomorrow 09:00");
     expect(html).toContain("<li>website</li>");
     expect(html).toContain("<li>Claude Code · HAIKU</li>");
-    expect(html).toContain("<li>Plan mode</li>");
+    expect(html).toContain("<li>Permissions: Plan</li>");
     expect(html).toContain("Archive chat when finished");
     expect(html.indexOf("Folder not found")).toBeLessThan(html.indexOf(">Succeeded<"));
     expect(html.match(/Open chat →/g)).toHaveLength(1);
@@ -283,7 +285,7 @@ describe("the schedule form", () => {
     expect(form).toMatchObject({
       cwd: "/work/website",
       provider: "codex",
-      mode: "auto",
+      mode: "review",
       timeZone: "Australia/Melbourne",
       archiveOnFinish: true,
     });
@@ -371,14 +373,16 @@ describe("the schedule form", () => {
   it("drops the effort when an Antigravity model is picked, as its ID names one", () => {
     const saved = schedule({ provider: "antigravity", model: "flash", reasoningEffort: "high" });
     const form = initialForm(saved, workspaces, catalogs);
-    expect(pickModel(form, "antigravity|flash-low")).toEqual({
+    expect(pickModel(form, "antigravity|flash-low", catalogs)).toEqual({
       provider: "antigravity",
       model: "flash-low",
       reasoningEffort: "",
     });
     const claude = initialForm(schedule({ reasoningEffort: "high" }), workspaces, catalogs);
-    expect(pickModel(claude, "claude|sonnet").reasoningEffort).toBe("high");
-    expect(pickModel(claude, "codex|gpt").reasoningEffort).toBe("");
+    expect(pickModel(claude, "claude|sonnet", catalogs).reasoningEffort).toBe("high");
+    expect(pickModel(claude, "codex|gpt", catalogs).reasoningEffort).toBe("");
+    // An effort the new model lacks goes back to that model's own.
+    expect(pickModel({ ...claude, reasoningEffort: "impossible" }, "claude|sonnet", catalogs).reasoningEffort).toBe("");
   });
 
   it("offers the effort levels of the chosen model, or of the default one", () => {
@@ -427,18 +431,18 @@ describe("full access in the schedule form", () => {
 
   it("is offered for Codex only, and says what it does", () => {
     expect(form("codex", "full")).toContain('<option value="full" selected="">Full access</option>');
-    expect(form("codex", "full")).toContain("Uses the network and changes files anywhere");
+    expect(form("codex", "full")).toContain("uses the network and any file without asking");
     expect(form("claude", "auto")).not.toContain('value="full"');
   });
 
   it("is named on the schedule's details", () => {
     const full = schedule({ provider: "codex", mode: "full", model: null });
-    expect(renderToStaticMarkup(detail({ schedule: full }))).toContain("<li>Full access mode</li>");
+    expect(renderToStaticMarkup(detail({ schedule: full }))).toContain("<li>Permissions: Full access</li>");
   });
 
-  it("gives way to auto when the model picked belongs to another provider", () => {
+  it("gives way to a mode with a reviewer when the model picked belongs to another provider", () => {
     const codex = initialForm(schedule({ provider: "codex", mode: "full" }), workspaces, catalogs);
-    expect({ ...codex, ...pickModel(codex, "claude|sonnet") }.mode).toBe("auto");
-    expect({ ...codex, ...pickModel(codex, "codex|gpt") }.mode).toBe("full");
+    expect({ ...codex, ...pickModel(codex, "claude|sonnet", catalogs) }.mode).toBe("review");
+    expect({ ...codex, ...pickModel(codex, "codex|gpt", catalogs) }.mode).toBe("full");
   });
 });

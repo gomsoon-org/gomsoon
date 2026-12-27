@@ -30,7 +30,12 @@ export const ModelDescriptorSchema = z.object({
   isDefault: z.boolean().default(false),
   supportsReasoningEffort: z.boolean().default(false),
   reasoningLevels: z.array(z.string()).default([]),
+  /** The effort the CLI runs the model with when none is chosen. */
   defaultReasoningLevel: z.string().optional(),
+  /** Other names the CLI takes for the model, such as `opus`. */
+  aliases: z.array(z.string()).optional(),
+  /** False for a Claude model that cannot run in Claude Code's own auto mode. */
+  supportsAutoMode: z.boolean().optional(),
 });
 export type ModelDescriptor = z.infer<typeof ModelDescriptorSchema>;
 
@@ -96,6 +101,72 @@ export const ProviderStatusErrorSchema = z.object({
 });
 export type ProviderStatusError = z.infer<typeof ProviderStatusErrorSchema>;
 
+/**
+ * How much an agent may do without asking. The names are Gomsoon's own; each CLI calls them something
+ * else, and `auto` and Codex's `ask` are what earlier versions saved, so they keep their meaning:
+ *
+ * - `plan`: reads and plans.
+ * - `ask`: asks before edits and commands.
+ * - `edits`: edits files without asking. In Codex, works in the folder and asks to go outside it.
+ * - `review`: the CLI's own reviewer decides in place of the user.
+ * - `auto`: never asks. Only Codex still keeps its sandbox.
+ * - `full`: Codex without a sandbox.
+ */
+export const PermissionModeSchema = z.enum(["full", "auto", "review", "edits", "ask", "plan"]);
+export type PermissionMode = z.infer<typeof PermissionModeSchema>;
+
+/** A higher number lets an agent do more without asking. */
+export const ACCESS_RANK: Record<PermissionMode, number> = {
+  plan: 0,
+  ask: 1,
+  edits: 2,
+  review: 3,
+  auto: 4,
+  full: 5,
+};
+
+type AccessProvider = z.infer<typeof ChatSessionProviderSchema>;
+
+const ACCEPTED_MODES: Record<AccessProvider, readonly PermissionMode[]> = {
+  claude: ["auto", "review", "edits", "ask", "plan"],
+  codex: ["full", "auto", "review", "edits", "ask", "plan"],
+  antigravity: ["auto", "review", "edits", "ask", "plan"],
+  gemini: ["auto", "edits", "ask", "plan"],
+};
+
+/** The access modes a provider can run in, from the one that may do most. */
+export function accessModesFor(provider: AccessProvider): PermissionMode[] {
+  return [...ACCEPTED_MODES[provider]];
+}
+
+/** The modes the provider's own CLI offers, in its order. */
+const OFFERED_MODES: Record<AccessProvider, readonly PermissionMode[]> = {
+  claude: ["ask", "edits", "plan", "review", "auto"],
+  // Codex itself has no `ask` or `auto`: only chats that already use them keep them.
+  codex: ["edits", "review", "full", "plan"],
+  antigravity: ["ask", "edits", "review", "plan", "auto"],
+  gemini: ["ask", "edits", "plan", "auto"],
+};
+
+export function offeredModes(provider: AccessProvider): PermissionMode[] {
+  return [...OFFERED_MODES[provider]];
+}
+
+/** The mode a new chat starts in, which is the one the CLI starts in at a terminal. */
+export function defaultMode(provider: AccessProvider): PermissionMode {
+  return provider === "claude" ? "review" : provider === "codex" ? "edits" : "ask";
+}
+
+/** The mode a new schedule starts in: nobody may be there to answer, so the CLI's reviewer does. */
+export function defaultScheduleMode(provider: AccessProvider): PermissionMode {
+  return ACCEPTED_MODES[provider].includes("review") ? "review" : defaultMode(provider);
+}
+
+/** The mode itself, or the closest one the provider has that lets an agent do no more. */
+export function supportedMode(provider: AccessProvider, mode: PermissionMode): PermissionMode {
+  return ACCEPTED_MODES[provider].find((own) => ACCESS_RANK[own] <= ACCESS_RANK[mode]) ?? "plan";
+}
+
 export const ProviderCatalogSnapshotSchema = z.object({
   provider: ChatSessionProviderSchema,
   enabled: z.boolean(),
@@ -104,6 +175,11 @@ export const ProviderCatalogSnapshotSchema = z.object({
   models: z.array(ModelDescriptorSchema),
   discoveredAt: z.string().datetime(),
   error: ProviderStatusErrorSchema.optional(),
+  /**
+   * The access modes this daemon can run the provider in. A daemon that leaves it out knows only
+   * `full`, `auto`, `ask` and `plan`, and cannot move a chat to another provider.
+   */
+  accessModes: z.array(z.string()).optional(),
 });
 export type ProviderCatalogSnapshot = z.infer<typeof ProviderCatalogSnapshotSchema>;
 
@@ -498,28 +574,6 @@ export const DaemonConfigSchema = z.object({
 });
 export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;
 
-export const PermissionModeSchema = z.enum(["full", "auto", "ask", "plan"]);
-export type PermissionMode = z.infer<typeof PermissionModeSchema>;
-
-/** A higher number lets an agent do more without asking. */
-export const ACCESS_RANK: Record<PermissionMode, number> = { plan: 0, ask: 1, auto: 2, full: 3 };
-
-/** A mode the provider does not have is its auto mode. */
-export function supportedMode(
-  provider: z.infer<typeof ChatSessionProviderSchema>,
-  mode: PermissionMode,
-): PermissionMode {
-  return accessModesFor(provider).includes(mode) ? mode : "auto";
-}
-
-/**
- * The access modes a provider has. Only Codex keeps a sandbox in its auto mode, so only Codex has a
- * separate full access mode; the others already run without a sandbox in auto.
- */
-export function accessModesFor(provider: z.infer<typeof ChatSessionProviderSchema>): PermissionMode[] {
-  return provider === "codex" ? ["full", "auto", "ask", "plan"] : ["auto", "ask", "plan"];
-}
-
 export const PermissionDecisionSchema = z.enum([
   "allow_once",
   "allow_session",
@@ -540,7 +594,8 @@ export const CreateChatSessionRequestSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   model: z.string().trim().min(1).optional(),
   reasoningEffort: z.string().trim().min(1).optional(),
-  mode: PermissionModeSchema.default("auto"),
+  /** Left out starts in the mode the provider's CLI starts in. */
+  mode: PermissionModeSchema.optional(),
 });
 export type CreateChatSessionRequest = z.infer<typeof CreateChatSessionRequestSchema>;
 
@@ -561,6 +616,13 @@ const sendTurnFields = z.object({
   /** May be empty when the message carries attachments. */
   prompt: z.string().trim(),
   attachmentIds: z.array(AttachmentIdSchema).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
+  /** Moves the chat to another provider, which reads the conversation so far before it answers. */
+  provider: ChatSessionProviderSchema.optional(),
+  /**
+   * What the sender saw the chat run on. The message is refused when another device has moved the
+   * chat since, or, for a message that moves it, changed its mode.
+   */
+  seen: z.object({ provider: ChatSessionProviderSchema, mode: PermissionModeSchema }).optional(),
   mode: PermissionModeSchema.optional(),
   /** Left out keeps the chat's model; null goes back to the CLI default. */
   model: z.string().trim().min(1).nullable().optional(),
@@ -614,6 +676,8 @@ export const ChatMessageSchema = z.object({
   text: z.string(),
   timestamp: z.string().datetime(),
   streaming: z.boolean().default(false),
+  /** Who wrote a reply. Missing in older chats, where it is the chat's own provider. */
+  provider: ChatSessionProviderSchema.optional(),
   toolCalls: z.array(ChatToolCallSchema).default([]),
   attachments: z.array(ChatAttachmentSchema).optional(),
   /** The daemon stopped before this reply was finished. */
@@ -776,6 +840,8 @@ export const ChatSessionStateSchema = z.object({
   createdAt: z.string().datetime().optional(),
   /** Still awaiting the first successful turn in a moved chat's new directory. */
   pendingDirectoryChange: z.literal(true).optional(),
+  /** The chat moved to another provider, which has not finished a reply since. */
+  pendingProviderHandoff: z.literal(true).optional(),
   provider: ChatSessionProviderSchema,
   nativeId: z.string().min(1).nullable().optional(),
   /** The account a turn's error is about. Like every account field, it stays on the Mac. */

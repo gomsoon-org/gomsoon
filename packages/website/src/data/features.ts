@@ -77,9 +77,10 @@ export const FEATURES: Feature[] = [
   {
     id: "control",
     title: "Control for each chat",
-    text: "Choose the model and the access mode in the message box, and change them between turns. Claude Code and Codex also let you set the effort.",
+    text: "Choose the AI, its model, the effort and the permissions under the message box, and change them during the chat.",
     points: [
-      "The list of models comes from each command line tool.",
+      "Move a chat to another AI. It gets the conversation so far.",
+      "Models and permissions have the names each command line tool uses.",
       "A chat can ask before it acts, only plan, or work on its own.",
       "Only you can give a chat more access. A message sent to it cannot.",
     ],

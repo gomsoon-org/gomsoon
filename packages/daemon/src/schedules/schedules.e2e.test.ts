@@ -270,7 +270,7 @@ describe("schedules in a running daemon", () => {
     await h.api("POST", `/api/schedules/${id}/run`);
     const sessionId = (await h.ended(id)).sessionId!;
     await waitFor(async () => !(await h.listedChats()).includes(sessionId), "the archive");
-    const turn = { prompt: "One more thing", mode: "auto" };
+    const turn = { prompt: "One more thing" };
     expect((await h.api("POST", `/api/chat/sessions/${sessionId}/turns`, turn)).status).toBe(409);
 
     const restored = await h.api("POST", `/api/chat/sessions/${sessionId}/unarchive`);

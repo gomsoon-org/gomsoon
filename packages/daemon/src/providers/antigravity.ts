@@ -34,7 +34,21 @@ export function isAgySignedOut(error: unknown): boolean {
   return /authentication required|please sign in|not signed in/i.test(message);
 }
 
-/** `agy models` prints one `<id>\t<label>` line for every effort of every model. */
+/**
+ * `agy` does not say which effort a model runs at, and an ID needs one. It lists its own models with
+ * the usual effort first; a list that just goes up says nothing, so that one gets the middle.
+ */
+function usualEffort(listed: readonly string[]): string | undefined {
+  const goesUp = listed.every(
+    (level, i) => i === 0 || EFFORTS.indexOf(level) > EFFORTS.indexOf(listed[i - 1]!),
+  );
+  return listed.length > 1 && goesUp && listed.includes("medium") ? "medium" : listed[0];
+}
+
+/**
+ * `agy models` prints one `<id>\t<label>` line for every effort of every model. The first model is
+ * the one a new session starts with.
+ */
 export function parseAgyModels(stdout: string): ModelDescriptor[] {
   const models = new Map<string, { label: string; levels: string[] }>();
   for (const line of stdout.split("\n")) {
@@ -51,13 +65,15 @@ export function parseAgyModels(stdout: string): ModelDescriptor[] {
     models.set(baseId, model);
   }
 
-  return [...models].map(([id, { label, levels }]) =>
+  return [...models].map(([id, { label, levels }], index) =>
     ModelDescriptorSchema.parse({
       id,
       label,
       provider: "antigravity",
+      isDefault: index === 0,
+      defaultReasoningLevel: usualEffort(levels),
       supportsReasoningEffort: levels.length > 0,
-      reasoningLevels: levels.sort((a, b) => EFFORTS.indexOf(a) - EFFORTS.indexOf(b)),
+      reasoningLevels: [...levels].sort((a, b) => EFFORTS.indexOf(a) - EFFORTS.indexOf(b)),
     }),
   );
 }

@@ -382,6 +382,7 @@ export async function sendChatTurn(
   sessionId: string,
   input: {
     prompt: string;
+    provider?: ChatSessionProvider;
     mode?: PermissionMode;
     model?: string | null;
     reasoningEffort?: string | null;

@@ -112,7 +112,7 @@ export class AgentToolsService {
     if (!url || this.closing || !this.enabled()) return null;
     const token = randomBytes(32).toString("base64url");
     this.tokens.set(token, context);
-    return { url, token, close: () => void this.tokens.delete(token) };
+    return { url, token, readTools: this.registry.readTools(), close: () => void this.tokens.delete(token) };
   }
 
   private authenticate(token: string): ToolCaller | null {

@@ -93,14 +93,14 @@ describe("plugin calls", () => {
     await expect(calls.handle("p", "notify", { title: "x", body: "" })).resolves.toEqual({ status: "sent" });
   });
 
-  it("starts an agent in a new folder, in auto mode unless told otherwise", async () => {
+  it("starts an agent in a new folder, in the provider's own starting mode unless told otherwise", async () => {
     const { bridge: calls, chat, workspaces } = bridge();
     const agent = await calls.handle("p", "agents.start", { directory: "/elsewhere", prompt: "Do it" });
     expect(workspaces.createWorkspace).toHaveBeenCalledWith({ cwd: "/elsewhere" });
     expect(chat.createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ workspaceId: "ws-new", provider: "claude", mode: "auto" }),
+      expect.objectContaining({ workspaceId: "ws-new", provider: "claude", mode: "review" }),
     );
-    expect(chat.sendTurn).toHaveBeenCalledWith("chat-2", expect.objectContaining({ prompt: "Do it", mode: "auto" }));
+    expect(chat.sendTurn).toHaveBeenCalledWith("chat-2", expect.objectContaining({ prompt: "Do it", mode: "review" }));
     expect(agent).toMatchObject({ id: "chat-2", directory: "/repo" });
   });
 

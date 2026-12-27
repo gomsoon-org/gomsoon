@@ -17,7 +17,7 @@ afterEach(async () => {
 });
 
 /** Writes down every request Gomsoon sends it, and finishes each turn on its own. */
-const fakeCodex = (log: string, sandbox: object | null) => `#!/usr/bin/env node
+const fakeCodex = (log: string, sandbox: object | null, reviewer: string | null) => `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 import readline from "node:readline";
 const log = (entry) => appendFileSync(${JSON.stringify(log)}, JSON.stringify(entry) + "\\n");
@@ -46,7 +46,7 @@ if (args.includes("exec")) {
     if (msg.method === "thread/start" || msg.method === "thread/resume") {
       log({ method: msg.method, params: msg.params });
       const model = msg.params.model ?? "configured-model";
-      return say({ id: msg.id, result: { thread: { id: "codex-thread-1" }, model, reasoningEffort: "max", sandbox: ${JSON.stringify(sandbox)} } });
+      return say({ id: msg.id, result: { thread: { id: "codex-thread-1" }, model, reasoningEffort: "max", sandbox: ${JSON.stringify(sandbox)}, approvalsReviewer: ${JSON.stringify(reviewer)} } });
     }
     if (msg.method === "turn/start") {
       log({ method: msg.method, params: msg.params });
@@ -66,12 +66,13 @@ async function setup(
   command: "app-server" | "exec" = "app-server",
   codexConfig = 'web_search = "live"\n',
   reportedSandbox: object | null = null,
+  reportedReviewer: string | null = null,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "gomsoon-modes-"));
   dirs.push(dir);
   const log = join(dir, "requests.ndjson");
   const cli = join(dir, "fake-codex.mjs");
-  await writeFile(cli, fakeCodex(log, reportedSandbox), "utf8");
+  await writeFile(cli, fakeCodex(log, reportedSandbox, reportedReviewer), "utf8");
   // Never the developer's own Codex config.
   await writeFile(join(dir, "config.toml"), codexConfig, "utf8");
   process.env["CODEX_HOME"] = dir;
@@ -206,6 +207,34 @@ describe("Codex access modes", () => {
     const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex", mode: "plan" });
     expect((await turn(runtime, sessionId, { mode: "plan" })).thread.params["approvalsReviewer"]).toBe("user");
     expect((await turn(runtime, sessionId, { mode: "ask" })).thread.params["approvalsReviewer"]).toBe("user");
+  });
+
+  it("asks before leaving the workspace in edits mode, and lets Codex's reviewer answer in review mode", async () => {
+    const { runtime, turn } = await setup();
+    const { sessionId, mode } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex" });
+    expect(mode).toBe("edits");
+    const boundary = { sandbox: "workspace-write", approvalPolicy: "on-request" };
+    const edits = (await turn(runtime, sessionId)).thread.params;
+    expect(edits).toMatchObject({ ...boundary, approvalsReviewer: "user" });
+    expect(sandboxOverride(edits)).toEqual(CLOSED);
+    const review = (await turn(runtime, sessionId, { mode: "review" })).thread.params;
+    expect(review).toMatchObject({ ...boundary, approvalsReviewer: "auto_review" });
+    expect(sandboxOverride(review)).toEqual(CLOSED);
+  });
+
+  it("sends nothing when Codex reports another reviewer than the chat's", async () => {
+    const { runtime, dir } = await setup("app-server", "", null, "auto_review");
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex", mode: "edits" });
+    await runtime.sendTurn(sessionId, SendTurnRequestSchema.parse({ prompt: "go" }));
+    await runtime.waitForIdle(sessionId);
+    expect(runtime.peekSession(sessionId)!.error).toContain("did not use the permission");
+    expect(await readFile(join(dir, "requests.ndjson"), "utf8")).not.toContain("turn/start");
+  });
+
+  it.each(["ask", "edits", "review"] as const)("keeps codex exec read-only in %s mode, where it cannot ask", async (mode) => {
+    const { runtime, turn } = await setup("exec");
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex", mode });
+    expect((await turn(runtime, sessionId)).exec.params.join(" ")).toContain("--sandbox read-only");
   });
 
   it.each([

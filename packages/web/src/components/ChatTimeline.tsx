@@ -1,10 +1,10 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
+  PermissionMode,
   ChatSessionProvider,
   ChatSessionState,
-  ModelDescriptor,
+  ProviderCatalogSnapshot,
   PermissionDecision,
-  PermissionMode,
   PermissionRequest,
   UpdateChatSettingsRequest,
 } from "@gomsoon/protocol";
@@ -14,8 +14,10 @@ import { announceAccountSwitch, groupSwitchesByMessage } from "../accounts/chat-
 import { formatMessageTimestamp } from "../lib/format-timestamp";
 import { PROVIDER_LABELS } from "../lib/provider-labels";
 import { AccountSwitchNotice } from "./AccountSwitchNotice";
-import { ChatSettings } from "./ChatSettings";
-import { modeText, turnEffort } from "../lib/chat-options";
+import { ChatSettings, ProviderMark } from "./ChatSettings";
+import { modeChoices, pickedModel, turnModel, usedMode } from "../lib/chat-options";
+import { modeAfterSwitch } from "../lib/chat-preferences";
+import { heldAfterSend, heldChoices, isOutdated, providerSwitches, type HeldChoice, type OutgoingTurn } from "../lib/provider-switch";
 import { AttachButton } from "./attachments/AttachButton";
 import { replyLength } from "./reply-length";
 import { PluginCards, PluginControls } from "../plugins/app/surfaces";
@@ -28,50 +30,15 @@ import { MarkdownContent } from "./MarkdownContent";
 import { OlderMessages } from "./OlderMessages";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
 
-export const AUTO_MODE_META: Record<
-  ChatSessionProvider,
-  { label: string; description: string }
-> = {
-  claude: {
-    label: "Auto (Bypass)",
-    description: "Skip all permission prompts (Claude bypassPermissions)",
-  },
-  codex: {
-    label: "Auto (Workspace)",
-    description: "Edit files and run commands inside Codex workspace-write sandbox without prompting",
-  },
-  antigravity: {
-    label: "Auto (Full access)",
-    description: "Approve edits and commands without prompting (--dangerously-skip-permissions)",
-  },
-  gemini: {
-    label: "Auto",
-    description: "Run tools automatically without prompting",
-  },
-};
-
-export function getModeDescription(provider: ChatSessionProvider, mode: PermissionMode): string {
-  if (mode === "auto") return AUTO_MODE_META[provider].description;
-  if (mode === "full") return modeText(provider, "full").detail;
-  if (mode === "plan") return "Plan mode: analyze and plan without modifying files";
-  return "Ask mode: prompt for approval before running tools or edits";
-}
-
 export interface ChatTimelineProps {
   session: ChatSessionState;
-  /** The provider's CLI model list. */
-  models: ModelDescriptor[];
+  /** What each provider's CLI reports. */
+  catalogs: readonly ProviderCatalogSnapshot[];
   draft: string;
   onDraftChange: (value: string) => void;
   loading: boolean;
   sendError: string | null;
-  onSendTurn: (input: {
-    prompt: string;
-    mode: PermissionMode;
-    model?: string | null;
-    reasoningEffort?: string | null;
-    attachmentIds?: string[];
-  }) => Promise<void>;
+  onSendTurn: (input: OutgoingTurn) => Promise<void>;
   onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
@@ -156,7 +123,7 @@ function PermissionCard({
 
 export function ChatTimeline({
   session,
-  models,
+  catalogs,
   draft,
   onDraftChange,
   loading,
@@ -171,6 +138,16 @@ export function ChatTimeline({
   // A change shows at once, and until the daemon answers it wins over the chat's saved settings.
   const [pending, setPending] = useState<UpdateChatSettingsRequest>({});
   const changeCount = useRef(0);
+  // Picked during a reply, or with another provider: the next message carries it.
+  const readHeld = () => heldChoices.get(session.sessionId) ?? null;
+  const held = useSyncExternalStore(heldChoices.subscribe, readHeld, readHeld);
+  const setHeld = useCallback(
+    (next: HeldChoice | null) => {
+      if (next) heldChoices.set(session.sessionId, next);
+      else heldChoices.delete(session.sessionId);
+    },
+    [session.sessionId],
+  );
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [permBusyId, setPermBusyId] = useState<string | null>(null);
@@ -285,27 +262,85 @@ export function ChatTimeline({
   const isRunning =
     session.status === "running" || session.status === "waiting_permission" || submitting;
 
-  const model = pending.model === undefined ? session.model : (pending.model ?? undefined);
-  const effort =
-    pending.reasoningEffort === undefined ? session.reasoningEffort : (pending.reasoningEffort ?? undefined);
+  const waitingForQuota = session.status === "waiting_for_quota";
+  const switching = held !== null && held.provider !== session.provider;
+  const provider = held?.provider ?? session.provider;
+  const catalog = catalogs.find((c) => c.provider === provider);
+  const saved = { ...session, ...pending };
+  const seen = { provider: session.provider, mode: saved.mode ?? "auto" };
+  const chosen = held ?? saved;
   const choice = {
-    model,
-    effort,
-    mode: pending.mode ?? session.mode ?? "auto",
+    model: (switching || chosen.model !== undefined ? chosen.model : saved.model) ?? undefined,
+    effort:
+      (switching || chosen.reasoningEffort !== undefined
+        ? chosen.reasoningEffort
+        : saved.reasoningEffort) ?? undefined,
+    mode: chosen.mode ?? saved.mode ?? "auto",
     // An imported chat, or a Codex thread, has a model of its own even when the app was not told it.
     keepsOwnModel:
-      Boolean(session.importedAt) || (session.provider === "codex" && session.messages.length > 0),
+      !switching &&
+      (Boolean(session.importedAt) || (session.provider === "codex" && session.messages.length > 0)),
+  };
+  const models = catalog?.models ?? [];
+  const mode = usedMode(
+    modeChoices(provider, catalog, choice.mode, pickedModel(provider, models, choice).model),
+    choice.mode,
+  );
+
+  const handleChangeSettings = useCallback(
+    async (change: UpdateChatSettingsRequest) => {
+      const count = ++changeCount.current;
+      setPending((previous) => ({ ...previous, ...change }));
+      try {
+        await onChangeSettings(change);
+      } finally {
+        if (count === changeCount.current) setPending({});
+      }
+    },
+    [onChangeSettings],
+  );
+
+  /** The permission the chat gets with another provider while it is in `current`. */
+  const fittingMode = (
+    next: ChatSessionProvider,
+    modelId: string | null | undefined,
+    current: PermissionMode,
+  ) => {
+    const target = catalogs.find((c) => c.provider === next);
+    const { model } = pickedModel(next, target?.models ?? [], { model: modelId ?? undefined });
+    return modeAfterSwitch(next, modeChoices(next, target, undefined, model), current);
   };
 
-  const handleChangeSettings = async (change: UpdateChatSettingsRequest) => {
-    const count = ++changeCount.current;
-    setPending((previous) => ({ ...previous, ...change }));
-    try {
-      await onChangeSettings(change);
-    } finally {
-      if (count === changeCount.current) setPending({});
+  const pick = (next: ChatSessionProvider, change: UpdateChatSettingsRequest) => {
+    if (next === session.provider) {
+      if (isRunning || waitingForQuota) {
+        setHeld({ ...(held?.provider === next ? held : {}), provider: next, seen, ...change });
+      } else {
+        setHeld(null);
+        void handleChangeSettings(change);
+      }
+      return;
     }
+    if (held?.provider === next) {
+      setHeld({ ...held, ...change });
+      return;
+    }
+    setHeld({ provider: next, seen, ...change, mode: fittingMode(next, change.model, seen.mode) });
   };
+
+  // Another device changed the chat, so this was picked for something it no longer is.
+  const outdated = held !== null && isOutdated(held, seen);
+  useEffect(() => {
+    if (outdated && !submitting) setHeld(null);
+  }, [outdated, submitting, setHeld]);
+
+  // What was picked during a reply is saved as soon as it ends.
+  useEffect(() => {
+    if (!held || outdated || held.provider !== session.provider || isRunning || waitingForQuota) return;
+    const { provider: _, seen: __, modePicked: ___, ...change } = held;
+    setHeld(null);
+    if (Object.keys(change).length > 0) void handleChangeSettings(change);
+  }, [held, outdated, session.provider, isRunning, waitingForQuota, setHeld, handleChangeSettings]);
 
   const handleSubmit = async () => {
     if (!readyToSend(draft, attachments) || isRunning) return;
@@ -314,11 +349,16 @@ export function ChatTimeline({
     try {
       await onSendTurn({
         prompt: draft.trim(),
-        mode: choice.mode,
-        model: choice.model ?? null,
-        reasoningEffort: turnEffort(session.provider, models, choice),
+        ...(switching ? { provider, modePicked: held.modePicked } : {}),
+        seen: switching ? held.seen : seen,
+        mode,
+        ...turnModel(provider, models, choice),
         ...(sending.length ? { attachmentIds: sending.map((item) => item.id) } : {}),
       });
+      const newer = heldChoices.get(session.sessionId) ?? null;
+      setHeld(
+        heldAfterSend(held, newer, { provider, mode }, (next) => fittingMode(next, newer?.model, mode)),
+      );
       for (const item of sending) rememberPreview(item.id, item.preview);
       attachmentDrafts.release(
         session.sessionId,
@@ -350,13 +390,24 @@ export function ChatTimeline({
     }
   };
 
-  const providerLabel = PROVIDER_LABELS[session.provider];
+  const providerLabel = PROVIDER_LABELS[provider];
+  const moves = useMemo(() => providerSwitches(session.messages), [session.messages]);
   const quotaWait = session.quotaWait ?? null;
   const latestSwitch = session.accountSwitches?.at(-1);
   const switchesByMessage = useMemo(
     () => groupSwitchesByMessage(session.messages, session.accountSwitches),
     [session.messages, session.accountSwitches],
   );
+
+  const heldText = !held
+    ? null
+    : switching
+      ? session.messages.length > 0
+        ? `Switches to ${providerLabel} on your next message`
+        : null
+      : isRunning || waitingForQuota
+        ? "Changes apply after this reply"
+        : null;
 
   const lastIndex = session.messages.findLastIndex((m) => !m.plugin);
   const prompt = lastPrompt(session);
@@ -437,12 +488,18 @@ export function ChatTimeline({
               }
               return (
                 <Fragment key={msg.id}>
+                  {moves.has(msg.id) && (
+                    <p className="ws-moved">
+                      Switched from {PROVIDER_LABELS[moves.get(msg.id)!.from]} to{" "}
+                      {PROVIDER_LABELS[moves.get(msg.id)!.to]}
+                    </p>
+                  )}
                   <article
                     className={`ws-msg ${msg.role === "user" ? "ws-msg-user" : "ws-msg-assistant"}`}
                   >
                     <div className="ws-msg-head">
                       <strong className={`ws-msg-author ${msg.role}`}>
-                        {msg.role === "user" ? "You" : providerLabel}
+                        {msg.role === "user" ? "You" : PROVIDER_LABELS[msg.provider ?? session.provider]}
                       </strong>
                       <span className="gm-mono">
                         {isStreaming ? (
@@ -537,6 +594,11 @@ export function ChatTimeline({
                 {session.error}
                 {session.errorAccountLabel ? ` Account: ${session.errorAccountLabel}.` : ""}
               </span>
+              {!isRunning && editLastPrompt && (
+                <button type="button" className="ws-btn" onClick={editLastPrompt}>
+                  Edit and resend
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -557,6 +619,7 @@ export function ChatTimeline({
       <div key={`${session.sessionId}-${loading}`} className="sr-only">
         <p role="status">{latestSwitch && announceAccountSwitch(latestSwitch)}</p>
         <p role="status">{quotaWait && announceQuotaWait(quotaWait)}</p>
+        <p role="status">{heldText}</p>
       </div>
 
       <div className={`ws-composer-wrap${listOpen ? " att-open" : ""}`}>
@@ -579,7 +642,17 @@ export function ChatTimeline({
           </div>
         )}
 
-        <div className={`ws-composer-box${choice.mode === "full" ? " full-access" : ""}`}>
+        {heldText && (
+          <div className="ws-switch">
+            <ProviderMark provider={provider} />
+            <span>{heldText}</span>
+            <button type="button" className="ws-btn" onClick={() => setHeld(null)}>
+              Cancel
+            </button>
+          </div>
+        )}
+
+        <div className={`ws-composer-box${mode === "full" ? " full-access" : ""}`}>
           <ComposerAttachments
             key={session.sessionId}
             items={attachments}
@@ -615,7 +688,7 @@ export function ChatTimeline({
               }
             }}
             placeholder={
-              session.nativeId
+              session.nativeId && !switching
                 ? `Continue this ${providerLabel} session… (Enter to send, Shift+Enter for newline)`
                 : `Message ${providerLabel}… (Enter to send, Shift+Enter for newline)`
             }
@@ -623,15 +696,18 @@ export function ChatTimeline({
           <div className="ws-composer-bar">
             <div className="ws-composer-pills">
               <AttachButton onFiles={addFiles} />
-              <span className="ws-select-pill ws-provider-pill gm-mono">{providerLabel}</span>
-
               <ChatSettings
-                provider={session.provider}
-                catalog={models}
-                choice={choice}
-                // A reply waiting for quota resumes with the settings it started with.
-                disabled={isRunning || session.status === "waiting_for_quota"}
-                onChange={(change) => void handleChangeSettings(change)}
+                provider={provider}
+                catalogs={catalogs}
+                choice={{ ...choice, mode }}
+                leavesRoom={!held && session.messages.length > 0}
+                // A reply waiting for quota resumes with the permission it started with.
+                modeDisabled={waitingForQuota && !switching}
+                onPick={pick}
+                onPickMode={(next) => {
+                  if (switching) setHeld({ ...held, mode: next, modePicked: true });
+                  else pick(session.provider, { mode: next });
+                }}
               />
               <PluginControls agentId={session.sessionId} />
             </div>

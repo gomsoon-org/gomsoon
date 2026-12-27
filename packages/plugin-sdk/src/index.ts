@@ -5,9 +5,13 @@
 import type { z } from "zod";
 
 /** The version of this contract. A new method raises the minor version. */
-export type SdkVersion = "0.1.0";
+export type SdkVersion = "0.2.0";
 
-export type AccessMode = "plan" | "ask" | "auto" | "full";
+/**
+ * `edits` changes files without asking, `review` leaves decisions to the provider's own reviewer,
+ * `auto` never asks, and `full` is Codex without its sandbox.
+ */
+export type AccessMode = "plan" | "ask" | "edits" | "review" | "auto" | "full";
 export type Provider = "claude" | "codex" | "gemini" | "antigravity";
 export type AgentStatus =
   | "idle"
@@ -79,7 +83,8 @@ export interface PluginTool<Input extends z.ZodType> {
   /** A `z.object` describing the arguments. */
   input: Input;
   /**
-   * `read` tools only report. `write` tools need approval in ask mode and in Codex auto mode.
+   * `read` tools only report. `write` tools need approval in ask and edits mode, in every Codex
+   * mode but full, and in Antigravity's review mode.
    * Agents in plan mode cannot call `write` tools. Defaults to `write`.
    */
   access?: "read" | "write";
@@ -126,7 +131,7 @@ export interface StartAgent {
   provider?: Provider;
   model?: string;
   effort?: string;
-  /** Defaults to `auto`. A provider without the mode uses `auto`. */
+  /** Defaults to the one the provider starts in. A provider without the mode uses the closest that allows no more. */
   mode?: AccessMode;
 }
 

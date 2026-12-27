@@ -17,7 +17,7 @@ it("tells an agent that asks for the list why there is none", () => {
 
 describe("what a permission card shows", () => {
   it("shows the folder a change moves a schedule to", () => {
-    const schedule = { id: "sch-1", name: "Report", prompt: "x", mode: "ask", cwd: "/old" };
+    const schedule = { id: "sch-1", name: "Report", prompt: "x", provider: "codex", mode: "ask", cwd: "/old" };
     const update = scheduleTools({
       service: { get: () => schedule },
       chat: {},

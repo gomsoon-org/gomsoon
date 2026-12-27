@@ -3,9 +3,8 @@ import {
   accountOrderScopeId,
   type ChatSessionState,
   type GitDiffScope,
-  type ModelDescriptor,
+  type ProviderCatalogSnapshot,
   type PermissionDecision,
-  type PermissionMode,
   type UpdateChatSettingsRequest,
   type ProviderId,
   type TerminalSessionSummary,
@@ -21,6 +20,7 @@ import {
   type DaemonWsClient,
   type TerminalWsEvent,
 } from "../api";
+import type { OutgoingTurn } from "../lib/provider-switch";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { retryAccount } from "../accounts/chat-account-view";
 import { BranchIcon } from "../sidebar/SidebarIcons";
@@ -38,7 +38,7 @@ export interface WorkspaceWorkbenchProps {
   workspace: WorkspaceRecord;
   isMobileViewport: boolean;
   session: ChatSessionState;
-  models: ModelDescriptor[];
+  catalogs: readonly ProviderCatalogSnapshot[];
   draft: string;
   onDraftChange: (value: string) => void;
   sessionLoading: boolean;
@@ -55,13 +55,7 @@ export interface WorkspaceWorkbenchProps {
   onLoadOlder: () => Promise<void>;
   terminals: TerminalSessionSummary[];
   subscribeTerminalEvents: (listener: (event: TerminalWsEvent) => void) => () => void;
-  onSendTurn: (input: {
-    prompt: string;
-    mode: PermissionMode;
-    model?: string | null;
-    reasoningEffort?: string | null;
-    attachmentIds?: string[];
-  }) => Promise<void>;
+  onSendTurn: (input: OutgoingTurn) => Promise<void>;
   onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
@@ -77,7 +71,7 @@ export function WorkspaceWorkbench({
   workspace,
   isMobileViewport,
   session,
-  models,
+  catalogs,
   draft,
   onDraftChange,
   sessionLoading,
@@ -418,7 +412,7 @@ export function WorkspaceWorkbench({
               <ChatErrorBoundary key={session.sessionId} onReload={onReloadChat}>
                 <ChatTimeline
                   session={session}
-                  models={models}
+                  catalogs={catalogs}
                   draft={draft}
                   onDraftChange={onDraftChange}
                   loading={sessionLoading}

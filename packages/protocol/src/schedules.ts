@@ -41,8 +41,8 @@ const scheduleFields = {
   provider: z.enum(["claude", "codex", "gemini", "antigravity"]),
   model: z.string().trim().min(1).nullable(),
   reasoningEffort: z.string().trim().min(1).nullable(),
-  /** A provider that lacks the mode gets its auto mode instead. */
-  mode: z.enum(["full", "auto", "ask", "plan"]),
+  /** A provider that lacks the mode gets the closest one that allows no more. */
+  mode: z.enum(["full", "auto", "review", "edits", "ask", "plan"]),
   cron: z.string().trim().min(1).max(200),
   /** IANA time zone the cron expression and the end date are read in. */
   timeZone: z.string().trim().min(1).max(64),
@@ -58,7 +58,8 @@ export const CreateScheduleRequestSchema = z
     name: scheduleFields.name.default(null),
     model: scheduleFields.model.default(null),
     reasoningEffort: scheduleFields.reasoningEffort.default(null),
-    mode: scheduleFields.mode.default("auto"),
+    /** Left out takes the one that suits a run nobody watches. */
+    mode: scheduleFields.mode.optional(),
     maxRuns: scheduleFields.maxRuns.default(null),
     endDate: scheduleFields.endDate.default(null),
     archiveOnFinish: scheduleFields.archiveOnFinish.default(true),

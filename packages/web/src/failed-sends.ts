@@ -9,6 +9,7 @@ export function newRequestId(): string {
 
 export interface TurnInput {
   prompt: string;
+  provider?: string;
   mode: string;
   model?: string | null;
   reasoningEffort?: string | null;

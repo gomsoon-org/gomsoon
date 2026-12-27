@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { withAttachmentPaths } from "../attachments/prompt.js";
+import { ChatMessageSchema } from "@gomsoon/protocol";
 import {
+  buildProviderHandoff,
   buildStructuredContextHandoff,
   findClaudeSessionJsonl,
   snapshotDirectoryState,
@@ -293,5 +295,66 @@ describe("continuity helpers", () => {
     expect(parsedStaged.tool_use.input.client_secret).toBe("[REDACTED]");
     expect(parsedStaged.tool_use.input.normal).toBe("ok");
     await rm(stagedOpaque.stageDir, { recursive: true, force: true });
+  });
+});
+
+describe("handing a chat to another provider", () => {
+  const message = (role: "user" | "assistant" | "system", text: string, toolCalls: object[] = []) =>
+    ChatMessageSchema.parse({ id: text.slice(0, 8) || "m", role, text, timestamp: "2026-01-01T00:00:00.000Z", toolCalls });
+  const tool = (output: string, input = "ls") => ({ id: "t", name: "Bash", status: "done", summary: "ls", input, output });
+
+  it("keeps the first request and the newest messages, with one gap, inside its limit", () => {
+    const messages = [
+      message("user", "FIRST request"),
+      ...Array.from({ length: 60 }, (_, i) => message(i % 2 ? "user" : "assistant", `m${i} ${"x".repeat(1_500)}`)),
+      message("system", "a plugin note"),
+    ];
+    const text = buildProviderHandoff({ priorMessages: messages, currentUserPrompt: "NOW" });
+    expect(text.length).toBeLessThan(38_000);
+    expect(text).toContain("FIRST request");
+    expect(text).toContain("m59 ");
+    expect(text).not.toContain("m2 ");
+    expect(text).not.toContain("a plugin note");
+    expect(text.split("[Earlier messages left out]")).toHaveLength(2);
+    expect(text.indexOf("m58 ")).toBeLessThan(text.indexOf("m59 "));
+    expect(text.trimEnd().endsWith("NOW")).toBe(true);
+  });
+
+  it("spends its room for tool results on the newest ones", () => {
+    const messages = Array.from({ length: 10 }, (_, i) => message("assistant", `a${i}`, [tool(`result-${i} ${"y".repeat(5_000)}`)]));
+    const text = buildProviderHandoff({ priorMessages: messages, currentUserPrompt: "NOW" });
+    expect(text).toContain("result-9");
+    expect(text).not.toContain("result-0");
+    expect(text.length).toBeLessThan(12_000);
+  });
+
+  it("takes secrets out before it cuts, so no part of one is left", () => {
+    const secret = "sk-abcdefghijklmnopqrstuvwxyz";
+    for (let pad = 1_150; pad < 1_250; pad += 7) {
+      const text = buildProviderHandoff({
+        priorMessages: [message("assistant", secret, [tool(`${"z".repeat(pad)}${secret}${"z".repeat(2_000)}`, secret)])],
+        currentUserPrompt: "NOW",
+        secretValues: [secret],
+      });
+      expect(text).not.toContain("sk-abc");
+      expect(text).not.toContain("uvwxyz");
+    }
+  });
+
+  it("takes out what is left of a secret that was cut when the text was saved", () => {
+    const secret = "opaque-value-0123456789";
+    for (const n of [6, 12, secret.length - 1]) {
+      const cut = tool(`the end ${secret.slice(0, n)}\n… [truncated]`, `${secret.slice(-n)} the start`);
+      const input = {
+        priorMessages: [message("assistant", `Error: ${secret.slice(0, n)}...`, [{ ...cut, name: `run ${secret}` }])],
+        currentUserPrompt: "NOW",
+        secretValues: [secret],
+      };
+      const text = buildProviderHandoff(input);
+      expect(text).toContain("the end");
+      expect(text).toContain("the start");
+      expect(text).not.toContain("opaque");
+      expect(text).not.toContain("456789");
+    }
   });
 });

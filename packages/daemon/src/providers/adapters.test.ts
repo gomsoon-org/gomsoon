@@ -38,6 +38,47 @@ describe("Claude provider adapter", () => {
     }
   });
 
+  it.each([
+    [true, "claude-sonnet-5-6", "medium"],
+    [false, "claude-opus-5-6", undefined],
+  ])("marks what Claude Code really starts with when it can say so (%s)", async (answers, usual, effort) => {
+    tempDir = await mkdtemp(join(tmpdir(), "gomsoon-claude-defaults-"));
+    const cli = join(tempDir, "claude.cjs");
+    await writeFile(
+      cli,
+      `#!/usr/bin/env node
+      let model = "claude-sonnet-5-6";
+      const levels = ["low", "medium", "high"];
+      require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+        const { request_id, request } = JSON.parse(line);
+        const answer = (body) => console.log(JSON.stringify({ type: "control_response", response: { request_id, ...body } }));
+        if (request.subtype === "initialize") {
+          return answer({ subtype: "success", response: { models: [
+            { value: "default", resolvedModel: "claude-opus-5-6", supportedEffortLevels: levels, supportsAutoMode: true },
+            { value: "sonnet", resolvedModel: "claude-sonnet-5-6", supportedEffortLevels: levels, supportsAutoMode: false },
+          ] } });
+        }
+        if (!${answers}) return answer({ subtype: "error", error: "unknown request" });
+        if (request.subtype === "set_model") { model = request.model; return answer({ subtype: "success" }); }
+        answer({ subtype: "success", response: { applied: { model, effort: model.includes("opus") ? "high" : "medium" } } });
+      });
+      `,
+      { mode: 0o755 },
+    );
+    const adapter = new ClaudeProviderAdapter();
+    adaptersToDispose.push(adapter);
+    const { models } = await adapter.discoverModels({
+      config: DaemonConfigSchema.parse({ providers: { claude: { command: cli } } }),
+      baseEnv: { ...process.env, CLAUDE_CONFIG_DIR: tempDir },
+      timeoutMs: 10_000,
+    });
+    expect(models.filter((m) => m.isDefault).map((m) => m.id)).toEqual([usual]);
+    const sonnet = models.find((m) => m.id === "claude-sonnet-5-6")!;
+    expect(sonnet).toMatchObject({ aliases: ["sonnet"], supportsAutoMode: false });
+    expect(sonnet.defaultReasoningLevel).toBe(effort);
+    expect(models.find((m) => m.id === "claude-opus-5-6")!.defaultReasoningLevel).toBe(answers ? "high" : undefined);
+  });
+
   it("parses and deduplicates Claude initialize control models", () => {
     const models = parseClaudeControlModels([
       {
@@ -73,7 +114,7 @@ describe("Claude provider adapter", () => {
     expect(models).toHaveLength(2);
     expect(models[0]).toMatchObject({
       id: "claude-opus-5-6",
-      label: "Opus",
+      label: "Opus 5.6",
       provider: "claude",
       isDefault: true,
       supportsReasoningEffort: true,
@@ -81,7 +122,7 @@ describe("Claude provider adapter", () => {
     });
     expect(models[1]).toMatchObject({
       id: "claude-sonnet-5-6",
-      label: "Sonnet",
+      label: "Sonnet 5.6",
       provider: "claude",
       isDefault: false,
       reasoningLevels: ["low", "medium", "high", "xhigh"],

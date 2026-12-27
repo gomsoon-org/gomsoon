@@ -1,5 +1,6 @@
 /** How each provider CLI is given the agent tools server for one turn. */
 import { readFile } from "node:fs/promises";
+import type { PermissionMode } from "@gomsoon/protocol";
 import { hasSecretArgument, sanitizeMcpServersObject } from "../accounts/isolation.js";
 import { isRecord } from "../providers/launch-config.js";
 
@@ -9,6 +10,8 @@ const TOKEN_ENV = "GOMSOON_MCP_TOKEN";
 export interface AgentToolsConnection {
   url: string;
   token: string;
+  /** Tools that change nothing, by name. */
+  readTools: readonly string[];
   /** Ends the token. Called when the turn is over. */
   close(): void;
 }
@@ -55,6 +58,7 @@ export async function readUserClaudeMcpServers(
 export function claudeMcpArgs(
   connection: AgentToolsConnection | null | undefined,
   userServers: Record<string, unknown> = {},
+  mode?: PermissionMode,
 ): string[] {
   const mcpServers: Record<string, unknown> = { ...userServers };
   if (connection) {
@@ -66,8 +70,13 @@ export function claudeMcpArgs(
   }
   if (Object.keys(mcpServers).length === 0) return [];
   const args = ["--mcp-config", JSON.stringify({ mcpServers })];
-  // The daemon asks the user itself, so Claude must not ask a second time.
-  if (connection) args.push("--allowedTools", `mcp__${AGENT_TOOLS_SERVER}`);
+  if (connection) {
+    const server = `mcp__${AGENT_TOOLS_SERVER}`;
+    // The daemon asks the user itself, so Claude must not ask a second time. In `review` the daemon
+    // leaves changes to Claude's reviewer, which does not look at a tool that is allowed here.
+    const allowed = mode === "review" ? connection.readTools.map((name) => `${server}__${name}`) : [server];
+    if (allowed.length > 0) args.push("--allowedTools", allowed.join(","));
+  }
   return args;
 }
 

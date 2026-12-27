@@ -10,7 +10,6 @@ import {
   type NativeSessionsListResponse,
   type PairedDevice,
   type PermissionDecision,
-  type PermissionMode,
   type ProviderCatalogSnapshot,
   type ProviderId,
   type RedactedDaemonConfig,
@@ -22,6 +21,7 @@ import {
 } from "@gomsoon/protocol";
 import { computePublicKeyFingerprint } from "@gomsoon/relay/e2ee";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { OutgoingTurn } from "./lib/provider-switch";
 import { DeleteChatDialog } from "./components/DeleteChatDialog";
 import { createAccountsStore } from "./accounts/accounts-store";
 import { WorkspaceAccountOrderModal } from "./accounts/WorkspaceAccountOrderModal";
@@ -73,7 +73,12 @@ import { BulkImportDialog } from "./components/BulkImportDialog";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
-import { newChatSettings, rememberChoice } from "./lib/chat-preferences";
+import {
+  newChatSettings,
+  rememberChoice,
+  rememberedProvider,
+  rememberProvider,
+} from "./lib/chat-preferences";
 import { installedProviders } from "./lib/providers";
 import { PROVIDER_LABELS } from "./lib/provider-labels";
 import { SettingsScreen, type SettingsJumpTarget } from "./settings/SettingsScreen";
@@ -226,13 +231,16 @@ export function App() {
   const [adding, setAdding] = useState(false);
   const [newWsPath, setNewWsPath] = useState("");
   const [newWsError, setNewWsError] = useState<string | null>(null);
-  const [newChatProvider, setNewChatProvider] = useState<ChatSessionProvider>("claude");
+  const [newChatProvider, setNewChatProvider] = useState<ChatSessionProvider>(() => rememberedProvider());
   const providerChoices = installedProviders(providerCatalogs);
-  const catalogModels = useCallback(
-    (provider: ChatSessionProvider) =>
-      providerCatalogs.find((p) => p.provider === provider)?.models ?? [],
+  const catalogOf = useCallback(
+    (provider: ChatSessionProvider) => providerCatalogs.find((p) => p.provider === provider),
     [providerCatalogs],
   );
+  const chooseProvider = useCallback((provider: ChatSessionProvider) => {
+    setNewChatProvider(provider);
+    rememberProvider(provider);
+  }, []);
   // A provider that turns out not to be installed gives way to the first one that is.
   const chatProvider = providerChoices.includes(newChatProvider)
     ? newChatProvider
@@ -1022,7 +1030,7 @@ export function App() {
       const createdChat = await createChatSession({
         workspaceId: workspace.id,
         provider: chatProvider,
-        ...newChatSettings(chatProvider, catalogModels(chatProvider)),
+        ...newChatSettings(chatProvider, catalogOf(chatProvider)),
       });
       if (host !== hostGenerationRef.current) return;
       setChatSessionsMap((prev) => ({ ...prev, [createdChat.sessionId]: createdChat }));
@@ -1036,7 +1044,7 @@ export function App() {
     } finally {
       if (host === hostGenerationRef.current) setAdding(false);
     }
-  }, [pendingMove, moveChat, adding, newWsPath, chatProvider, catalogModels, loadStateFromHttp, sidebarController]);
+  }, [pendingMove, moveChat, adding, newWsPath, chatProvider, catalogOf, loadStateFromHttp, sidebarController]);
 
   const handleNewChatInWorkspace = useCallback(
     async (workspaceId: string | null) => {
@@ -1044,7 +1052,7 @@ export function App() {
         const created = await createChatSession({
           workspaceId,
           provider: chatProvider,
-          ...newChatSettings(chatProvider, catalogModels(chatProvider)),
+          ...newChatSettings(chatProvider, catalogOf(chatProvider)),
         });
         setChatSessionsMap((prev) => ({ ...prev, [created.sessionId]: created }));
         sidebarController.selectWorkspace(created.sessionId);
@@ -1056,7 +1064,7 @@ export function App() {
         });
       }
     },
-    [chatProvider, catalogModels, sidebarController],
+    [chatProvider, catalogOf, sidebarController],
   );
 
   // One request per chat at a time, so an earlier change cannot arrive after a later one.
@@ -1084,13 +1092,7 @@ export function App() {
   );
 
   const handleSendTurn = useCallback(
-    async (input: {
-      prompt: string;
-      mode: PermissionMode;
-      model?: string | null;
-      reasoningEffort?: string | null;
-      attachmentIds?: string[];
-    }) => {
+    async (input: OutgoingTurn) => {
       if (!hydratableSessionId) return;
       const targetId = hydratableSessionId;
       setSendError(null);
@@ -1098,13 +1100,19 @@ export function App() {
       try {
         // A setting picked just before Send has to arrive first.
         await settingsRequests.current.get(targetId)?.catch(() => undefined);
-        const session = await sendChatTurn(targetId, { ...input, clientRequestId }).catch((err) => {
+        const { modePicked, ...request } = input;
+        const session = await sendChatTurn(targetId, { ...request, clientRequestId }).catch((err) => {
           // It was sent; only the answer that shows it cannot be read.
           if (!(err instanceof UnreadableChatError)) throw err;
           setUnreadable([targetId], true);
           return null;
         });
         failedSends.succeeded(targetId);
+        if (input.provider) {
+          const { provider, mode, model, reasoningEffort } = input;
+          rememberChoice(provider, { ...(modePicked ? { mode } : {}), model, reasoningEffort });
+          chooseProvider(provider);
+        }
         setDraftsBySession((prev) => withoutSentDraft(prev, targetId, input.prompt));
         if (session) setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
       } catch (err) {
@@ -1113,7 +1121,7 @@ export function App() {
         throw err;
       }
     },
-    [failedSends, hydratableSessionId, setUnreadable],
+    [chooseProvider, failedSends, hydratableSessionId, setUnreadable],
   );
 
   // The failed send did reach the daemon: drop its error and the draft left for a retry.
@@ -1350,14 +1358,13 @@ export function App() {
     [openBulkImport],
   );
 
-  const activeModels = selectedLiveSession ? catalogModels(selectedLiveSession.provider) : [];
 
   const providerPicker = (
     <select
       aria-label="Default provider for new chats"
       className="gm-input"
       value={chatProvider}
-      onChange={(e) => setNewChatProvider(e.target.value as ChatSessionProvider)}
+      onChange={(e) => chooseProvider(e.target.value as ChatSessionProvider)}
     >
       {providerChoices.map((id) => (
         <option key={id} value={id}>
@@ -1657,7 +1664,7 @@ export function App() {
                 privateFolder={!workspaces.some(w => w.id === selectedWorkspace.id)}
                 isMobileViewport={isMobileViewport}
                 session={selectedLiveSession}
-                models={activeModels}
+                catalogs={providerCatalogs}
                 draft={draftsBySession[selectedLiveSession.sessionId] ?? ""}
                 onDraftChange={(val) =>
                   setDraftsBySession((prev) => ({

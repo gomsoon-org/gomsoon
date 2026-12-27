@@ -1,6 +1,25 @@
 import { describe, expect, it } from "vitest";
-import type { ModelDescriptor } from "@gomsoon/protocol";
-import { changeModel, chatOptions, turnEffort } from "./chat-options";
+import {
+  ACCESS_RANK,
+  CHAT_PROVIDER_IDS,
+  PermissionModeSchema,
+  ProviderCatalogSnapshotSchema,
+  accessModesFor,
+  type ChatSessionProvider,
+  type ModelDescriptor,
+  type ProviderCatalogSnapshot,
+} from "@gomsoon/protocol";
+import {
+  changeModel,
+  isUnrestricted,
+  modeChoices,
+  modeText,
+  pickedModel,
+  startMode,
+  switchMode,
+  turnModel,
+  usedMode,
+} from "./chat-options";
 
 const model = (id: string, extra: Partial<ModelDescriptor> = {}): ModelDescriptor => ({
   id,
@@ -11,142 +30,123 @@ const model = (id: string, extra: Partial<ModelDescriptor> = {}): ModelDescripto
   reasoningLevels: [],
   ...extra,
 });
+const snapshot = (provider: ChatSessionProvider, reports = true): ProviderCatalogSnapshot =>
+  ProviderCatalogSnapshotSchema.parse({
+    provider,
+    enabled: true,
+    available: true,
+    binaryPath: "/bin/x",
+    models: [],
+    discoveredAt: "2026-12-27T00:00:00.000Z",
+    ...(reports ? { accessModes: accessModesFor(provider) } : {}),
+  });
 
 const codex = [
   model("small", { reasoningLevels: ["low", "high"], defaultReasoningLevel: "low" }),
   model("big", { isDefault: true, reasoningLevels: ["medium", "max"], defaultReasoningLevel: "medium" }),
 ];
+const agy = [
+  model("neon", { isDefault: true, reasoningLevels: ["low", "high"], defaultReasoningLevel: "high" }),
+  model("orchestrator"),
+];
 
-describe("chatOptions", () => {
-  // The Codex config may name another model and effort than its list marks as the default.
-  it("names no model or effort for a Codex chat that has none", () => {
-    expect(chatOptions("codex", codex, { mode: "auto" })).toMatchObject({
-      model: undefined,
-      efforts: ["medium", "max"],
-      effort: undefined,
-      modes: ["full", "auto", "ask", "plan"],
-      mode: "auto",
-    });
+describe("the model and effort a chat shows and sends", () => {
+  it("names the CLI's own default when nothing was chosen, and sends what it names", () => {
+    expect(pickedModel("codex", codex, {})).toMatchObject({ label: "BIG", efforts: ["medium", "max"], effort: "medium" });
+    expect(turnModel("codex", codex, {})).toEqual({ model: "big", reasoningEffort: "medium" });
+    // A list that marks none starts with its first.
+    expect(turnModel("claude", [model("a"), model("b")], {})).toEqual({ model: "a", reasoningEffort: null });
   });
 
-  it("names no effort for a chosen model that has none saved", () => {
-    expect(chatOptions("codex", codex, { mode: "auto", model: "big" }).effort).toBeUndefined();
-    expect(changeModel("codex", codex, { mode: "auto" }, "big")).toEqual({
-      model: "big",
-      reasoningEffort: "medium",
-    });
+  it("goes back to the default when the CLI no longer lists the chosen model", () => {
+    expect(pickedModel("codex", codex, { model: "gone", effort: "max" })).toMatchObject({ label: "BIG", effort: "medium" });
+    expect(turnModel("codex", codex, { model: "gone", effort: "max" })).toEqual({ model: "big", reasoningEffort: "medium" });
   });
 
-  it("shows the saved effort of a model the list lacks", () => {
-    expect(chatOptions("codex", codex, { mode: "auto", model: "gone", effort: "high" })).toMatchObject({
-      efforts: ["high"],
-      effort: "high",
-    });
+  it("offers only the levels the model has", () => {
+    expect(pickedModel("codex", codex, { model: "small", effort: "max" }).effort).toBe("low");
+    expect(pickedModel("codex", codex, { model: "small", effort: "high" }).effort).toBe("high");
+    expect(turnModel("claude", [model("haiku")], { model: "haiku", effort: "max" })).toEqual({ model: "haiku", reasoningEffort: null });
+    expect(pickedModel("gemini", codex, {}).efforts).toEqual([]);
   });
 
-  it("drops an effort the chosen model does not have", () => {
-    expect(chatOptions("codex", codex, { mode: "auto", model: "small", effort: "max" }).effort).toBe("low");
-    expect(chatOptions("codex", codex, { mode: "auto", model: "small", effort: "high" }).effort).toBe("high");
+  it("knows a model by the short name the CLI also takes", () => {
+    const claude = [model("x", { isDefault: true }), model("claude-opus", { aliases: ["opus"] })];
+    expect(pickedModel("claude", claude, { model: "opus" }).label).toBe("CLAUDE-OPUS");
   });
 
-  it("leaves the effort to the CLI when its list names no default", () => {
-    const claude = [model("opus", { isDefault: true, reasoningLevels: ["low", "max"] })];
-    expect(chatOptions("claude", claude, { mode: "full" })).toMatchObject({
-      efforts: ["low", "max"],
-      effort: undefined,
-      modes: ["auto", "ask", "plan"],
-      mode: "auto",
-    });
+  it("keeps the choice when there is no list to check it against", () => {
+    expect(turnModel("codex", [], { model: "gone", effort: "high" })).toEqual({ model: "gone", reasoningEffort: "high" });
+    expect(turnModel("codex", [], {})).toEqual({ model: null, reasoningEffort: null });
   });
 
-  it("has no effort control where the effort is not a setting of its own", () => {
-    const levels = [model("m", { reasoningLevels: ["low", "high"] })];
-    expect(chatOptions("gemini", levels, { mode: "auto" }).efforts).toEqual([]);
-    const agy = chatOptions("antigravity", levels, { mode: "auto", model: "m-high" });
-    expect(agy.models.map((m) => m.id)).toEqual(["m-low", "m-high"]);
-    expect(agy.efforts).toEqual([]);
+  it("does not name or change a model that only the session itself knows", () => {
+    const own = { keepsOwnModel: true };
+    expect(pickedModel("codex", codex, own)).toEqual({ label: "Current model", efforts: [] });
+    expect(turnModel("codex", codex, own)).toEqual({ model: null, reasoningEffort: null });
   });
 
-  it("still shows the saved effort when the CLI list could not be read", () => {
-    expect(chatOptions("codex", [], { mode: "auto", effort: "high" })).toMatchObject({
-      efforts: ["high"],
-      effort: "high",
-    });
-    expect(chatOptions("gemini", [], { mode: "auto", effort: "high" }).efforts).toEqual([]);
+  it("takes Antigravity's IDs apart to show them, and puts them together to send them", () => {
+    expect(pickedModel("antigravity", agy, { model: "neon-low" })).toMatchObject({ label: "NEON", effort: "low" });
+    expect(turnModel("antigravity", agy, { model: "neon-low" })).toEqual({ model: "neon-low", reasoningEffort: null });
+    expect(turnModel("antigravity", agy, { model: "neon", effort: "low" })).toEqual({ model: "neon-low", reasoningEffort: null });
+    expect(turnModel("antigravity", agy, {})).toEqual({ model: "neon-high", reasoningEffort: null });
+    expect(changeModel("antigravity", agy[1]!, "low")).toEqual({ model: "orchestrator", reasoningEffort: null });
   });
 
-  it("keeps the chat's model listed when the CLI list lacks it or could not be read", () => {
-    expect(chatOptions("codex", codex, { mode: "auto", model: "gone" }).models.map((m) => m.id)).toEqual([
-      "small",
-      "big",
-      "gone",
-    ]);
-    expect(chatOptions("codex", [], { mode: "full" })).toMatchObject({
-      models: [],
-      model: undefined,
-      efforts: [],
-      mode: "full",
-    });
-  });
-
-  it("names no model for a chat that keeps a model the app does not know", () => {
-    expect(chatOptions("codex", codex, { mode: "auto", keepsOwnModel: true })).toMatchObject({
-      model: undefined,
-      efforts: [],
-      effort: undefined,
-    });
+  it("keeps the effort when the next model has it, else takes that model's own", () => {
+    expect(changeModel("codex", codex[0]!, "high")).toEqual({ model: "small", reasoningEffort: "high" });
+    expect(changeModel("codex", codex[0]!, "max")).toEqual({ model: "small", reasoningEffort: "low" });
   });
 });
 
-describe("changeModel", () => {
-  it("keeps the effort the new model has, else takes that model's default", () => {
-    expect(changeModel("codex", codex, { mode: "auto", model: "big", effort: "max" }, "small")).toEqual({
-      model: "small",
-      reasoningEffort: "low",
-    });
-    expect(changeModel("codex", codex, { mode: "auto", model: "small", effort: "high" }, "small")).toEqual({
-      model: "small",
-      reasoningEffort: "high",
-    });
-  });
+describe("permissions", () => {
+  const labels = (provider: ChatSessionProvider, ...rest: [ProviderCatalogSnapshot?, ("auto" | "ask")?]) =>
+    modeChoices(provider, ...rest).map((mode) => modeText(provider, mode).label);
 
-  it("leaves no effort behind where the model ID already names it", () => {
-    const levels = [model("m", { reasoningLevels: ["low", "high"], defaultReasoningLevel: "low" })];
-    expect(changeModel("antigravity", levels, { mode: "auto", effort: "low" }, "m-high")).toEqual({
-      model: "m-high",
-      reasoningEffort: null,
-    });
-  });
-});
-
-describe("the model and effort a chat without a choice shows and sends", () => {
-  const levels = { reasoningLevels: ["low", "max"] };
-
-  it("names no model where the CLI list cannot tell which one runs", () => {
-    // Claude's list marks its own default even when the user's settings name another model.
-    const claude = [model("opus", { isDefault: true, ...levels }), model("haiku", levels)];
-    expect(chatOptions("claude", claude, { mode: "auto" })).toMatchObject({
-      model: undefined,
-      efforts: ["low", "max"],
-    });
-    // An account can have another default than the one listed, and Gomsoon's config can mark one.
-    for (const provider of ["gemini", "antigravity"] as const) {
-      expect(chatOptions(provider, claude, { mode: "auto" }).model).toBeUndefined();
+  it("names them as each CLI does", () => {
+    expect(labels("claude", snapshot("claude"))).toEqual(["Manual", "Accept edits", "Plan", "Auto", "Bypass permissions"]);
+    expect(labels("codex", snapshot("codex"))).toEqual(["Default permissions", "Auto-review", "Full access", "Plan"]);
+    expect(labels("antigravity", snapshot("antigravity"))).toEqual(["Default", "Accept edits", "Auto", "Plan", "Skip permissions"]);
+    for (const provider of CHAT_PROVIDER_IDS) {
+      for (const mode of accessModesFor(provider)) expect(modeText(provider, mode).detail).not.toBe("");
     }
   });
 
-  it("sends no saved effort to a listed model that has no effort setting", () => {
-    const claude = [model("haiku"), model("opus", levels)];
-    expect(turnEffort("claude", claude, { mode: "auto", model: "haiku", effort: "max" })).toBeNull();
-    // Antigravity and Gemini name no efforts here, so theirs is kept as saved.
-    expect(turnEffort("antigravity", claude, { mode: "auto", model: "haiku", effort: "max" })).toBe("max");
+  it("shows a mode only older chats have to those chats alone", () => {
+    expect(labels("codex", snapshot("codex"), "auto").at(-1)).toBe("Project only");
+    expect(labels("codex", snapshot("codex"), "ask").at(-1)).toBe("Ask first");
   });
 
-  it("sends only an effort the chat can show", () => {
-    expect(turnEffort("codex", codex, { mode: "auto", model: "small", effort: "max" })).toBe("low");
-    expect(turnEffort("codex", codex, { mode: "auto", model: "small", effort: "high" })).toBe("high");
-    expect(turnEffort("codex", codex, { mode: "auto", model: "small" })).toBeNull();
-    // With no list to check against, the chat keeps what was chosen earlier.
-    expect(turnEffort("codex", [], { mode: "auto", model: "small", effort: "max" })).toBe("max");
+  it("offers an older daemon only the modes it knows", () => {
+    expect(modeChoices("claude", snapshot("claude", false))).toEqual(["ask", "plan", "auto"]);
+    expect(modeChoices("codex", snapshot("codex", false))).toContain("full");
+    expect(startMode("claude", modeChoices("claude", snapshot("claude", false)))).toBe("ask");
+  });
+
+  it("starts in Claude's auto mode, or in manual with a model that lacks it", () => {
+    const lacks = model("old", { supportsAutoMode: false });
+    expect(startMode("claude", modeChoices("claude", snapshot("claude")))).toBe("review");
+    const modes = modeChoices("claude", snapshot("claude"), "review", lacks);
+    expect(modes).not.toContain("review");
+    expect(usedMode(["ask", "plan", "auto"], "review")).toBe("ask");
+    expect(startMode("claude", ["ask", "plan", "auto"])).toBe("ask");
+  });
+
+  it("never widens access on its own when a chat changes its AI", () => {
+    for (const from of CHAT_PROVIDER_IDS) {
+      for (const current of accessModesFor(from)) {
+        for (const to of CHAT_PROVIDER_IDS) {
+          for (const remembered of [undefined, ...PermissionModeSchema.options]) {
+            const next = switchMode(to, modeChoices(to, snapshot(to)), current, remembered);
+            // Codex has no mode that asks first, so its default stands in, inside its sandbox.
+            const standsIn = to === "codex" && current === "ask" && next === "edits";
+            expect(standsIn || ACCESS_RANK[next] <= ACCESS_RANK[current]).toBe(true);
+            if (isUnrestricted(to, next)) expect(remembered).toBe(next);
+          }
+        }
+      }
+    }
+    expect(switchMode("codex", modeChoices("codex", snapshot("codex")), "plan", "full")).toBe("plan");
   });
 });
