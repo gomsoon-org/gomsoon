@@ -2,7 +2,7 @@ import { composerKey, type SendKey } from "../lib/follow-ups";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChatSessionProvider, PromptSuggestion } from "@gomsoon/protocol";
 import { promptSuggestions } from "../api";
-import { activeToken, chooseItem, splitDraft, taggedText, type PromptDraft } from "./prompt-choices";
+import { activeToken, chooseItem, draftText, editDraft, type PromptDraft } from "./prompt-choices";
 
 interface Props {
   sessionId: string;
@@ -17,7 +17,7 @@ interface Props {
 }
 
 export function PromptInput({ sessionId, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder }: Props) {
-  const { tags, text } = splitDraft(draft);
+  const text = draftText(draft);
   const [caret, setCaret] = useState<number | null>(null);
   const [index, setIndex] = useState(0);
   const [result, setResult] = useState<{ key: string; items: PromptSuggestion[]; error?: boolean }>();
@@ -84,13 +84,6 @@ export function PromptInput({ sessionId, provider, textareaRef, draft, onChange,
   }
 
   return <>
-    {tags.length > 0 && <div className="prompt-tags">{tags.map((tag, i) =>
-      <button type="button" key={i} aria-label={`Remove /${tag.name}`} onClick={() => {
-        restore.current = textareaRef.current?.selectionStart ?? 0;
-        const left = tags.filter((_, j) => j !== i);
-        onChange(taggedText(left, text));
-      }}>/{tag.name} ×</button>
-    )}</div>}
     {token && <div className="prompt-results" ref={menu} id={id} role="listbox" aria-label={kind === "file" ? "Files" : "Commands and skills"}>
       {!items.length && <div role="status">{!loaded ? "Searching…" : loaded.error ? "Cannot load suggestions." : "No matches"}</div>}
       {items.map((item, i) => <button type="button" key={item.name} role="option" id={id + i}
@@ -108,7 +101,7 @@ export function PromptInput({ sessionId, provider, textareaRef, draft, onChange,
       onChange={e => {
         setCaret(e.target.selectionStart);
         setIndex(0);
-        onChange(taggedText(tags, e.target.value));
+        onChange(editDraft(draft, e.target.value, e.target.selectionStart));
       }}
       onClick={e => setCaret(e.currentTarget.selectionStart)}
       onBlur={event => { if (!menu.current?.contains(event.relatedTarget)) setCaret(null); }}
@@ -137,7 +130,7 @@ export function PromptInput({ sessionId, provider, textareaRef, draft, onChange,
           const box = e.currentTarget;
           box.setRangeText("\n", box.selectionStart, box.selectionEnd, "end");
           setCaret(null);
-          onChange(taggedText(tags, box.value));
+          onChange(editDraft(draft, box.value, box.selectionStart));
         } else if (action === "default" || action === "opposite") {
           e.preventDefault();
           onSubmit(action === "opposite");
