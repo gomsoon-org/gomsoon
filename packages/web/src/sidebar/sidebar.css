@@ -1074,3 +1074,16 @@ input:focus-visible {
   background: rgba(16, 163, 127, 0.22);
   color: var(--ink-strong);
 }
+
+.sb-menu-item.sb-remove-project { color: #ff9485; }
+.sb-more-btn.sb-archive-btn { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .sb-row:hover .sb-archive-btn {
+    display: inline-flex;
+    width: 26px;
+    height: 26px;
+    right: 24px;
+    padding: 0;
+  }
+  .sb-row:hover:has(.sb-archive-btn) .sb-session-status { margin-right: 52px; }
+}

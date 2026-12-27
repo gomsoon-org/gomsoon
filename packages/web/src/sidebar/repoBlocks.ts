@@ -29,12 +29,6 @@ export function gitPlaces(
   return places;
 }
 
-/** How a project's menu offers to take it off the list, if it does. */
-export function archiveLabel(place: GitPlace | undefined): string | null {
-  if (place?.managed) return "Archive worktree";
-  return place?.git?.linked ? "Remove from list" : null;
-}
-
 export type SidebarBlock<G> =
   | { kind: "project"; id: string; group: G }
   | { kind: "repository"; id: string; name: string; groups: G[] };
@@ -87,4 +81,15 @@ export function projectOrder<G extends { project: { id: string } }>(
 export function branchLabel({ git }: { git: WorkspaceGit }, folderName: string): string {
   const branch = git.branch ?? "No branch";
   return git.root ? branch : `${branch} · ${folderName}`;
+}
+
+/** Include empty checkouts even if the current display settings hide them. */
+export function projectWorkspaceIds(
+  home: string,
+  projects: readonly { id: string }[],
+  places: ReadonlyMap<string, GitPlace>,
+): string[] {
+  const repositoryId = places.get(home)?.git?.repositoryId;
+  if (!repositoryId) return [home];
+  return projects.filter(p => places.get(p.id)?.git?.repositoryId === repositoryId).map(p => p.id);
 }

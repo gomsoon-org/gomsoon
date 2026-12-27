@@ -173,3 +173,12 @@ it("renders the same right-hand status in Pinned and Projects", () => {
     expect(html).not.toContain("sb-age");
   }
 });
+
+it("offers the desktop archive shortcut for project and recent chats and leaves it off the phone", () => {
+  const controller = makeController([]);
+  const props = { controller, onArchiveChat() {} };
+  const desktop = renderToStaticMarkup(<Sidebar {...props} />);
+  expect(desktop).toContain('aria-label="Archive Fix OAuth refresh"');
+  expect(desktop).toContain('aria-label="Archive Draft launch email"');
+  expect(renderToStaticMarkup(<Sidebar {...props} mobileOpen />)).not.toContain("sb-archive-btn");
+});

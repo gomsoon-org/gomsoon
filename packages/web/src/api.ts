@@ -163,7 +163,7 @@ async function sendRequest<T>(path: string, init?: RequestInit, timeoutMs?: numb
     } catch {
       // ignore non-json error body
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: res.status });
   }
   return (await res.json()) as T;
 }
@@ -1131,6 +1131,27 @@ export async function resumeInterruptedChat(sessionId: string): Promise<void> {
     body: "{}",
   });
 }
+
+export interface RemovalPreview {
+  chats: number;
+  running: number;
+  remove: number;
+  keep: number;
+  token: string;
+}
+
+function archiveRequest<T = { ok: true }>(action: string, body: object) {
+  return requestJson<T>(`/api/archive/${action}`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export const previewRemoval = (workspaceIds: string[]) =>
+  archiveRequest<RemovalPreview>("preview", { workspaceIds });
+export const removeProject = (workspaceIds: string[], token: string) =>
+  archiveRequest("remove", { workspaceIds, token });
+export const archiveChat = (sessionId: string, stop: boolean) =>
+  archiveRequest("chat", { sessionId, stop });
+export const restoreArchivedChat = (sessionId: string) =>
+  archiveRequest("restore", { sessionId });
 
 export function browseFolders(path?: string, offset = 0) {
   const params = new URLSearchParams({ offset: String(offset) });

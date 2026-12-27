@@ -1,3 +1,5 @@
+import { useArchiveActions } from "./components/ArchiveActions";
+
 import type { PromptDraft } from "./components/prompt-choices";
 import { FolderPicker } from "./components/FolderPicker";
 import { folderPath } from "./components/folder-choices";
@@ -32,11 +34,9 @@ import { createAccountsStore } from "./accounts/accounts-store";
 import { WorkspaceAccountOrderModal } from "./accounts/WorkspaceAccountOrderModal";
 import {
   accountsApi,
-  archiveChatSession,
   moveChatSession,
   deleteChat,
   deletionFolder,
-  archiveSession,
   cancelChatTurn,
   connectDaemonWs,
   createChatSession,
@@ -60,11 +60,9 @@ import {
   sendFollowUpAction,
   updateChatSettings,
   subscribeRemoteHost,
-  unarchiveSession,
   type DaemonWsClient,
   type StoredRemoteHost,
   type TerminalWsEvent,
-  restoreChatSession,
 } from "./api";
 import { subscribePairingDeepLinks } from "./pairing-deeplink";
 import { useBackHandler } from "./lib/back-stack";
@@ -283,7 +281,6 @@ export function App() {
   const [confirmingDeepLinkPair, setConfirmingDeepLinkPair] = useState(false);
   const pendingDeepLinkLockRef = useRef(false);
   const knownPairedDeviceIdsRef = useRef<Set<string> | null>(null);
-  const [lastArchived, setLastArchived] = useState<{ id: string } | null>(null);
 
   const deletePreviewSeq = useRef(0);
   const scanSeqRef = useRef(0);
@@ -330,6 +327,10 @@ export function App() {
         if (list) setListPartial(false);
       }),
   );
+  const archives = useArchiveActions(
+    () => activeHostKeyRef.current ? sessionList.restart() : void loadStateFromHttp(),
+    id => chatSessionsMap[id]?.title ?? importedSessions.find(s => s.id === id)?.title ?? "this chat",
+  );
   const forgetChat = useCallback((id: string) => {
     failedSends.succeeded(id);
     setDeleted(prev => new Set(prev).add(id));
@@ -338,7 +339,7 @@ export function App() {
     setChatSessionsMap(({ [id]: _removed, ...rest }) => rest);
     setDraftsBySession(({ [id]: _removed, ...rest }) => rest);
     setOpenedRunChatId(prev => prev === id ? null : prev);
-    setLastArchived(prev => prev?.id === id ? null : prev);
+    archives.forget(id);
     setUnreadable([id], false);
   }, [failedSends, setUnreadable]);
 
@@ -363,6 +364,10 @@ export function App() {
   );
 
   const importedCatalog = useMemo<SidebarCatalog>(() => {
+    const projects = workspaces.filter(ws => !ws.archivedAt);
+    const projectIds = new Set(projects.map(ws => ws.id));
+    // Removed projects no longer have a heading. Keep their archived chats in Recents.
+    const archivedProject = (id?: string | null) => id && projectIds.has(id) ? id : null;
     const activeEntries = unifiedSessions.map((session) => ({
       id: session.id,
       projectId: session.projectId,
@@ -378,7 +383,7 @@ export function App() {
       .filter(session => session.archivedAt && !session.importedAt && !activeIds.has(session.sessionId))
       .map(session => ({
         id: session.sessionId,
-        projectId: session.projectId ?? null,
+        projectId: archivedProject(session.projectId),
         name: session.title,
         parentId: session.parentSessionId,
         status: sidebarStatus({ ...session, pendingPermissionCount: session.pendingPermissions.length }),
@@ -391,7 +396,7 @@ export function App() {
       .filter((session) => session.archivedAt !== null && !activeIds.has(session.id))
       .map((session) => ({
         id: session.id,
-        projectId: session.workspaceId,
+        projectId: archivedProject(session.workspaceId),
         name: session.title,
         status: "idle" as const,
         archived: true,
@@ -399,7 +404,7 @@ export function App() {
         updatedAt: session.updatedAt,
       }));
     return {
-      projects: workspaces.map((ws) => ({
+      projects: projects.map((ws) => ({
         id: ws.id,
         name: ws.name,
         path: ws.cwd,
@@ -489,8 +494,8 @@ export function App() {
     if (!wsId) return null;
     const workspace = workspaces.find((w) => w.id === wsId);
     if (workspace) return workspace;
-    if (selectedLiveSession?.projectId !== null) return null;
-    // Private execution folders never enter the project catalog.
+    if (!selectedLiveSession || (selectedLiveSession.projectId !== null && !selectedLiveSession.archivedAt)) return null;
+    // Private and removed folders have no project to attach the transcript to.
     return {
       id: wsId,
       name: "Recents",
@@ -582,7 +587,7 @@ export function App() {
       helloSeenRef.current = false;
       setSettledGeneration(null);
       setUnreadableChats(new Set());
-      setLastArchived(null);
+      archives.reset();
       setOpenScheduleId(null);
       setOpenedRunChatId(null);
       setProviderCatalogs([]);
@@ -1015,7 +1020,6 @@ export function App() {
         setBanner({ kind: "success", text: summaryText });
         setDialogOpen(false);
       }
-      setLastArchived(null);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1206,73 +1210,6 @@ export function App() {
     [hydratableSessionId],
   );
 
-  const handleArchive = useCallback(
-    async (sessionId: string) => {
-      try {
-        if (chatSessionsMap[sessionId] && !chatSessionsMap[sessionId]?.importedAt) {
-          const archived = await archiveChatSession(sessionId);
-          setChatSessionsMap(prev => mergeNewerSessionSnapshot(prev, archived));
-          setLastArchived({ id: sessionId });
-          setBanner({ kind: "info", text: `Archived "${archived.title}".` });
-          return;
-        }
-        const archived = await archiveSession(sessionId);
-        setLastArchived(archived);
-        setBanner({
-          kind: "info",
-          text: `Archived "${archived.title}".`,
-        });
-        await loadStateFromHttp();
-      } catch (err) {
-        setBanner({
-          kind: "error",
-          text: `Archive failed: ${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-    },
-    [loadStateFromHttp, chatSessionsMap],
-  );
-
-  const handleRestoreChat = useCallback(async (sessionId: string) => {
-    try {
-      const restored = await restoreChatSession(sessionId);
-      setLastArchived(null);
-      setBanner({ kind: "success", text: `Restored "${restored.title}".` });
-      setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, restored));
-    } catch (err) {
-      setBanner({
-        kind: "error",
-        text: `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
-  }, []);
-
-  const handleRestoreSession = useCallback(
-    async (sessionId: string) => {
-      if (chatSessionsMap[sessionId] && !chatSessionsMap[sessionId]?.importedAt) {
-        return handleRestoreChat(sessionId);
-      }
-      try {
-        const restored = await unarchiveSession(sessionId);
-        sidebarController.selectWorkspace(restored.id);
-        handleSelectWorkspace();
-        setLastArchived(null);
-        setBanner({ kind: "success", text: `Restored "${restored.title}".` });
-        await loadStateFromHttp();
-      } catch (err) {
-        setBanner({
-          kind: "error",
-          text: `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-    },
-    [loadStateFromHttp, sidebarController, chatSessionsMap, handleRestoreChat, handleSelectWorkspace],
-  );
-
-  const handleUndoArchive = useCallback(async () => {
-    if (!lastArchived) return;
-    await handleRestoreSession(lastArchived.id);
-  }, [lastArchived, handleRestoreSession]);
 
   const handleCloseMobile = useCallback(() => setMobileOpen(false), []);
 
@@ -1478,14 +1415,14 @@ export function App() {
           });
       }}
       onNewChat={() => void handleNewChatInWorkspace(null)}
-      onArchiveRecent={handleArchive}
+      onArchiveChat={archives.archive}
       onDeleteChat={openDeletion}
       onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
       places={worktrees.places}
       onNewWorktreeChat={(id) => void handleNewChatInWorkspace(id, true)}
       onNewWorktree={worktrees.openNewWorktree}
-      onArchiveWorkspace={(workspaceId) => void worktrees.archive(workspaceId)}
-      onRestoreWorkspace={(id) => void handleRestoreSession(id)}
+      onRemoveProject={archives.preview}
+      onRestoreWorkspace={(id) => void archives.restore(id)}
       onOpenWorkspaceAccountOrder={
         activeRemoteHost === null && !nativeMobile ? handleOpenWorkspaceAccountOrder : undefined
       }
@@ -1523,7 +1460,6 @@ export function App() {
           onConfirm={async trash => {
             const outcome = await deleteChat(pendingDelete.id, trash);
             forgetChat(pendingDelete.id);
-            setLastArchived(null);
             const text = {
               kept: "Chat deleted. All files kept.",
               trashed: "Chat deleted. Original folder moved to Trash.",
@@ -1546,7 +1482,6 @@ export function App() {
             className="gm-ghost-btn"
             onClick={() => {
               setBanner(null);
-              setLastArchived(null);
             }}
           >
             Dismiss
@@ -1626,17 +1561,11 @@ export function App() {
               >
                 <span>{banner.text}</span>
                 <div style={{ display: "flex", gap: 8 }}>
-                  {lastArchived && (
-                    <button type="button" className="gm-ghost-btn" onClick={handleUndoArchive}>
-                      Undo
-                    </button>
-                  )}
                   <button
                     type="button"
                     className="gm-ghost-btn"
                     onClick={() => {
                       setBanner(null);
-                      setLastArchived(null);
                     }}
                   >
                     Dismiss
@@ -1655,7 +1584,7 @@ export function App() {
                 <button
                   type="button"
                   className="gm-ghost-btn"
-                  onClick={() => void handleRestoreSession(selectedImportedRecord.id)}
+                  onClick={() => void archives.restore(selectedImportedRecord.id)}
                 >
                   Restore
                 </button>
@@ -1664,10 +1593,7 @@ export function App() {
 
             {activeView === "workspace" &&
               selectedLiveSession?.archivedAt &&
-              !selectedImportedRecord &&
-              // A chat whose workspace is gone, such as with a deleted worktree, has nowhere to go back to.
-              (selectedLiveSession.projectId === null ||
-                workspaces.some((w) => w.id === selectedLiveSession.workspaceId)) && (
+              !selectedImportedRecord && (
                 <div
                   className="gm-banner info"
                   role="status"
@@ -1686,7 +1612,7 @@ export function App() {
                   <button
                     type="button"
                     className="gm-ghost-btn"
-                    onClick={() => void handleRestoreChat(selectedLiveSession.sessionId)}
+                    onClick={() => void archives.restore(selectedLiveSession.sessionId)}
                   >
                     Restore
                   </button>
@@ -1736,7 +1662,6 @@ export function App() {
                 }
                 sessionLoading={sessionLoading}
                 sendError={sendError}
-                isImported={Boolean(selectedUnified?.isImported || selectedImportedRecord)}
                 wsClient={wsClientRef.current}
                 wsConnected={wsConnected}
                 connectionReady={connectionSettled}
@@ -1753,7 +1678,8 @@ export function App() {
                 accountsStore={accountsStore}
                 isRemoteHost={activeRemoteHost !== null}
                 onOpenAccountSettings={handleOpenAccountSettings}
-                onArchiveSession={handleArchive}
+                isImported={Boolean(selectedUnified?.isImported || selectedImportedRecord)}
+                onArchiveSession={isMobileViewport ? undefined : archives.archive}
                 sidebarCollapsed={desktopSidebarCollapsed}
                 onToggleSidebar={() => setDesktopSidebarCollapsed((v) => !v)}
               />
@@ -2035,6 +1961,7 @@ export function App() {
         />
       )}
       <PluginConsent />
+      {archives.dialogs}
       <PluginToasts />
     </>
   );
