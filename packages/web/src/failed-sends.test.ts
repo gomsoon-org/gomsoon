@@ -37,3 +37,10 @@ describe("withoutSentDraft", () => {
     expect(withoutSentDraft(typed, "a", "go")).toBe(typed);
   });
 });
+
+it("clears only the tagged draft sent with the current provider's syntax", () => {
+  const drafts = { a: { text: "Check it", tags: [{ name: "review", kind: "skill" as const }] } };
+  expect(withoutSentDraft(drafts, "a", "$review\nCheck it", "codex")).toEqual({ a: "" });
+  expect(withoutSentDraft(drafts, "a", "$review\nCheck it", "claude")).toBe(drafts);
+  expect(withoutSentDraft(drafts, "a", "/review\nCheck it", "claude")).toEqual({ a: "" });
+});
