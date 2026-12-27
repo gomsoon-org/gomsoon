@@ -734,6 +734,21 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       },
     },
     {
+      name: "set_session_title",
+      description: "Set this chat's title only. After reading an assigned ticket, use its ID and exact title with ticket=true. Otherwise use only when the user asks to rename this chat.",
+      inputSchema: object({
+        title: text("New chat title"),
+        ticket: { type: "boolean", description: "Ticket title, never overrides a manual title" },
+      }, ["title"]),
+      check: (args) => {
+        if (!String(args["title"]).trim()) throw new AgentToolError("'title' is empty");
+      },
+      preview: (args) => ({ summary: "Rename this chat to " + oneLine(String(args["title"])) }),
+      handler: async (args, context) => ({
+        renamed: await chat.setSessionTitle(context.callerSessionId, String(args["title"]), args["ticket"] === true),
+      }),
+    },
+    {
       name: "rename_workspace",
       description: "Change a workspace's display name.",
       inputSchema: object({ workspaceId: WORKSPACE_ID, name: text("New name") }, [

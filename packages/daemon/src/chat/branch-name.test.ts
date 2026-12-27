@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { generateBranchName } from "./branch-name.js";
+import { generateNames } from "./branch-name.js";
 
 // The CLI sees the same account, a separate working folder and one message on stdin.
 const cli = `
@@ -29,11 +29,11 @@ it.each([
   ["gemini", ["--acp"]],
   ["antigravity", []],
 ] as const)("uses %s in a separate one-shot call (%j)", async (provider, prefix) => {
-  const result = await generateBranchName(provider, {
+  const result = await generateNames(provider, {
     binaryPath: process.execPath,
     prefixArgs: ["-e", cli, "--", ...prefix],
     model: "selected-model",
-    env: { ACCOUNT: "account-one", PROVIDER: provider, REPO: process.cwd(), GOMSOON_MCP_TOKEN: "test" },
-  }, "example task\nsecond line", new AbortController().signal);
-  expect(result).toBe("account-one");
+    env: { ACCOUNT: JSON.stringify({ title: "Example task", branch: "example-task" }), PROVIDER: provider, REPO: process.cwd(), GOMSOON_MCP_TOKEN: "test" },
+  }, "example task\nsecond line", new AbortController().signal, true);
+  expect(result).toEqual({ title: "Example task", branch: "example-task" });
 });

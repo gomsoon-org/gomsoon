@@ -1141,6 +1141,7 @@ import { basename } from "node:path";
 
 const args = process.argv.slice(2);
 const accountId = basename(process.env.CODEX_HOME || "");
+if (process.argv.includes("--ephemeral")) process.exit(0); // Standalone naming process.
 appendFileSync(${JSON.stringify(codexExecLog)}, JSON.stringify({ accountId, args }) + "\\n");
 
 if (accountId === "codex-1") {

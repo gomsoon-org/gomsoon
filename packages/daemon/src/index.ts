@@ -133,6 +133,7 @@ import {
   type TurnRouterOptions,
 } from "./accounts/index.js";
 import { attachmentErrorResult, handleAttachmentApi } from "./attachments/routes.js";
+import { generateNames } from "./chat/branch-name.js";
 import { AttachmentError } from "./attachments/store.js";
 import {
   ChatRuntimeManager,
@@ -2193,6 +2194,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (!made.created) throw new Error("Expected a new worktree");
       return made.workspace;
     },
+    generateNames,
     prepareBranchNaming: (workspaceId) => worktrees!.prepareBranchNaming(workspaceId),
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
     isRemoving: removing.has,
