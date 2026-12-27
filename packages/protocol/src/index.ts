@@ -861,6 +861,7 @@ export const ChatSessionStateSchema = z.object({
   activeAccountId: AccountIdSchema.nullable().optional(),
   nativeAccountId: AccountIdSchema.nullable().optional(),
   title: z.string().min(1),
+  titleSource: z.enum(["prompt", "generated", "manual", "ticket", "provider"]).optional(),
   cwd: z.string(),
   model: z.string().min(1).optional(),
   mode: PermissionModeSchema.default("auto"),

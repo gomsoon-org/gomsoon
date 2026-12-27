@@ -33,6 +33,8 @@ const FAKE_CLAUDE = `#!/usr/bin/env node
 import { appendFileSync, existsSync } from "node:fs";
 import readline from "node:readline";
 const argv = process.argv.slice(2);
+// The standalone title process has no MCP server and is not a chat launch.
+if (argv.includes("--no-session-persistence")) process.exit(0);
 const at = argv.indexOf("--mcp-config");
 const config = at >= 0 ? JSON.parse(argv[at + 1]) : null;
 const server = config?.mcpServers?.gomsoon ?? null;
@@ -1116,6 +1118,19 @@ describe("built-in agent tools", () => {
     });
     expect(result.text).toContain("no longer waiting");
     expect((await session(h, caller)).pendingPermissions).toEqual([]);
+  });
+
+  it("renames only the caller and keeps a manual title over a ticket", async () => {
+    const h = await start();
+    const caller = await chat(h, "claude");
+    const other = await chat(h, "claude");
+    const original = (await session(h, other)).title;
+    await callTool(h, caller, "set_session_title", { title: "#123 Fix login", ticket: true });
+    expect((await session(h, caller)).title).toBe("#123 Fix login");
+    await callTool(h, caller, "set_session_title", { title: "My title" });
+    await callTool(h, caller, "set_session_title", { title: "#124 Later", ticket: true });
+    expect((await session(h, caller)).title).toBe("My title");
+    expect((await session(h, other)).title).toBe(original);
   });
 
   it("manages workspaces, providers and terminals", async () => {

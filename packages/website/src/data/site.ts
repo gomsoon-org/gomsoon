@@ -23,6 +23,15 @@ export const RELEASES: Release[] = [
     ],
   },
   {
+    version: "0.1.13",
+    date: "2026-12-27",
+    summary: "Resize the left sidebar on your Mac.",
+    changes: [
+      "Drag the right edge of the sidebar to see longer chat titles or give the conversation more room.",
+      "Gomsoon remembers the width across projects and restarts. Double-click the edge to restore the default width.",
+    ],
+  },
+  {
     version: "0.1.12",
     date: "2026-12-27",
     summary: "Choose where a chat runs and resume interrupted work.",
