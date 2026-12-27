@@ -38,6 +38,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (msg.type !== "user") return;
   appendFileSync(${JSON.stringify(runLog)}, "run\\n");
   if (line.includes("Resume the interrupted task")) return done();
+  if (line.includes("palette")) text("### Q8. Color\\n- **G** — Gray\\n- **H** — Blue");
   if (line.includes("choice")) text("Which project should I use?");
   if (line.includes("hang")) return text("Half of the answer");
   if (line.includes("ask")) return out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" } } });
@@ -369,6 +370,22 @@ describe("shared sidebar results", () => {
     expect(runtime.peekSession(sessionId)?.sidebarOutcome).toBeUndefined();
     await runtime.dispose();
     expect((await start()).peekSession(sessionId)?.sidebarOutcome).toBeUndefined();
+  });
+
+  it("keeps an off-screen decision pending through a read until the next turn", async () => {
+    const { start } = await setup();
+    const runtime = await start();
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "palette" });
+    await runtime.waitForIdle(sessionId);
+    expect(runtime.listSidebarSummaries()[0]?.sidebarOutcome).toBe("needs_input");
+    await runtime.markResultSeen(sessionId);
+    expect(runtime.peekSession(sessionId)?.sidebarOutcome).toBe("needs_input");
+    await runtime.sendTurn(sessionId, { prompt: "H" });
+    expect(runtime.peekSession(sessionId)?.status).toBe("running");
+    expect(runtime.peekSession(sessionId)?.sidebarOutcome).toBeUndefined();
+    await runtime.waitForIdle(sessionId);
+    expect(runtime.listSidebarSummaries()[0]?.sidebarOutcome).toBe("done");
   });
 
   it("keeps questions until answered and skips unread results on screen", async () => {
