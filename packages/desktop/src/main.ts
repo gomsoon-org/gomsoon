@@ -2,9 +2,10 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { app, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor, safeStorage, shell } from "electron";
 import { resolveGomsoonHome, startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
 import { configureGuestRuntime } from "@gomsoon/daemon/dist/team/guest.js";
+import { APP_DISPLAY_NAME, buildMacMenuTemplate } from "./app-menu.js";
 import { openLocalLink } from "./local-links.js";
 import { openOutside } from "./external-links.js";
 import { logToFile } from "./log-file.js";
@@ -18,6 +19,7 @@ import { linkKind } from "./team/invite.js";
 import { peerWindow } from "./team/peer-window.js";
 import { startShared, type Shared, type SharedUpdate } from "./team/wiring.js";
 import { startMacUpdates } from "./update-wiring.js";
+import type { MacUpdater } from "./updater.js";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 /** After this long without input, or once the screen is locked, the user is not at the Mac. */
@@ -30,6 +32,7 @@ let pendingTargetFragment: string | undefined;
 /** A team link holds an invite secret: it goes to the team side only, never into the app's page. */
 let pendingTeamLink: string | undefined;
 let shared: Shared | undefined;
+let macUpdater: MacUpdater | undefined;
 let quitting = false;
 let cleanupDone = false;
 
@@ -171,6 +174,10 @@ app.on("open-url", (event, url) => {
 logToFile(join(resolveGomsoonHome(), "logs"));
 
 app.whenReady().then(async () => {
+  if (process.platform === "darwin") {
+    app.setAboutPanelOptions({ applicationName: APP_DISPLAY_NAME, applicationVersion: app.getVersion() });
+    Menu.setApplicationMenu(Menu.buildFromTemplate(buildMacMenuTemplate({ onRestart: restartApp })));
+  }
   hydrateGuiProcessPath();
   configureGuestRuntime({
     resources: app.isPackaged ? join(process.resourcesPath, "team") : join(currentDir, "native", "team"),
@@ -202,7 +209,7 @@ app.whenReady().then(async () => {
   powerMonitor.on("suspend", () => runningDaemon?.userLeftMac());
   // Only a packaged build has a version and a signature that a release can replace.
   if (app.isPackaged) {
-    startMacUpdates({ appOrigin: `http://127.0.0.1:${runningDaemon.port}`, beforeInstall: shutDownDaemon });
+    macUpdater = startMacUpdates({ appOrigin: `http://127.0.0.1:${runningDaemon.port}`, beforeInstall: shutDownDaemon });
   }
   // Started at login, the app only runs schedules until someone opens it or follows a link.
   if (!startedAtLogin(app) || pendingDeepLinkUrl || pendingTargetFragment || pendingTeamLink) {
@@ -281,6 +288,19 @@ async function shutDownDaemon(): Promise<void> {
   }
   runningDaemon = undefined;
   cleanupDone = true;
+}
+
+function restartApp(): void {
+  if (quitting) return;
+  quitting = true;
+  if (macUpdater?.state().status === "ready") {
+    void macUpdater.install();
+    return;
+  }
+  void shutDownDaemon().finally(() => {
+    app.relaunch();
+    app.quit();
+  });
 }
 
 app.on("before-quit", (event) => {

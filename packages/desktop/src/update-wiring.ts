@@ -1,7 +1,7 @@
 import { app, autoUpdater, BrowserWindow, ipcMain, net, type IpcMainInvokeEvent } from "electron";
 import electronUpdater from "electron-updater";
 import { RELEASES_URL } from "@gomsoon/protocol";
-import { createMacUpdater } from "./updater.js";
+import { createMacUpdater, type MacUpdater } from "./updater.js";
 
 const CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
@@ -11,7 +11,7 @@ export interface UpdateWiringOptions {
   beforeInstall(): Promise<void>;
 }
 
-export function startMacUpdates({ appOrigin, beforeInstall }: UpdateWiringOptions): void {
+export function startMacUpdates({ appOrigin, beforeInstall }: UpdateWiringOptions): MacUpdater {
   const updater = createMacUpdater({
     currentVersion: app.getVersion(),
     async fetchReleases() {
@@ -44,4 +44,5 @@ export function startMacUpdates({ appOrigin, beforeInstall }: UpdateWiringOption
 
   void updater.check();
   setInterval(() => void updater.check(), CHECK_INTERVAL_MS).unref();
+  return updater;
 }

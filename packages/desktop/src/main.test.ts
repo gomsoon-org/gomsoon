@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MenuItemConstructorOptions } from "electron";
 import { formatTeamLink } from "./team/invite.js";
 
 const userData = "/Users/dev/app-data";
@@ -33,6 +34,8 @@ interface Launch {
   team?: "off" | "throws" | "cannot host";
   /** Where the app keeps its own files; nothing is there unless a test says where. */
   userData?: string;
+  isPackaged?: boolean;
+  updateReady?: boolean;
 }
 
 /** Loads the app's entry point afresh. It does nothing more until `ready` is called. */
@@ -44,13 +47,23 @@ async function launch(options: Launch = {}) {
 
   // No way to register a protocol handler: trying to would fail the test.
   const app = Object.assign(new EventEmitter(), {
-    isPackaged: false,
+    isPackaged: !!options.isPackaged,
     whenReady: () => ready,
     getPath: () => options.userData ?? userData,
     getVersion: () => "0.0.0",
+    setAboutPanelOptions: vi.fn(),
     focus: vi.fn(),
+    relaunch: vi.fn(),
     quit: vi.fn(),
   });
+  let menuTemplate: MenuItemConstructorOptions[] | undefined;
+  const Menu = {
+    buildFromTemplate: vi.fn((template: MenuItemConstructorOptions[]) => {
+      menuTemplate = template;
+      return { template };
+    }),
+    setApplicationMenu: vi.fn(),
+  };
   class Window extends EventEmitter {
     /** The hidden team window is one of these too, and always open. */
     static getAllWindows = () => [{}, ...windows];
@@ -117,8 +130,15 @@ async function launch(options: Launch = {}) {
     return options.team === "off" ? undefined : team;
   });
 
+  const updater = {
+    state: () => (options.updateReady ? { status: "ready" as const, version: "0.2.0" } : { status: "idle" as const }),
+    subscribe: () => () => {},
+    check: vi.fn(async () => {}),
+    install: vi.fn(async () => {}),
+  };
+
   vi.doMock("electron", () => ({
-    app, BrowserWindow: Window, powerMonitor, safeStorage, Notification,
+    app, BrowserWindow: Window, Menu, powerMonitor, safeStorage, Notification,
     ipcMain: { handle: (channel: string, handler: (event: unknown, message: unknown) => unknown) => void handlers.set(channel, handler) },
     dialog: { showOpenDialog: open, showErrorBox: vi.fn(), showSaveDialog: save },
     shell: { openExternal: vi.fn() },
@@ -131,13 +151,16 @@ async function launch(options: Launch = {}) {
   vi.doMock("./path-hydrate.js", () => ({ hydrateGuiProcessPath: () => {} }));
   vi.doMock("./login-item.js", () => ({ loginItemFor: () => ({}), startedAtLogin: () => !!options.atLogin }));
   vi.doMock("./notification-permission.js", () => ({ systemPermission: () => () => options.permission ?? "allowed" }));
-  vi.doMock("./update-wiring.js", () => ({ startMacUpdates: () => expect.unreachable() }));
+  vi.doMock("./update-wiring.js", () => ({
+    startMacUpdates: () => (options.isPackaged ? updater : expect.unreachable()),
+  }));
   vi.doMock("./team/peer.js", () => ({ startTeam }));
   vi.doMock("./team/peer-window.js", () => ({ peerWindow: () => engine }));
   await import("./main.js");
 
   return {
-    app, daemon, team, startTeam, windows, powerMonitor, safeStorage, engine, stopServing, save, shown, open,
+    app, Menu, daemon, team, startTeam, updater, windows, powerMonitor, safeStorage, engine, stopServing, save, shown, open,
+    menuTemplate: () => menuTemplate,
     /** The page turning the notification sound on or off. */
     setSound: (enabled: boolean) =>
       handlers.get("gomsoon:set-notification-sound")!({ senderFrame: windows[0]!.webContents.mainFrame }, enabled),
@@ -285,6 +308,44 @@ describe("waking and quitting", () => {
     app.powerMonitor.emit("resume");
     expect(app.team.reconnectNow).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(app.app.quit).toHaveBeenCalled());
+  });
+
+  it("sets the Gomsoon app menu and restarts cleanly after shutting down the daemon", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const order: string[] = [];
+    const app = await launch();
+    app.daemon.close.mockImplementation(async () => { order.push("daemon.close"); });
+    app.app.relaunch.mockImplementation(() => { order.push("app.relaunch"); });
+    app.app.quit.mockImplementation(() => { order.push("app.quit"); });
+    await app.ready();
+
+    expect(app.app.setAboutPanelOptions).toHaveBeenCalledWith({
+      applicationName: "Gomsoon",
+      applicationVersion: "0.0.0",
+    });
+    expect(app.Menu.setApplicationMenu).toHaveBeenCalledOnce();
+    const submenu = app.menuTemplate()![0]!.submenu as MenuItemConstructorOptions[];
+    const restartItem = submenu.find((item) => item.label === "Restart Gomsoon")!;
+    expect(restartItem.accelerator).toBe("Alt+Command+R");
+
+    // Repeated clicks while shutting down only trigger one relaunch.
+    restartItem.click?.({} as never, undefined, {} as never);
+    restartItem.click?.({} as never, undefined, {} as never);
+    await vi.waitFor(() => expect(app.app.quit).toHaveBeenCalledOnce());
+    expect(app.team.close).toHaveBeenCalledOnce();
+    expect(order).toEqual(["daemon.close", "app.relaunch", "app.quit"]);
+  });
+
+  it("installs a ready update instead of relaunching directly on Restart Gomsoon", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const app = await launch({ isPackaged: true, updateReady: true });
+    await app.ready();
+
+    const submenu = app.menuTemplate()![0]!.submenu as MenuItemConstructorOptions[];
+    const restartItem = submenu.find((item) => item.label === "Restart Gomsoon")!;
+    restartItem.click?.({} as never, undefined, {} as never);
+    expect(app.updater.install).toHaveBeenCalledOnce();
+    expect(app.app.relaunch).not.toHaveBeenCalled();
   });
 });
 
