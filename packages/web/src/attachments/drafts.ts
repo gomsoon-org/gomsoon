@@ -98,6 +98,18 @@ export class AttachmentDrafts {
     for (const item of added) this.enqueue(item.id);
   }
 
+  /** A sent attachment already belongs to the chat. Removing its chip must leave the file there. */
+  restore(sessionId: string, files: readonly ChatAttachment[]): void {
+    const current = this.items(sessionId);
+    const ids = new Set(current.map(item => item.id));
+    const added = files.filter(file => !ids.has(file.id));
+    if (!added.length) return;
+    this.setList(sessionId, [
+      ...current,
+      ...added.map((file): ComposerItem => ({ ...file, status: "done", progress: 1 })),
+    ]);
+  }
+
   retry(sessionId: string, id: string): void {
     const entry = this.entries.get(id);
     if (!entry) return;
@@ -108,7 +120,10 @@ export class AttachmentDrafts {
 
   remove(sessionId: string, id: string): void {
     const entry = this.entries.get(id);
-    if (!entry) return;
+    if (!entry) {
+      this.release(sessionId, [id]);
+      return;
+    }
     entry.abort.abort();
     // A request still on its way may create the file after this; the upload removes it again
     // when that request ends.

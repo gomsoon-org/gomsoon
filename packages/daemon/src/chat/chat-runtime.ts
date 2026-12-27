@@ -1,3 +1,4 @@
+import { applyRewind, journal, prepareRewind, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
 import { asksForReply } from "./reply-status.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -16,6 +17,7 @@ import {
   privateWorkspaceId,
   type AccountSwitchedNotice,
   type AccountSwitchedWsEvent,
+  type RewindChatRequest,
   type ChatMessage,
   type ChatSessionProvider,
   type ChatSessionState,
@@ -326,6 +328,7 @@ interface TurnInput {
 interface ActiveTurnRun {
   steer?: (prompt: string) => Promise<"accepted" | "unsupported" | "unknown">;
   input?: TurnInput;
+  anchor?: Anchor;
   /** Bound to the first launch, never to a quota retry or a different account. */
   onFirstLaunch?: (launch: NamingLaunch) => void;
   turnId: string;
@@ -1043,6 +1046,7 @@ export class ChatRuntimeManager {
         delete sanitized.restartRecovery;
       }
       if (sess.status !== sanitized.status) sanitized.sidebarOutcome = "failed";
+      restoreJournal(sanitized, journal(sess));
       this.sessions.set(sanitized.sessionId, sanitized);
     }
   }
@@ -1070,6 +1074,7 @@ export class ChatRuntimeManager {
             continue;
           }
           const session = ChatSessionStateSchema.parse(data);
+          restoreJournal(session, data.rewindHistory);
           if (session.projectId === undefined) session.projectId = session.workspaceId;
           // A crash can leave a draft plus a completed reservation. Never
           // create or adopt a directory from a pending (path-only) reservation.
@@ -1278,7 +1283,7 @@ export class ChatRuntimeManager {
   private persistSession(state: ChatSessionState, beforeCommit?: () => void): Promise<void> {
     const filePath = this.sessionFilePath(state.sessionId);
     if (!filePath) return Promise.resolve();
-    const snapshot = cloneState(state);
+    const snapshot = { ...cloneState(state), rewindHistory: structuredClone(journal(state)) };
     const prev = this.sessionWriteQueues.get(state.sessionId) ?? Promise.resolve();
     const write = () => writeJsonAtomic0600(filePath, snapshot, beforeCommit);
     const next = prev.then(write, write);
@@ -1565,6 +1570,39 @@ export class ChatRuntimeManager {
       await saving;
       if (state.cwd !== next.cwd) this.allowedGrantsBySession.delete(sessionId);
       Object.assign(state, changes);
+    } finally {
+      this.moving.delete(sessionId);
+    }
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    return cloneState(state);
+  }
+
+  async rewind(sessionId: string, request: RewindChatRequest): Promise<ChatSessionState> {
+    const state = this.sessions.get(sessionId);
+    if (!state || !this.sessionFilePath(sessionId)) throw new ChatSessionNotFoundError(sessionId);
+    if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
+    if (this.disposed || this.isBusy(sessionId) || state.status !== "idle" || state.activeTurnId || state.restartRecovery ||
+        state.queue?.length || state.deliveryUnknown || state.pendingSteers?.length ||
+        state.pendingDirectoryChange || state.pendingProviderHandoff || state.pendingPermissions.length ||
+        state.quotaWait || this.options.isRemoving?.(state.cwd)) throw new ChatTurnConflictError(sessionId);
+    if (state.revision !== request.revision) throw new ChatRevisionConflictError(sessionId);
+    this.refuseShared(state.cwd);
+    this.launchDirectory(state);
+    const save = async () => {
+      const prepared = await prepareRewind(state, request, async () => {
+        const override = state.nativeAccountId && this.accountManager
+          ? await this.accountManager.prepareLaunchOverride(state.provider, state.nativeAccountId)
+          : undefined;
+        return this.resolveBinaryForProvider(state.provider, override);
+      });
+      await this.persistSession(prepared.next);
+      applyRewind(state, prepared);
+      this.allowedGrantsBySession.delete(sessionId);
+    };
+    const saving = save();
+    this.moving.set(sessionId, saving.catch(() => undefined));
+    try {
+      await saving;
     } finally {
       this.moving.delete(sessionId);
     }
@@ -2277,7 +2315,11 @@ export class ChatRuntimeManager {
       toolCalls: [],
       ...(files.length ? { attachments: files.map(toChatAttachment) } : {}),
     };
+    const priorJournal = journal(state);
+    const previousUndo = priorJournal?.undo;
+    if (priorJournal) delete priorJournal.undo;
     const undoSwitch = this.switchProvider(state, request.provider);
+    refreshControls(state);
     const assistantMessage: ChatMessage = {
       id: `msg-${randomUUID()}`,
       role: "assistant",
@@ -2341,6 +2383,8 @@ export class ChatRuntimeManager {
       state.quotaWait = null;
       state.messages = state.messages.filter((m) => m !== userMessage && m !== assistantMessage);
       undoSwitch?.();
+      if (priorJournal && previousUndo) priorJournal.undo = previousUndo;
+      refreshControls(state);
       delete state.restartRecovery;
       if (previousRecovery) state.restartRecovery = previousRecovery === "queued" ? "manual" : previousRecovery;
       this.bumpRevision(state);
@@ -2445,6 +2489,8 @@ export class ChatRuntimeManager {
       }
       if (state!.queue?.length && (state!.status === "error" ||
           (run.cancelled && run.cancelReason !== "daemon_restart"))) state!.queuePaused = true;
+      if (run.anchor && !run.cancelled && state!.status === "idle") recordAnchor(state!, run.anchor);
+      else refreshControls(state!);
       state!.activeTurnId = null;
       state!.updatedAt = new Date().toISOString();
       this.bumpRevision(state!);
@@ -3552,6 +3598,13 @@ export class ChatRuntimeManager {
     } else if (!execOpts.skipNativeResume && isValidNativeSessionId(state.nativeId)) {
       args.push("--resume", state.nativeId);
     }
+    const resumeAt = journal(state)?.resumeAt;
+    if (resumeAt && !execOpts.skipNativeResume) {
+      if (execOpts.claudeCrossAccountResume) throw new Error("Resume the rewound chat on its original account.");
+      args.push("--resume-session-at", resumeAt, "--fork-session");
+    }
+    const checkpointId = randomUUID();
+    env["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "true";
     const content = await claudeContent(
       execOpts.promptOverride ?? input.prompt,
       run.attachments?.images ?? [],
@@ -3806,6 +3859,9 @@ export class ChatRuntimeManager {
           }
 
           if (type === "assistant") {
+            if (!msg["parent_tool_use_id"] && typeof msg["uuid"] === "string" && isValidNativeSessionId(msg["uuid"])) {
+              run.anchor = { messageId: "msg-" + run.turnId.slice(5), start: checkpointId, end: msg["uuid"] };
+            }
             let hasErrorOnMessage = false;
             if (typeof msg["error"] === "string" && msg["error"]) {
               claudeSignals.assistantError = msg["error"];
@@ -4025,6 +4081,7 @@ export class ChatRuntimeManager {
 
       writeNdjson(child, {
         type: "user",
+        uuid: checkpointId,
         message: { role: "user", content },
       });
     }).finally(async () => {
@@ -4546,6 +4603,9 @@ export class ChatRuntimeManager {
 
       await turnDone;
       commitCodexNativeId();
+      if (activeTurnId) {
+        run.anchor = { messageId: "msg-" + run.turnId.slice(5), start: activeTurnId, end: activeTurnId };
+      }
     } finally {
       endSteering();
       // Codex may still be answering a steer sent just before the turn ended.

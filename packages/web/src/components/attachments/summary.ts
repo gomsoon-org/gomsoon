@@ -1,4 +1,4 @@
-import { MAX_ATTACHMENT_BYTES } from "@gomsoon/protocol";
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE } from "@gomsoon/protocol";
 import type { ComposerItem } from "../../attachments/drafts";
 
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -37,6 +37,7 @@ export function summaryText(items: readonly ComposerItem[]): string {
 }
 
 export function readyToSend(draft: string, items: readonly ComposerItem[]): boolean {
+  if (items.length > MAX_ATTACHMENTS_PER_MESSAGE) return false;
   if (items.some((item) => item.status !== "done")) return false;
   return draft.trim().length > 0 || items.length > 0;
 }

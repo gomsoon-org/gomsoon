@@ -231,3 +231,17 @@ describe("attachment drafts", () => {
     });
   });
 });
+
+it("restores sent files alongside a draft without uploading or deleting them", async () => {
+  const { drafts, uploaded, removed } = setup();
+  drafts.add("s1", [file("draft.pdf")]);
+  const sent = { id: "sent", name: "sent.pdf", mimeType: "application/pdf", size: 3 };
+  drafts.restore("s1", [sent]);
+  drafts.restore("s1", [sent]);
+  await drafts.idle();
+  expect(states(drafts)).toEqual(["draft.pdf:done", "sent.pdf:done"]);
+  expect(uploaded.map(item => item.name)).toEqual(["draft.pdf"]);
+  drafts.remove("s1", "sent");
+  expect(states(drafts)).toEqual(["draft.pdf:done"]);
+  expect(removed).toEqual([]);
+});
