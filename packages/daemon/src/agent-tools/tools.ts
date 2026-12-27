@@ -862,9 +862,11 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
     },
   ];
 
-  const terminal = (terminalId: unknown) => {
+  const terminal = (terminalId: unknown, context: ToolContext) => {
     const found = terminals.get(String(terminalId));
-    if (!found) throw new AgentToolError(`Terminal not found: ${String(terminalId)}`);
+    if (!found || (found.sessionId && found.sessionId !== context.callerSessionId)) {
+      throw new AgentToolError(`Terminal not found: ${String(terminalId)}`);
+    }
     return found;
   };
 
@@ -874,9 +876,10 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       description: "List open terminals.",
       access: "read",
       inputSchema: object({ workspaceId: WORKSPACE_ID }),
-      handler: (args) => ({
+      handler: (args, context) => ({
         terminals: terminals
           .list(args["workspaceId"] as string | undefined)
+          .filter(t => !t.sessionId || t.sessionId === context.callerSessionId)
           .map(({ id, workspaceId, cwd, status, exitCode }) => ({
             id,
             workspaceId,
@@ -898,7 +901,8 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       handler: (args, context) => {
         const { id, cwd } = chosenWorkspace(args, context);
         refuseShared(cwd);
-        const created = terminals.create({ workspaceId: id, cwd });
+        if (chat.isArchived(context.callerSessionId)) throw new AgentToolError("This chat is archived");
+        const created = terminals.create({ workspaceId: id, sessionId: context.callerSessionId, cwd });
         return { terminal: { id: created.id, cwd } };
       },
     },
@@ -913,8 +917,8 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         },
         ["terminalId"],
       ),
-      handler: (args) => {
-        const snapshot = terminals.getSnapshot(terminal(args["terminalId"]).id)!;
+      handler: (args, context) => {
+        const snapshot = terminals.getSnapshot(terminal(args["terminalId"], context).id)!;
         const max = Math.min(
           Math.max((args["maxChars"] as number | undefined) ?? MAX_TEXT_CHARS, 1),
           50_000,
@@ -937,17 +941,17 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         },
         ["terminalId"],
       ),
-      check: (args) => {
-        refuseShared(terminal(args["terminalId"]).cwd);
+      check: (args, context) => {
+        refuseShared(terminal(args["terminalId"], context).cwd);
         if (!args["text"] && !(args["keys"] as string[] | undefined)?.length) {
           throw new AgentToolError("Give 'text', 'keys', or both");
         }
       },
-      preview: (args) => {
+      preview: (args, context) => {
         const keys = (args["keys"] as string[] | undefined) ?? [];
         const text = args["text"] as string | undefined;
         const typed = [text && visible(text), ...keys.map((k) => `[${k}]`)];
-        const { cwd } = terminal(args["terminalId"]);
+        const { cwd } = terminal(args["terminalId"], context);
         return {
           // The shell may have moved since; this is where it was opened.
           summary: `Type into a terminal opened in ${cwd}`,
@@ -955,11 +959,11 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
           cwd,
         };
       },
-      handler: (args) => {
+      handler: (args, context) => {
         const keys = (args["keys"] as string[] | undefined) ?? [];
         const input = `${(args["text"] as string | undefined) ?? ""}${keys.map((k) => KEYS[k]).join("")}`;
-        refuseShared(terminal(args["terminalId"]).cwd);
-        if (!terminals.write(terminal(args["terminalId"]).id, input)) {
+        refuseShared(terminal(args["terminalId"], context).cwd);
+        if (!terminals.write(terminal(args["terminalId"], context).id, input)) {
           throw new AgentToolError("That terminal has exited");
         }
         return { sent: true };
@@ -969,9 +973,9 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       name: "close_terminal",
       description: "Close a terminal and end what runs in it.",
       inputSchema: object({ terminalId: TERMINAL_ID }, ["terminalId"]),
-      check: (args) => void terminal(args["terminalId"]),
-      preview: (args) => ({ summary: "Close a terminal", cwd: terminal(args["terminalId"]).cwd }),
-      handler: (args) => ({ closed: terminals.kill(terminal(args["terminalId"]).id) }),
+      check: (args, context) => void terminal(args["terminalId"], context),
+      preview: (args, context) => ({ summary: "Close a terminal", cwd: terminal(args["terminalId"], context).cwd }),
+      handler: (args, context) => ({ closed: terminals.kill(terminal(args["terminalId"], context).id) }),
     },
   ];
 

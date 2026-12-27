@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ChatRuntimeManager } from "../chat/chat-runtime.js";
 import { AgentToolsService, type AgentToolsOptions } from "./service.js";
 
@@ -15,8 +15,10 @@ it("stops a turn that started while an imported chat was being archived", async 
       return true;
     },
   };
+  const closeChat = vi.fn();
   const service = new AgentToolsService({
     homeDir,
+    terminals: { closeChat },
     getConfig: () => ({}),
     workspaces: {
       archiveSession: async (id: string) => {
@@ -28,5 +30,6 @@ it("stops a turn that started while an imported chat was being archived", async 
   await service.attach(chat as unknown as ChatRuntimeManager, {} as never);
   await service.setImportedArchived("sess-1", true);
   expect(running).toBe(false);
+  expect(closeChat).toHaveBeenCalledExactlyOnceWith("sess-1");
   await rm(homeDir, { recursive: true, force: true });
 });

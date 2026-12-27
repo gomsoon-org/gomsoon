@@ -5,35 +5,40 @@ type Terminal = Pick<TerminalSessionSummary, "workspaceId" | "id" | "purpose" | 
 interface TerminalTabsProps {
   terminals: Terminal[];
   active: Terminal | null;
-  shellId?: string;
   onSelect: (id: string) => void;
+  onAdd?: () => void;
+  onClose?: (id: string) => void;
+  creating?: boolean;
 }
 
-export function TerminalTabs({ terminals, active, shellId, onSelect }: TerminalTabsProps) {
+export function TerminalTabs({ terminals, active, onSelect, onAdd, onClose, creating }: TerminalTabsProps) {
   if (!active) return null;
-  const here = terminals.filter((item) => item.workspaceId === active.workspaceId);
-  const setup = here.find((item) => item.purpose === "setup");
-  const shells = here.filter((item) => !item.purpose);
-  const shell = shells.find((item) => item.id === shellId)
-    ?? shells.find((item) => item.status === "running")
-    ?? shells[0];
-  if (!setup || !shell) return null;
-
-  const showingSetup = active.purpose === "setup";
+  const here = terminals.filter(item => item.workspaceId === active.workspaceId);
+  if (here.length < 2 && !onAdd) return null;
+  const shells = here.filter(item => !item.purpose);
   return (
     <div className="ws-term-tabs" role="group" aria-label="Terminal view">
-      <button
-        type="button"
-        className={showingSetup ? "ws-btn active" : "ws-btn"}
-        aria-pressed={showingSetup}
-        onClick={() => onSelect(setup.id)}
-      >Setup</button>
-      <button
-        type="button"
-        className={showingSetup ? "ws-btn" : "ws-btn active"}
-        aria-pressed={!showingSetup}
-        onClick={() => onSelect(shell.id)}
-      >Shell</button>
+      {here.map(item => {
+        const label = item.purpose ? "Setup" : shells.length === 1 ? "Shell" : `Shell ${shells.indexOf(item) + 1}`;
+        const selected = active.id === item.id;
+        return (
+          <span key={item.id}>
+            <button
+              type="button"
+              className={selected ? "ws-btn active" : "ws-btn"}
+              ref={selected ? node => { node?.scrollIntoView({ block: "nearest", inline: "nearest" }); } : undefined}
+              aria-pressed={selected}
+              onClick={() => onSelect(item.id)}
+            >{label}</button>
+            {!item.purpose && onClose && (
+              <button type="button" className="ws-key-btn" aria-label={`Close ${label}`}
+                title={`Stop and close ${label}`} onClick={() => onClose(item.id)}>×</button>
+            )}
+          </span>
+        );
+      })}
+      {onAdd && <button type="button" className="ws-btn" aria-label="New terminal"
+        disabled={creating} onClick={onAdd}>+</button>}
     </div>
   );
 }
