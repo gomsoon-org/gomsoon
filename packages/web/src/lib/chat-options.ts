@@ -132,14 +132,14 @@ export function modeChoices(
     ? offeredModes(provider).filter((mode) => known.includes(mode))
     : snapshot
       ? provider === "codex"
-        ? ["ask", "auto", "full", "plan"]
-        : ["ask", "plan", "auto"]
+        ? ["plan", "ask", "auto", "full"]
+        : ["plan", "ask", "auto"]
       : offeredModes(provider);
   const usable = offered.filter((mode) => runsIn(provider, mode, model));
   const keeps =
     current && !usable.includes(current) && accessModesFor(provider).includes(current) &&
     runsIn(provider, current, model);
-  return keeps ? [...usable, current] : usable;
+  return keeps ? [...usable, current].sort((a, b) => ACCESS_RANK[a] - ACCESS_RANK[b]) : usable;
 }
 
 /** Claude Code refuses its auto mode for a model that does not support it. */

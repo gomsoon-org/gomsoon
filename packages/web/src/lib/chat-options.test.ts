@@ -104,23 +104,36 @@ describe("permissions", () => {
   const labels = (provider: ChatSessionProvider, ...rest: [ProviderCatalogSnapshot?, ("auto" | "ask")?]) =>
     modeChoices(provider, ...rest).map((mode) => modeText(provider, mode).label);
 
-  it("names them as each CLI does", () => {
-    expect(labels("claude", snapshot("claude"))).toEqual(["Manual", "Accept edits", "Plan", "Auto", "Bypass permissions"]);
-    expect(labels("codex", snapshot("codex"))).toEqual(["Default permissions", "Auto-review", "Full access", "Plan"]);
-    expect(labels("antigravity", snapshot("antigravity"))).toEqual(["Default", "Accept edits", "Auto", "Plan", "Skip permissions"]);
+  it("names them as each CLI does, from least to most permissive", () => {
+    expect(labels("claude", snapshot("claude"))).toEqual(["Plan", "Manual", "Accept edits", "Auto", "Bypass permissions"]);
+    expect(labels("codex", snapshot("codex"))).toEqual(["Plan", "Default permissions", "Auto-review", "Full access"]);
+    expect(labels("antigravity", snapshot("antigravity"))).toEqual(["Plan", "Default", "Accept edits", "Auto", "Skip permissions"]);
+    expect(labels("gemini", snapshot("gemini"))).toEqual(["Plan", "Default", "Auto edit", "YOLO"]);
     for (const provider of CHAT_PROVIDER_IDS) {
       for (const mode of accessModesFor(provider)) expect(modeText(provider, mode).detail).not.toBe("");
     }
   });
 
-  it("shows a mode only older chats have to those chats alone", () => {
-    expect(labels("codex", snapshot("codex"), "auto").at(-1)).toBe("Project only");
-    expect(labels("codex", snapshot("codex"), "ask").at(-1)).toBe("Ask first");
+  it("shows a mode only older chats have to those chats alone, in access order", () => {
+    expect(labels("codex", snapshot("codex"), "auto")).toEqual([
+      "Plan",
+      "Default permissions",
+      "Auto-review",
+      "Project only",
+      "Full access",
+    ]);
+    expect(labels("codex", snapshot("codex"), "ask")).toEqual([
+      "Plan",
+      "Ask first",
+      "Default permissions",
+      "Auto-review",
+      "Full access",
+    ]);
   });
 
-  it("offers an older daemon only the modes it knows", () => {
-    expect(modeChoices("claude", snapshot("claude", false))).toEqual(["ask", "plan", "auto"]);
-    expect(modeChoices("codex", snapshot("codex", false))).toContain("full");
+  it("offers an older daemon only the modes it knows, in access order", () => {
+    expect(modeChoices("claude", snapshot("claude", false))).toEqual(["plan", "ask", "auto"]);
+    expect(modeChoices("codex", snapshot("codex", false))).toEqual(["plan", "ask", "auto", "full"]);
     expect(startMode("claude", modeChoices("claude", snapshot("claude", false)))).toBe("ask");
   });
 

@@ -83,7 +83,7 @@ Two buttons under the message box choose what a chat runs on. One opens the AI, 
 - A message is refused when another device has moved the chat to another AI since, and a message that moves the chat also when its permission changed. The text stays in the message box.
 - The new AI gets the permission last used with it, if that allows no more than the chat did, and otherwise the closest one that does not. Codex has no mode that asks before every change, so its default permissions stand in for one.
 - If the first turn after a switch does not finish, the next one hands the conversation over again.
-- Permissions have the names each CLI gives them. New chats start where the CLI starts at a terminal: Claude Code in Auto (in Manual for a model without auto mode), Codex in Default permissions, Antigravity and Gemini CLI in Default. Chats from before keep what they ran with, under its real name.
+- Permissions have the names each CLI gives them, listed from least to most permissive. New chats start where the CLI starts at a terminal: Claude Code in Auto (in Manual for a model without auto mode), Codex in Default permissions, Antigravity and Gemini CLI in Default. Chats from before keep what they ran with, under its real name.
 - A turn does not run when the CLI does not take the chosen permission or model. The message can be put back in the box from the error.
 - Only what can be picked now is offered: AIs whose CLI is installed and signed in, the models the CLI lists, and the effort levels of the model. A chosen model that the CLI no longer lists gives way to the CLI's default, on show before anything is sent.
 - Pickers list Claude Code, Codex, Antigravity, then Gemini CLI. The Gemini CLI has no effort setting.
