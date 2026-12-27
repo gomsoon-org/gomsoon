@@ -145,8 +145,8 @@ async function newWorktree(name?: string, extra: Record<string, unknown> = {}): 
 const listed = async (): Promise<WorkspaceRecord[]> =>
   (await api("GET", "/api/workspaces")).body.workspaces;
 
-async function waitFor<T>(probe: () => Promise<T | undefined | false>, label: string): Promise<T> {
-  const deadline = Date.now() + 10_000;
+async function waitFor<T>(probe: () => Promise<T | undefined | false>, label: string, timeout = 10_000): Promise<T> {
+  const deadline = Date.now() + timeout;
   for (;;) {
     const value = await probe();
     if (value) return value;
@@ -762,6 +762,77 @@ describe("worktree workspaces", () => {
   }, 30_000);
 });
 
+describe("sidebar archive", () => {
+  const action = (name: string, body: object) => api("POST", "/api/archive/" + name, body);
+  it("keeps sibling chats, allows undo and restores a cleaned checkout after restart", async () => {
+    const tree = await newWorktree("archive-one");
+    const first = await chatIn(tree.id);
+    const sessionId = await chatIn(tree.id);
+    expect((await action("chat", { sessionId: first })).status).toBe(200);
+    expect((await session(sessionId)).archivedAt).toBeFalsy();
+    expect((await action("chat", { sessionId })).status).toBe(200);
+    expect(existsSync(tree.cwd)).toBe(true);
+    expect((await action("restore", { sessionId })).status).toBe(200);
+    await new Promise(resolve => setTimeout(resolve, 10500));
+    expect(existsSync(tree.cwd)).toBe(true);
+    await action("chat", { sessionId });
+    await daemon.close();
+    daemon = await boot();
+    await waitFor(async () => !existsSync(tree.cwd), "cleanup after undo window", 25000);
+    await daemon.close();
+    daemon = await boot();
+    expect((await action("restore", { sessionId: first })).status).toBe(200);
+    expect(git(tree.cwd, "branch", "--show-current").trim()).toBe("archive-one");
+    expect((await session(first)).archivedAt).toBeFalsy();
+  }, 60_000);
+
+  it("checks project impact again and protects local files and the main checkout", async () => {
+    const tree = await newWorktree("archive-two");
+    const sessionId = await chatIn(tree.id);
+    const main = await chatIn(shop);
+    const workspaceIds = [shop, tree.id];
+    const preview = async () => (await action("preview", { workspaceIds })).body;
+    const before = await preview();
+    expect(before).toMatchObject({ chats: 2, remove: 1 });
+    writeFileSync(join(tree.cwd, "private.txt"), "mine");
+    expect((await action("remove", { workspaceIds, token: before.token })).status).toBe(409);
+    const after = await preview();
+    expect(after).toMatchObject({ keep: 1, remove: 0 });
+    expect((await action("remove", { workspaceIds, token: after.token })).status).toBe(200);
+    expect(await listed()).toHaveLength(0);
+    expect(existsSync(sandbox.repo)).toBe(true);
+    expect(readFileSync(join(tree.cwd, "private.txt"), "utf8")).toBe("mine");
+    expect((await session(main)).archivedAt).toBeTruthy();
+    expect((await action("restore", { sessionId })).status).toBe(200);
+    expect((await listed()).some(w => w.id === tree.id)).toBe(true);
+  });
+
+  it("releases only clean project checkouts and refuses a replacement directory", async () => {
+    const clean = await newWorktree("clean");
+    const kept = await newWorktree("kept");
+    writeFileSync(join(kept.cwd, ".env"), "local");
+    const sessionId = await chatIn(clean.id);
+    const workspaceIds = [shop, clean.id, kept.id];
+    const preview = await action("preview", { workspaceIds });
+    expect(preview.body).toMatchObject({ remove: 1, keep: 1 });
+    expect((await action("remove", { workspaceIds, token: preview.body.token })).status).toBe(200);
+    expect(existsSync(clean.cwd)).toBe(false);
+    expect(readFileSync(join(kept.cwd, ".env"), "utf8")).toBe("local");
+    mkdirSync(clean.cwd);
+    writeFileSync(join(clean.cwd, "other"), "unrelated");
+    expect((await action("restore", { sessionId })).status).toBe(409);
+    expect(readFileSync(join(clean.cwd, "other"), "utf8")).toBe("unrelated");
+    expect((await session(sessionId)).archivedAt).toBeTruthy();
+  }, 60_000);
+
+  it("requires consent before stopping a running chat", async () => {
+    const sessionId = await chatIn(shop);
+    await say(sessionId, "HOLD");
+    expect((await action("chat", { sessionId })).status).toBe(409);
+    expect((await action("chat", { sessionId, stop: true })).status).toBe(200);
+    expect((await session(sessionId)).archivedAt).toBeTruthy();
+  });
+});
 it("browses folders on this host and offers commands and files only for the chosen chat", async () => {
   const root = join(sandbox.dir, "userhome");
   mkdirSync(join(root, "My Projects"), { recursive: true });

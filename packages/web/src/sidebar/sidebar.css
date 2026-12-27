@@ -1103,3 +1103,15 @@ input:focus-visible {
 .sb-archive-link { padding: 4px 8px; flex-shrink: 0; }
 .sb-archive-link button { min-height: 40px; }
 .sb-archive-link button[aria-expanded=true] { background: var(--bg-selected); }
+.sb-menu-item.sb-remove-project { color: #ff9485; }
+.sb-more-btn.sb-archive-btn { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .sb-row:hover .sb-archive-btn {
+    display: inline-flex;
+    width: 26px;
+    height: 26px;
+    right: 24px;
+    padding: 0;
+  }
+  .sb-row:hover:has(.sb-archive-btn) .sb-session-status { margin-right: 52px; }
+}

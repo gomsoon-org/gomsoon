@@ -564,13 +564,50 @@ export class WorktreeService {
     }
   }
 
+  /** Never run cleanup hooks or discard ignored files on a sidebar action. */
+  async canRelease(record: WorkspaceRecord): Promise<boolean> {
+    if (!record.worktree || this.deciding.has(record.id) || this.deps.removing.hasToolIn(record.cwd) ||
+        this.affected(record.id).length !== 1 || this.deps.workspaces.allWorkspaces().some(
+          w => w.id !== record.id && isWithin(w.cwd, record.cwd))) return false;
+    try {
+      const check = await this.removal(record.id);
+      return check.removesFolder && !!check.branch && !check.teardown && !check.keptReason &&
+        !check.changed.length && !check.untracked.length && !check.operation &&
+        !check.submodules.length && !check.repositories.length && !check.commits.count &&
+        !(await mustGit(record.cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]));
+    } catch {
+      return false;
+    }
+  }
+
+  async restoreCheckout(record: WorkspaceRecord): Promise<void> {
+    if (!record.worktree || !record.restoreBranch) return;
+    const cwd = await mainCheckout(record.worktree.commonDir);
+    if (!cwd || await commonDirOf(cwd) !== record.worktree.commonDir) {
+      throw new WorktreeError("The original repository is unavailable");
+    }
+    await createWorktree({
+      cwd, root: this.root, ownerId: record.id, restorePath: record.cwd,
+      branch: { kind: "existing", name: record.restoreBranch }, isolated: true,
+    });
+  }
+
+  async checkProjectRemoval(record: WorkspaceRecord) {
+    await this.requireNoTeamWork(record, !!record.worktree);
+    if (this.deciding.has(record.id) || this.archiving.has(record.id) ||
+        this.runningSetups().some(setup => setup.folder === record.cwd)) {
+      throw new WorktreeRequestError(409, "This workspace is busy. Try again later.");
+    }
+  }
+
   /**
    * Takes a workspace out of the lists, and deletes its folder when Gomsoon made it. Work
    * that would be lost stops this unless `confirm` matches what was shown, or `force` is set.
    */
   async archive(
     workspaceId: string,
-    { confirm, force, teardown, byAgent = false }: {
+    { confirm, force, teardown, byAgent = false, idleOnly = false }: {
+      idleOnly?: boolean;
       confirm?: string;
       force?: boolean;
       teardown?: TeardownDecision;
@@ -590,6 +627,10 @@ export class WorktreeService {
       const asked = this.workspace(workspaceId);
       release = this.deps.removing.hold(asked.cwd, Boolean(asked.worktree));
       const removal = await this.removal(workspaceId, byAgent);
+      if (idleOnly && (!removal.branch || removal.needsConfirmation ||
+          !(await this.canRelease(asked)) || this.activity([asked], asked.cwd).chats.length)) {
+        return { status: "blocked", removal };
+      }
       const cleanup = removal.teardown;
       // An unreadable list cannot be approved. A prior attempt, however, needs a person.
       if (byAgent && cleanup?.error && asked.worktree?.teardownAttempt) {
@@ -630,10 +671,17 @@ export class WorktreeService {
       for (const { id } of gone) this.naming.get(id)?.abort();
       if (remove) {
         try {
+          if (idleOnly) {
+            if (this.activity(gone, record.cwd).chats.length || this.deps.removing.hasToolIn(record.cwd)) {
+              return { status: "blocked", removal };
+            }
+            await this.deps.workspaces.rememberCheckout(record.id, removal.branch!);
+          }
           await removeWorktree(ownedWorktree(record)!, {
+            protectIgnored: idleOnly,
             confirmed: confirm?.split(".")[0],
             force,
-            mayDiscard: (found) => !holdsWork(found),
+            mayDiscard: (found) => !holdsWork(found) && (!idleOnly || found.branch === removal.branch),
           });
         } catch (error) {
           if (!(error instanceof NotConfirmedError)) throw error;

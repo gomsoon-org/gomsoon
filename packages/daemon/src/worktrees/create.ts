@@ -31,6 +31,7 @@ export interface CreateWorktreeInput {
   cwd: string;
   /** The folder that holds every worktree Gomsoon makes. */
   root: string;
+  /** Only for an archived checkout at its original, now vacant path. */
   restorePath?: string;
   branch: { kind: "new"; name: string; base?: string } | { kind: "existing"; name: string };
   ownerId: string;
@@ -344,9 +345,8 @@ async function reserveFolder(
   const registered = new Set(worktrees.map((worktree) => worktree.path));
   if (restorePath) {
     if (join(realParent, basename(restorePath)) !== restorePath || registered.has(restorePath)) {
-      throw new WorktreeError("The original worktree location is unavailable.");
+      throw new WorktreeError("The original worktree location is no longer available");
     }
-    // Reserve the exact old path exclusively, including against empty folders and symlinks.
     await mkdir(restorePath);
     return restorePath;
   }
