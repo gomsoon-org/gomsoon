@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ModalDialog } from "./worktrees/ModalDialog";
 
 interface Props {
@@ -13,6 +13,10 @@ export function DeleteChatDialog({ title, folder, running, onClose, onConfirm }:
   const [trash, setTrash] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const submit = useRef<HTMLButtonElement>(null);
+  // showModal initially focuses the header's Close button.
+  useEffect(() => { submit.current?.focus(); }, []);
 
   async function confirm() {
     if (busy) return;
@@ -54,7 +58,7 @@ export function DeleteChatDialog({ title, folder, running, onClose, onConfirm }:
       {error && <div role="alert">{error}</div>}
       <div className="gm-dialog-actions">
         <button type="button" className="gm-ghost-btn" disabled={busy} onClick={onClose}>Cancel</button>
-        <button type="button" className="gm-ghost-btn gm-delete-submit" disabled={busy} onClick={confirm}>
+        <button type="button" ref={submit} className="gm-ghost-btn gm-delete-submit" disabled={busy} onClick={confirm}>
           {busy ? "Deleting…" : "Delete chat"}
         </button>
       </div>

@@ -1,6 +1,6 @@
 import { arrayMove } from "@dnd-kit/sortable";
 import { RECENTS_ORDER_KEY, type SidebarWorkspaceSort, type WorkspaceSummary } from "@gomsoon/protocol";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   ArchiveIcon,
   BranchIcon,
@@ -59,6 +59,7 @@ export function Sidebar({
   onDeleteChat,
   onNewChatInProject,
   places = NO_PLACES,
+  onNewWorktreeChat,
   onNewWorktree,
   onArchiveWorkspace,
   onRestoreWorkspace,
@@ -83,6 +84,7 @@ export function Sidebar({
   onNewChatInProject?: (projectId: string) => void;
   /** Where each project's folder stands in git, by project id. */
   places?: ReadonlyMap<string, GitPlace>;
+  onNewWorktreeChat?: (projectId: string) => void;
   onNewWorktree?: (projectId: string) => void;
   onArchiveWorkspace?: (projectId: string) => void;
   onRestoreWorkspace?: (workspaceId: string) => void;
@@ -153,6 +155,13 @@ export function Sidebar({
     };
   }, [onCloseMobile]);
 
+  const showActions = (key: string) => (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setDisplayMenuOpen(false);
+    setOpenRowMenu(key);
+  };
+
   const toggleProjectCollapsed = (projectId: string) => {
     setCollapsedProjects((prev) => {
       const next = new Set(prev);
@@ -206,6 +215,7 @@ export function Sidebar({
     return (
       <div
         className={rowClasses}
+        onContextMenu={showActions(menuKey)}
         data-menu-open={isMenuOpen ? "true" : undefined}
         // Deeper levels share one indent so that titles stay readable.
         style={depth > 0 ? ({ "--sb-depth": Math.min(depth, 3) } as CSSProperties) : undefined}
@@ -369,8 +379,9 @@ export function Sidebar({
     );
   };
 
-  const newChat = (projectId: string) => {
-    onNewChatInProject?.(projectId);
+  const newChat = (projectId: string, inNewWorktree = false) => {
+    if (inNewWorktree && onNewWorktreeChat) onNewWorktreeChat(projectId);
+    else onNewChatInProject?.(projectId);
     onCloseMobile?.();
   };
 
@@ -403,7 +414,7 @@ export function Sidebar({
     );
   };
 
-  const renderNewChatButton = (projectId: string, where: string) =>
+  const renderNewChatButton = (projectId: string, where: string, inNewWorktree = false) =>
     onNewChatInProject && (
       <button
         type="button"
@@ -412,7 +423,7 @@ export function Sidebar({
         title={`New chat in ${where}`}
         onClick={(e) => {
           e.stopPropagation();
-          newChat(projectId);
+          newChat(projectId, inNewWorktree);
         }}
       >
         <span aria-hidden="true" style={{ fontSize: 14, lineHeight: 1 }}>
@@ -522,7 +533,7 @@ export function Sidebar({
     const scopeKey = places.get(home)?.orderScopeId ?? id;
     return (
       <section aria-label={name}>
-        <div className="sb-project-header" data-menu-open={openRowMenu === menuKey ? "true" : undefined}>
+        <div className="sb-project-header" onContextMenu={showActions(menuKey)} data-menu-open={openRowMenu === menuKey ? "true" : undefined}>
           <SortableDragHandle ariaLabel={`Reorder project ${name}`} />
           <button
             type="button"
@@ -536,9 +547,9 @@ export function Sidebar({
           </button>
           <div className="sb-trailing">
             {renderAccountOrderButton(scopeKey, name)}
-            {renderNewChatButton(home, name)}
+            {renderNewChatButton(home, name, true)}
             {renderMenu(menuKey, `Project actions for ${name}`, [
-              Boolean(onNewChatInProject) && { label: "New chat", onSelect: () => newChat(home) },
+              Boolean(onNewChatInProject) && { label: "New chat", onSelect: () => newChat(home, true) },
               accountOrderMenuItem(scopeKey, name),
               Boolean(onNewWorktree) && {
                 label: "New worktree",
@@ -565,6 +576,7 @@ export function Sidebar({
               <div key={projectId} className="sb-branch" role="group" aria-label={label}>
                 <div
                   className="sb-branch-header"
+                  onContextMenu={showActions(branchKey)}
                   data-menu-open={openRowMenu === branchKey ? "true" : undefined}
                 >
                   <BranchIcon />
@@ -869,6 +881,7 @@ export function Sidebar({
                     <section aria-label={project.name}>
                       <div
                         className="sb-project-header"
+                        onContextMenu={showActions(projMenuKey)}
                         data-menu-open={openRowMenu === projMenuKey ? "true" : undefined}
                       >
                         <SortableDragHandle ariaLabel={`Reorder project ${project.name}`} />

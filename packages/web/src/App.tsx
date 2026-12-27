@@ -27,7 +27,7 @@ import { createAccountsStore } from "./accounts/accounts-store";
 import { WorkspaceAccountOrderModal } from "./accounts/WorkspaceAccountOrderModal";
 import {
   accountsApi,
-  archiveRecentChat,
+  archiveChatSession,
   moveChatSession,
   deleteChat,
   deletionFolder,
@@ -1164,8 +1164,8 @@ export function App() {
   const handleArchive = useCallback(
     async (sessionId: string) => {
       try {
-        if (chatSessionsMap[sessionId]?.projectId === null) {
-          const archived = await archiveRecentChat(sessionId);
+        if (chatSessionsMap[sessionId] && !chatSessionsMap[sessionId]?.importedAt) {
+          const archived = await archiveChatSession(sessionId);
           setChatSessionsMap(prev => mergeNewerSessionSnapshot(prev, archived));
           setLastArchived({ id: sessionId });
           setBanner({ kind: "info", text: `Archived "${archived.title}".` });
@@ -1437,6 +1437,7 @@ export function App() {
       onDeleteChat={openDeletion}
       onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
       places={worktrees.places}
+      onNewWorktreeChat={worktrees.startInNewWorktree}
       onNewWorktree={worktrees.openNewWorktree}
       onArchiveWorkspace={(workspaceId) => void worktrees.archive(workspaceId)}
       onRestoreWorkspace={(id) => void handleRestoreSession(id)}

@@ -948,7 +948,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
   };
 }
 
-export function archiveRecentChat(id: string): Promise<ChatSessionState> {
+export function archiveChatSession(id: string): Promise<ChatSessionState> {
   return requestChat(`/api/chat/sessions/${encodeURIComponent(id)}/archive`, { method: "POST" });
 }
 

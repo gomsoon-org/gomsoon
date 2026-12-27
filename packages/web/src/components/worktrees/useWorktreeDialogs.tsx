@@ -69,6 +69,22 @@ export function useWorktreeDialogs({
     [notify, show],
   );
 
+  const starting = useRef(new Set<string>());
+  const startInNewWorktree = useCallback(
+    async (from: string) => {
+      if (starting.current.has(from)) return;
+      starting.current.add(from);
+      try {
+        await create(from, { branch: { kind: "new" } });
+      } catch (error) {
+        notify({ kind: "error", text: `Could not start a worktree chat: ${message(error)}` });
+      } finally {
+        starting.current.delete(from);
+      }
+    },
+    [create, notify],
+  );
+
   const openFolder = useCallback(
     async (path: string) => {
       const { workspace } = await createWorkspace({ cwd: path });
@@ -171,5 +187,5 @@ export function useWorktreeDialogs({
     </>
   );
 
-  return { places, openNewWorktree: setCreatingIn, archive, dialogs };
+  return { places, startInNewWorktree, openNewWorktree: setCreatingIn, archive, dialogs };
 }
