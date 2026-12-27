@@ -147,6 +147,54 @@ describe("inspectWorktree", () => {
     expect((await inspect()).unpushed.count).toBe(0);
   });
 
+  it("does not count squash-merged work after later commits on main edit the same lines", async () => {
+    commit(made.path, "cart.ts", "one\n");
+    commit(made.path, "other.ts", "two\n");
+    squashMergeIntoRemote();
+    commit(sandbox.repo, "cart.ts", "later edit on main\n", "follow-up");
+    git(sandbox.repo, "push", "-q", "origin", "main");
+    git(sandbox.repo, "fetch", "-q", "--prune");
+    expect((await inspect()).unpushed.count).toBe(0);
+  });
+
+  it("does not count a squash-merged rename after later commits on main edit the renamed file", async () => {
+    git(made.path, "mv", "cart.ts", "basket.ts");
+    git(made.path, "commit", "-qm", "rename cart");
+    squashMergeIntoRemote();
+    commit(sandbox.repo, "basket.ts", "later edit on renamed file\n", "follow-up");
+    git(sandbox.repo, "push", "-q", "origin", "main");
+    git(sandbox.repo, "fetch", "-q", "--prune");
+    expect((await inspect()).unpushed.count).toBe(0);
+  });
+
+  it("still counts a new commit after a squash merge when main also moved on", async () => {
+    commit(made.path, "cart.ts", "one\n");
+    squashMergeIntoRemote();
+    commit(sandbox.repo, "cart.ts", "later edit on main\n", "follow-up");
+    git(sandbox.repo, "push", "-q", "origin", "main");
+    git(sandbox.repo, "fetch", "-q", "--prune");
+    commit(made.path, "cart.ts", "one more\n");
+    expect((await inspect()).unpushed.count).toBe(2);
+  });
+
+  it("still counts a whitespace-only commit made after a squash merge", async () => {
+    commit(made.path, "cart.ts", "const x = 1;\n");
+    squashMergeIntoRemote();
+    commit(sandbox.repo, "cart.ts", "const x = 2;\n", "follow-up");
+    git(sandbox.repo, "push", "-q", "origin", "main");
+    git(sandbox.repo, "fetch", "-q", "--prune");
+    commit(made.path, "cart.ts", "  const x = 1;\n", "indent");
+    expect((await inspect()).unpushed.count).toBe(2);
+  });
+
+  it("does not confuse an unrelated edit to the same file with a squash merge", async () => {
+    commit(made.path, "cart.ts", "mine\n");
+    commit(sandbox.repo, "cart.ts", "theirs\n");
+    git(sandbox.repo, "push", "-q", "origin", "main");
+    git(sandbox.repo, "fetch", "-q", "--prune");
+    expect((await inspect()).unpushed.count).toBe(1);
+  });
+
   it("counts again once there is work after the squash merge", async () => {
     commit(made.path, "cart.ts", "one\n");
     squashMergeIntoRemote();

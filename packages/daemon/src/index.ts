@@ -2336,6 +2336,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         ptyManager.closeChat(event.session.sessionId);
       }
       agentTools.onChatEvent(event);
+      worktrees?.onChatEvent(event);
       schedules?.onChatEvent(event);
       notifications.onChatEvent(event);
       plugins?.onChatEvent(event);

@@ -217,6 +217,70 @@ describe("archiving a worktree workspace", () => {
     await service.archive(workspace.id);
     expect(archived).toEqual(["imported-1"]);
   });
+
+  it("fetches the remote base on archive when local refs are stale after a squash merge", async () => {
+    const { service, workspace } = await setUp(() => [], async () => {});
+    commit(workspace.cwd, "cart.ts", "squash me\n", "feat: squash me");
+    // Squash-merge from a separate clone so sandbox.repo's origin/main stays stale.
+    const other = join(sandbox.dir, "other-clone");
+    git(sandbox.dir, "clone", "-q", sandbox.remote, other);
+    git(workspace.cwd, "push", "-q", "origin", "topic");
+    git(other, "fetch", "-q", "origin", "topic");
+    git(other, "merge", "-q", "--squash", "origin/topic");
+    git(other, "commit", "-qm", "feat: squash me (#1)");
+    git(other, "push", "-q", "origin", "main");
+    git(other, "push", "-q", "origin", "--delete", "topic");
+    // sandbox.repo still has the old origin/main and stale origin/topic gone on remote.
+    git(sandbox.repo, "update-ref", "-d", "refs/remotes/origin/topic");
+
+    const localMainBefore = git(sandbox.repo, "rev-parse", "refs/heads/main").trim();
+    expect(await service.removal(workspace.id)).toMatchObject({
+      commits: { count: 0, subjects: [] },
+      needsConfirmation: false,
+    });
+    expect(git(sandbox.repo, "rev-parse", "refs/heads/main").trim()).toBe(localMainBefore);
+    expect(await service.archive(workspace.id)).toMatchObject({
+      status: "archived",
+      removedFolder: true,
+    });
+  });
+
+  it("falls back to local refs when the remote cannot be reached during archive", async () => {
+    const { service, workspace } = await setUp(() => [], async () => {});
+    commit(workspace.cwd, "cart.ts", "local only\n", "unpushed work");
+    git(sandbox.repo, "remote", "set-url", "origin", join(sandbox.dir, "missing-remote.git"));
+
+    expect(await service.removal(workspace.id)).toMatchObject({
+      commits: { count: 1, subjects: ["unpushed work"] },
+      needsConfirmation: true,
+    });
+  });
+
+  it("refreshes the remote base when a worktree chat turn finishes", async () => {
+    const { service, workspace } = await setUp(() => [], async () => {});
+    const other = join(sandbox.dir, "other-clone");
+    git(sandbox.dir, "clone", "-q", sandbox.remote, other);
+    commit(other, "cart.ts", "remote update\n", "remote update");
+    git(other, "push", "-q", "origin", "main");
+    const remoteMain = git(other, "rev-parse", "HEAD").trim();
+    expect(git(sandbox.repo, "rev-parse", "refs/remotes/origin/main").trim()).not.toBe(remoteMain);
+
+    const session = (status: ChatSessionState["status"], activeTurnId: string | null) => ({
+      type: "chat_session_updated" as const,
+      session: {
+        sessionId: "chat-1",
+        workspaceId: workspace.id,
+        cwd: workspace.cwd,
+        status,
+        activeTurnId,
+      } as ChatSessionState,
+    });
+    service.onChatEvent(session("running", "turn-1"));
+    service.onChatEvent(session("idle", null));
+    await vi.waitFor(() => {
+      expect(git(sandbox.repo, "rev-parse", "refs/remotes/origin/main").trim()).toBe(remoteMain);
+    }, { timeout: 5_000 });
+  });
 });
 
 describe("answering the setup question", () => {
