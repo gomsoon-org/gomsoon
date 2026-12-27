@@ -140,13 +140,13 @@ export function accessModesFor(provider: AccessProvider): PermissionMode[] {
   return [...ACCEPTED_MODES[provider]];
 }
 
-/** The modes the provider's own CLI offers, in its order. */
+/** The modes the provider's own CLI offers, from least to most permissive. */
 const OFFERED_MODES: Record<AccessProvider, readonly PermissionMode[]> = {
-  claude: ["ask", "edits", "plan", "review", "auto"],
+  claude: ["plan", "ask", "edits", "review", "auto"],
   // Codex itself has no `ask` or `auto`: only chats that already use them keep them.
-  codex: ["edits", "review", "full", "plan"],
-  antigravity: ["ask", "edits", "review", "plan", "auto"],
-  gemini: ["ask", "edits", "plan", "auto"],
+  codex: ["plan", "edits", "review", "full"],
+  antigravity: ["plan", "ask", "edits", "review", "auto"],
+  gemini: ["plan", "ask", "edits", "auto"],
 };
 
 export function offeredModes(provider: AccessProvider): PermissionMode[] {

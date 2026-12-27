@@ -1011,13 +1011,19 @@ describe("access modes and chat settings", () => {
     }
   });
 
-  it("offers the modes of each CLI and starts in one of them", () => {
-    expect(offeredModes("claude")).toEqual(["ask", "edits", "plan", "review", "auto"]);
-    expect(offeredModes("codex")).toEqual(["edits", "review", "full", "plan"]);
+  it("offers the modes of each CLI from least to most permissive and starts in one of them", () => {
+    expect(offeredModes("claude")).toEqual(["plan", "ask", "edits", "review", "auto"]);
+    expect(offeredModes("codex")).toEqual(["plan", "edits", "review", "full"]);
+    expect(offeredModes("antigravity")).toEqual(["plan", "ask", "edits", "review", "auto"]);
+    expect(offeredModes("gemini")).toEqual(["plan", "ask", "edits", "auto"]);
     for (const provider of CHAT_PROVIDER_IDS) {
-      expect(accessModesFor(provider)).toEqual(expect.arrayContaining(offeredModes(provider)));
-      expect(offeredModes(provider)).toContain(defaultMode(provider));
-      expect(offeredModes(provider)).toContain(defaultScheduleMode(provider));
+      const offered = offeredModes(provider);
+      expect(accessModesFor(provider)).toEqual(expect.arrayContaining(offered));
+      expect(offered).toContain(defaultMode(provider));
+      expect(offered).toContain(defaultScheduleMode(provider));
+      for (let i = 1; i < offered.length; i += 1) {
+        expect(ACCESS_RANK[offered[i - 1]!]).toBeLessThan(ACCESS_RANK[offered[i]!]);
+      }
     }
     // A new chat must never start in a mode that asks for nothing.
     expect(CHAT_PROVIDER_IDS.map(defaultMode)).toEqual(
