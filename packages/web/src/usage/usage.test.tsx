@@ -13,6 +13,7 @@ import {
   segments,
 } from "./model";
 import { History } from "./History";
+import { AccountStatusNote } from "./Usage";
 
 function reading(id: string, remaining: number, periodMinutes = 10080): UsageWindow {
   return {
@@ -80,5 +81,34 @@ describe("Usage", () => {
     expect(html).toContain("60%");
     expect(html).not.toContain("95%");
     expect(renderToStaticMarkup(<History accounts={[]} used={false} />)).toContain("No usage history");
+  });
+  it("renders verification status and refresh hint for reauth_required accounts", () => {
+    const agyHtml = renderToStaticMarkup(
+      <AccountStatusNote
+        account={{
+          ...account("bear"),
+          status: "reauth_required",
+          error: "Verify your account to continue.",
+          windows: [],
+        }}
+      />,
+    );
+    expect(agyHtml).toContain("Re-login or verification needed");
+    expect(agyHtml).toContain("Verify your account to continue. Press Refresh after verifying.");
+
+    const claudeHtml = renderToStaticMarkup(
+      <AccountStatusNote
+        account={{
+          ...account("work"),
+          provider: "claude",
+          status: "reauth_required",
+          error: "Session expired.",
+          windows: [],
+        }}
+      />,
+    );
+    expect(claudeHtml).toContain("Re-login needed");
+    expect(claudeHtml).toContain("Session expired.");
+    expect(claudeHtml).not.toContain("Press Refresh after verifying.");
   });
 });

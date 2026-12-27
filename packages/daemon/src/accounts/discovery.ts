@@ -12,7 +12,11 @@ import {
   resolveExecutablePath,
   resolveProviderCommand,
 } from "../providers/launch-config.js";
-import { agyAcpArgs } from "../providers/antigravity.js";
+import {
+  agyAcpArgs,
+  formatAgyVerificationError,
+  isAgyVerificationRequired,
+} from "../providers/antigravity.js";
 import { buildAccountLaunchOverride } from "./env-hygiene.js";
 import type { AccountRoots } from "./isolation.js";
 
@@ -25,6 +29,7 @@ const EXIT_DRAIN_MS = 100;
 export interface AuthProbeResult {
   authenticated: boolean;
   accountHint: string | null;
+  reauthRequired?: boolean;
   error?: string;
 }
 
@@ -538,7 +543,27 @@ export async function probeProviderAccountAuth(options: {
     const status = result.stdout + "\n" + result.stderr;
     const authenticated =
       result.exitCode === 0 && !result.timedOut && /signed in as .+\(Google OAuth\)/i.test(status);
-    return { authenticated, accountHint: authenticated ? extractEmailHint(status) : null };
+    if (!authenticated) {
+      return { authenticated: false, accountHint: null };
+    }
+    const accountHint = extractEmailHint(status);
+    const usageResult = await runCommandCapture({
+      command: binaryPath,
+      args: [...cleanPrefixArgs, "--no-server", "usage", "--json"],
+      env: { ...env, HOME: isolatedDir ?? roots.homeDir },
+      timeoutMs: Math.max(timeoutMs, 10_000),
+      signal: options.signal,
+    });
+    const usageText = usageResult.stdout + "\n" + usageResult.stderr;
+    if (usageResult.exitCode !== 0 && isAgyVerificationRequired(usageText)) {
+      return {
+        authenticated: true,
+        accountHint,
+        reauthRequired: true,
+        error: formatAgyVerificationError(usageText),
+      };
+    }
+    return { authenticated: true, accountHint };
   }
 
   if (provider === "claude") {

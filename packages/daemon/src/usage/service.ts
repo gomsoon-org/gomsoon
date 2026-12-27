@@ -10,6 +10,7 @@ import {
   type UsageWindow,
 } from "@gomsoon/protocol";
 import { writeTextAtomicDurable } from "../accounts/isolation.js";
+import { UsageProbeAuthError } from "./probe.js";
 import { claudeLimits, codexLimits, type Reading } from "./readings.js";
 
 const minute = 60_000;
@@ -20,6 +21,10 @@ const key = (a: ProviderAccount) =>
     .digest("hex");
 
 type Load = (account: ProviderAccount, signal: AbortSignal) => Promise<Reading[]>;
+type AuthChange = (
+  account: ProviderAccount,
+  next: { status: "ready" | "reauth_required"; error: string | null },
+) => void | Promise<void>;
 
 export function forecast(points: UsagePoint[]): number | null {
   const last = points.at(-1);
@@ -61,6 +66,15 @@ function compact(points: UsagePoint[], now: number, transport = false): UsagePoi
   return out;
 }
 
+function sanitizeUsageError(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 0 ? cleaned.slice(0, 200) : null;
+}
+
 export class UsageService {
   private windows = new Map<string, UsageWindow[]>();
   private attempts = new Map<string, number>();
@@ -74,6 +88,7 @@ export class UsageService {
     home: string,
     private accounts: () => ProviderAccount[],
     private load: Load,
+    private onAuthChange?: AuthChange,
   ) {
     this.file = join(home, "usage.json");
   }
@@ -137,12 +152,29 @@ export class UsageService {
     this.attempts.set(id, now);
     const signal = AbortSignal.any([this.stop.signal, AbortSignal.timeout(15_000)]);
     const work = this.load(a, signal)
-      .then((rows) => {
-        if (!rows.length || signal.aborted) this.failed.add(id);
-        else this.record(id, rows, false, now);
+      .then(async (rows) => {
+        if (!rows.length || signal.aborted) {
+          this.failed.add(id);
+          return;
+        }
+        this.record(id, rows, false, now);
+        if (a.status === "reauth_required") {
+          try {
+            await this.onAuthChange?.(a, { status: "ready", error: null });
+          } catch {
+            console.warn("Could not sync recovered account status after usage probe");
+          }
+        }
       })
-      .catch(() => {
+      .catch(async (error) => {
         this.failed.add(id);
+        if (error instanceof UsageProbeAuthError && !signal.aborted) {
+          try {
+            await this.onAuthChange?.(a, { status: "reauth_required", error: error.message });
+          } catch {
+            console.warn("Could not sync reauth_required account status after usage probe");
+          }
+        }
       })
       .finally(() => {
         this.pending.delete(id);
@@ -153,13 +185,25 @@ export class UsageService {
 
   async snapshot(manual = false, anonymous = false, summary = false): Promise<UsageSnapshot> {
     const enabled = (a: ProviderAccount) => a.enabled && (a.status === "ready" || a.status === "cooldown");
+    const probeable = (a: ProviderAccount) =>
+      enabled(a) || (manual && a.enabled && a.status === "reauth_required" && a.provider === "antigravity");
     const jobs = this.accounts()
-      .filter(enabled)
+      .filter(probeable)
       .map((a) => this.refresh(a, manual));
     await Promise.all(jobs);
     const now = Date.now();
     const accounts = this.accounts().map((a, i): UsageAccount => {
       const id = key(a);
+      if (a.enabled && a.status === "reauth_required") {
+        return {
+          provider: a.provider,
+          accountId: anonymous ? id.slice(0, 16) : a.id,
+          label: anonymous ? "Account " + (i + 1) : a.label,
+          status: "reauth_required",
+          ...(anonymous ? {} : { error: sanitizeUsageError(a.lastError) }),
+          windows: [],
+        };
+      }
       const rows = enabled(a) ? (this.windows.get(id) ?? []) : [];
       const stale =
         this.failed.has(id) ||

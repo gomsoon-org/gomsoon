@@ -136,6 +136,16 @@ dialog.gm-dialog.usage-dialog {
 .usage-card button {
   font-size: 17px;
 }
+.usage-status-warn {
+  display: block;
+  color: #ffc375;
+  font-weight: 500;
+  margin-top: 2px;
+}
+.usage-status-detail {
+  display: block;
+  margin-top: 2px;
+}
 .usage-window {
   margin-top: 4px;
 }

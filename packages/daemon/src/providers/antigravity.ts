@@ -34,6 +34,26 @@ export function isAgySignedOut(error: unknown): boolean {
   return /authentication required|please sign in|not signed in/i.test(message);
 }
 
+export const DEFAULT_AGY_VERIFICATION_ERROR = "Verify your account to continue.";
+
+const AGY_VERIFICATION_RE =
+  /eligibility check failed|not eligible for antigravity|verify your account to continue|\bVALIDATION_REQUIRED\b/i;
+
+export function isAgyVerificationRequired(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return AGY_VERIFICATION_RE.test(message);
+}
+
+export function formatAgyVerificationError(raw: string): string {
+  if (/verify your account to continue/i.test(raw)) {
+    return DEFAULT_AGY_VERIFICATION_ERROR;
+  }
+  if (/not eligible for antigravity|eligibility check failed/i.test(raw)) {
+    return "Account is not eligible for Antigravity. Verify your account to continue.";
+  }
+  return "Account verification required.";
+}
+
 /**
  * `agy` does not say which effort a model runs at, and an ID needs one. It lists its own models with
  * the usual effort first; a list that just goes up says nothing, so that one gets the middle.

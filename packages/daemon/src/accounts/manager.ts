@@ -40,7 +40,7 @@ import {
   resolveExecutablePath,
   resolveProviderCommand,
 } from "../providers/launch-config.js";
-import { agyAcpArgs } from "../providers/antigravity.js";
+import { agyAcpArgs, DEFAULT_AGY_VERIFICATION_ERROR } from "../providers/antigravity.js";
 import type { ProviderAccountLaunchOverride } from "../providers/types.js";
 import {
   probeProviderAccountAuth,
@@ -795,9 +795,9 @@ export class AccountManager {
           label: DEFAULT_LABELS[provider],
           kind: "default_cli",
           enabled: true,
-          status: "ready",
+          status: result.reauthRequired ? "reauth_required" : "ready",
           cooldownUntil: null,
-          lastError: null,
+          lastError: result.reauthRequired ? (result.error ?? DEFAULT_AGY_VERIFICATION_ERROR) : null,
           accountHint: result.accountHint,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -1797,7 +1797,10 @@ export class AccountManager {
           return;
         }
 
-        await this.finalizeOnboardingSuccess(record, verification.accountHint);
+        await this.finalizeOnboardingSuccess(record, verification.accountHint, {
+          reauthRequired: verification.reauthRequired,
+          lastError: verification.error ?? null,
+        });
       })
       .catch(async (err) => {
         if (!record.finished) {
@@ -1924,6 +1927,7 @@ export class AccountManager {
   private finalizeOnboardingSuccess(
     record: ActiveOnboardingRecord,
     accountHint: string | null,
+    options?: { reauthRequired?: boolean; lastError?: string | null },
   ): Promise<void> {
     if (record.finalizePromise) {
       return record.finalizePromise;
@@ -1951,11 +1955,12 @@ export class AccountManager {
             return { changed: false, value: undefined };
           }
           const current = pool.accounts[idx]!;
+          const needsReauth = options?.reauthRequired === true;
           pool.accounts[idx] = ProviderAccountSchema.parse({
             ...current,
-            status: "ready",
+            status: needsReauth ? "reauth_required" : "ready",
             cooldownUntil: null,
-            lastError: null,
+            lastError: needsReauth ? (options?.lastError ?? DEFAULT_AGY_VERIFICATION_ERROR) : null,
             accountHint: accountHint ?? current.accountHint,
             updatedAt: new Date().toISOString(),
           });

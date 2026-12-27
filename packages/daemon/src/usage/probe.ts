@@ -3,9 +3,17 @@ import { homedir } from "node:os";
 import { promisify } from "node:util";
 import * as pty from "node-pty";
 import { NdjsonProcessClient } from "../providers/ndjson-rpc.js";
+import { formatAgyVerificationError, isAgyVerificationRequired } from "../providers/antigravity.js";
 import type { ProviderLaunchSpec } from "../providers/types.js";
 import { ensureNodePtySpawnHelperExecutable } from "../terminal/pty-manager.js";
 import { agyLimits, codexLimits, terminalLimits, type Reading } from "./readings.js";
+
+export class UsageProbeAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UsageProbeAuthError";
+  }
+}
 
 export async function probe(spec: ProviderLaunchSpec, signal: AbortSignal): Promise<Reading[]> {
   signal.throwIfAborted();
@@ -27,8 +35,20 @@ export async function probe(spec: ProviderLaunchSpec, signal: AbortSignal): Prom
     if (i < 0 || argv[i + 1] !== "--stdio") return [];
     // usage rejects ACP-only flags. Account isolation is supplied by HOME and --no-server.
     argv.splice(i, argv.length - i, "usage", "--json");
-    const { stdout } = await promisify(execFile)(command, argv, { cwd, env, signal, timeout: 12000 });
-    return agyLimits(JSON.parse(stdout));
+    try {
+      const { stdout } = await promisify(execFile)(command, argv, { cwd, env, signal, timeout: 12000 });
+      return agyLimits(JSON.parse(stdout));
+    } catch (error) {
+      const detail = [
+        error instanceof Error ? error.message : String(error),
+        typeof (error as { stdout?: unknown })?.stdout === "string" ? (error as { stdout: string }).stdout : "",
+        typeof (error as { stderr?: unknown })?.stderr === "string" ? (error as { stderr: string }).stderr : "",
+      ].join("\n");
+      if (isAgyVerificationRequired(detail)) {
+        throw new UsageProbeAuthError(formatAgyVerificationError(detail));
+      }
+      throw error;
+    }
   }
 
   ensureNodePtySpawnHelperExecutable();
