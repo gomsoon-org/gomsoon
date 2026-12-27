@@ -37,6 +37,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (msg.type === "control_response") return done();
   if (msg.type !== "user") return;
   appendFileSync(${JSON.stringify(runLog)}, "run\\n");
+  if (line.includes("Resume the interrupted task")) return done();
   if (line.includes("hang")) return text("Half of the answer");
   if (line.includes("ask")) return out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" } } });
   done();
@@ -85,6 +86,79 @@ function holdNextSave(runtime: ChatRuntimeManager) {
 const request = (prompt: string) => ({ prompt, clientRequestId: "c".repeat(32) });
 
 describe("a chat whose turn did not end normally", () => {
+  it("resumes a clean shutdown once with context, and leaves a completed chat alone", async () => {
+    const { start, runs, events } = await setup();
+    const runtime = await start();
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "hang", mode: "ask", model: "test-model" });
+    await vi.waitFor(() => expect(events.some(e => e.type === "chat_turn_delta")).toBe(true), 5000);
+    await runtime.dispose();
+    const reopened = await start();
+    reopened.startRecovery();
+    reopened.startRecovery();
+    await reopened.waitForIdle(sessionId);
+    const chat = await reopened.getSession(sessionId);
+    expect(chat).toMatchObject({ mode: "ask", model: "test-model", status: "idle" });
+    expect(chat?.messages.at(-2)?.text).toContain("Resume the interrupted task");
+    expect(chat?.restartRecovery).toBeUndefined();
+    await reopened.dispose();
+    (await start()).startRecovery();
+    expect(await runs()).toBe(2);
+  });
+
+  it("offers only crashed running chats when disabled and never revives skipped work", async () => {
+    const { start, save, runs, dir } = await setup();
+    const runtime = await start();
+    const base = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.dispose();
+    const crashed: ChatSessionState = { ...base, status: "running", activeTurnId: "turn-x",
+      messages: [
+        { id: "u", text: "Write a test", role: "user", timestamp: NOW, streaming: false, toolCalls: [] },
+        { id: "a", text: "", role: "assistant", timestamp: NOW, streaming: true, toolCalls: [] },
+      ] };
+    await save(crashed);
+    await save({ ...crashed, sessionId: "later" });
+    await save({ ...crashed, sessionId: "archived", archivedAt: NOW });
+    await save({ ...crashed, sessionId: "permission", status: "waiting_permission" });
+    const manual = await start({ getConfig: () => DaemonConfigSchema.parse({
+      resumeOnStartup: false, providers: { claude: { command: join(dir, "fake-claude.mjs") } },
+    }) });
+    manual.startRecovery();
+    expect(manual.listSidebarSummaries().filter(s => s.restartRecovery).map(s => s.sessionId).sort())
+      .toEqual([base.sessionId, "later"].sort());
+    expect(await runs()).toBe(0);
+    expect(await manual.resumeInterrupted(base.sessionId)).toBe(true);
+    expect(await manual.resumeInterrupted(base.sessionId)).toBe(false);
+    await manual.waitForIdle(base.sessionId);
+    await manual.dispose();
+    const next = await start();
+    next.startRecovery();
+    expect(next.peekSession("later")?.restartRecovery).toBe("manual");
+    expect(await runs()).toBe(1);
+  });
+
+  it("starts four crashed chats and lets Stop and a new message supersede queued work", async () => {
+    const { start, save, runs } = await setup();
+    const runtime = await start();
+    const base = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.dispose();
+    for (let i = 0; i < 7; i++) {
+      await save({ ...base, sessionId: "recover-" + i, status: "running", activeTurnId: "turn-x",
+        messages: [{ id: "a", text: "", role: "assistant", timestamp: NOW, streaming: true, toolCalls: [] }] });
+    }
+    const next = await start();
+    next.startRecovery();
+    const queued = next.listSessions().filter(s => s.restartRecovery === "queued");
+    expect(queued).toHaveLength(3);
+    expect(next.listSessions().filter(s => s.status === "running")).toHaveLength(4);
+    await Promise.all([next.cancelTurn(queued[0]!.sessionId),
+      next.sendTurn(queued[1]!.sessionId, { prompt: "new" })]);
+    await vi.waitFor(async () => expect(await runs()).toBe(6), 10000);
+    expect(next.peekSession(queued[0]!.sessionId)?.messages).toHaveLength(1);
+    expect(next.peekSession(queued[1]!.sessionId)?.messages.at(-2)?.text).toBe("new");
+    expect(next.peekSession(queued[2]!.sessionId)?.messages.at(-2)?.text).toContain("Resume");
+  });
+
   it("says that a turn was interrupted when the daemon crashed during it", async () => {
     const { start, save } = await setup();
     const line = { timestamp: NOW, toolCalls: [], text: "" };

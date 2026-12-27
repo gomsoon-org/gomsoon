@@ -392,6 +392,15 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     keywords: ["login", "startup", "autostart", "boot", "schedule", "background"],
   },
 
+  {
+    id: "daemon.resumeOnStartup",
+    section: "daemon",
+    title: "Resume chats on restart",
+    description: "Continue interrupted chats automatically when Gomsoon starts.",
+    controlId: "ctrl-daemon-resume",
+    keywords: ["startup", "recovery", "automatic", "restart"],
+  },
+
   // Notifications
   {
     id: "notifications.enabled",
