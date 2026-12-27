@@ -69,7 +69,7 @@ input:focus-visible {
 
 .app-shell {
   display: grid;
-  grid-template-columns: 264px minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   height: 100dvh;
   overflow: hidden;
   background-color: var(--bg-canvas);
@@ -90,6 +90,37 @@ input:focus-visible {
   position: sticky;
   top: 0;
   min-height: 0;
+}
+
+/* Keep the grab area on the chat side of the sidebar scrollbar. */
+.sb-resizer {
+  position: absolute;
+  inset: 0 -8px 0 auto;
+  width: 9px;
+  z-index: 1;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.sb-resizer::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1px;
+  background: var(--ink-primary);
+  opacity: 0;
+}
+
+.sb-resizer:hover::before {
+  transition: opacity 0s 100ms;
+  opacity: 0.25;
+}
+
+.sb-resizer[data-dragging="true"]::before,
+.sb-resizer:focus-visible::before {
+  transition: none;
+  opacity: 0.25;
 }
 
 .app-mobile-bar {
