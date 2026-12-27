@@ -1,4 +1,5 @@
 import { type PromptDraft, renderPrompt } from "./prompt-choices";
+import { MessageCopy } from "./MessageCopy";
 import { ToolActivity } from "./ToolActivity";
 import { PromptInput } from "./PromptInput";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -593,6 +594,9 @@ export function ChatTimeline({
                       <div className="ws-thinking-placeholder">Thinking…</div>
                     )}
                   </article>
+                  {!msg.streaming && msg.text.trim() && (
+                    <MessageCopy text={msg.text} user={msg.role === "user"} />
+                  )}
                   {msg.interrupted && (
                     <InterruptedNotice onEdit={index === lastIndex && !isRunning ? editLastPrompt : null} />
                   )}
