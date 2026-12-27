@@ -13,6 +13,14 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.32",
+    date: "2026-12-27",
+    summary: "Choose local projects with the macOS folder picker.",
+    changes: [
+      "Choose Browse folders… on Mac to open the system folder picker. Recent projects stay in Gomsoon. Mobile and remote sessions still browse the connected computer.",
+    ],
+  },
+  {
     version: "0.1.29",
     date: "2026-12-27",
     summary: "Compare account limits before you pick a model.",
