@@ -92,6 +92,7 @@ import {
   forPhone,
 } from "./settings/search";
 import { Sidebar } from "./sidebar/Sidebar";
+import { DesktopSidebar } from "./sidebar/DesktopSidebar";
 import { MenuIcon } from "./sidebar/SidebarIcons";
 import { useDaemonSidebarSync } from "./sidebar/useDaemonSidebarSync";
 import {
@@ -1569,7 +1570,7 @@ export function App() {
             </span>
           </div>
 
-          {!isMobileViewport && <div className="app-desktop-sidebar">{sidebarNode}</div>}
+          {!isMobileViewport && <DesktopSidebar>{sidebarNode}</DesktopSidebar>}
 
           {isMobileViewport && mobileOpen && (
             <div
