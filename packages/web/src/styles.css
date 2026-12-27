@@ -760,9 +760,11 @@ dialog.gm-dialog[open] {
 }
 
 .ws-msg-user {
-  background: var(--gm-elevated);
-  border: 1px solid var(--gm-border);
-  border-radius: 12px;
+  align-self: flex-end;
+  max-width: 86%;
+  background: #374b68;
+  border: 1px solid #486183;
+  border-radius: 16px 16px 4px 16px;
   padding: 12px 14px;
 }
 
@@ -779,8 +781,13 @@ dialog.gm-dialog[open] {
   color: var(--gm-muted);
 }
 
+.ws-msg-user .ws-msg-head {
+  gap: 26px;
+  color: #c2d0e1;
+}
+
 .ws-msg-author.user {
-  color: #93c5fd;
+  color: #add5ff;
 }
 
 .ws-msg-author.assistant {
