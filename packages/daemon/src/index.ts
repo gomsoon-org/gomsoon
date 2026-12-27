@@ -2248,8 +2248,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     team: sharing.trees,
   });
   await agentTools.attach(chatRuntime, worktrees);
-  sidebarArchive.resume();
   const sidebarArchive = new SidebarArchive(sessionImportService, chatRuntime, agentTools, worktrees, ptyManager, removing, refuseSharedChat);
+  sidebarArchive.resume();
   schedules = createSchedules({
     homeDir,
     chat: chatRuntime,
