@@ -14,8 +14,7 @@ import { AppErrorView } from "./AppErrorBoundary";
 import { ChatErrorView } from "./ChatError";
 import { usableProviders } from "./ChatSettings";
 import { ChatTimeline } from "./ChatTimeline";
-import { heldChoices } from "../lib/provider-switch";
-import { draftWithPrompt } from "./InterruptedNotice";
+import { heldChoices } from "../lib/provider-switch";import { draftWithPrompt } from "./InterruptedNotice";
 import { OlderMessagesView } from "./OlderMessages";
 import { QuotaWaitCardView } from "./QuotaWaitCard";
 
@@ -57,6 +56,7 @@ function render(overrides: Partial<ChatSessionState> = {}, catalogs: ProviderCat
       loading={false}
       sendError={null}
       onSendTurn={async () => undefined}
+      onFollowUp={async () => true}
       onChangeSettings={async () => undefined}
       onCancelTurn={async () => undefined}
       onRespondPermission={async () => undefined}
@@ -187,9 +187,10 @@ describe("ChatTimeline account events", () => {
     expect(html).toContain("Work Team");
     expect(html).not.toContain("Streaming…");
     expect(html).not.toContain("Thinking…");
-    expect(html).not.toContain("Stop turn");
+    expect(html).not.toContain("■ Stop");
     expect(html).toContain('aria-label="Prompt input"');
-    expect(html).toContain("Send");
+    expect(html).toContain("Steer <kbd>");
+    expect(html).toContain("Queue <kbd>");
   });
 
   it("announces a switch and a wait to screen readers without the countdown", () => {
@@ -363,6 +364,55 @@ describe("ChatTimeline chat settings", () => {
     );
     expect(html).toMatch(/aria-label="Permissions[^>]*disabled=""/);
     expect(html).not.toMatch(/aria-label="AI and model[^>]*disabled=""/);
+  });
+});
+
+describe("ChatTimeline follow-ups", () => {
+  const buttons = (html: string) =>
+    [...html.matchAll(/<button[^>]*class="(ws-btn[^"]*)"[^>]*>(.*?)<\/button>/g)].map(
+      (match) => [match[2]!.replace(/<[^>]+>/g, ""), match[1]!],
+    );
+
+  it("offers Steer and Queue with the default last and highlighted while the agent works", () => {
+    const html = render({ status: "running" });
+    const shown = buttons(html);
+    expect(shown.at(-2)?.[0]).toMatch(/^Queue (⌘↩|Ctrl\+Enter)$/);
+    expect(shown.at(-2)?.[1]).toBe("ws-btn");
+    expect(shown.at(-1)).toEqual([expect.stringMatching(/^Steer (↩|Enter)$/), "ws-btn primary"]);
+    expect(html).toContain("■ Stop");
+    expect(html).toContain("Add a follow-up for Claude");
+  });
+
+  it("follows the chosen default and send key", () => {
+    const shown = buttons(
+      render({
+        status: "waiting_permission",
+        followUpSettings: { behavior: "queue", sendKey: "modEnter" },
+      }),
+    );
+    expect(shown.at(-2)?.[0]).toMatch(/^Steer (⌥⌘↩|Ctrl\+Alt\+Enter)$/);
+    expect(shown.at(-1)?.[0]).toMatch(/^Queue (⌘↩|Ctrl\+Enter)$/);
+    expect(shown.at(-1)?.[1]).toBe("ws-btn primary");
+  });
+
+  it("keeps Send for an idle chat", () => {
+    const html = render();
+    expect(buttons(html).at(-1)).toEqual([expect.stringMatching(/^Send (↩|Enter)$/), "ws-btn primary"]);
+    expect(html).not.toContain("■ Stop");
+    expect(html).not.toContain("ws-queue");
+    expect(html).not.toContain("may not have reached");
+  });
+
+  it("shows the queue above the message box", () => {
+    const html = render({ queue: [{ id: "q1", prompt: "Then run the tests" }], queuePaused: true });
+    expect(html).toContain("Then run the tests");
+    expect(html.indexOf("Then run the tests")).toBeLessThan(html.indexOf("ws-composer-box"));
+    expect(html).toContain("Resume");
+  });
+
+  it("warns when a steering message may be lost", () => {
+    const html = render({ status: "running", deliveryUnknown: true });
+    expect(html).toContain("may not have reached the agent. It was not sent again.");
   });
 });
 

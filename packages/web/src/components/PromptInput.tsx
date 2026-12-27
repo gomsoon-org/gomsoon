@@ -1,3 +1,4 @@
+import { composerKey, type SendKey } from "../lib/follow-ups";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChatSessionProvider, PromptSuggestion } from "@gomsoon/protocol";
 import { promptSuggestions } from "../api";
@@ -10,11 +11,12 @@ interface Props {
   draft: PromptDraft;
   onChange: (draft: PromptDraft) => void;
   onFiles: (files: File[]) => void;
-  onSubmit: () => void;
+  sendKey: SendKey;
+  onSubmit: (opposite: boolean) => void;
   placeholder: string;
 }
 
-export function PromptInput({ sessionId, provider, textareaRef, draft, onChange, onFiles, onSubmit, placeholder }: Props) {
+export function PromptInput({ sessionId, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder }: Props) {
   const { tags, text } = splitDraft(draft);
   const [caret, setCaret] = useState<number | null>(null);
   const [index, setIndex] = useState(0);
@@ -124,12 +126,22 @@ export function PromptInput({ sessionId, provider, textareaRef, draft, onChange,
           setIndex((selected + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
           return;
         }
-        if (token && !e.shiftKey && (e.key === "Enter" || e.key === "Tab") && (items.length || !loaded)) {
+        if (token && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "Enter" || e.key === "Tab") && (items.length || !loaded)) {
           e.preventDefault();
           if (items[selected]) pick(items[selected]);
           return;
         }
-        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onSubmit(); }
+        const action = composerKey(e.nativeEvent, sendKey);
+        if (action === "newline" && (e.altKey || e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          const box = e.currentTarget;
+          box.setRangeText("\n", box.selectionStart, box.selectionEnd, "end");
+          setCaret(null);
+          onChange(taggedText(tags, box.value));
+        } else if (action === "default" || action === "opposite") {
+          e.preventDefault();
+          onSubmit(action === "opposite");
+        }
         if (["ArrowLeft", "ArrowRight", "Home", "End", "ArrowUp", "ArrowDown"].includes(e.key)) setCaret(null);
       }} />
   </>;

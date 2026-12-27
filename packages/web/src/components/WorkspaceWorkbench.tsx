@@ -23,6 +23,7 @@ import {
   type TerminalWsEvent,
 } from "../api";
 import type { OutgoingTurn } from "../lib/provider-switch";
+import type { FollowUpAction } from "../lib/follow-ups";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { retryAccount } from "../accounts/chat-account-view";
 import { BranchIcon } from "../sidebar/SidebarIcons";
@@ -59,6 +60,7 @@ export interface WorkspaceWorkbenchProps {
   terminals: TerminalSessionSummary[];
   subscribeTerminalEvents: (listener: (event: TerminalWsEvent) => void) => () => void;
   onSendTurn: (input: OutgoingTurn) => Promise<void>;
+  onFollowUp: (action: FollowUpAction) => Promise<boolean>;
   onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
@@ -91,6 +93,7 @@ export function WorkspaceWorkbench({
   terminals,
   subscribeTerminalEvents,
   onSendTurn,
+  onFollowUp,
   onChangeSettings,
   onCancelTurn,
   onRespondPermission,
@@ -438,6 +441,7 @@ export function WorkspaceWorkbench({
                   loading={sessionLoading}
                   sendError={sendError}
                   onSendTurn={onSendTurn}
+                  onFollowUp={onFollowUp}
                   onChangeSettings={onChangeSettings}
                   onCancelTurn={onCancelTurn}
                   onRespondPermission={onRespondPermission}

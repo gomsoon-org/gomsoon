@@ -17,9 +17,13 @@ export interface HeldChoice extends UpdateChatSettingsRequest {
 
 /** A message as the message box hands it over. */
 export interface OutgoingTurn
-  extends Pick<SendTurnRequest, "prompt" | "firstFolder" | "provider" | "model" | "reasoningEffort" | "attachmentIds">,
+  extends Pick<
+      SendTurnRequest,
+      "prompt" | "firstFolder" | "provider" | "model" | "reasoningEffort" | "attachmentIds" | "behavior"
+    >,
     Pick<HeldChoice, "seen" | "modePicked"> {
-  mode: PermissionMode;
+  /** Left out keeps the chat's permission, as a follow-up to a running reply does. */
+  mode?: PermissionMode;
 }
 
 /** Whether another device changed the chat after the choice was made, so that it no longer fits. */

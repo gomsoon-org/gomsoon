@@ -24,6 +24,17 @@ import { heldAfterSend, heldChoices, isOutdated, providerSwitches, type HeldChoi
 import { BranchIcon } from "../sidebar/SidebarIcons";
 import { AttachButton } from "./attachments/AttachButton";
 import { replyLength } from "./reply-length";
+import {
+  asFollowUp,
+  BEHAVIOR_LABELS,
+  DEFAULT_FOLLOW_UP_SETTINGS,
+  isBusy,
+  otherBehavior,
+  sendShortcuts,
+  type FollowUpAction,
+  type FollowUpBehavior,
+} from "../lib/follow-ups";
+import { FollowUpQueue, FollowUpSettingsPanel } from "./FollowUps";
 import { PluginCards, PluginControls } from "../plugins/app/surfaces";
 import { ComposerAttachments } from "./attachments/ComposerAttachments";
 import { SentAttachments } from "./attachments/SentAttachments";
@@ -45,6 +56,8 @@ export interface ChatTimelineProps {
   loading: boolean;
   sendError: string | null;
   onSendTurn: (input: OutgoingTurn) => Promise<void>;
+  /** Resolves to false when the daemon refused the change. */
+  onFollowUp: (action: FollowUpAction) => Promise<boolean>;
   onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
@@ -137,6 +150,7 @@ export function ChatTimeline({
   loading,
   sendError,
   onSendTurn,
+  onFollowUp,
   onChangeSettings,
   onCancelTurn,
   onRespondPermission,
@@ -162,6 +176,7 @@ export function ChatTimeline({
   const [cancelling, setCancelling] = useState(false);
   const [permBusyId, setPermBusyId] = useState<string | null>(null);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [followUpSettingsFor, setFollowUpSettingsFor] = useState<string | null>(null);
 
   // Kept per chat, so the list does not stay open after switching to another one.
   const [listOpenFor, setListOpenFor] = useState<string | null>(null);
@@ -254,9 +269,12 @@ export function ChatTimeline({
 
   // A send that looked failed may have arrived; its files then belong to that message.
   useEffect(() => {
-    const sent = session.messages.flatMap((m) => m.attachments?.map((a) => a.id) ?? []);
+    const sent = [
+      ...session.messages.flatMap((m) => m.attachments?.map((a) => a.id) ?? []),
+      ...(session.queue?.flatMap((item) => item.attachmentIds ?? []) ?? []),
+    ];
     if (sent.length) attachmentDrafts.release(session.sessionId, sent);
-  }, [session.sessionId, session.messages]);
+  }, [session.sessionId, session.messages, session.queue]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -273,6 +291,11 @@ export function ChatTimeline({
     session.status === "running" || session.status === "waiting_permission" || submitting;
 
   const waitingForQuota = session.status === "waiting_for_quota";
+  const busy = isBusy(session.status);
+  const followUps = session.followUpSettings ?? DEFAULT_FOLLOW_UP_SETTINGS;
+  const shortcutKeys = sendShortcuts(followUps.sendKey);
+  const queue = session.queue ?? [];
+  const followUpSettingsOpen = followUpSettingsFor === session.sessionId;
   const switching = held !== null && held.provider !== session.provider;
   const provider = held?.provider ?? session.provider;
   const catalog = catalogs.find((c) => c.provider === provider);
@@ -353,26 +376,34 @@ export function ChatTimeline({
   }, [held, outdated, session.provider, isRunning, waitingForQuota, setHeld, handleChangeSettings]);
 
   const outgoingPrompt = renderPrompt(draft, provider);
-  const handleSubmit = async () => {
-    if (!readyToSend(outgoingPrompt, attachments) || isRunning) return;
+  const handleSubmit = async (behavior: FollowUpBehavior = followUps.behavior) => {
+    if (!readyToSend(outgoingPrompt, attachments) || submitting) return;
     const sending = attachments;
     setSubmitting(true);
     try {
-      await onSendTurn({
-        prompt: outgoingPrompt.trim(),
-        firstFolder: session.newWorktreeOnSend
-          ? { workspaceId: session.workspaceId, target: useMain ? "main" : "worktree" }
-          : undefined,
-        ...(switching ? { provider, modePicked: held.modePicked } : {}),
-        seen: switching ? held.seen : seen,
-        mode,
-        ...turnModel(provider, models, choice),
-        ...(sending.length ? { attachmentIds: sending.map((item) => item.id) } : {}),
-      });
-      const newer = heldChoices.get(session.sessionId) ?? null;
-      setHeld(
-        heldAfterSend(held, newer, { provider, mode }, (next) => fittingMode(next, newer?.model, mode)),
+      const turn = asFollowUp(
+        {
+          prompt: outgoingPrompt.trim(),
+          firstFolder: session.newWorktreeOnSend
+            ? { workspaceId: session.workspaceId, target: useMain ? "main" : "worktree" }
+            : undefined,
+          ...(switching ? { provider, modePicked: held.modePicked } : {}),
+          seen: switching ? held.seen : seen,
+          mode,
+          ...turnModel(provider, models, choice),
+          ...(sending.length ? { attachmentIds: sending.map((item) => item.id) } : {}),
+        },
+        { status: session.status, ...seen },
+        behavior,
       );
+      await onSendTurn(turn);
+      // A follow-up to a running reply carries no choice, which therefore stays held.
+      if (turn.mode !== undefined) {
+        const newer = heldChoices.get(session.sessionId) ?? null;
+        setHeld(
+          heldAfterSend(held, newer, { provider, mode }, (next) => fittingMode(next, newer?.model, mode)),
+        );
+      }
       for (const item of sending) rememberPreview(item.id, item.preview);
       attachmentDrafts.release(
         session.sessionId,
@@ -417,7 +448,9 @@ export function ChatTimeline({
     ? null
     : switching
       ? session.messages.length > 0
-        ? `Switches to ${providerLabel} on your next message`
+        ? busy && !waitingForQuota
+          ? `Switches to ${providerLabel} on your first message after this reply`
+          : `Switches to ${providerLabel} on your next message`
         : null
       : isRunning || waitingForQuota
         ? "Changes apply after this reply"
@@ -629,6 +662,32 @@ export function ChatTimeline({
           </div>
         )}
 
+        {session.deliveryUnknown && (
+          <div className="gm-banner error ws-composer-banner" role="alert">
+            <span>
+              Your last steering message may not have reached the agent. It was not sent again. Check
+              the reply before you resend it.
+            </span>
+          </div>
+        )}
+
+        {queue.length > 0 && (
+          <FollowUpQueue
+            key={session.sessionId}
+            queue={queue}
+            paused={session.queuePaused === true}
+            busy={busy}
+            onAction={onFollowUp}
+          />
+        )}
+
+        {followUpSettingsOpen && (
+          <FollowUpSettingsPanel
+            settings={followUps}
+            onChange={(next) => void onFollowUp({ action: "settings", ...next })}
+          />
+        )}
+
         {session.newWorktreeOnSend && (
           <div className="ws-first-folder">
             <BranchIcon />
@@ -667,14 +726,17 @@ export function ChatTimeline({
             draft={draft}
             onChange={onDraftChange}
             onFiles={addFiles}
-            onSubmit={() => void handleSubmit()}
-            placeholder={
-              session.nativeId && !switching
-                ? `Continue this ${providerLabel} session… (Enter to send, Shift+Enter for newline)`
-                : `Message ${providerLabel}… (Enter to send, Shift+Enter for newline)`
-            }
+            sendKey={followUps.sendKey}
+            onSubmit={opposite => void handleSubmit(opposite ? otherBehavior(followUps.behavior) : followUps.behavior)}
+            placeholder={`${
+              busy
+                ? `Add a follow-up for ${PROVIDER_LABELS[session.provider]}…`
+                : session.nativeId && !switching
+                  ? `Continue this ${providerLabel} session…`
+                  : `Message ${providerLabel}…`
+            } (${shortcutKeys.default} to send, ${shortcutKeys.newline} for newline)`}
           />
-          <div className="ws-composer-bar">
+          <div className={`ws-composer-bar${busy ? " busy" : ""}`}>
             <div className="ws-composer-pills">
               <AttachButton onFiles={addFiles} />
               <ChatSettings
@@ -691,29 +753,54 @@ export function ChatTimeline({
                 }}
               />
               <PluginControls agentId={session.sessionId} />
+              <button
+                type="button"
+                className="ws-btn"
+                aria-expanded={followUpSettingsOpen}
+                onClick={() => setFollowUpSettingsFor(followUpSettingsOpen ? null : session.sessionId)}
+              >
+                Follow-ups: {BEHAVIOR_LABELS[followUps.behavior]}
+              </button>
             </div>
 
             <div className="ws-composer-actions">
               {session.restartRecovery === "queued" && (
                 <button type="button" className="gm-ghost-btn" onClick={onCancelTurn}>Stop resume</button>
               )}
-              {isRunning ? (
+              {isRunning && (
                 <button
                   type="button"
                   className="ws-btn danger"
                   disabled={cancelling}
                   onClick={() => void handleCancel()}
                 >
-                  {cancelling ? "Stopping…" : "■ Stop turn"}
+                  {cancelling ? "Stopping…" : "■ Stop"}
                 </button>
-              ) : (
+              )}
+              {busy ? (
+                // The default is last, where Send is, and the only one highlighted.
+                [otherBehavior(followUps.behavior), followUps.behavior].map((behavior) => (
+                  <button
+                    key={behavior}
+                    type="button"
+                    className={`ws-btn${behavior === followUps.behavior ? " primary" : ""}`}
+                    disabled={submitting || !readyToSend(outgoingPrompt, attachments)}
+                    onClick={() => void handleSubmit(behavior)}
+                  >
+                    {BEHAVIOR_LABELS[behavior]}{" "}
+                    <kbd>
+                      {behavior === followUps.behavior ? shortcutKeys.default : shortcutKeys.opposite}
+                    </kbd>
+                  </button>
+                ))
+              ) : isRunning ? null : (
                 <button
                   type="button"
                   className="ws-btn primary"
                   disabled={!readyToSend(outgoingPrompt, attachments)}
                   onClick={() => void handleSubmit()}
                 >
-                  Send ↵
+                  Send <kbd>{shortcutKeys.default}</kbd>
                 </button>
               )}
             </div>
