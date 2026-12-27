@@ -13,7 +13,7 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
-    version: "0.1.11",
+    version: "0.1.12",
     date: "2026-12-27",
     summary: "Choose where a chat runs and resume interrupted work.",
     changes: [
