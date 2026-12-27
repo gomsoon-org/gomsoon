@@ -835,8 +835,8 @@ export function createTurns(host: TurnsHost) {
             }
           },
           readOnly: run.mode === "plan",
-          // Every mode stays inside the run's own VM; only this one stops to ask.
-          ...(run.mode === "ask"
+          // Team tools run outside the provider CLI, so its own reviewer cannot approve them.
+          ...(run.mode === "ask" || run.mode === "edits" || run.mode === "review"
             ? { permit: (tool: string, args: unknown) => permit(actor, run, live, writer, tool, args) }
             : {}),
         };

@@ -110,6 +110,54 @@ describe("@gomsoon/daemon", () => {
     }
   });
 
+  it("archives and restores global chats without creating a project or archiving a project chat", async () => {
+    tempHome = await mkdtemp(join(tmpdir(), "gomsoon-recents-"));
+    daemon = await startDaemon({
+      homeDir: tempHome,
+      config: { host: "127.0.0.1", port: 0 },
+      autoDiscoverDefaultAccounts: false,
+    });
+    const api = `http://${daemon.host}:${daemon.port}/api`;
+    const chats = `${api}/chat/sessions`;
+    const post = (url: string, body = {}) => fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const create = async (workspaceId: string | null) => {
+      const response = await post(chats, { workspaceId, provider: "claude" });
+      expect(response.status).toBe(201);
+      return (await response.json()).session;
+    };
+    const recent = await create(null);
+    expect(recent).toMatchObject({ projectId: null, cwd: "" });
+    expect((await (await fetch(`${api}/workspaces`)).json()).workspaces).toEqual([]);
+    const url = `${chats}/${recent.sessionId}`;
+    const archived = (await (await post(`${url}/archive`)).json()).session;
+    expect(archived.archivedAt).toEqual(expect.any(String));
+    expect((await (await post(`${url}/archive`)).json()).session).toEqual(archived);
+    expect((await (await fetch(chats)).json()).sessions).toEqual([]);
+    expect((await (await fetch(`${chats}?sidebar=1`)).json()).sessions).toMatchObject([
+      { sessionId: recent.sessionId, archivedAt: archived.archivedAt, messages: [] },
+    ]);
+    expect((await post(`${url}/unarchive`)).status).toBe(200);
+    expect((await (await fetch(chats)).json()).sessions).toMatchObject([{ sessionId: recent.sessionId }]);
+    const { workspace } = await (await post(`${api}/workspaces`, { cwd: tempHome })).json();
+    const assigned = await create(workspace.id);
+    expect(assigned.projectId).toBe(workspace.id);
+    expect((await post(`${chats}/${assigned.sessionId}/archive`)).status).toBe(409);
+    expect((await post(`${chats}/absent/archive`)).status).toBe(404);
+    const projectFile = join(tempHome, "project-file");
+    await writeFile(projectFile, "keep this");
+    const deletion = `${chats}/${assigned.sessionId}/delete`;
+    expect(await (await fetch(deletion)).json()).toEqual({ folder: null });
+    expect((await post(deletion, { trash: true, path: tempHome })).status).toBe(400);
+    expect(await (await post(deletion, { trash: true })).json()).toEqual({ outcome: "protected" });
+    expect((await post(deletion)).status).toBe(404);
+    expect(await readFile(projectFile, "utf8")).toBe("keep this");
+    expect(await (await post(`${url}/delete`)).json()).toEqual({ outcome: "kept" });
+  });
+
   it("serves /healthz and persists sidebar ordering atomically", async () => {
     tempHome = await mkdtemp(join(tmpdir(), "gomsoon-daemon-test-"));
     daemon = await startDaemon({
@@ -696,6 +744,23 @@ describe("@gomsoon/daemon", () => {
       sessions: ImportedSessionRecord[];
     };
     expect(afterUnarch.sessions).toHaveLength(2);
+    const source = impJson.sessions[0]!.provider === "claude"
+      ? join(claudeDir, "projects", "-repo-one", "s-claude.jsonl")
+      : join(codexDir, "sessions", "2026", "12", "22", "rollout-2026-12-22T06-00-00-s-codex.jsonl");
+    const before = await readFile(source);
+    const chat = `${baseUrl}/api/chat/sessions/${firstId}`;
+    expect((await fetch(chat)).status).toBe(200);
+    expect((await fetch(chat + "/delete", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(200);
+    expect((await fetch(chat)).status).toBe(404);
+    expect((await fetch(`${baseUrl}/api/sessions/${firstId}/transcript`)).status).toBe(404);
+    const removed = impJson.sessions[0]!;
+    await daemon.close();
+    daemon = await startDaemon({ homeDir: join(tempHome, "home"), config: { host: "127.0.0.1", port: 0 },
+      scannerRoots: { claudeDir, codexDir, geminiDir } });
+    expect(daemon.listImportedSessions({ includeArchived: true })).toHaveLength(1);
+    expect((await daemon.importAllActiveSessions({})).importedCount).toBe(0);
+    await expect(daemon.importNativeSession({ provider: removed.provider, nativeId: removed.nativeId })).rejects.toThrow();
+    expect(await readFile(source)).toEqual(before);
   });
 
   it("exposes workspace creation, git diff, WebSocket PTY terminal, and live chat endpoints", async () => {

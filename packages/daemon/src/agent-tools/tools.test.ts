@@ -332,8 +332,8 @@ describe("built-in tools", () => {
     });
     const result = JSON.parse(JSON.stringify(await tools.call("list_providers", {}, context)));
     const text = JSON.stringify(result);
-    expect(text).toContain('["full","auto","ask","plan"]');
-    expect(text).toContain('["auto","ask","plan"]');
+    expect(text).toContain('["full","auto","review","edits","ask","plan"]');
+    expect(text).toContain('["auto","review","edits","ask","plan"]');
   });
 
   it("says why a provider could not be listed", async () => {

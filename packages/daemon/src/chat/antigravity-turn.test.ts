@@ -579,3 +579,34 @@ describe("Antigravity chat turns", () => {
     expect(loaded!.params.additionalDirectories).toEqual([folder]);
   });
 });
+
+it("keeps the selected account and model when moving through the chat API", async () => {
+  const h = await start({ managed: true, env: { MISSING_SESSION: "1" } });
+  const account = await addBackup(h);
+  await h.daemon.reorderProviderAccounts("antigravity", [account, "default-antigravity"]);
+  const id = await createChat(h);
+  await send(h, id, { prompt: "first", model: "gemini-4-neon-low", mode: "ask" });
+  const first = await waitFor(h, id, finished);
+  expect(first.nativeAccountId).toBe(account);
+  const cwd = join(h.dir, "second");
+  await mkdir(cwd);
+  const target = await api(h, "POST", "/api/workspaces", { cwd });
+  const path = `/api/chat/sessions/${id}/move`;
+  const body = { projectId: target.body.workspace.id, revision: first.revision };
+  expect((await api(h, "POST", path, { ...body, cwd: h.dir })).status).toBe(400);
+  expect((await api(h, "POST", path, { ...body, projectId: "missing" })).status).toBe(404);
+  const result = await api(h, "POST", path, body);
+  expect(result.status).toBe(200);
+  expect(result.body.session).toMatchObject({
+    nativeAccountId: account, nativeId: first.nativeId, model: first.model, mode: "ask", cwd: target.body.workspace.cwd,
+  });
+  expect((await api(h, "POST", path, body)).status).toBe(409);
+  await send(h, id, { prompt: "continue" });
+  const last = await waitFor(h, id, finished);
+  expect(last.status).toBe("idle");
+  expect(last.nativeAccountId).toBe(account);
+  for (const method of ["session/load", "session/new"]) {
+    expect((await h.calls(method)).at(-1)?.params.cwd).toBe(target.body.workspace.cwd);
+  }
+  expect(JSON.stringify((await h.calls("session/prompt")).at(-1)?.params)).toContain("first");
+}, 15000);

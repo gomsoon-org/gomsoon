@@ -90,7 +90,11 @@ A program draws for one size, so every device showing a terminal shares it. The 
 
 ## Chat settings
 
-A chat stores its model, effort, and access mode. `PATCH /api/chat/sessions/:id` changes them without a message, and sending a turn can carry them too; a paired device uses the same route. Each turn takes a copy when it starts. A message from a device or from an agent is refused when it asks for more access than the chat has.
+A chat stores its model, effort, and access mode. `PATCH /api/chat/sessions/:id` changes them without a message, and sending a turn can carry them too; a paired device uses the same route. Each turn takes a copy when it starts. A message from a device or from an agent is refused when it asks for more access than the chat has. One that moves the chat to another provider carries the mode picked for it, and what the device saw the chat run on (`seen`); it is refused when that no longer holds.
+
+Access modes have names of their own, ranked by how much an agent may do without asking: `plan`, `ask`, `edits`, `review`, `auto`, `full`. `packages/protocol` lists which ones each provider accepts, offers and starts in, and the runtime maps them to what the CLI calls them. A provider without a mode gets the closest one that ranks no higher. A turn stops when Claude Code or Codex reports another mode than the one asked for, or an ACP agent refuses it.
+
+A turn can name another provider. The daemon then drops the native session, marks the chat with `pendingProviderHandoff` and puts the conversation in front of the prompt, until a turn finishes. Catalogs list the access modes the daemon knows; a client leaves out switching and the newer modes when they are missing, since an older daemon would ignore the provider.
 
 Outside full access a Codex app-server turn names its writable folders and its approval reviewer again, because a thread and a config file can both carry wider ones, and nothing is sent if Codex still reports a wider sandbox.
 

@@ -10,7 +10,6 @@ import {
   type NativeSessionsListResponse,
   type PairedDevice,
   type PermissionDecision,
-  type PermissionMode,
   type ProviderCatalogSnapshot,
   type ProviderId,
   type RedactedDaemonConfig,
@@ -22,10 +21,16 @@ import {
 } from "@gomsoon/protocol";
 import { computePublicKeyFingerprint } from "@gomsoon/relay/e2ee";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { OutgoingTurn } from "./lib/provider-switch";
+import { DeleteChatDialog } from "./components/DeleteChatDialog";
 import { createAccountsStore } from "./accounts/accounts-store";
 import { WorkspaceAccountOrderModal } from "./accounts/WorkspaceAccountOrderModal";
 import {
   accountsApi,
+  archiveRecentChat,
+  moveChatSession,
+  deleteChat,
+  deletionFolder,
   archiveSession,
   cancelChatTurn,
   connectDaemonWs,
@@ -70,7 +75,12 @@ import { useTeam } from "./team/SharePanel";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
-import { newChatSettings, rememberChoice } from "./lib/chat-preferences";
+import {
+  newChatSettings,
+  rememberChoice,
+  rememberedProvider,
+  rememberProvider,
+} from "./lib/chat-preferences";
 import { installedProviders } from "./lib/providers";
 import { PROVIDER_LABELS } from "./lib/provider-labels";
 import { SettingsScreen, type SettingsJumpTarget } from "./settings/SettingsScreen";
@@ -199,25 +209,40 @@ export function App() {
 
   const [wsConnected, setWsConnected] = useState(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
-  const [importedSessions, setImportedSessions] = useState<ImportedSessionRecord[]>([]);
-  const [chatSessionsMap, setChatSessionsMap] = useState<Record<string, ChatSessionState>>({});
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string; folder: string | null } | null>(null);
+  const [deleted, setDeleted] = useState<ReadonlySet<string>>(() => new Set());
+  const [rawImportedSessions, setImportedSessions] = useState<ImportedSessionRecord[]>([]);
+  const [rawChatSessionsMap, setChatSessionsMap] = useState<Record<string, ChatSessionState>>({});
   const [terminals, setTerminals] = useState<TerminalSessionSummary[]>([]);
   const [providerCatalogs, setProviderCatalogs] = useState<ProviderCatalogSnapshot[]>([]);
+  // Older pages and pending HTTP responses may arrive after a deletion event.
+  const importedSessions = useMemo(() => rawImportedSessions.filter(s => !deleted.has(s.id)), [rawImportedSessions, deleted]);
+  const chatSessionsMap = useMemo(() => {
+    if (!deleted.size) return rawChatSessionsMap;
+    const live = { ...rawChatSessionsMap };
+    for (const id of deleted) delete live[id];
+    return live;
+  }, [rawChatSessionsMap, deleted]);
   const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
 
   const [sessionLoading, setSessionLoading] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
 
   const [addWsOpen, setAddWsOpen] = useState(false);
+  const [pendingMove, setPendingMove] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const [newWsPath, setNewWsPath] = useState("");
   const [newWsError, setNewWsError] = useState<string | null>(null);
-  const [newChatProvider, setNewChatProvider] = useState<ChatSessionProvider>("claude");
+  const [newChatProvider, setNewChatProvider] = useState<ChatSessionProvider>(() => rememberedProvider());
   const providerChoices = installedProviders(providerCatalogs);
-  const catalogModels = useCallback(
-    (provider: ChatSessionProvider) =>
-      providerCatalogs.find((p) => p.provider === provider)?.models ?? [],
+  const catalogOf = useCallback(
+    (provider: ChatSessionProvider) => providerCatalogs.find((p) => p.provider === provider),
     [providerCatalogs],
   );
+  const chooseProvider = useCallback((provider: ChatSessionProvider) => {
+    setNewChatProvider(provider);
+    rememberProvider(provider);
+  }, []);
   // A provider that turns out not to be installed gives way to the first one that is.
   const chatProvider = providerChoices.includes(newChatProvider)
     ? newChatProvider
@@ -243,8 +268,9 @@ export function App() {
   const [confirmingDeepLinkPair, setConfirmingDeepLinkPair] = useState(false);
   const pendingDeepLinkLockRef = useRef(false);
   const knownPairedDeviceIdsRef = useRef<Set<string> | null>(null);
-  const [lastArchived, setLastArchived] = useState<ImportedSessionRecord | null>(null);
+  const [lastArchived, setLastArchived] = useState<{ id: string } | null>(null);
 
+  const deletePreviewSeq = useRef(0);
   const scanSeqRef = useRef(0);
   const jumpNonceRef = useRef(0);
   const wsClientRef = useRef<DaemonWsClient | null>(null);
@@ -289,6 +315,18 @@ export function App() {
         if (list) setListPartial(false);
       }),
   );
+  const forgetChat = useCallback((id: string) => {
+    failedSends.succeeded(id);
+    setDeleted(prev => new Set(prev).add(id));
+    setPendingDelete(prev => prev?.id === id ? null : prev);
+    setImportedSessions(prev => prev.filter(s => s.id !== id));
+    setChatSessionsMap(({ [id]: _removed, ...rest }) => rest);
+    setDraftsBySession(({ [id]: _removed, ...rest }) => rest);
+    setOpenedRunChatId(prev => prev === id ? null : prev);
+    setLastArchived(prev => prev?.id === id ? null : prev);
+    setUnreadable([id], false);
+  }, [failedSends, setUnreadable]);
+
   const termListenersRef = useRef(new Set<(event: TerminalWsEvent) => void>());
   const addWsDialogRef = useRef<HTMLDialogElement>(null);
 
@@ -312,7 +350,7 @@ export function App() {
   const importedCatalog = useMemo<SidebarCatalog>(() => {
     const activeEntries = unifiedSessions.map((session) => ({
       id: session.id,
-      projectId: session.workspaceId,
+      projectId: session.projectId,
       name: session.title,
       parentId: session.parentId,
       status:
@@ -322,10 +360,23 @@ export function App() {
             ? ("active" as const)
             : ("idle" as const),
       archived: false,
-      createdAt: session.updatedAt,
+      createdAt: chatSessionsMap[session.id]?.createdAt ?? session.updatedAt,
       updatedAt: session.updatedAt,
     }));
     const activeIds = new Set(activeEntries.map((entry) => entry.id));
+    const archivedChats = Object.values(chatSessionsMap)
+      .filter(session => session.archivedAt && !session.importedAt && !activeIds.has(session.sessionId))
+      .map(session => ({
+        id: session.sessionId,
+        projectId: session.projectId ?? null,
+        name: session.title,
+        parentId: session.parentSessionId,
+        status: "done" as const,
+        archived: true,
+        createdAt: session.createdAt ?? session.updatedAt,
+        updatedAt: session.updatedAt,
+      }));
+    for (const entry of archivedChats) activeIds.add(entry.id);
     const archivedEntries = importedSessions
       .filter((session) => session.archivedAt !== null && !activeIds.has(session.id))
       .map((session) => ({
@@ -344,9 +395,9 @@ export function App() {
         path: ws.cwd,
         createdAt: ws.createdAt,
       })),
-      workspaces: [...activeEntries, ...archivedEntries],
+      workspaces: [...activeEntries, ...archivedChats, ...archivedEntries],
     };
-  }, [workspaces, unifiedSessions, importedSessions]);
+  }, [workspaces, unifiedSessions, importedSessions, chatSessionsMap]);
 
   const sidebarController = useDaemonSidebarSync(undefined, importedCatalog);
   const selectedSessionId = sidebarController.selectedWorkspaceId;
@@ -361,12 +412,23 @@ export function App() {
     const base: CommandCenterSessionSummary[] = unifiedSessions.map((session) => ({
       id: session.id,
       title: session.title,
-      workspaceName: wsNameById.get(session.workspaceId) ?? "Workspace",
+      workspaceName: session.projectId === null ? "Recents" : wsNameById.get(session.projectId) ?? "Workspace",
       provider: session.provider,
       updatedAt: session.updatedAt,
     }));
     if (!showArchived) return base;
     const seen = new Set(base.map((s) => s.id));
+    for (const session of Object.values(chatSessionsMap)) {
+      if (session.importedAt || !session.archivedAt || seen.has(session.sessionId)) continue;
+      seen.add(session.sessionId);
+      base.push({
+        id: session.sessionId,
+        title: session.title,
+        workspaceName: session.projectId ? wsNameById.get(session.projectId) ?? "Workspace" : "Recents",
+        provider: session.provider,
+        updatedAt: session.updatedAt,
+      });
+    }
     for (const session of importedSessions) {
       if (session.archivedAt !== null && !seen.has(session.id)) {
         base.push({
@@ -381,6 +443,7 @@ export function App() {
     return base;
   }, [
     unifiedSessions,
+    chatSessionsMap,
     importedSessions,
     workspaces,
     sidebarController.sidebarState.visibility.showArchived,
@@ -414,7 +477,17 @@ export function App() {
       (unlistedChatId ? selectedLiveSession?.workspaceId : null) ??
       null;
     if (!wsId) return null;
-    return workspaces.find((w) => w.id === wsId) ?? null;
+    const workspace = workspaces.find((w) => w.id === wsId);
+    if (workspace) return workspace;
+    if (selectedLiveSession?.projectId !== null) return null;
+    // Private execution folders never enter the project catalog.
+    return {
+      id: wsId,
+      name: "Recents",
+      cwd: selectedLiveSession.cwd,
+      createdAt: selectedLiveSession.createdAt ?? selectedLiveSession.updatedAt,
+      updatedAt: selectedLiveSession.updatedAt,
+    };
   }, [selectedUnified, selectedImportedRecord, unlistedChatId, selectedLiveSession, workspaces]);
 
   const activeCatalogWorkspace = useMemo(
@@ -427,7 +500,7 @@ export function App() {
 
   const team = useTeam(
     workspaces.filter(w => !w.archivedAt),
-    selectedWorkspace ?? workspaces.find(w => w.id === activeCatalogWorkspace?.id) ?? null,
+    workspaces.find(w => !w.archivedAt && w.id === (selectedWorkspace?.id ?? activeCatalogWorkspace?.id)) ?? null,
     !nativeMobile && activeRemoteHost === null && activeView === "workspace",
   );
 
@@ -454,7 +527,7 @@ export function App() {
       setChatSessionsMap((prev) => {
         let next = prev;
         for (const s of chatList) {
-          next = mergeNewerSessionSnapshot(next, s);
+          next = mergeNewerSessionSnapshot(next, s, { isSummary: true });
         }
         return next;
       });
@@ -480,8 +553,16 @@ export function App() {
       activeHostKeyRef.current = nextHostKey;
       switchPluginHost();
       hostGenerationRef.current += 1;
+      setAddWsOpen(false);
+      setPendingMove(null);
+      setAdding(false);
+      setNewWsPath("");
+      setNewWsError(null);
+      deletePreviewSeq.current += 1;
       daemonBootIdRef.current = null;
       setWorkspaces([]);
+      setDeleted(new Set());
+      setPendingDelete(null);
       setImportedSessions([]);
       setChatSessionsMap({});
       setTerminals([]);
@@ -587,6 +668,10 @@ export function App() {
         }
       },
       onUnreadableChats: (sessionIds) => setUnreadable(sessionIds, true),
+      onChatDeleted: (id) => {
+        forgetChat(id);
+        if (activeHostKeyRef.current) sessionList.restart();
+      },
       onChatEvent: (event) => {
         // The whole chat, so whatever could not be read before is replaced.
         if (event.type === "chat_session_updated") setUnreadable([event.session.sessionId], false);
@@ -637,6 +722,7 @@ export function App() {
     };
   }, [
     accountsStore,
+    forgetChat,
     loadStateFromHttp,
     sessionList,
     setUnreadable,
@@ -707,7 +793,7 @@ export function App() {
 
   useBackHandler(activeView === "settings" || activeView === "plugin", () => setActiveView("workspace"));
   useBackHandler(isMobileViewport && mobileOpen, () => setMobileOpen(false));
-  useBackHandler(addWsOpen, () => setAddWsOpen(false));
+  useBackHandler(addWsOpen, () => { if (!adding) setAddWsOpen(false); });
   useBackHandler(dialogOpen, () => {
     if (!importing) setDialogOpen(false);
   });
@@ -925,17 +1011,41 @@ export function App() {
     }
   }, [loadStateFromHttp, sidebarController, handleSelectWorkspace]);
 
+  const moveChat = useCallback(async (id: string, projectId: string | null) => {
+    const host = hostGenerationRef.current;
+    // Imported rows may not have a live revision until first opened.
+    const session = chatSessionsMap[id] ?? await fetchChatSession(id);
+    if (host !== hostGenerationRef.current) return;
+    const moved = await moveChatSession(id, projectId, session.revision);
+    if (host !== hostGenerationRef.current) return;
+    setChatSessionsMap(prev => mergeNewerSessionSnapshot(prev, moved));
+    setBanner({ kind: "info", text: `Moved "${moved.title}".` });
+  }, [chatSessionsMap]);
+
   const handleAddWorkspace = useCallback(async () => {
     const cwd = newWsPath.trim();
-    if (!cwd) return;
+    if (!cwd || adding) return;
+    const host = hostGenerationRef.current;
+    setAdding(true);
     setNewWsError(null);
     try {
       const { workspace } = await createWorkspace({ cwd });
+      if (host !== hostGenerationRef.current) return;
+      if (pendingMove) {
+        await moveChat(pendingMove, workspace.id);
+        if (host !== hostGenerationRef.current) return;
+        if (sidebarController.isPinned(pendingMove)) sidebarController.togglePin(pendingMove);
+        setNewWsPath("");
+        setAddWsOpen(false);
+        await loadStateFromHttp();
+        return;
+      }
       const createdChat = await createChatSession({
         workspaceId: workspace.id,
         provider: chatProvider,
-        ...newChatSettings(chatProvider, catalogModels(chatProvider)),
+        ...newChatSettings(chatProvider, catalogOf(chatProvider)),
       });
+      if (host !== hostGenerationRef.current) return;
       setChatSessionsMap((prev) => ({ ...prev, [createdChat.sessionId]: createdChat }));
       sidebarController.selectWorkspace(createdChat.sessionId);
       handleSelectWorkspace();
@@ -943,17 +1053,19 @@ export function App() {
       setAddWsOpen(false);
       await loadStateFromHttp();
     } catch (err) {
-      setNewWsError(err instanceof Error ? err.message : String(err));
+      if (host === hostGenerationRef.current) setNewWsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (host === hostGenerationRef.current) setAdding(false);
     }
-  }, [newWsPath, chatProvider, catalogModels, loadStateFromHttp, sidebarController, handleSelectWorkspace]);
+  }, [pendingMove, moveChat, adding, newWsPath, chatProvider, catalogOf, loadStateFromHttp, sidebarController, handleSelectWorkspace]);
 
   const handleNewChatInWorkspace = useCallback(
-    async (workspaceId: string) => {
+    async (workspaceId: string | null) => {
       try {
         const created = await createChatSession({
           workspaceId,
           provider: chatProvider,
-          ...newChatSettings(chatProvider, catalogModels(chatProvider)),
+          ...newChatSettings(chatProvider, catalogOf(chatProvider)),
         });
         setChatSessionsMap((prev) => ({ ...prev, [created.sessionId]: created }));
         sidebarController.selectWorkspace(created.sessionId);
@@ -965,7 +1077,7 @@ export function App() {
         });
       }
     },
-    [chatProvider, catalogModels, sidebarController, handleSelectWorkspace],
+    [chatProvider, catalogOf, sidebarController, handleSelectWorkspace],
   );
 
   // One request per chat at a time, so an earlier change cannot arrive after a later one.
@@ -993,13 +1105,7 @@ export function App() {
   );
 
   const handleSendTurn = useCallback(
-    async (input: {
-      prompt: string;
-      mode: PermissionMode;
-      model?: string | null;
-      reasoningEffort?: string | null;
-      attachmentIds?: string[];
-    }) => {
+    async (input: OutgoingTurn) => {
       if (!hydratableSessionId) return;
       const targetId = hydratableSessionId;
       setSendError(null);
@@ -1007,13 +1113,19 @@ export function App() {
       try {
         // A setting picked just before Send has to arrive first.
         await settingsRequests.current.get(targetId)?.catch(() => undefined);
-        const session = await sendChatTurn(targetId, { ...input, clientRequestId }).catch((err) => {
+        const { modePicked, ...request } = input;
+        const session = await sendChatTurn(targetId, { ...request, clientRequestId }).catch((err) => {
           // It was sent; only the answer that shows it cannot be read.
           if (!(err instanceof UnreadableChatError)) throw err;
           setUnreadable([targetId], true);
           return null;
         });
         failedSends.succeeded(targetId);
+        if (input.provider) {
+          const { provider, mode, model, reasoningEffort } = input;
+          rememberChoice(provider, { ...(modePicked ? { mode } : {}), model, reasoningEffort });
+          chooseProvider(provider);
+        }
         setDraftsBySession((prev) => withoutSentDraft(prev, targetId, input.prompt));
         if (session) setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
       } catch (err) {
@@ -1022,7 +1134,7 @@ export function App() {
         throw err;
       }
     },
-    [failedSends, hydratableSessionId, setUnreadable],
+    [chooseProvider, failedSends, hydratableSessionId, setUnreadable],
   );
 
   // The failed send did reach the daemon: drop its error and the draft left for a retry.
@@ -1065,6 +1177,13 @@ export function App() {
   const handleArchive = useCallback(
     async (sessionId: string) => {
       try {
+        if (chatSessionsMap[sessionId]?.projectId === null) {
+          const archived = await archiveRecentChat(sessionId);
+          setChatSessionsMap(prev => mergeNewerSessionSnapshot(prev, archived));
+          setLastArchived({ id: sessionId });
+          setBanner({ kind: "info", text: `Archived "${archived.title}".` });
+          return;
+        }
         const archived = await archiveSession(sessionId);
         setLastArchived(archived);
         setBanner({
@@ -1079,11 +1198,28 @@ export function App() {
         });
       }
     },
-    [loadStateFromHttp],
+    [loadStateFromHttp, chatSessionsMap],
   );
+
+  const handleRestoreChat = useCallback(async (sessionId: string) => {
+    try {
+      const restored = await restoreChatSession(sessionId);
+      setLastArchived(null);
+      setBanner({ kind: "success", text: `Restored "${restored.title}".` });
+      setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, restored));
+    } catch (err) {
+      setBanner({
+        kind: "error",
+        text: `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }, []);
 
   const handleRestoreSession = useCallback(
     async (sessionId: string) => {
+      if (chatSessionsMap[sessionId] && !chatSessionsMap[sessionId]?.importedAt) {
+        return handleRestoreChat(sessionId);
+      }
       try {
         const restored = await unarchiveSession(sessionId);
         sidebarController.selectWorkspace(restored.id);
@@ -1098,7 +1234,7 @@ export function App() {
         });
       }
     },
-    [loadStateFromHttp, sidebarController, handleSelectWorkspace],
+    [loadStateFromHttp, sidebarController, chatSessionsMap, handleRestoreChat, handleSelectWorkspace],
   );
 
   const handleUndoArchive = useCallback(async () => {
@@ -1165,17 +1301,6 @@ export function App() {
     [handleOpenRunChat],
   );
 
-  const handleRestoreChat = useCallback(async (sessionId: string) => {
-    try {
-      const restored = await restoreChatSession(sessionId);
-      setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, restored));
-    } catch (err) {
-      setBanner({
-        kind: "error",
-        text: `Restore failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
-  }, []);
   const handleOpenSettings = useCallback(() => {
     setSettingsJumpTarget(null);
     setActiveView("settings");
@@ -1246,14 +1371,13 @@ export function App() {
     [openBulkImport],
   );
 
-  const activeModels = selectedLiveSession ? catalogModels(selectedLiveSession.provider) : [];
 
   const providerPicker = (
     <select
       aria-label="Default provider for new chats"
       className="gm-input"
       value={chatProvider}
-      onChange={(e) => setNewChatProvider(e.target.value as ChatSessionProvider)}
+      onChange={(e) => chooseProvider(e.target.value as ChatSessionProvider)}
     >
       {providerChoices.map((id) => (
         <option key={id} value={id}>
@@ -1270,6 +1394,19 @@ export function App() {
     notify: setBanner,
   });
 
+  async function openDeletion(id: string, title: string) {
+    // An older folder scan must never replace the chat being confirmed.
+    const request = ++deletePreviewSeq.current;
+    try {
+      const folder = await deletionFolder(id);
+      if (request !== deletePreviewSeq.current) return;
+      setPendingDelete({ id, title, folder });
+    } catch {
+      if (request !== deletePreviewSeq.current) return;
+      setBanner({ kind: "error", text: "Could not check this chat. Try again." });
+    }
+  }
+
   const sidebarNode = (
     <Sidebar
       controller={sidebarController}
@@ -1277,11 +1414,45 @@ export function App() {
       onOpenSettings={handleOpenSettings}
       onOpenImport={openBulkImport}
       onAddWorkspace={() => setAddWsOpen(true)}
+      onMoveChat={(chat, target) => {
+        if ("pin" in target) {
+          if (!sidebarController.isPinned(chat.id)) sidebarController.togglePin(chat.id);
+          return;
+        }
+        if ("create" in target) {
+          setPendingMove(chat.id);
+          setNewWsError(null);
+          setNewWsPath("");
+          setAddWsOpen(true);
+          return;
+        }
+        const pinned = sidebarController.isPinned(chat.id);
+        if (pinned && chat.projectId === target.projectId) {
+          sidebarController.togglePin(chat.id);
+          return;
+        }
+        const host = hostGenerationRef.current;
+        void moveChat(chat.id, target.projectId)
+          .then(() => {
+            if (host === hostGenerationRef.current && sidebarController.isPinned(chat.id)) {
+              sidebarController.togglePin(chat.id);
+            }
+          })
+          .catch(err => {
+            if (host === hostGenerationRef.current) {
+              setBanner({ kind: "error", text: `Move failed: ${err instanceof Error ? err.message : String(err)}` });
+              void loadStateFromHttp();
+            }
+          });
+      }}
+      onNewChat={() => void handleNewChatInWorkspace(null)}
+      onArchiveRecent={handleArchive}
+      onDeleteChat={openDeletion}
       onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
       places={worktrees.places}
       onNewWorktree={worktrees.openNewWorktree}
       onArchiveWorkspace={(workspaceId) => void worktrees.archive(workspaceId)}
-      onRestoreWorkspace={(workspaceId) => void handleRestoreSession(workspaceId)}
+      onRestoreWorkspace={(id) => void handleRestoreSession(id)}
       onOpenWorkspaceAccountOrder={
         activeRemoteHost === null && !nativeMobile ? handleOpenWorkspaceAccountOrder : undefined
       }
@@ -1299,6 +1470,27 @@ export function App() {
 
   return (
     <>
+      {pendingDelete && !deleted.has(pendingDelete.id) && (
+        <DeleteChatDialog
+          key={pendingDelete.id}
+          title={pendingDelete.title}
+          folder={pendingDelete.folder}
+          running={!!chatSessionsMap[pendingDelete.id]?.activeTurnId}
+          onClose={() => setPendingDelete(null)}
+          onConfirm={async trash => {
+            const outcome = await deleteChat(pendingDelete.id, trash);
+            forgetChat(pendingDelete.id);
+            setLastArchived(null);
+            const text = {
+              kept: "Chat deleted. All files kept.",
+              trashed: "Chat deleted. Original folder moved to Trash.",
+              protected: "Chat deleted. The folder was kept because it could not be verified as safe to move.",
+              unavailable: "Chat deleted. Trash unavailable. The folder was kept.",
+            }[outcome];
+            setBanner({ kind: outcome === "trashed" || outcome === "kept" ? "success" : "info", text });
+          }}
+        />
+      )}
       {activeView === "settings" && banner && (
         <div
           className={`gm-banner ${banner.kind}`}
@@ -1431,13 +1623,23 @@ export function App() {
               selectedLiveSession?.archivedAt &&
               !selectedImportedRecord &&
               // A chat whose workspace is gone, such as with a deleted worktree, has nowhere to go back to.
-              workspaces.some((w) => w.id === selectedLiveSession.workspaceId) && (
+              (selectedLiveSession.projectId === null ||
+                workspaces.some((w) => w.id === selectedLiveSession.workspaceId)) && (
                 <div
                   className="gm-banner info"
                   role="status"
                   style={{ margin: "10px 14px 0" }}
                 >
                   <span>This chat is archived.</span>
+                  {selectedLiveSession.projectId !== null && (
+                    <button
+                      type="button"
+                      className="gm-ghost-btn"
+                      onClick={() => void openDeletion(selectedLiveSession.sessionId, selectedLiveSession.title)}
+                    >
+                      Delete chat…
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="gm-ghost-btn"
@@ -1478,9 +1680,10 @@ export function App() {
               <WorkspaceWorkbench
                 teamAction={team.trigger}
                 workspace={selectedWorkspace}
+                privateFolder={!workspaces.some(w => w.id === selectedWorkspace.id)}
                 isMobileViewport={isMobileViewport}
                 session={selectedLiveSession}
-                models={activeModels}
+                catalogs={providerCatalogs}
                 draft={draftsBySession[selectedLiveSession.sessionId] ?? ""}
                 onDraftChange={(val) =>
                   setDraftsBySession((prev) => ({
@@ -1619,7 +1822,12 @@ export function App() {
         ref={addWsDialogRef}
         className="gm-dialog"
         aria-label="Add workspace folder"
-        onClose={() => setAddWsOpen(false)}
+        onCancel={event => { if (adding) event.preventDefault(); }}
+        onClose={() => {
+          setAddWsOpen(false);
+          setPendingMove(null);
+          setNewWsError(null);
+        }}
       >
         <div className="gm-dialog-surface">
           <div className="gm-dialog-header">
@@ -1627,6 +1835,7 @@ export function App() {
             <button
               type="button"
               className="gm-ghost-btn"
+              disabled={adding}
               onClick={() => setAddWsOpen(false)}
             >
               Close
@@ -1649,9 +1858,9 @@ export function App() {
               autoFocus
             />
             <div style={{ display: "flex", gap: 8 }}>
-              {providerPicker}
-              <button type="submit" className="gm-primary-btn" style={{ padding: "8px 14px" }}>
-                Add workspace
+              {!pendingMove && providerPicker}
+              <button disabled={adding} type="submit" className="gm-primary-btn" style={{ padding: "8px 14px" }}>
+                {pendingMove ? "Move chat" : "Add workspace"}
               </button>
             </div>
             {newWsError && (

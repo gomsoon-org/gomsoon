@@ -13,6 +13,55 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.10",
+    date: "2026-12-27",
+    summary: "Open local files and folders from chat on your Mac.",
+    changes: [
+      "Click a link to open an HTML mockup, PDF, image or document in its default app. Gomsoon shows unsupported files in Finder.",
+      "Links keep their destination even when the path includes spaces or parentheses inside angle brackets.",
+      "On your phone or in a browser, copy the Mac path from the message.",
+    ],
+  },
+  {
+    version: "0.1.9",
+    date: "2026-12-27",
+    summary: "Switch to another AI in the middle of a chat.",
+    changes: [
+      "Pick another AI, model and effort in one panel under the message box. The new AI gets the conversation so far.",
+      "Switch while a reply is running, and your next message goes to the new AI.",
+      "Update the Mac and the phone together. An older phone app cannot open some chats from this version.",
+    ],
+  },
+  {
+    version: "0.1.8",
+    date: "2026-12-26",
+    summary: "Drag chats into and out of Pinned.",
+    changes: [
+      "Drag a chat into Pinned to keep it handy. It stays in its project or Recents with a pin next to it.",
+      "Drag a pinned chat to a project or Recents to move it and unpin it in one step.",
+    ],
+  },
+  {
+    version: "0.1.7",
+    date: "2026-12-26",
+    summary: "Delete a chat and keep its files.",
+    changes: [
+      "Choose Delete chat… from a chat’s menu, even after archiving it. Confirming stops any running task first.",
+      "Files stay in place by default. Only a verified private folder created for that chat can move to Trash. Project files and shared folders stay in place.",
+      "Deleted imports stay hidden in Gomsoon without changing the original conversations in the source app.",
+    ],
+  },
+  {
+    version: "0.1.6",
+    date: "2026-12-26",
+    summary: "Start a chat without a project and organize it later.",
+    changes: [
+      "Choose New chat and find the conversation in Recents below Projects.",
+      "Drag a chat to a new or existing project or back to Recents. In manual order, drag past the top or bottom of the list to move it.",
+      "Moving keeps the conversation and leaves files in place. Future messages use the project folder, even after you return to Recents.",
+    ],
+  },
+  {
     version: "0.1.5",
     date: "2026-12-26",
     summary: "Switch between personal Google accounts in Antigravity.",

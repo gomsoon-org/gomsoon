@@ -459,3 +459,10 @@ describe("workspace-state", () => {
     expect(restarted["chat-1"]?.quotaWait).toBeNull();
   });
 });
+
+it("distinguishes unassigned chats from legacy chats in the same execution directory", () => {
+  const live = makeSession({ projectId: null, sessionId: "recent" });
+  const rows = mergeSidebarSessions([], [live, makeSession()]);
+  expect(rows.find(r => r.id === "recent")?.projectId).toBeNull();
+  expect(rows.find(r => r.id === "chat-1")?.projectId).toBe("ws-1");
+});

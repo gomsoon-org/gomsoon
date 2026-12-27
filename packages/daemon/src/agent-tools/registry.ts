@@ -147,6 +147,10 @@ export class AgentToolRegistry {
     return this.tools.has(name);
   }
 
+  readTools(): string[] {
+    return [...this.tools.values()].filter((tool) => tool.access === "read").map((tool) => tool.name);
+  }
+
   list(): Array<Pick<AgentToolDefinition, "name" | "description" | "inputSchema">> {
     return [...this.tools.values()].map(({ name, description, inputSchema }) => ({
       name,
@@ -169,8 +173,13 @@ export class AgentToolRegistry {
       throw new AgentToolError(`${name} changes things, which plan mode does not allow`);
     }
     tool.check?.(record, context);
+    // Only Claude Code's reviewer is known to check these calls itself.
     const needsApproval =
-      changes && (context.mode === "ask" || (context.mode === "auto" && context.provider === "codex"));
+      changes &&
+      (context.mode === "ask" ||
+        context.mode === "edits" ||
+        (context.mode === "review" && context.provider !== "claude") ||
+        (context.provider === "codex" && context.mode !== "full"));
     if (needsApproval) {
       const preview = (await tool.preview?.(record, context)) ?? {};
       if (!(await this.options.approve(context, tool, record, preview))) {

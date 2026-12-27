@@ -120,7 +120,7 @@ const TeamProviderSchema = z.enum([
   "gemini",
   "antigravity",
 ] as const satisfies readonly ChatSessionProvider[]);
-const TeamModeSchema = z.enum(["full", "auto", "ask", "plan"] as const satisfies readonly PermissionMode[]);
+const TeamModeSchema = z.enum(["full", "auto", "review", "edits", "ask", "plan"] as const satisfies readonly PermissionMode[]);
 
 const place = { tree: TeamIdSchema, chat: TeamIdSchema };
 const envelope = { version: z.literal(1), share: TeamIdSchema, request: TeamIdSchema };

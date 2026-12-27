@@ -1,13 +1,15 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, renameSync, statSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   ACCESS_RANK,
   ChatSessionStateSchema,
+  OriginalChatFolderSchema,
   accountOrderScopeId,
+  privateWorkspaceId,
   type AccountSwitchedNotice,
   type AccountSwitchedWsEvent,
   type ChatMessage,
@@ -16,10 +18,13 @@ import {
   type ChatToolCall,
   type ContinuityMode,
   type CreateChatSessionRequest,
+  type DeleteChatResult,
+  type MoveChatSessionRequest,
   type DaemonConfig,
   type ImportedSessionRecord,
   type PermissionDecision,
   type PermissionMode,
+  defaultMode,
   supportedMode,
   type UpdateChatSettingsRequest,
   type PermissionRequest,
@@ -32,6 +37,7 @@ import {
   type SessionTranscript,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
+import { allocatePrivateFolder, isPrivateWorkspace, ownsPrivateWorkspace, overlapsFolder, verifiedOriginal, verifyPrivateFolder } from "./private-folder.js";
 import {
   acpMcpServers,
   AGENT_TOOLS_SERVER,
@@ -45,8 +51,10 @@ import {
 } from "../agent-tools/launch.js";
 import type { ToolCaller } from "../agent-tools/registry.js";
 import { generateBranchName, type NamingLaunch, type StartBranchNaming } from "./branch-name.js";
+import { nestedRepositories } from "../worktrees/inspect.js";
 import { describeGit } from "../worktrees/describe.js";
 import {
+  buildProviderHandoff,
   buildStructuredContextHandoff,
   classifyProviderError,
   findClaudeSessionJsonl,
@@ -91,6 +99,7 @@ import {
   type StoredAttachment,
 } from "../attachments/store.js";
 import {
+  collectAllSecretValues,
   collectProviderSecretValues,
   createProviderEnv,
   isRecord,
@@ -169,6 +178,13 @@ export class ChatSessionNotFoundError extends Error {
   }
 }
 
+export class ChatRevisionConflictError extends Error {
+  constructor(sessionId: string) {
+    super(`Chat changed since the last read: ${sessionId}`);
+    this.name = "ChatRevisionConflictError";
+  }
+}
+
 export class ChatTurnConflictError extends Error {
   constructor(sessionId: string) {
     super(`A turn is already running for session: ${sessionId}`);
@@ -183,6 +199,15 @@ export class ChatAccessChangedError extends Error {
       `This chat is in ${current} mode, so the message was not sent in ${requested} mode. Check the access mode and send again.`,
     );
     this.name = "ChatAccessChangedError";
+  }
+}
+
+/** The chat runs on another provider or mode than the device that wrote the message saw. */
+export class ChatMovedError extends ChatAccessChangedError {
+  constructor(current: PermissionMode, requested: PermissionMode) {
+    super(current, requested);
+    this.message =
+      "This chat was changed on another device, so the message was not sent. Check its AI and permission and send again.";
   }
 }
 
@@ -239,7 +264,17 @@ export class ChatSharedError extends Error {
   }
 }
 
+export class ChatDirectoryError extends Error {
+  constructor(cause: unknown) {
+    super("The private chat folder could not be created or verified", { cause });
+  }
+}
+
 export interface ChatRuntimeOptions {
+  documentsDir?: string;
+  folderInUse?: (path: string) => boolean;
+  moveToTrash?: (path: string) => void;
+  hideImport?: (id: string) => void;
   homeDir: string;
   /** Which folders are shared (`shared`), and which also are about to be (`blocks`). */
   sharing?: { shared(folder: string): boolean; blocks(folder: string): boolean };
@@ -266,6 +301,16 @@ interface PendingPermissionEntry {
   request: PermissionRequest;
   scopeKey: string;
   resolve: (decision: PermissionDecision) => void;
+}
+
+interface TurnInput {
+  /** What the provider is sent, which begins with the conversation so far after a switch. */
+  prompt: string;
+  /** The user's own message, when that is not the whole prompt. */
+  request?: string;
+  mode: PermissionMode;
+  model?: string;
+  reasoningEffort?: string;
 }
 
 interface ActiveTurnRun {
@@ -321,6 +366,36 @@ async function codexWebSearchSetting(env: Record<string, string>): Promise<"cach
   return /^\s*web_search\s*=\s*["']disabled["']/m.test(topLevel) ? "disabled" : "cached";
 }
 
+/** What Claude Code calls each mode. `full` is Codex's own. */
+const CLAUDE_MODES: Record<PermissionMode, string> = {
+  plan: "plan",
+  ask: "manual",
+  edits: "acceptEdits",
+  review: "auto",
+  auto: "bypassPermissions",
+  full: "bypassPermissions",
+};
+
+/** What each ACP agent calls each mode. Antigravity skips permissions through a flag instead. */
+const ACP_MODES: Record<"gemini" | "antigravity", Record<PermissionMode, string>> = {
+  gemini: {
+    plan: "plan",
+    ask: "default",
+    edits: "autoEdit",
+    review: "default",
+    auto: "yolo",
+    full: "yolo",
+  },
+  antigravity: {
+    plan: "plan",
+    ask: "default",
+    edits: "accept-edits",
+    review: "auto",
+    auto: "auto",
+    full: "auto",
+  },
+};
+
 /** Whether the sandbox Codex reports allows more than the mode does. */
 async function opensSandbox(sandbox: unknown, cwd: string, mode: PermissionMode): Promise<boolean> {
   if (!isRecord(sandbox)) return false;
@@ -337,8 +412,16 @@ async function opensSandbox(sandbox: unknown, cwd: string, mode: PermissionMode)
 /** What a request leaves a chat's model, effort and access mode at. */
 function resolveSettings(
   state: ChatSessionState,
-  request: UpdateChatSettingsRequest,
+  request: UpdateChatSettingsRequest & { provider?: ChatSessionProvider },
 ): { mode: PermissionMode; model?: string; reasoningEffort?: string } {
+  if (request.provider && request.provider !== state.provider) {
+    // Another provider knows neither the model nor the effort. Its mode is never a wider one.
+    return {
+      mode: supportedMode(request.provider, request.mode ?? state.mode ?? "auto"),
+      model: request.model ?? undefined,
+      reasoningEffort: request.reasoningEffort ?? undefined,
+    };
+  }
   const model = request.model === null ? undefined : (request.model ?? state.model);
   // An effort belongs to the model it was chosen for.
   const reasoningEffort =
@@ -665,7 +748,17 @@ export function buildPermissionScopeKey(info: {
   return `exact\0${info.toolName}\0${digest}`;
 }
 
-async function writeJsonAtomic0600(filePath: string, data: unknown): Promise<void> {
+// Some CLI versions omit cwd. Check it when reported, allowing path aliases.
+function directoryMismatch(reported: unknown, expected: string): boolean {
+  if (typeof reported !== "string" || reported === expected) return false;
+  try {
+    return realpathSync(reported) !== realpathSync(expected);
+  } catch {
+    return true;
+  }
+}
+
+async function writeJsonAtomic0600(filePath: string, data: unknown, beforeCommit?: () => void): Promise<void> {
   let targetMode = 0o600;
   try {
     const existing = await stat(filePath);
@@ -680,7 +773,13 @@ async function writeJsonAtomic0600(filePath: string, data: unknown): Promise<voi
       mode: targetMode,
     });
     await chmod(tmp, targetMode);
-    await rename(tmp, filePath);
+    if (beforeCommit) {
+      // Do not yield to workspace removal between validation and publication.
+      beforeCommit();
+      renameSync(tmp, filePath);
+    } else {
+      await rename(tmp, filePath);
+    }
   } catch (err) {
     await unlink(tmp).catch(() => undefined);
     throw err;
@@ -700,6 +799,7 @@ const PLUGIN_NOTES_KEPT = 100;
 function cloneState(state: ChatSessionState): ChatSessionState {
   return {
     ...state,
+    ...(state.originalFolder ? { originalFolder: { ...state.originalFolder } } : {}),
     pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
     quotaWait: state.quotaWait ? { ...state.quotaWait } : null,
     accountSwitches: (state.accountSwitches ?? []).map((s) => ({ ...s })),
@@ -732,7 +832,7 @@ function signalProcessGroupOrChild(
 async function terminateProcessGroup(
   child: ChildProcessWithoutNullStreams,
   graceMs = CANCEL_GRACE_MS,
-): Promise<void> {
+): Promise<boolean> {
   try {
     child.stdin.end();
   } catch {
@@ -766,13 +866,14 @@ async function terminateProcessGroup(
       poll.unref();
     });
 
+  let stopped = true;
   // Always signal the child's entire process group even if the leader already exited,
   // so surviving descendants cannot outlive cancellation or shutdown.
   if (isStillAlive()) {
     signalProcessGroupOrChild(child, "SIGTERM");
     if (!(await waitUntilGroupGone(graceMs))) {
       signalProcessGroupOrChild(child, "SIGKILL");
-      await waitUntilGroupGone(350);
+      stopped = await waitUntilGroupGone(350);
     }
   }
 
@@ -787,6 +888,7 @@ async function terminateProcessGroup(
   } catch {
     // Ignore already destroyed streams.
   }
+  return stopped;
 }
 
 function writeNdjson(child: ChildProcessWithoutNullStreams, payload: Record<string, unknown>): void {
@@ -851,7 +953,11 @@ export class ChatRuntimeManager {
   private readonly accountManager?: AccountManager;
   private readonly turnRouter?: TurnRouter;
   private readonly sessions = new Map<string, ChatSessionState>();
+  private readonly deleting = new Set<string>();
+  private readonly retained = new Map<string, NonNullable<ChatSessionState["originalFolder"]>>();
   private readonly hydrating = new Map<string, Promise<ChatSessionState | null>>();
+  // Check inline before mutating: awaiting a helper on the uncontended path would allow a move to start.
+  private readonly moving = new Map<string, Promise<void>>();
   private readonly activeTurns = new Map<string, ActiveTurnRun>();
   /** What each plugin note said when it was last saved, so that a failed save is tried again. */
   private readonly savedNotes = new WeakMap<object, string>();
@@ -918,13 +1024,39 @@ export class ChatRuntimeManager {
     await sweepStaleHandoffFiles(options.homeDir).catch(() => undefined);
     await new AttachmentStore(options.homeDir).sweep(sessionsDir).catch(() => undefined);
     const loaded: ChatSessionState[] = [];
+    const retained = new Map<string, NonNullable<ChatSessionState["originalFolder"]>>();
     try {
       const entries = await readdir(sessionsDir);
       for (const name of entries) {
         if (!name.endsWith(".json")) continue;
         try {
           const raw = await readFile(join(sessionsDir, name), "utf8");
-          loaded.push(ChatSessionStateSchema.parse(JSON.parse(raw)));
+          const data = JSON.parse(raw);
+          if (data.deleted === true) {
+            const id = name.slice(0, -5);
+            if (data.imported) options.hideImport?.(id);
+            const folder = OriginalChatFolderSchema.safeParse(data.originalFolder);
+            if (folder.success && folder.data.sessionId === id) retained.set(id, folder.data);
+            continue;
+          }
+          const session = ChatSessionStateSchema.parse(data);
+          if (session.projectId === undefined) session.projectId = session.workspaceId;
+          // A crash can leave a draft plus a completed reservation. Never
+          // create or adopt a directory from a pending (path-only) reservation.
+          if (!session.cwd && name === session.sessionId + ".json") {
+            const reservation = join(sessionsDir, name + ".reservation");
+            const saved = await readFile(reservation, "utf8").catch(() => null);
+            if (saved) {
+              try {
+                const original = OriginalChatFolderSchema.parse(JSON.parse(saved));
+                const restored = { ...session, cwd: original.path, originalFolder: original };
+                if (verifiedOriginal(restored, options.documentsDir)) Object.assign(session, restored);
+              } catch {
+                // An incomplete reservation is handled on the next send.
+              }
+            }
+          }
+          loaded.push(session);
         } catch {
           // Skip malformed session file rather than blocking daemon boot.
         }
@@ -932,11 +1064,18 @@ export class ChatRuntimeManager {
     } catch {
       // Directory empty or unreadable.
     }
-    return new ChatRuntimeManager(sessionsDir, options, loaded);
+    const runtime = new ChatRuntimeManager(sessionsDir, options, loaded);
+    for (const [id, folder] of retained) runtime.retained.set(id, folder);
+    return runtime;
   }
 
   private getSecretsForProvider(provider: ChatSessionProvider): string[] {
     return collectProviderSecretValues(provider, this.options.getConfig(), this.options.baseEnv);
+  }
+
+  /** For text that can come from a time when the chat ran on another provider. */
+  private allSecrets(): string[] {
+    return collectAllSecretValues(this.options.getConfig(), this.options.baseEnv);
   }
 
   private sanitizeErrorText(provider: ChatSessionProvider, message: string): string {
@@ -950,15 +1089,13 @@ export class ChatRuntimeManager {
     return isPathInsideDir(this.sessionsDir, candidate) ? candidate : null;
   }
 
-  private persistSession(state: ChatSessionState): Promise<void> {
+  private persistSession(state: ChatSessionState, beforeCommit?: () => void): Promise<void> {
     const filePath = this.sessionFilePath(state.sessionId);
     if (!filePath) return Promise.resolve();
     const snapshot = cloneState(state);
     const prev = this.sessionWriteQueues.get(state.sessionId) ?? Promise.resolve();
-    const next = prev.then(
-      () => writeJsonAtomic0600(filePath, snapshot),
-      () => writeJsonAtomic0600(filePath, snapshot),
-    );
+    const write = () => writeJsonAtomic0600(filePath, snapshot, beforeCommit);
+    const next = prev.then(write, write);
     const tail = next.then(
       () => undefined,
       () => undefined,
@@ -1007,6 +1144,46 @@ export class ChatRuntimeManager {
   }
 
   /**
+   * Moves a chat to another provider, which starts a session of its own. Until it finishes a reply,
+   * every turn starts over and hands it the conversation again.
+   */
+  private switchProvider(
+    state: ChatSessionState,
+    provider: ChatSessionProvider | undefined,
+  ): (() => void) | undefined {
+    if (!provider || provider === state.provider) {
+      if (state.pendingProviderHandoff) {
+        state.nativeId = null;
+        state.nativeAccountId = null;
+      }
+      return undefined;
+    }
+    const { mode, model, reasoningEffort, nativeId, nativeAccountId, activeAccountId } = state;
+    const before = {
+      provider: state.provider,
+      mode,
+      model,
+      reasoningEffort,
+      nativeId,
+      nativeAccountId,
+      activeAccountId,
+      pendingProviderHandoff: state.pendingProviderHandoff,
+    };
+    for (const message of state.messages) {
+      if (message.role === "assistant") message.provider ??= state.provider;
+    }
+    this.allowedGrantsBySession.delete(state.sessionId);
+    state.provider = provider;
+    state.nativeId = null;
+    state.nativeAccountId = null;
+    state.activeAccountId = null;
+    if (state.messages.some((message) => message.role !== "system")) state.pendingProviderHandoff = true;
+    return () => {
+      Object.assign(state, before);
+    };
+  }
+
+  /**
    * Adds a line a plugin wants kept in the chat. The same key replaces that plugin's earlier line.
    * It is never sent to the model: hand-offs skip `system` messages.
    */
@@ -1017,8 +1194,10 @@ export class ChatRuntimeManager {
   ): Promise<void> {
     const state =
       this.sessions.get(sessionId) ?? (await this.hydrateImportedSessionIfPresent(sessionId));
+    while (this.moving.has(sessionId)) await this.moving.get(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     if (this.disposed) throw new Error("Chat runtime is shutting down");
-    if (!state) throw new ChatSessionNotFoundError(sessionId);
+    if (!state || this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
     this.refuseShared(state.cwd);
     const line = note.text.replace(/\s+/g, " ").trim();
@@ -1059,8 +1238,10 @@ export class ChatRuntimeManager {
   ): Promise<ChatSessionState> {
     const state =
       this.sessions.get(sessionId) ?? (await this.hydrateImportedSessionIfPresent(sessionId));
+    while (this.moving.has(sessionId)) await this.moving.get(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     if (this.disposed) throw new Error("Chat runtime is shutting down");
-    if (!state) throw new ChatSessionNotFoundError(sessionId);
+    if (!state || this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
     this.refuseShared(state.cwd);
     if (state.status === "waiting_for_quota") {
@@ -1115,8 +1296,16 @@ export class ChatRuntimeManager {
 
   // Lightweight summaries without full message bodies for WebSocket hello snapshots.
   listSessionSummaries(): ChatSessionState[] {
+    return this.summaries(false);
+  }
+
+  listSidebarSummaries(): ChatSessionState[] {
+    return this.summaries(true);
+  }
+
+  private summaries(includeArchived: boolean): ChatSessionState[] {
     return [...this.sessions.values()]
-      .filter((state) => !state.archivedAt)
+      .filter((state) => !state.archivedAt || includeArchived)
       .map((state) => ({
         ...state,
         pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
@@ -1131,8 +1320,134 @@ export class ChatRuntimeManager {
     return state ? cloneState(state) : null;
   }
 
+  async moveSession(sessionId: string, request: MoveChatSessionRequest): Promise<ChatSessionState> {
+    const state = this.sessions.get(sessionId) ?? await this.hydrateImportedSessionIfPresent(sessionId);
+    if (this.disposed) throw new Error("Chat runtime is shutting down");
+    if (!state || this.sessions.get(sessionId) !== state || !this.sessionFilePath(sessionId)) throw new ChatSessionNotFoundError(sessionId);
+    if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
+    if (this.isBusy(sessionId)) throw new ChatTurnConflictError(sessionId);
+    if (request.revision !== state.revision) throw new ChatRevisionConflictError(sessionId);
+    const { projectId } = request;
+    const next = { projectId, workspaceId: state.workspaceId, cwd: state.cwd };
+    if (projectId !== null) {
+      const target = this.options.resolveWorkspace(projectId);
+      if (!target) throw new ChatWorkspaceNotFoundError(projectId);
+      next.workspaceId = target.id;
+      next.cwd = target.cwd;
+    }
+    const checkFolders = () => {
+      if (state.cwd) this.refuseShared(state.cwd);
+      if (next.cwd && next.cwd !== state.cwd) this.refuseShared(next.cwd);
+      if (this.options.isRemoving?.(state.cwd) || this.options.isRemoving?.(next.cwd)) {
+        throw new ChatFolderRemovingError(sessionId);
+      }
+      if (projectId === null) return;
+      const target = this.options.resolveWorkspace(projectId);
+      if (!target || target.archivedAt || target.cwd !== next.cwd ||
+          !statSync(next.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new ChatWorkspaceNotFoundError(projectId);
+      }
+    };
+    checkFolders();
+    if (state.projectId === projectId && state.cwd === next.cwd) return cloneState(state);
+
+    // Keep the old snapshot visible until the atomic rename succeeds. Mutations
+    // waiting on this write must keep the same in-memory session reference.
+    const changes = {
+      ...next,
+      ...(state.cwd !== next.cwd ? { pendingDirectoryChange: true as const } : {}),
+      updatedAt: new Date().toISOString(),
+      revision: state.revision + 1,
+    };
+    const saving = this.persistSession({ ...state, ...changes }, checkFolders);
+    // Other writers can proceed against the original state if this move fails.
+    this.moving.set(sessionId, saving.catch(() => undefined));
+    try {
+      await saving;
+      if (state.cwd !== next.cwd) this.allowedGrantsBySession.delete(sessionId);
+      Object.assign(state, changes);
+    } finally {
+      this.moving.delete(sessionId);
+    }
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    return cloneState(state);
+  }
+
   isBusy(sessionId: string): boolean {
-    return this.activeTurns.has(sessionId);
+    return this.activeTurns.has(sessionId) || this.moving.has(sessionId) || this.deleting.has(sessionId);
+  }
+
+  async deletionFolder(id: string): Promise<string | null> {
+    const path = this.deletionCandidate(id);
+    if (!path) return null;
+    try {
+      if ((await nestedRepositories(path)).length) return null;
+    } catch {
+      // A directory we cannot inspect could contain another project.
+      return null;
+    }
+    return this.deletionCandidate(id) === path ? path : null;
+  }
+
+  private deletionCandidate(id: string): string | null {
+    const state = this.sessions.get(id);
+    if (!state || this.activeTurns.has(id) || this.moving.has(id)) return null;
+    const path = state.originalFolder?.path;
+    if (!path || !this.options.folderInUse || this.options.folderInUse(path) || this.options.isRemoving?.(path)) {
+      return null;
+    }
+    for (const other of this.sessions.values()) {
+      if (other === state) continue;
+      if (other.workspaceId === privateWorkspaceId(id) || overlapsFolder(path, other.cwd) ||
+          overlapsFolder(path, other.originalFolder?.path ?? "")) return null;
+    }
+    return verifiedOriginal(state, this.options.documentsDir);
+  }
+
+  async deleteSession(id: string, trash: boolean): Promise<DeleteChatResult["outcome"]> {
+    const file = this.sessionFilePath(id);
+    const imported = !!this.options.resolveImportedSession?.(id);
+    if (!file || (!this.sessions.has(id) && !imported)) throw new ChatSessionNotFoundError(id);
+    if (this.deleting.has(id) || this.moving.has(id)) throw new ChatTurnConflictError(id);
+    this.deleting.add(id);
+    try {
+      const requested = trash && !imported ? this.deletionCandidate(id) : null;
+      await this.cancelTurn(id, "user_cancel", undefined, true);
+      await this.waitForIdle(id);
+      await this.hydrating.get(id);
+      await this.sessionWriteQueues.get(id);
+      if (this.activeTurns.has(id)) throw new ChatTurnConflictError(id);
+      const state = this.sessions.get(id);
+      // Children still verify their workspace against the original owner's identity.
+      const originalFolder = [...this.sessions.values()].some(s => s !== state && s.workspaceId === privateWorkspaceId(id))
+        ? state?.originalFolder : undefined;
+      if (originalFolder || imported) {
+        await writeJsonAtomic0600(file, { deleted: true, imported, originalFolder });
+        if (originalFolder) this.retained.set(id, originalFolder);
+        if (imported) this.options.hideImport?.(id);
+      } else {
+        await unlink(file);
+      }
+      await unlink(file + ".reservation").catch(() => undefined);
+      this.allowedGrantsBySession.delete(id);
+      try {
+        if (!trash) return "kept";
+        if (!requested || requested !== await this.deletionFolder(id)) return "protected";
+        // Do not yield between the last ownership check and the synchronous OS call.
+        if (this.deletionCandidate(id) !== requested) return "protected";
+        if (!this.options.moveToTrash) return "unavailable";
+        try {
+          this.options.moveToTrash(requested);
+          return "trashed";
+        } catch {
+          return "unavailable";
+        }
+      } finally {
+        this.sessions.delete(id);
+      }
+    } finally {
+      this.deleting.delete(id);
+    }
   }
 
   /** Where every loaded chat works, archived ones too. */
@@ -1151,12 +1466,17 @@ export class ChatRuntimeManager {
   }
 
   async archiveSession(sessionId: string): Promise<void> {
+    while (this.moving.has(sessionId)) await this.moving.get(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state) throw new ChatSessionNotFoundError(sessionId);
     // Marked first, so that nothing can start a turn while the current one stops.
     state.archivedAt = new Date().toISOString();
     this.bumpRevision(state);
     await this.cancelTurn(sessionId);
+    // A deletion can finish while the archive is waiting for the same turn.
+    if (this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     await this.persistSession(state);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
   }
@@ -1171,6 +1491,8 @@ export class ChatRuntimeManager {
 
   /** Lets a restored chat take turns again after an agent had archived it. */
   async unarchiveSession(sessionId: string): Promise<void> {
+    while (this.moving.has(sessionId)) await this.moving.get(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state?.archivedAt) return;
     state.archivedAt = undefined;
@@ -1209,6 +1531,7 @@ export class ChatRuntimeManager {
   private async hydrateImportedSessionIfPresent(
     sessionId: string,
   ): Promise<ChatSessionState | null> {
+    if (this.deleting.has(sessionId)) return null;
     const already = this.sessions.get(sessionId);
     if (already) return already;
 
@@ -1253,11 +1576,12 @@ export class ChatRuntimeManager {
     return ChatSessionStateSchema.parse({
       sessionId: imported.id,
       workspaceId: imported.workspaceId,
+      projectId: imported.workspaceId,
       provider: imported.provider,
       nativeId: imported.nativeId,
       title: imported.title,
       cwd: imported.cwd,
-      mode: "auto",
+      mode: defaultMode(imported.provider),
       status: "idle",
       revision: 1,
       activeTurnId: null,
@@ -1277,28 +1601,45 @@ export class ChatRuntimeManager {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
     }
-    const workspace = this.options.resolveWorkspace(request.workspaceId);
-    if (!workspace || workspace.archivedAt || this.options.isRemoving?.(workspace.cwd)) {
-      throw new ChatWorkspaceNotFoundError(request.workspaceId);
-    }
-    this.refuseShared(workspace.cwd);
-
     const now = new Date().toISOString();
     const sessionId = `chat-${randomUUID()}`;
+    const parent = origin.parentSessionId ? this.sessions.get(origin.parentSessionId) : undefined;
+    if (parent && this.deleting.has(parent.sessionId)) throw new ChatTurnConflictError(parent.sessionId);
+    let workspaceId = request.workspaceId;
+    let projectId = request.workspaceId;
+    let cwd: string;
+    if (workspaceId === null) {
+      workspaceId = privateWorkspaceId(sessionId);
+      cwd = "";
+    } else if (parent && ownsPrivateWorkspace(parent, workspaceId)) {
+      // Only an agent started by a chat in this folder may inherit it.
+      projectId = null;
+      cwd = parent.cwd;
+    } else {
+      const workspace = this.options.resolveWorkspace(workspaceId);
+      if (!workspace || workspace.archivedAt) throw new ChatWorkspaceNotFoundError(workspaceId);
+      workspaceId = projectId = workspace.id;
+      cwd = workspace.cwd;
+    }
+    if (cwd && this.options.isRemoving?.(cwd)) throw new ChatWorkspaceNotFoundError(workspaceId);
+    if (cwd) this.refuseShared(cwd);
+
     const state: ChatSessionState = ChatSessionStateSchema.parse({
       sessionId,
-      workspaceId: workspace.id,
+      workspaceId,
+      projectId,
+      createdAt: now,
       provider: request.provider,
       nativeId: null,
       title: request.title ?? "New chat",
       parentSessionId: origin.parentSessionId,
-      cwd: workspace.cwd,
+      cwd,
       model:
         request.provider === "antigravity"
           ? agyModelId(request.model, request.reasoningEffort)
           : request.model,
       reasoningEffort: request.reasoningEffort,
-      mode: supportedMode(request.provider, request.mode ?? "auto"),
+      mode: supportedMode(request.provider, request.mode ?? defaultMode(request.provider)),
       status: "idle",
       revision: 1,
       activeTurnId: null,
@@ -1346,12 +1687,20 @@ export class ChatRuntimeManager {
     if (this.options.isRemoving?.(state.cwd) || (folder && this.options.isRemoving?.(folder))) {
       throw new ChatFolderRemovingError(sessionId);
     }
-    this.refuseShared(state.cwd);
+    if (state.cwd) this.refuseShared(state.cwd);
     const chat = state;
     const refuseWiderAccess = (): void => {
-      if (!options.noWiderAccess) return;
       const current = chat.mode ?? "auto";
       const { mode } = resolveSettings(chat, request);
+      const { seen } = request;
+      const moves = Boolean(request.provider && request.provider !== chat.provider);
+      if (seen && (seen.provider !== chat.provider || (moves && seen.mode !== current))) {
+        throw new ChatMovedError(current, mode);
+      }
+      if (!options.noWiderAccess) return;
+      // Modes of two providers do not match up, so the one picked along with the new provider
+      // counts, as long as it was picked for the access the chat still has.
+      if (moves && seen && request.mode) return;
       if (ACCESS_RANK[mode] > ACCESS_RANK[current]) throw new ChatAccessChangedError(current, mode);
     };
     // Checked before anything a refused message must leave alone, such as a quota wait.
@@ -1402,8 +1751,23 @@ export class ChatRuntimeManager {
       if ((this.stopRequests.get(sessionId) ?? 0) !== stopsBefore) {
         throw new ChatTurnStoppedError(sessionId);
       }
+      if (this.deleting.has(sessionId) || this.moving.has(sessionId) || this.sessions.get(sessionId) !== state) throw new ChatTurnConflictError(sessionId);
       // The mode may have changed while this message waited.
       refuseWiderAccess();
+      if (isPrivateWorkspace(state)) {
+        try {
+          if (state.cwd) {
+            verifyPrivateFolder(state, this.sessions, this.retained);
+          } else {
+            const title = state.title === "New chat" ? deriveTitle(request.prompt || files[0]!.name) : state.title;
+            const file = this.sessionFilePath(sessionId);
+            if (!file) throw new Error("Invalid draft ID");
+            allocatePrivateFolder(state, title, file + ".reservation", this.options.isRemoving, this.options.documentsDir);
+          }
+        } catch (error) {
+          throw new ChatDirectoryError(error);
+        }
+      }
       // So may the project's sharing. Nothing is awaited between here and the turn being taken.
       this.refuseShared(chat.cwd);
     } catch (err) {
@@ -1433,12 +1797,14 @@ export class ChatRuntimeManager {
       toolCalls: [],
       ...(files.length ? { attachments: files.map(toChatAttachment) } : {}),
     };
+    const undoSwitch = this.switchProvider(state, request.provider);
     const assistantMessage: ChatMessage = {
       id: `msg-${randomUUID()}`,
       role: "assistant",
       text: "",
       timestamp: now,
       streaming: true,
+      provider: state.provider,
       toolCalls: [],
       // Says that the text is the reply's own, whatever it starts with.
       hostError: false,
@@ -1489,11 +1855,16 @@ export class ChatRuntimeManager {
       state.activeTurnId = null;
       state.quotaWait = null;
       state.messages = state.messages.filter((m) => m !== userMessage && m !== assistantMessage);
+      undoSwitch?.();
       this.bumpRevision(state);
       hold?.release();
     };
     try {
       await this.persistSession(state);
+      if (firstMessage && state.originalFolder) {
+        const file = this.sessionFilePath(sessionId);
+        if (file) await unlink(file + ".reservation").catch(() => undefined);
+      }
       if (firstMessage && this.options.resolveWorkspace(state.workspaceId)?.pendingBranch) {
         const nameBranch = await this.options.prepareBranchNaming?.(state.workspaceId).catch(() => null);
         if (nameBranch && request.prompt.trim()) {
@@ -1646,6 +2017,7 @@ export class ChatRuntimeManager {
     sessionId: string,
     reason: QuotaWaitCancelReason = "user_cancel",
     turnId?: string,
+    requireStop = false,
   ): Promise<boolean> {
     const run = this.activeTurns.get(sessionId);
     if (turnId !== undefined && run?.turnId !== turnId) return false;
@@ -1675,19 +2047,22 @@ export class ChatRuntimeManager {
       }
     }
 
+    let stopped = true;
     try {
       await run.cancelHook?.();
     } catch {
-      // Fall through to process group termination.
+      // Still try to stop the child, but do not discard a chat on a failed stop.
+      stopped = false;
     }
 
     if (run.child) {
       // Give the provider a brief moment to react to the protocol interrupt before SIGTERM.
       await new Promise((r) => setTimeout(r, INTERRUPT_GRACE_MS));
       if (run.child) {
-        await terminateProcessGroup(run.child, CANCEL_GRACE_MS);
+        if (!await terminateProcessGroup(run.child, CANCEL_GRACE_MS)) stopped = false;
       }
     }
+    if (requireStop && !stopped) throw new ChatTurnConflictError(sessionId);
     return true;
   }
 
@@ -1853,11 +2228,17 @@ export class ChatRuntimeManager {
     void this.persistSession(state).catch(() => undefined);
   }
 
+  private launchDirectory(state: ChatSessionState): string {
+    if (isPrivateWorkspace(state)) verifyPrivateFolder(state, this.sessions, this.retained);
+    if (!state.cwd) throw new Error("Missing chat directory");
+    return state.cwd;
+  }
+
   private async executeTurn(
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
   ): Promise<void> {
     run.agentTools = this.options.agentTools?.open({
       callerSessionId: state.sessionId,
@@ -1865,6 +2246,17 @@ export class ChatRuntimeManager {
       mode: input.mode,
     });
     try {
+      if (state.pendingProviderHandoff) {
+        input = {
+          ...input,
+          request: input.prompt,
+          prompt: buildProviderHandoff({
+            priorMessages: this.priorTurnMessages(state, assistantMessage),
+            currentUserPrompt: input.prompt,
+            secretValues: this.allSecrets(),
+          }),
+        };
+      }
       const useRoutedAccounts =
         this.turnRouter !== undefined &&
         this.accountManager !== undefined &&
@@ -1912,6 +2304,8 @@ export class ChatRuntimeManager {
           revision: rev,
         });
       } else {
+        delete state.pendingDirectoryChange;
+        delete state.pendingProviderHandoff;
         state.status = "idle";
         state.quotaWait = null;
         const rev = this.bumpRevision(state);
@@ -1983,7 +2377,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
   ): Promise<void> {
     const accountManager = this.accountManager!;
     const turnRouter = this.turnRouter!;
@@ -2082,15 +2476,21 @@ export class ChatRuntimeManager {
           (isMidTurnFailover && state.nativeAccountId === null);
 
         const handoffReason = switchReason ?? "priority_recovery";
-        const buildHandoffPrompt = (): string =>
-          buildStructuredContextHandoff({
-            priorMessages: priorMessagesSnapshot,
-            currentUserPrompt: input.prompt,
+        const startsOver = Boolean(state.pendingProviderHandoff);
+        const buildHandoffPrompt = (): string => {
+          // The prompt already has the conversation in it, with what its tools returned.
+          if (startsOver && !assistantMessage.text.trim() && assistantMessage.toolCalls.length === 0) {
+            return input.prompt;
+          }
+          return buildStructuredContextHandoff({
+            priorMessages: startsOver ? [] : priorMessagesSnapshot,
+            currentUserPrompt: startsOver ? input.prompt : (input.request ?? input.prompt),
             partialAssistantText: assistantMessage.text,
             currentTurnToolCalls: assistantMessage.toolCalls,
             reason: handoffReason,
-            secretValues,
+            secretValues: this.allSecrets(),
           });
+        };
 
         const ctx = {
           state,
@@ -2207,7 +2607,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
   ): Promise<void> {
     const model = agyModelId(input.model, input.reasoningEffort);
     return runAntigravityTurn({
@@ -2231,7 +2631,7 @@ export class ChatRuntimeManager {
             quotaGate: new AgyQuotaGate(),
             ...(isRetry && madeProgress
               ? {
-                  promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
+                  promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.request ?? input.prompt}`,
                 }
               : {}),
           },
@@ -2245,7 +2645,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState;
     assistantMessage: ChatMessage;
     run: ActiveTurnRun;
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
+    input: TurnInput;
     account: { id: string; kind: string };
     accountOverride: ProviderAccountLaunchOverride;
     binaryPath: string;
@@ -2280,13 +2680,12 @@ export class ChatRuntimeManager {
       assistantMessage.text.trim().length > 0 || assistantMessage.toolCalls.length > 0;
     // Redact prompt text when crossing account boundaries so credentials in user prompts
     // never leak to a lower-priority account via native_resume continuationPrompt.
-    const promptForAccount = isCrossAccountSwitch
-      ? redactOnboardingText(input.prompt, secretValues)
-      : input.prompt;
+    const forAccount = (prompt: string): string =>
+      isCrossAccountSwitch ? redactOnboardingText(prompt, secretValues) : prompt;
     const continuationPrompt =
       (isMidTurnFailover || resumedFromWait) && hasPartialProgress
-        ? `Continue fulfilling the previous user request seamlessly from where the interrupted turn left off.\n\nOriginal request:\n${promptForAccount}`
-        : promptForAccount;
+        ? `Continue fulfilling the previous user request seamlessly from where the interrupted turn left off.\n\nOriginal request:\n${forAccount(input.request ?? input.prompt)}`
+        : forAccount(input.prompt);
 
     if (!isCrossAccountSwitch) {
       await this.runClaudeTurn(state, assistantMessage, run, input, {
@@ -2426,7 +2825,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState;
     assistantMessage: ChatMessage;
     run: ActiveTurnRun;
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
+    input: TurnInput;
     account: { id: string };
     accountOverride: ProviderAccountLaunchOverride;
     isCrossAccountSwitch: boolean;
@@ -2467,7 +2866,7 @@ export class ChatRuntimeManager {
       accountId: account.id,
       ...(resumedFromWait && hasPartialProgress
         ? {
-            promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
+            promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.request ?? input.prompt}`,
           }
         : {}),
     });
@@ -2479,7 +2878,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState;
     assistantMessage: ChatMessage;
     run: ActiveTurnRun;
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string };
+    input: TurnInput;
     account: { id: string; kind: string; label: string };
     accountOverride: ProviderAccountLaunchOverride;
     isCrossAccountSwitch: boolean;
@@ -2515,7 +2914,7 @@ export class ChatRuntimeManager {
         noOtherModelOn,
         ...((resumedFromWait || (provider === "antigravity" && ctx.isMidTurnFailover)) && hasPartialProgress
           ? {
-              promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.prompt}`,
+              promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.request ?? input.prompt}`,
             }
           : {}),
       });
@@ -2559,7 +2958,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
@@ -2579,13 +2978,11 @@ export class ChatRuntimeManager {
       "--verbose",
       "--include-partial-messages",
     ];
-    if (input.mode === "auto") {
-      args.push("--permission-mode", "bypassPermissions");
-    } else if (input.mode === "plan") {
-      // Restrict setting sources to user so an untrusted repo cannot bypass Plan via project hooks/allow rules.
-      args.push("--permission-mode", "plan", "--permission-prompt-tool", "stdio", "--setting-sources", "user");
-    } else {
-      args.push("--permission-mode", "manual", "--permission-prompt-tool", "stdio", "--setting-sources", "user");
+    const permissionMode = CLAUDE_MODES[input.mode];
+    args.push("--permission-mode", permissionMode);
+    if (permissionMode !== "bypassPermissions") {
+      // Restrict setting sources to user so an untrusted repo cannot widen a mode via project hooks/allow rules.
+      args.push("--permission-prompt-tool", "stdio", "--setting-sources", "user");
     }
 
     // Isolated accounts have their own config folder, so hand them the user's servers.
@@ -2593,7 +2990,7 @@ export class ChatRuntimeManager {
       execOpts.accountOverride?.kind === "isolated" && this.accountManager
         ? await readUserClaudeMcpServers(this.accountManager.getUserClaudeConfigPath(), state.cwd)
         : {};
-    args.push(...claudeMcpArgs(run.agentTools, userMcpServers));
+    args.push(...claudeMcpArgs(run.agentTools, userMcpServers, input.mode));
 
     if (input.model) {
       args.push("--model", input.model);
@@ -2619,7 +3016,7 @@ export class ChatRuntimeManager {
 
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
-      cwd: state.cwd,
+      cwd: this.launchDirectory(state),
       env: withToolToken(env, run.agentTools),
       shell: false,
       detached: process.platform !== "win32",
@@ -2698,6 +3095,27 @@ export class ChatRuntimeManager {
       attachNdjsonReader(
         child,
         (msg) => {
+          if (settled) return;
+          if (state.pendingDirectoryChange && msg["type"] === "system" && msg["subtype"] === "init" &&
+              directoryMismatch(msg["cwd"], state.cwd)) {
+            run.cancelHook?.();
+            child.stdin.end();
+            finishErr(new Error("Claude opened a different working directory"));
+            return;
+          }
+          if (msg["type"] === "system" && msg["subtype"] === "init" && typeof msg["permissionMode"] === "string") {
+            const started = msg["permissionMode"] === "default" ? "manual" : msg["permissionMode"];
+            if (started !== permissionMode) {
+              run.cancelHook?.();
+              child.stdin.end();
+              finishErr(
+                new Error(
+                  `Claude started in its ${started} mode instead of ${permissionMode}, so the message was stopped. Choose another permission or model and send it again.`,
+                ),
+              );
+              return;
+            }
+          }
           const type = msg["type"];
           if (type === "system") {
             if (msg["subtype"] === "api_retry") {
@@ -3007,7 +3425,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
@@ -3036,7 +3454,7 @@ export class ChatRuntimeManager {
       : [...prefixArgs, "app-server"];
 
     const child = spawn(binaryPath, args, {
-      cwd: state.cwd,
+      cwd: this.launchDirectory(state),
       env: withToolToken(env, run.agentTools),
       shell: false,
       detached: process.platform !== "win32",
@@ -3370,9 +3788,10 @@ export class ChatRuntimeManager {
       const approvalPolicy =
         input.mode === "auto" || input.mode === "full"
           ? "never"
-          : input.mode === "plan"
-            ? "on-request"
-            : "untrusted";
+          : input.mode === "ask"
+            ? "untrusted"
+            : "on-request";
+      const approvalsReviewer = input.mode === "review" ? "auto_review" : "user";
       const sandbox =
         input.mode === "full"
           ? "danger-full-access"
@@ -3399,8 +3818,8 @@ export class ChatRuntimeManager {
         sandbox,
         // A thread keeps the writable folders of earlier turns unless they are named again.
         ...(input.mode === "full" ? {} : { runtimeWorkspaceRoots: [state.cwd] }),
-        // The person approves, never Codex's own reviewer.
-        ...(approvalPolicy === "never" ? {} : { approvalsReviewer: "user" }),
+        // The person approves, unless the chat is in the mode where Codex's own reviewer does.
+        ...(approvalPolicy === "never" ? {} : { approvalsReviewer }),
       };
 
       let threadRes: unknown;
@@ -3421,9 +3840,21 @@ export class ChatRuntimeManager {
         });
       }
 
+      if (state.pendingDirectoryChange && isRecord(threadRes) && directoryMismatch(threadRes["cwd"], state.cwd)) {
+        throw new Error("Codex opened a different working directory");
+      }
       if (input.mode !== "full" && isRecord(threadRes) && (await opensSandbox(threadRes["sandbox"], state.cwd, input.mode))) {
         throw new Error(
           "Codex did not close its sandbox for this chat, so the message was not sent. Update Codex and try again.",
+        );
+      }
+      const { approvalPolicy: policy, approvalsReviewer: reviewer } = isRecord(threadRes) ? threadRes : {};
+      if (
+        (typeof policy === "string" && policy !== approvalPolicy) ||
+        (approvalPolicy !== "never" && typeof reviewer === "string" && reviewer !== approvalsReviewer)
+      ) {
+        throw new Error(
+          "Codex did not use the permission this chat is set to, so the message was not sent. Choose another permission and send it again.",
         );
       }
 
@@ -3487,7 +3918,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string; reasoningEffort?: string },
+    input: TurnInput,
     execOpts: ProviderTurnExecutionOptions,
   ): Promise<void> {
     const args = [...prefixArgs];
@@ -3503,8 +3934,9 @@ export class ChatRuntimeManager {
         args.push("-c", `projects.${JSON.stringify(projectPath)}.trust_level="untrusted"`);
       }
     }
-    if ((input.mode === "plan" || input.mode === "ask") && !args.includes("--sandbox") && !args.includes("-s")) {
-      // `codex exec` is non-interactive, so enforce read-only sandbox in both plan and ask modes,
+    const asks = input.mode !== "auto" && input.mode !== "full";
+    if (asks && !args.includes("--sandbox") && !args.includes("-s")) {
+      // `codex exec` is non-interactive, so enforce a read-only sandbox in every mode that may ask,
       // and ask for nothing that Codex's own reviewer could allow.
       args.push("--sandbox", "read-only", "-c", 'approval_policy="never"');
     } else if (!args.includes("--sandbox") && !args.includes("-s")) {
@@ -3534,7 +3966,7 @@ export class ChatRuntimeManager {
 
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
-      cwd: state.cwd,
+      cwd: this.launchDirectory(state),
       env: withToolToken(env, run.agentTools),
       shell: false,
       detached: process.platform !== "win32",
@@ -3735,7 +4167,7 @@ export class ChatRuntimeManager {
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
-    input: { prompt: string; mode: PermissionMode; model?: string },
+    input: TurnInput,
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
@@ -3758,7 +4190,7 @@ export class ChatRuntimeManager {
     }
 
     const child = spawn(binaryPath, args, {
-      cwd: state.cwd,
+      cwd: this.launchDirectory(state),
       env: { ...withToolToken(env, null), NO_BROWSER: "true" },
       shell: false,
       detached: process.platform !== "win32",
@@ -4158,14 +4590,14 @@ export class ChatRuntimeManager {
           ) {
             throw loadErr;
           }
-          if (provider === "antigravity") {
+          if (provider === "antigravity" || state.pendingDirectoryChange) {
             recoveredPrompt = buildStructuredContextHandoff({
               priorMessages: this.priorTurnMessages(state, assistantMessage),
-              currentUserPrompt: input.prompt,
+              currentUserPrompt: input.request ?? input.prompt,
               partialAssistantText: assistantMessage.text,
               currentTurnToolCalls: assistantMessage.toolCalls,
               reason: "session_unavailable",
-              secretValues: this.getSecretsForProvider(provider),
+              secretValues: this.allSecrets(),
             });
           }
           // Fall back cleanly to a fresh session and inform the user.
@@ -4194,30 +4626,30 @@ export class ChatRuntimeManager {
         }
       }
 
-      let modeConfirmed = input.mode !== "plan";
-      if (supportsSetMode && !run.cancelled && !closedError) {
-        const acpMode = input.mode === "plan" ? "plan" : input.mode === "auto" ? "auto" : "default";
-        try {
-          await sendRpc("session/set_mode", {
-            sessionId: acpSessionId,
-            modeId: acpMode,
-          });
-          modeConfirmed = true;
-        } catch (err) {
-          if (run.cancelled || closedError) throw err;
-          if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
+      if (!run.cancelled && !closedError) {
+        // In `auto` this client answers every request itself, and `ask` is how a session without
+        // modes behaves. Anything else must be confirmed, or the chat would not run as it says.
+        let confirmed = !supportsSetMode && (input.mode === "auto" || input.mode === "ask");
+        if (supportsSetMode) {
+          try {
+            await sendRpc("session/set_mode", {
+              sessionId: acpSessionId,
+              modeId: ACP_MODES[provider][input.mode],
+            });
+            confirmed = true;
+          } catch (err) {
+            if (run.cancelled || closedError) throw err;
+            if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
+            if (provider === "gemini" && classifyProviderFailureForFallback("gemini", err) !== "other") throw err;
+          }
+        }
+        if (!confirmed) {
+          throw new Error(
+            `${provider === "gemini" ? "Gemini" : "Antigravity"} did not switch to the permission this chat is set to, so the message was not sent. Choose another permission and send it again.`,
+          );
         }
       }
-      if (input.mode === "plan" && !modeConfirmed && !run.cancelled && !closedError) {
-        this.appendDelta(
-          state,
-          assistantMessage,
-          run.turnId,
-          `[Note: ${provider} did not confirm Plan mode; review actions carefully]\n\n`,
-        );
-      }
 
-      let modelRefused = false;
       if (input.model && !run.cancelled && !closedError) {
         await sendRpc("session/set_model", {
           sessionId: acpSessionId,
@@ -4225,11 +4657,14 @@ export class ChatRuntimeManager {
         }).catch((err) => {
           if (run.cancelled || closedError) throw err;
           if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
-          modelRefused = true;
+          if (provider === "gemini" && classifyProviderFailureForFallback("gemini", err) !== "other") throw err;
+          if (execOpts.noOtherModelOn) {
+            throw new ModelNotOnAccountError(input.model!, execOpts.noOtherModelOn.accountLabel);
+          }
+          throw new Error(
+            `${provider === "gemini" ? "Gemini" : "Antigravity"} did not accept the model ${input.model}, so the message was not sent. Choose another model and send it again.`,
+          );
         });
-      }
-      if (modelRefused && execOpts.noOtherModelOn) {
-        throw new ModelNotOnAccountError(input.model!, execOpts.noOtherModelOn.accountLabel);
       }
 
       await sendRpc("session/prompt", {
@@ -4240,15 +4675,6 @@ export class ChatRuntimeManager {
           caps,
         ),
       });
-      // At the end, where a clipped reply still shows it.
-      if (modelRefused) {
-        this.appendDelta(
-          state,
-          assistantMessage,
-          run.turnId,
-          `\n\n[Note: ${provider} did not accept the model ${input.model}; it used its default]`,
-        );
-      }
       commitAcpNativeId();
       const refused = execOpts.quotaGate?.take();
       if (refused) throw new AgyQuotaError(refused);

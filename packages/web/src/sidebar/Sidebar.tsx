@@ -1,9 +1,8 @@
 import { arrayMove } from "@dnd-kit/sortable";
-import type { SidebarWorkspaceSort, WorkspaceSummary } from "@gomsoon/protocol";
+import { RECENTS_ORDER_KEY, type SidebarWorkspaceSort, type WorkspaceSummary } from "@gomsoon/protocol";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   ArchiveIcon,
-  BranchIcon,
   CheckIcon,
   ChevronIcon,
   ClockIcon,
@@ -16,6 +15,7 @@ import {
   SlidersIcon,
 } from "./SidebarIcons";
 import { useBackHandler } from "../lib/back-stack";
+import { ChatDestinations, useChatDestinations, type MoveChat } from "./ChatDestinations";
 import { SortableDragHandle, SortableList } from "./SortableList";
 import { moveAmongSiblings, nestByParent, type NestedRow } from "./nestChats";
 import {
@@ -46,12 +46,26 @@ const VIEW_TOGGLES: ReadonlyArray<{
   { key: "compactMode", label: "Compact density" },
 ];
 
+function positionMenu(menu: HTMLDivElement | null) {
+  // Keep menus outside scrollable lists and within the viewport.
+  const trigger = menu?.previousElementSibling;
+  if (!menu || !trigger || !menu.showPopover) return;
+  if (!menu.matches(":popover-open")) menu.showPopover();
+  const rect = trigger.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, rect.right - menu.offsetWidth)}px`;
+  menu.style.top = `${Math.max(4, Math.min(rect.bottom, innerHeight - menu.offsetHeight - 4))}px`;
+}
+
 export function Sidebar({
   controller,
   onSelectWorkspace,
   onOpenSettings,
   onOpenImport,
   onAddWorkspace,
+  onMoveChat,
+  onNewChat,
+  onArchiveRecent,
+  onDeleteChat,
   onNewChatInProject,
   places = NO_PLACES,
   onNewWorktree,
@@ -70,7 +84,11 @@ export function Sidebar({
   onSelectWorkspace?: (workspaceId: string) => void;
   onOpenSettings?: () => void;
   onOpenImport?: () => void;
+  onMoveChat?: MoveChat;
   onAddWorkspace?: () => void;
+  onNewChat?: () => void;
+  onDeleteChat?: (id: string, title: string) => void;
+  onArchiveRecent?: (id: string) => void;
   onNewChatInProject?: (projectId: string) => void;
   /** Where each project's folder stands in git, by project id. */
   places?: ReadonlyMap<string, GitPlace>;
@@ -89,6 +107,13 @@ export function Sidebar({
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
+  const moveChat = useChatDestinations(onMoveChat);
+  useEffect(() => {
+    const chat = moveChat.chat;
+    if (chat && !controller.catalog.workspaces.some(ws =>
+      ws.id === chat.id && !ws.archived && ws.projectId === chat.projectId
+    )) moveChat.cancel();
+  }, [controller.catalog.workspaces, moveChat.chat]);
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const [openRowMenu, setOpenRowMenu] = useState<string | null>(null);
   useBackHandler(displayMenuOpen || openRowMenu !== null, () => {
@@ -146,14 +171,24 @@ export function Sidebar({
     });
   };
 
+  const projectLabel = (projectId: string | null) => {
+    if (projectId === null) return "Recents";
+    const project = controller.catalog.projects.find((p) => p.id === projectId);
+    const git = places.get(projectId)?.git;
+    if (git) return `${git.repository} / ${branchLabel({ git }, project?.name ?? projectId)}`;
+    return project?.name ?? "Project";
+  };
+
   const renderWorkspaceRow = (
     nested: readonly NestedRow[],
     { ws, depth }: NestedRow,
     scope: "pinned" | string,
     canReorder: boolean,
   ) => {
+    const movable = onMoveChat && !ws.archived;
     const selected = !schedulesActive && !pluginScreenActive && controller.selectedWorkspaceId === ws.id;
     const pinned = controller.isPinned(ws.id);
+    const showMeta = scope === "pinned";
     const menuKey = `${scope}:${ws.id}`;
     const isMenuOpen = openRowMenu === menuKey;
 
@@ -171,6 +206,7 @@ export function Sidebar({
       compact ? "sb-row-compact" : "",
       selected ? "sb-row-selected" : "",
       ws.archived ? "sb-row-archived" : "",
+      showMeta ? "sb-row-with-meta" : "",
       depth > 0 ? "sb-row-child" : "",
     ]
       .filter(Boolean)
@@ -183,11 +219,18 @@ export function Sidebar({
         // Deeper levels share one indent so that titles stay readable.
         style={depth > 0 ? ({ "--sb-depth": Math.min(depth, 3) } as CSSProperties) : undefined}
       >
-        {canReorder && <SortableDragHandle ariaLabel={`Reorder ${ws.name}`} />}
+        {(canReorder || movable) && (
+          <SortableDragHandle
+            ariaLabel={`${movable ? "Move" : "Reorder"} ${ws.name}`}
+            onKeyboardMove={movable && !canReorder ? () => moveChat.open(ws) : undefined}
+            title={movable ? (canReorder ? "Drag outside the list to move, or within it to reorder" : "Drag to move chat") : undefined}
+          />
+        )}
 
         <button
           type="button"
           className="sb-row-main"
+          title={ws.projectId && places.get(ws.projectId)?.git ? projectLabel(ws.projectId) : undefined}
           aria-current={selected ? "page" : undefined}
           onClick={() => {
             controller.selectWorkspace(ws.id);
@@ -196,8 +239,14 @@ export function Sidebar({
           }}
         >
           <span className={`sb-status-dot sb-status-${ws.status}`} aria-hidden="true" />
-          <span className="sb-row-title">{ws.name}</span>
+          <span className="sb-row-text">
+            <span className="sb-row-title">{ws.name}</span>
+            {showMeta && <span className="sb-row-meta">{projectLabel(ws.projectId)}</span>}
+          </span>
           {depth > 0 && <span className="sr-only">, started by another chat</span>}
+          {!showMeta && pinned && (
+            <PinIcon size={11} filled style={{ color: "var(--ink-muted)", flexShrink: 0 }} />
+          )}
           {ws.archived && (
             <ArchiveIcon size={11} style={{ color: "var(--ink-muted)", flexShrink: 0 }} />
           )}
@@ -224,6 +273,8 @@ export function Sidebar({
             <div
               role="menu"
               aria-label={`Actions for ${ws.name}`}
+              popover="manual"
+              ref={positionMenu}
               className="sb-row-menu"
               onClick={(e) => e.stopPropagation()}
             >
@@ -242,6 +293,27 @@ export function Sidebar({
                 </span>
               </button>
 
+              {movable && (
+                <button type="button" role="menuitem" className="sb-menu-item"
+                  onClick={() => { setOpenRowMenu(null); moveChat.open(ws); }}>
+                  Move to…
+                </button>
+              )}
+
+              {!ws.archived && ws.projectId === null && onArchiveRecent && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-menu-item"
+                  onClick={() => {
+                    setOpenRowMenu(null);
+                    onArchiveRecent(ws.id);
+                  }}
+                >
+                  Archive
+                </button>
+              )}
+
               {ws.archived && onRestoreWorkspace && (
                 <button
                   type="button"
@@ -253,6 +325,20 @@ export function Sidebar({
                   }}
                 >
                   <span>Restore session</span>
+                </button>
+              )}
+
+              {onDeleteChat && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-menu-item"
+                  onClick={() => {
+                    setOpenRowMenu(null);
+                    onDeleteChat(ws.id, ws.name);
+                  }}
+                >
+                  Delete chat…
                 </button>
               )}
 
@@ -278,6 +364,7 @@ export function Sidebar({
                   </button>
                 </>
               )}
+              {ws.projectId && places.get(ws.projectId)?.git && renderCheckoutActions(ws.projectId)}
             </div>
           )}
         </div>
@@ -341,6 +428,7 @@ export function Sidebar({
     menuKey: string,
     label: string,
     items: ReadonlyArray<{ label: string; disabled?: boolean; onSelect: () => void } | false>,
+    extra?: ReactNode,
   ) => {
     const open = openRowMenu === menuKey;
     return (
@@ -360,7 +448,7 @@ export function Sidebar({
           <MoreIcon size={12} />
         </button>
         {open && (
-          <div role="menu" aria-label={label} className="sb-row-menu" onClick={(e) => e.stopPropagation()}>
+          <div role="menu" aria-label={label} popover="manual" ref={positionMenu} className="sb-row-menu" onClick={(e) => e.stopPropagation()}>
             {items.map(
               (item) =>
                 item && (
@@ -379,6 +467,7 @@ export function Sidebar({
                   </button>
                 ),
             )}
+            {extra}
           </div>
         )}
       </>
@@ -399,9 +488,34 @@ export function Sidebar({
     );
   };
 
-  const renderChats = ({ project, workspaces, totalCount }: (typeof projected.projectGroups)[number]) => {
+  const renderCheckoutActions = (projectId: string) => {
+    const archive = archiveItem(projectId);
+    const label = projectLabel(projectId);
+    return (
+      <div key={projectId} role="group" aria-label={label} className="sb-checkout-actions">
+        <div className="sb-checkout-label">{label}</div>
+        {onNewChatInProject && (
+          <button type="button" role="menuitem" className="sb-menu-item"
+            onClick={() => { setOpenRowMenu(null); newChat(projectId); }}>
+            New chat here
+          </button>
+        )}
+        {archive && (
+          <button type="button" role="menuitem" className="sb-menu-item"
+            onClick={() => { setOpenRowMenu(null); archive.onSelect(); }}>
+            {archive.label}
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderChats = (
+    orderKey: string,
+    { workspaces }: typeof projected.recents,
+  ) => {
     if (workspaces.length === 0) {
-      return <div className="sb-empty-note">{totalCount > 0 ? "Chats are in Pinned" : "No chats"}</div>;
+      return <div className="sb-empty-note">No chats</div>;
     }
     const rows = nestByParent(workspaces);
     return (
@@ -409,9 +523,14 @@ export function Sidebar({
         items={rows}
         getKey={(row) => row.ws.id}
         enabled={isManualSort}
-        onReorder={(nextIds) => controller.reorderProjectWorkspaces(project.id, nextIds)}
+        destinations={onMoveChat ? {
+          open: !!moveChat.chat,
+          start: (row, event, list) => moveChat.start(row.ws, event, list, isManualSort),
+          end: moveChat.end,
+        } : undefined}
+        onReorder={(nextIds) => controller.reorderProjectWorkspaces(orderKey, nextIds)}
         className="sb-rows-list"
-        renderItem={(row) => renderWorkspaceRow(rows, row, project.id, isManualSort)}
+        renderItem={(row) => renderWorkspaceRow(rows, row, orderKey, isManualSort)}
       />
     );
   };
@@ -461,39 +580,20 @@ export function Sidebar({
                 disabled: index === blocks.length - 1,
                 onSelect: () => moveBy(1),
               },
-            ])}
+            ], openRowMenu === menuKey && groups
+              .filter((group) => !group.workspaces.length && (group.project.id !== home || archiveItem(home)))
+              .map((group) => renderCheckoutActions(group.project.id)))}
           </div>
         </div>
-        {!collapsed &&
-          groups.map((group) => {
-            const projectId = group.project.id;
-            const label = branchLabel({ git: places.get(projectId)!.git! }, group.project.name);
-            const branchKey = `branch:${projectId}`;
-            return (
-              <div key={projectId} className="sb-branch" role="group" aria-label={label}>
-                <div
-                  className="sb-branch-header"
-                  data-menu-open={openRowMenu === branchKey ? "true" : undefined}
-                >
-                  <BranchIcon />
-                  <span className="sb-branch-name" title={group.project.path}>
-                    {label}
-                  </span>
-                  <div className="sb-trailing">
-                    {renderNewChatButton(projectId, label)}
-                    {renderMenu(branchKey, `Branch actions for ${label}`, [
-                      Boolean(onNewChatInProject) && {
-                        label: "New chat",
-                        onSelect: () => newChat(projectId),
-                      },
-                      archiveItem(projectId),
-                    ])}
-                  </div>
-                </div>
-                {renderChats(group)}
-              </div>
-            );
-          })}
+        {!collapsed && (
+          groups.some((group) => group.workspaces.length) ? (
+            <div className="sb-rows-list">
+              {groups.map((group) => group.workspaces.length > 0 && (
+                <div key={group.project.id}>{renderChats(group.project.id, group)}</div>
+              ))}
+            </div>
+          ) : <div className="sb-empty-note">No chats</div>
+        )}
       </section>
     );
   };
@@ -638,26 +738,76 @@ export function Sidebar({
         </div>
       )}
 
-      {onOpenSchedules && (
+      {(onNewChat || onOpenSchedules) && (
         <div className="sb-destinations">
-          <button
-            type="button"
-            className="sb-destination"
-            aria-current={schedulesActive ? "page" : undefined}
-            onClick={() => {
-              onOpenSchedules();
-              onCloseMobile?.();
-            }}
-          >
-            <ClockIcon size={14} />
-            <span>Schedules</span>
-          </button>
+          {onNewChat && (
+            <button
+              type="button"
+              className="sb-destination"
+              onClick={() => {
+                onNewChat();
+                onCloseMobile?.();
+              }}
+            >
+              <span aria-hidden="true" style={{ fontSize: 19, width: 14 }}>＋</span>
+              New chat
+            </button>
+          )}
+          {onOpenSchedules && (
+            <button
+              type="button"
+              className="sb-destination"
+              aria-current={schedulesActive ? "page" : undefined}
+              onClick={() => {
+                onOpenSchedules();
+                onCloseMobile?.();
+              }}
+            >
+              <ClockIcon size={14} />
+              <span>Schedules</span>
+            </button>
+          )}
           {pluginDestinations}
         </div>
       )}
 
+      {(projected.pinnedWorkspaces.length > 0 || (moveChat.chat && !controller.isPinned(moveChat.chat.id))) && (
+        <section aria-label="Pinned" className="sb-pinned-section">
+          <div className="sb-section-label">Pinned</div>
+          {moveChat.chat && !controller.isPinned(moveChat.chat.id) && (
+            <button
+              type="button"
+              ref={moveChat.pinDrop}
+              data-pin="true"
+              className="sb-pin-drop"
+              onClick={() => moveChat.choose({ pin: true })}
+            >
+              <PinIcon size={12} filled />
+              <span>Drop here to pin</span>
+            </button>
+          )}
+          {projected.pinnedWorkspaces.length > 0 && (
+            <SortableList
+              items={pinnedRows}
+              getKey={(row) => row.ws.id}
+              enabled
+              destinations={onMoveChat ? {
+                open: !!moveChat.chat,
+                start: (row, event, list) => moveChat.start(row.ws, event, list, true),
+                end: moveChat.end,
+              } : undefined}
+              onReorder={controller.reorderPinned}
+              className="sb-rows-list"
+              renderItem={(row) => renderWorkspaceRow(pinnedRows, row, "pinned", true)}
+            />
+          )}
+        </section>
+      )}
+
       {/* Scrollable Navigation Rail */}
-      <nav aria-label="Projects and chats" className="sb-scroll">
+      <div className="sb-navigation">
+      <nav aria-label="Projects and chats" className="sb-scroll" inert={!!moveChat.chat}>
+        <div className="sb-section-label">Projects</div>
         {controller.catalog.projects.length === 0 ? (
           <div className="sb-empty-card">
             <div className="sb-empty-card-title">No projects yet</div>
@@ -698,22 +848,6 @@ export function Sidebar({
           </div>
         ) : (
           <>
-            {projected.pinnedWorkspaces.length > 0 && (
-              <section aria-label="Pinned" className="sb-pinned-section">
-                <div className="sb-section-label">Pinned</div>
-                <SortableList
-                  items={pinnedRows}
-                  getKey={(row) => row.ws.id}
-                  enabled
-                  onReorder={controller.reorderPinned}
-                  className="sb-rows-list"
-                  renderItem={(row) => renderWorkspaceRow(pinnedRows, row, "pinned", true)}
-                />
-              </section>
-            )}
-
-            <div className="sb-section-label">Projects</div>
-
             {projected.projectGroups.length === 0 ? (
               <div className="sb-empty-note">All projects are hidden by current view filters.</div>
             ) : (
@@ -782,7 +916,7 @@ export function Sidebar({
                         </div>
                       </div>
 
-                      {!collapsed && renderChats(group)}
+                      {!collapsed && renderChats(group.project.id, group)}
                     </section>
                   );
                 }}
@@ -790,7 +924,11 @@ export function Sidebar({
             )}
           </>
         )}
+        <div className="sb-section-label sb-recents-label">Recents</div>
+        {renderChats(RECENTS_ORDER_KEY, projected.recents)}
       </nav>
+      <ChatDestinations move={moveChat} controller={controller} places={places} />
+      </div>
 
       <UpdateCard />
 

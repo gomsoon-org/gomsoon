@@ -9,6 +9,7 @@ import {
   accessModesFor,
   CHAT_PROVIDER_IDS,
   type ChatSessionProvider,
+  defaultMode,
   PermissionModeSchema,
   supportedMode,
   type ChatSessionState,
@@ -66,7 +67,7 @@ const StartAgentArgs = z
     provider: z.enum(CHAT_PROVIDER_IDS as [ChatSessionProvider, ...ChatSessionProvider[]]).default("claude"),
     model: z.string().trim().min(1).optional(),
     effort: z.string().trim().min(1).optional(),
-    mode: z.enum(PermissionModeSchema.options).default("auto"),
+    mode: z.enum(PermissionModeSchema.options).optional(),
   })
   .refine((input) => Boolean(input.workspaceId) !== Boolean(input.directory), {
     message: "Give workspaceId or directory, not both",
@@ -208,7 +209,7 @@ export class PluginBridge {
       if (!path.isAbsolute(input.directory!)) throw new Error("directory must be an absolute path");
       workspaceId = (await workspaces.createWorkspace({ cwd: input.directory! })).workspace.id;
     }
-    const mode = supportedMode(input.provider, input.mode);
+    const mode = supportedMode(input.provider, input.mode ?? defaultMode(input.provider));
     const state = await chat.createSession({
       workspaceId,
       provider: input.provider,

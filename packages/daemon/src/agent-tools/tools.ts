@@ -1,3 +1,4 @@
+import { ownsPrivateWorkspace } from "../chat/private-folder.js";
 /** The built-in tools. Later features add their own through `AgentToolRegistry.register`. */
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
@@ -54,6 +55,16 @@ export interface AgentToolDeps {
 const ACCESS_MODES = [
   { id: "full", description: "Codex only: no sandbox, so it uses the network and any file" },
   { id: "auto", description: "Runs tools without asking, except that Codex asks before agent tools make changes" },
+  {
+    id: "review",
+    description:
+      "The provider's own reviewer decides in place of the user, except that Codex asks before agent tools make changes",
+  },
+  {
+    id: "edits",
+    description:
+      "Edits files without asking and asks before other actions. In Codex, works in its folder and asks before it goes outside it",
+  },
   { id: "ask", description: "Asks before it changes anything" },
   { id: "plan", description: "Reads and plans, changes nothing" },
 ];
@@ -236,8 +247,14 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
     return record;
   };
   const ownWorkspaceId = (context: ToolContext) => agent(context.callerSessionId).workspaceId;
-  const chosenWorkspace = (args: Record<string, unknown>, context: ToolContext) =>
-    workspace(args["workspaceId"] ?? ownWorkspaceId(context));
+  const chosenWorkspace = (args: Record<string, unknown>, context: ToolContext) => {
+    const caller = agent(context.callerSessionId);
+    const id = args["workspaceId"] ?? caller.workspaceId;
+    if (ownsPrivateWorkspace(caller, id)) {
+      return { id: caller.workspaceId, cwd: caller.cwd };
+    }
+    return workspace(id);
+  };
 
   const named = (state: ChatSessionState) => `"${oneLine(state.title)}"`;
   const about = (verb: string) => (args: Record<string, unknown>) => {

@@ -23,6 +23,7 @@ import {
   useCallback,
   useContext,
   useMemo,
+  useRef,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -47,8 +48,12 @@ const MODIFIERS: Modifier[] = [restrictToVerticalAxis];
 export function SortableDragHandle({
   ariaLabel,
   className = "sb-grip",
+  onKeyboardMove,
+  title = "Drag or press Space and arrow keys to reorder",
 }: {
   ariaLabel: string;
+  title?: string;
+  onKeyboardMove?: () => void;
   className?: string;
 }) {
   const binding = useContext(HandleContext);
@@ -66,8 +71,16 @@ export function SortableDragHandle({
       ref={binding.setActivatorNodeRef}
       {...restAttributes}
       {...binding.listeners}
+      {...(onKeyboardMove && {
+        onKeyDown: (event: React.KeyboardEvent) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            onKeyboardMove();
+          }
+        },
+      })}
       aria-label={ariaLabel}
-      title="Drag or press Space and arrow keys to reorder"
+      title={title}
       className={className}
       data-dragging={binding.isDragging ? "true" : undefined}
     >
@@ -126,12 +139,18 @@ export function SortableList<T>({
   items,
   getKey,
   getLabel,
+  destinations,
   enabled,
   onReorder,
   className,
   renderItem,
 }: {
   items: readonly T[];
+  destinations?: {
+    open: boolean;
+    start: (item: T, event: Event, list: HTMLElement) => void;
+    end: (cancelled: boolean) => boolean;
+  };
   getKey: (item: T) => string;
   /** Names items in screen reader announcements, which otherwise read out raw keys. */
   getLabel?: (item: T) => string;
@@ -140,6 +159,7 @@ export function SortableList<T>({
   className?: string;
   renderItem: (item: T, index: number, isDragging: boolean) => ReactNode;
 }) {
+  const list = useRef<HTMLDivElement>(null);
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 8 } }),
@@ -169,7 +189,7 @@ export function SortableList<T>({
 
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
-      if (!enabled) return;
+      if (destinations?.end(false) || !enabled) return;
       const { active, over } = event;
       if (!over || active.id === over.id) return;
       const oldIndex = ids.indexOf(String(active.id));
@@ -177,10 +197,10 @@ export function SortableList<T>({
       if (oldIndex < 0 || newIndex < 0 || oldIndex === newIndex) return;
       onReorder(arrayMove(ids, oldIndex, newIndex));
     },
-    [enabled, ids, onReorder],
+    [destinations, enabled, ids, onReorder],
   );
 
-  if (!enabled) {
+  if (!enabled && !destinations) {
     return (
       <div className={className}>
         {items.map((item, index) => (
@@ -193,17 +213,23 @@ export function SortableList<T>({
   return (
     <DndContext
       sensors={sensors}
-      collisionDetection={closestCenter}
+      autoScroll={!destinations?.open}
+      collisionDetection={destinations && (!enabled || destinations.open) ? () => [] : closestCenter}
+      onDragStart={({ active, activatorEvent }) => {
+        const item = items[ids.indexOf(String(active.id))];
+        if (item && list.current) destinations?.start(item, activatorEvent, list.current);
+      }}
+      onDragCancel={() => destinations?.end(true)}
       modifiers={MODIFIERS}
       accessibility={accessibility}
       onDragEnd={handleDragEnd}
     >
       <SortableContext items={ids} strategy={verticalListSortingStrategy}>
-        <div className={className}>
+        <div className={className} ref={list}>
           {items.map((item, index) => {
             const key = getKey(item);
             return (
-              <SortableItemWrapper key={key} id={key} disabled={!enabled}>
+              <SortableItemWrapper key={key} id={key} disabled={false}>
                 {(isDragging) => renderItem(item, index, isDragging)}
               </SortableItemWrapper>
             );

@@ -680,7 +680,7 @@ export function TeamConversation({
           </b>
           <time>{new Date(i.createdAt).toLocaleString()}</time>
         </header>
-        {i.role === "assistant" ? <MarkdownContent text={i.text} /> : i.text}
+        {i.role === "assistant" ? <MarkdownContent text={i.text} localLinks={false} /> : i.text}
         {i.attachments?.map((a) => (
           <div key={a.attachment}>
             {a.name}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PermissionMode } from "@gomsoon/protocol";
+import { claudeMcpArgs } from "./launch.js";
 import { AgentToolRegistry, type AgentToolDefinition } from "./registry.js";
 
 function makeRegistry(approved: boolean | (() => boolean) = true) {
@@ -70,6 +71,35 @@ describe("AgentToolRegistry", () => {
     await expect(registry.call("echo", { text: "x" }, context("ask"))).rejects.toThrow(/denied/);
     expect(asked).toEqual(["echo"]);
     expect(ran).toBe(0);
+  });
+
+  it("asks unless the mode, or a reviewer that sees the call, lets it run", async () => {
+    const { registry, asked } = makeRegistry(true);
+    registry.register(tool({}));
+    const asks = async (provider: "claude" | "codex" | "antigravity", mode: "edits" | "review" | "auto" | "full") => {
+      asked.length = 0;
+      await registry.call("echo", { text: "x" }, { ...context(mode as "auto"), provider });
+      return asked.length > 0;
+    };
+    for (const provider of ["claude", "antigravity"] as const) {
+      expect(await asks(provider, "edits")).toBe(true);
+      expect(await asks(provider, "auto")).toBe(false);
+    }
+    expect(await asks("claude", "review")).toBe(false);
+    // Nothing shows that this reviewer looks at the call.
+    expect(await asks("antigravity", "review")).toBe(true);
+    for (const mode of ["edits", "review", "auto"] as const) expect(await asks("codex", mode)).toBe(true);
+    expect(await asks("codex", "full")).toBe(false);
+  });
+
+  it("leaves changes to Claude's reviewer in the mode where the daemon does not ask", () => {
+    const { registry } = makeRegistry();
+    registry.register(tool({ name: "look", access: "read" }));
+    registry.register(tool({ name: "change" }));
+    const connection = { url: "http://x", token: "t", readTools: registry.readTools(), close: () => {} };
+    const allowed = (mode: PermissionMode) => claudeMcpArgs(connection, {}, mode).at(-1);
+    expect(allowed("review")).toBe("mcp__gomsoon__look");
+    for (const mode of ["ask", "edits", "auto"] as const) expect(allowed(mode)).toBe("mcp__gomsoon");
   });
 
   it("runs read tools in every mode without asking", async () => {

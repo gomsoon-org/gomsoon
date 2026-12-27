@@ -175,7 +175,21 @@ export function parseCodexModelCatalog(
     typeof defaults.configuredDefaultModelId === "string" &&
     visibleModels.some((entry) => entry.id === defaults.configuredDefaultModelId);
 
-  return visibleModels.map((entry) => {
+  const configuredId = defaults.configuredDefaultModelId?.trim();
+  // Codex starts with the configured model even when its list leaves it out.
+  const unlisted =
+    configuredId && !hasConfiguredDefaultModel
+      ? [
+          ModelDescriptorSchema.parse({
+            id: configuredId,
+            label: configuredId,
+            provider: "codex",
+            isDefault: true,
+          }),
+        ]
+      : [];
+
+  const listed = visibleModels.map((entry) => {
     const levels: string[] = [];
     const seenLevels = new Set<string>();
     for (const effortEntry of entry.supportedReasoningEfforts ?? []) {
@@ -197,7 +211,7 @@ export function parseCodexModelCatalog(
 
     const isDefault = hasConfiguredDefaultModel
       ? entry.id === defaults.configuredDefaultModelId
-      : entry.isDefault === true;
+      : unlisted.length === 0 && entry.isDefault === true;
 
     return ModelDescriptorSchema.parse({
       id: entry.id,
@@ -210,6 +224,7 @@ export function parseCodexModelCatalog(
       defaultReasoningLevel,
     });
   });
+  return [...unlisted, ...listed];
 }
 
 function appendAppServerArg(prefixArgs: string[]): string[] {

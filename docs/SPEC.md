@@ -20,6 +20,26 @@
 7. macOS DMG and Android APK release builds.
 8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider. Antigravity accepts the default `agy` login and additional personal Google accounts. Each has one cooldown across models. A switch starts a fresh conversation with recent context, the current request and any partial progress. Only the default login is scanned for native imports.
 
+## Shared projects (experimental)
+
+The desktop app shows sharing controls when configured with a team signaling endpoint
+(`GOMSOON_TEAM_SIGNALING_URL`). The host Mac keeps the project and must stay online.
+Signaling sets up a direct connection. If the two Macs cannot connect directly, the app
+does not relay project data through the signaling server.
+
+- Choose **Share…** in the workspace header. Review the files, chat history, command output and attachments before inviting someone you trust. The project includes its worktrees, including ones added later. Check the joining device and code before approving it.
+- Members can download permitted files and run tasks using their own provider login. Shared runs use an isolated Linux environment. The current provider path is Codex. Live account and multi-provider support still need release verification.
+- Use **Team** to manage access and shared chats. Personal chat actions cannot move chats into or out of a shared folder or delete a shared chat. Review conflicting edits together before applying them. Changes made outside Gomsoon, including deletions, remain the host’s responsibility.
+- Ending sharing stops access. It cannot recall files already downloaded by a member.
+
+## Moving chats
+
+Drag a chat by its handle to see projects and Recents, or choose **Move to…** in the chat menu. In manual order, drag within a list to reorder it or past the top or bottom of the list to show destinations. Empty projects and empty Recents accept chats. **New project** opens the folder dialog. Cancelling leaves the chat in place.
+
+Pinned chats stay visible in their original project or Recents list with a pin badge, and show their project or Recents label inside Pinned. Dragging an unpinned chat shows a drop zone in Pinned to pin it without changing its project or folder. Dragging a pinned chat outside Pinned—or using **Move to…**—moves it to the chosen project or Recents (or back into its own project) and unpins it.
+
+Moving keeps the same conversation and leaves existing files in place. Future turns use the destination project folder. Moving back to Recents keeps the last working folder.
+
 ## Chats and terminals that go on elsewhere
 
 - A paired device shows the newest part of a chat first and loads earlier messages while the user scrolls up.
@@ -28,18 +48,31 @@
 - A terminal takes the size of the device in use. Another device that shows it at the same time shrinks it to fit and offers "Use here".
 - A chat that the app cannot read shows an error in its own place, and everything else keeps working. Only when the whole app cannot be drawn does it offer to disconnect.
 
+## Deleting chats
+
+- Choose **Delete chat…** from a chat’s sidebar menu, including in Show archived. Cancel leaves the chat, any running turn and its files alone. Confirming stops the turn before deleting the chat. An imported chat stays hidden in Gomsoon even after another import. Its external source remains intact.
+- Each confirmation starts with **Keep this folder**. Only a verified, idle, private folder created for this chat can be moved to Trash. Moving the chat into a project and back does not transfer ownership of the project folder. Other chats sharing a folder can still use it after the original chat is gone.
+- The Mac checks the folder again on confirmation. If it is no longer eligible or the system Trash utility is unavailable, Gomsoon keeps the files and reports the outcome. Archiving a chat never moves its files.
+
 ## Chat settings
 
-The composer chooses the model, the effort, and the access mode, for a new chat and between turns. A change applies from the next turn and keeps the conversation. A turn that is running keeps the settings it started with, and its access mode cannot be changed until it ends. A reply waiting for quota takes no change until the wait ends.
+Two buttons under the message box choose what a chat runs on. One opens the AI, its model and its effort in one panel, the other the permissions. A turn that is running keeps the settings it started with; what is picked meanwhile applies when it ends. A reply waiting for quota keeps its permission until the wait ends.
 
-- Provider tabs and pickers use Claude Code, Codex, Antigravity, then Gemini CLI. The lists come from each CLI's model list. Effort is a setting of its own for Claude Code and Codex. Antigravity names it in the model ID, and Gemini CLI has none.
-- Each device remembers the last choice for each provider and applies it to new chats, including full access.
+- A chat can move to another AI at any time. The switch waits for the next message, says so above the message box, and can be cancelled. The new AI gets the conversation so far with excerpts of what tools returned, and values that Gomsoon knows to be secret are taken out. A line in the chat marks the move, and every reply names who wrote it.
+- A message is refused when another device has moved the chat to another AI since, and a message that moves the chat also when its permission changed. The text stays in the message box.
+- The new AI gets the permission last used with it, if that allows no more than the chat did, and otherwise the closest one that does not. Codex has no mode that asks before every change, so its default permissions stand in for one.
+- If the first turn after a switch does not finish, the next one hands the conversation over again.
+- Permissions have the names each CLI gives them. New chats start where the CLI starts at a terminal: Claude Code in Auto (in Manual for a model without auto mode), Codex in Default permissions, Antigravity and Gemini CLI in Default. Chats from before keep what they ran with, under its real name.
+- A turn does not run when the CLI does not take the chosen permission or model. The message can be put back in the box from the error.
+- Only what can be picked now is offered: AIs whose CLI is installed and signed in, the models the CLI lists, and the effort levels of the model. A chosen model that the CLI no longer lists gives way to the CLI's default, on show before anything is sent.
+- Pickers list Claude Code, Codex, Antigravity, then Gemini CLI. The Gemini CLI has no effort setting.
+- Each device remembers the last choice for each provider and applies it to new chats, including full access. The AI last switched to is the one new chats start with.
 - A message never gives a chat more access than it has. Only a change to the setting does, so a device with an old view cannot bring back full access.
-- A chat with no model or effort picked runs the CLI's default and says so. Codex keeps that model for the conversation, so Gomsoon records and shows it once the conversation starts.
-- Codex has a full access mode: no sandbox and no permission prompts, so it uses the network and changes any file. In auto mode Codex has no network and writes outside the workspace only to the temporary folders, even when the Codex config file allows more. Ask and plan mode go further only when the user approves. Live web search is for full access too: the other modes search cached results, unless the Codex config turns search off. Command rules in the Codex folder that let a command run outside the sandbox still apply, and so do MCP servers that the Codex config lets run without approval.
+- With no model or effort picked, the composer names the CLI's own default and sends it. A chat that began elsewhere, such as an imported one, keeps the model it has. Codex keeps that model for the conversation, so Gomsoon records and shows it once the conversation starts.
+- Codex has a full access mode: no sandbox and no permission prompts, so it uses the network and changes any file. In its other modes Codex has no network and writes outside the workspace only to the temporary folders, even when the Codex config file allows more. Default permissions and Plan go further only when the user approves, and Auto-review when the reviewer of Codex does. Live web search is for full access too: the other modes search cached results, unless the Codex config turns search off. Command rules in the Codex folder that let a command run outside the sandbox still apply, and so do MCP servers that the Codex config lets run without approval.
 - If a custom `codex exec` command includes `--sandbox` or `-s` as a separate argument, its sandbox and approval flags take precedence over the chat mode. Outside full access, Gomsoon still appends settings that disable network access and extra writable roots for the workspace sandbox and limit web search to cached results or none.
 - When an account switch leads to an account that does not have the chosen model, the turn stops and names the model and the account. No other model answers in its place.
-- A wide screen shows the three settings side by side. A phone shows one button that opens them.
+- The panels open above the message box on a wide screen and from the bottom edge on a phone.
 
 ## Agent tools
 
@@ -49,7 +82,7 @@ Every agent that Gomsoon starts gets an MCP server with tools for agents, worksp
 - An agent answers permission requests of every agent below it, whoever started the turn, but not its own and not those of other agents.
 - An agent may archive any chat.
 - There is no limit on the number of turns agents start on each other. A message from Gomsoon never creates a new wait, so reports alone cannot go back and forth: a new exchange needs an agent to send a message. A failure in a turn that such a message started is not reported again while the task stays open.
-- Agent tools run in the daemon, outside the Codex sandbox. Gomsoon asks before each change in ask mode and in Codex auto mode. In full access mode and in auto mode with other providers, these tools run without asking.
+- Agent tools run in the daemon, outside the Codex sandbox. Gomsoon asks before each change in the modes that ask, and in every Codex mode but full access. In Auto the reviewer of Claude Code checks these calls, while Antigravity chats ask. With permissions bypassed they run without asking.
 - The tools can be turned off in Settings on the Instructions & tools page, or with `agentTools.enabled` in the daemon config.
 - The sidebar shows a chat that an agent started indented under the chat that started it.
 - Read tools, such as listing chats and reading a terminal, need no approval in any mode. This also applies to `notify_user`.
@@ -78,7 +111,8 @@ A workspace can be a new git worktree of a repository, so that agents work on th
 
 A schedule is a saved prompt with its folder, provider, model, effort, and access mode, run on a cron expression in a chosen time zone. Each run is a new chat.
 
-- A Codex schedule in auto mode waits for approval when an agent tool needs to make a change, even when nobody is at the Mac.
+- A new schedule starts with the reviewer of its CLI deciding, since nobody may be there to answer: Auto or Auto-review. Gemini CLI has none, so it starts in Default and a run waits for answers.
+- An Antigravity schedule in Auto, and a Codex schedule without full access, wait for approval when an agent tool needs to make a change, even when nobody is at the Mac.
 - A Codex schedule can use full access. Its runs have no sandbox and no permission prompts, and start whether or not anyone is at the Mac. Through the agent tools, only an agent in a full access chat can set one up, resume it, start it, or change its settings and leave it in full access. Narrowing the mode applies from the next run. The chat of a run that is already going keeps its own mode, also after the run, until someone changes it there.
 - An optional run limit and end date complete a schedule. A completed schedule cannot be edited, paused, resumed, or run.
 - Run once also works while a schedule is paused, counts toward the run limit, and leaves the next scheduled time where it is. One schedule never has two runs at the same time.

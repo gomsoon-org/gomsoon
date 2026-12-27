@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: FAQ
+    url: https://gomsoon.com/faq/
+    about: Check common questions, requirements, and current limits on gomsoon.com.
+  - name: Security vulnerability report
+    url: https://github.com/gomsoon-org/gomsoon/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.

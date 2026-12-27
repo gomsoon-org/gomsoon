@@ -1003,11 +1003,11 @@ describe("stopping a run", () => {
 });
 
 describe("asking the author before a change", () => {
-  it("asks the author alone, once for each call, before anything that can change files", async () => {
+  it.each(["ask", "edits", "review"] as const)("asks the author alone in %s mode before each change", async (mode) => {
     const h = await shared();
     const author = connect(h.member);
     const other = connect(h.owner);
-    const run = await accept(h.member, send(h.member, "Change it", { mode: "ask" }));
+    const run = await accept(h.member, send(h.member, "Change it", { mode }));
     const only = await turn(0);
     const vm = projectVms()[0]!;
 

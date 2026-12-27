@@ -51,7 +51,7 @@ import type {
   WsClientMessage,
   AttachmentStatus,
 } from "@gomsoon/protocol";
-import { OlderChatMessagesSchema } from "@gomsoon/protocol";
+import { DeleteChatResultSchema, OlderChatMessagesSchema } from "@gomsoon/protocol";
 import { olderMessagesPath } from "./older-messages";
 import { checkRemoteMessage, readChat, readSessionPage } from "./remote-messages";
 import {
@@ -301,12 +301,12 @@ export async function fetchProviderCatalogs(): Promise<ProviderCatalogSnapshot[]
 export async function fetchChatSessions(): Promise<ChatSessionState[]> {
   // A paired Mac sends summaries in its hello; full transcripts of every chat would not fit a frame.
   if (sharedRemoteClient.isRemoteMode()) return [];
-  const res = await requestJson<{ sessions: ChatSessionState[] }>("/api/chat/sessions");
+  const res = await requestJson<{ sessions: ChatSessionState[] }>("/api/chat/sessions?sidebar=1");
   return res.sessions;
 }
 
 export async function createChatSession(input: {
-  workspaceId: string;
+  workspaceId: string | null;
   provider: ChatSessionProvider;
   title?: string;
   model?: string;
@@ -382,6 +382,7 @@ export async function sendChatTurn(
   sessionId: string,
   input: {
     prompt: string;
+    provider?: ChatSessionProvider;
     mode?: PermissionMode;
     model?: string | null;
     reasoningEffort?: string | null;
@@ -710,6 +711,7 @@ export interface DaemonWsCallbacks {
     chatSessions?: ChatSessionState[];
     terminals?: TerminalSessionSummary[];
   }) => void;
+  onChatDeleted?: (id: string) => void;
   onChatEvent?: (event: ChatWsEvent) => void;
   /** A paired Mac sent something about these chats that the app cannot show. */
   onUnreadableChats?: (sessionIds: string[]) => void;
@@ -835,6 +837,10 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
       });
       return;
     }
+    if (type === "chat_session_deleted" && typeof msg["sessionId"] === "string") {
+      callbacks.onChatDeleted?.(msg["sessionId"]);
+      return;
+    }
     if (type === "terminals_updated" && Array.isArray(msg["terminals"])) {
       callbacks.onTerminalsUpdated?.(msg["terminals"] as TerminalSessionSummary[]);
       return;
@@ -940,6 +946,10 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
       stopLocalSocket();
     },
   };
+}
+
+export function archiveRecentChat(id: string): Promise<ChatSessionState> {
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(id)}/archive`, { method: "POST" });
 }
 
 /** A chat that was archived, such as a finished schedule run, takes turns again. */
@@ -1076,4 +1086,27 @@ export async function requestPlugin(id: string, name: string, input: unknown): P
 export async function fetchPluginLogs(id: string): Promise<PluginLogEntry[]> {
   const res = await requestJson<{ entries: PluginLogEntry[] }>(pluginPath(id, "/logs"));
   return res.entries;
+}
+
+export function moveChatSession(id: string, projectId: string | null, revision: number): Promise<ChatSessionState> {
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(id)}/move`, {
+    method: "POST",
+    body: JSON.stringify({ projectId, revision }),
+  });
+}
+
+function deletionPath(id: string) {
+  return `/api/chat/sessions/${encodeURIComponent(id)}/delete`;
+}
+
+export async function deletionFolder(id: string): Promise<string | null> {
+  const { folder } = await requestJson<{ folder: unknown }>(deletionPath(id));
+  return typeof folder === "string" ? folder : null;
+}
+
+export async function deleteChat(id: string, trash: boolean) {
+  const result = await requestJson<unknown>(
+    deletionPath(id), { method: "POST", body: JSON.stringify({ trash }) },
+  );
+  return DeleteChatResultSchema.parse(result).outcome;
 }

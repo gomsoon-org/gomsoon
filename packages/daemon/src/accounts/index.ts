@@ -50,6 +50,7 @@ export {
 } from "./manager.js";
 export {
   SAFE_NATIVE_SESSION_ID_RE,
+  buildProviderHandoff,
   buildStructuredContextHandoff,
   encodeClaudeProjectDir,
   findClaudeSessionJsonl,

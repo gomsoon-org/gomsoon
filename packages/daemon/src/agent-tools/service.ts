@@ -112,7 +112,7 @@ export class AgentToolsService {
     if (!url || this.closing || !this.enabled()) return null;
     const token = randomBytes(32).toString("base64url");
     this.tokens.set(token, context);
-    return { url, token, close: () => void this.tokens.delete(token) };
+    return { url, token, readTools: this.registry.readTools(), close: () => void this.tokens.delete(token) };
   }
 
   private authenticate(token: string): ToolCaller | null {
@@ -137,6 +137,12 @@ export class AgentToolsService {
     this.revoke(sessionId);
     await this.chat!.archiveSession(sessionId);
     await this.options.workspaces.archiveSession(sessionId);
+    await this.notifications?.archived(sessionId);
+    void this.flush();
+  }
+
+  async chatDeleted(sessionId: string): Promise<void> {
+    this.revoke(sessionId);
     await this.notifications?.archived(sessionId);
     void this.flush();
   }

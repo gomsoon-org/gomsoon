@@ -1,4 +1,5 @@
 import {
+  RECENTS_ORDER_KEY,
   hasVisibleOrderChanged,
   mergeSidebarStatePatch,
   mergeWithRemainder,
@@ -172,6 +173,12 @@ export function buildSortChangePatch(
   }
 
   const seeded: Record<string, string[]> = {};
+  if (projected.recents.workspaces.length) {
+    seeded[RECENTS_ORDER_KEY] = mergeWithRemainder(
+      state.workspaceOrderByProject[RECENTS_ORDER_KEY] ?? [],
+      projected.recents.workspaces.map(ws => ws.id),
+    );
+  }
   for (const group of projected.projectGroups) {
     const visibleIds = group.workspaces.map((ws) => ws.id);
     if (visibleIds.length === 0) continue;

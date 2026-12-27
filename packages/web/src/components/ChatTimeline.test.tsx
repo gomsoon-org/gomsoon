@@ -1,10 +1,20 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { ChatSessionStateSchema, type ChatSessionState, type ModelDescriptor } from "@gomsoon/protocol";
+import {
+  ChatSessionStateSchema,
+  ProviderCatalogSnapshotSchema,
+  accessModesFor,
+  type ChatSessionProvider,
+  type ChatSessionState,
+  type ModelDescriptor,
+  type ProviderCatalogSnapshot,
+} from "@gomsoon/protocol";
 import { findButton } from "../test-support/find-button";
 import { AppErrorView } from "./AppErrorBoundary";
 import { ChatErrorView } from "./ChatError";
+import { usableProviders } from "./ChatSettings";
 import { ChatTimeline } from "./ChatTimeline";
+import { heldChoices } from "../lib/provider-switch";
 import { draftWithPrompt } from "./InterruptedNotice";
 import { OlderMessagesView } from "./OlderMessages";
 import { QuotaWaitCardView } from "./QuotaWaitCard";
@@ -20,7 +30,7 @@ const WAIT = {
   startedAt: T(0),
 };
 
-function render(overrides: Partial<ChatSessionState> = {}, models: ModelDescriptor[] = []) {
+function render(overrides: Partial<ChatSessionState> = {}, catalogs: ProviderCatalogSnapshot[] = []) {
   const session = ChatSessionStateSchema.parse({
     sessionId: "s1",
     workspaceId: "w1",
@@ -39,7 +49,7 @@ function render(overrides: Partial<ChatSessionState> = {}, models: ModelDescript
   return renderToStaticMarkup(
     <ChatTimeline
       session={session}
-      models={models}
+      catalogs={catalogs}
       draft=""
       onDraftChange={() => undefined}
       loading={false}
@@ -172,7 +182,7 @@ describe("ChatTimeline account events", () => {
   it("announces a switch and a wait to screen readers without the countdown", () => {
     const announced = (session: Parameters<typeof render>[0]) =>
       [...render(session).matchAll(/role="status">([^<]*)</g)].map((m) => m[1]);
-    expect(announced({ status: "running" })).toEqual(["", ""]);
+    expect(announced({ status: "running" })).toEqual(["", "", ""]);
     expect(
       announced({
         accountSwitches: [
@@ -194,6 +204,7 @@ describe("ChatTimeline account events", () => {
     expect(announced({ status: "waiting_for_quota", quotaWait: WAIT })).toEqual([
       "",
       expect.stringMatching(/^Waiting for quota until .*\. Work Team resets first\.$/),
+      "",
     ]);
   });
 
@@ -249,45 +260,71 @@ const CODEX_MODELS: ModelDescriptor[] = [
   },
 ];
 
-/** The text of the selected option of one of the composer's lists. */
-const chosen = (html: string, label: string) =>
-  new RegExp(`aria-label="${label}"[^>]*>.*?selected="">([^<]*)<`).exec(html)?.[1];
+const report = (provider: ChatSessionProvider, models: ModelDescriptor[], extra: object = {}) =>
+  ProviderCatalogSnapshotSchema.parse({
+    provider,
+    enabled: true,
+    available: true,
+    binaryPath: "/bin/x",
+    models,
+    discoveredAt: T(0),
+    accessModes: accessModesFor(provider),
+    ...extra,
+  });
+const CODEX = report("codex", CODEX_MODELS);
+const CLAUDE = report("claude", [{ ...CODEX_MODELS[0]!, id: "opus", label: "Opus", provider: "claude" }]);
+
+/** What the two buttons under the message box say. */
+const picked = (html: string) =>
+  ["AI and model", "Permissions"].map((name) => new RegExp(`aria-label="${name}: ([^"]*)"`).exec(html)?.[1]);
 
 describe("ChatTimeline chat settings", () => {
-  it("shows the chat's model, effort and access, and marks full access", () => {
-    const html = render(
-      { provider: "codex", model: "gpt-a", reasoningEffort: "high", mode: "full" },
-      CODEX_MODELS,
-    );
-    expect([chosen(html, "Model"), chosen(html, "Effort"), chosen(html, "Access mode")]).toEqual([
-      "GPT A",
-      "High",
-      "Full access",
-    ]);
+  it("shows the chat's AI, model, effort and permission, and marks full access", () => {
+    const html = render({ provider: "codex", model: "gpt-a", reasoningEffort: "high", mode: "full" }, [CODEX]);
+    expect(picked(html)).toEqual(["Codex, GPT A, High", "Full access"]);
     expect(html).toContain("ws-composer-box full-access");
-    expect(render({ provider: "codex", mode: "auto" }, CODEX_MODELS)).not.toContain("full-access");
+    expect(render({ provider: "codex", mode: "auto" }, [CODEX])).not.toContain("full-access");
   });
 
-  it("offers full access to Codex only", () => {
-    expect(render({ provider: "codex" }, CODEX_MODELS)).toContain('value="full"');
-    expect(render({ provider: "claude" })).not.toContain('value="full"');
+  it("says what an older chat really runs with", () => {
+    expect(picked(render({ provider: "claude", mode: "auto" }, [CLAUDE]))[1]).toBe("Bypass permissions");
+    expect(picked(render({ provider: "codex", mode: "auto" }, [CODEX]))[1]).toBe("Project only");
   });
 
-  it("names no model for an imported chat that has none", () => {
-    const html = render({ provider: "codex", importedAt: T(1) }, CODEX_MODELS);
-    expect(chosen(html, "Model")).toBe("Default model");
-    expect(html).not.toContain('aria-label="Effort"');
-    // Before its first message the Codex config decides, and an effort can still be picked.
-    const fresh = render({ provider: "codex", messages: [] }, CODEX_MODELS);
-    expect(chosen(fresh, "Model")).toBe("Default model");
-    expect(chosen(fresh, "Effort")).toBe("Default effort");
+  it("names the default before the first message, and no model for a chat that has its own", () => {
+    expect(picked(render({ provider: "codex", messages: [] }, [CODEX]))[0]).toBe("Codex, GPT A, Low");
+    expect(picked(render({ provider: "codex", importedAt: T(1) }, [CODEX]))[0]).toBe("Codex, Current model");
+    expect(picked(render({ provider: "codex" }, [CODEX]))[0]).toBe("Codex, Current model");
   });
 
-  it("names no model for a Codex chat whose thread has one the app was not told", () => {
-    const messages = [
-      { id: "m1", role: "user" as const, text: "hi", timestamp: T(1), streaming: false, toolCalls: [] },
-    ];
-    expect(chosen(render({ provider: "codex", messages }, CODEX_MODELS), "Model")).toBe("Default model");
+  it("offers only the AIs that can run and can take over a chat", () => {
+    const gemini = report("gemini", [], { available: false });
+    const old = report("antigravity", CODEX_MODELS, { accessModes: undefined });
+    expect(usableProviders([CLAUDE, CODEX, gemini, old], "claude")).toEqual(["claude", "codex"]);
+    // The chat's own is always there, whatever its state.
+    expect(usableProviders([CLAUDE, gemini], "gemini")).toEqual(["claude", "gemini"]);
+  });
+
+  it("shows a switch that waits for the next message, and who wrote what after it", () => {
+    heldChoices.set("s1", { provider: "codex", model: "gpt-a", reasoningEffort: "high", mode: "review", seen: { provider: "claude", mode: "review" } });
+    const waiting = render({ provider: "claude", mode: "review" }, [CLAUDE, CODEX]);
+    heldChoices.delete("s1");
+    // Once on show, and once in a live region that was there before.
+    expect(waiting.match(/>Switches to Codex on your next message</g)).toHaveLength(2);
+    expect(picked(waiting)).toEqual(["Codex, GPT A, High", "Auto-review"]);
+
+    const message = (id: string, role: "user" | "assistant", provider?: ChatSessionProvider) => ({
+      id, role, provider, text: id, timestamp: T(1), streaming: false, toolCalls: [],
+    });
+    const html = render(
+      {
+        provider: "codex",
+        messages: [message("u1", "user"), message("a1", "assistant", "claude"), message("u2", "user"), message("a2", "assistant", "codex")],
+      },
+      [CLAUDE, CODEX],
+    ).replace(/<!-- -->/g, "");
+    expect(html).toContain("Switched from Claude Code to Codex");
+    expect([...html.matchAll(/ws-msg-author assistant">([^<]*)</g)].map((m) => m[1])).toEqual(["Claude Code", "Codex"]);
   });
 
   it("names the account that does not have the chosen model", () => {
@@ -299,13 +336,25 @@ describe("ChatTimeline chat settings", () => {
     expect(html.replace(/<!-- -->/g, "")).toContain("account in use. Account: Work Team.");
   });
 
-  it("keeps the settings fixed while a reply waits for quota", () => {
+  it("offers a message that was refused again", () => {
+    const messages = [
+      { id: "u1", role: "user" as const, text: "my long question", timestamp: T(1), streaming: false, toolCalls: [] },
+    ];
+    expect(render({ status: "error", error: "gpt-a is not available.", messages })).toContain("Edit and resend");
+  });
+
+  it("keeps the permission fixed while a reply waits for quota", () => {
     const html = render(
       { provider: "codex", model: "gpt-a", status: "waiting_for_quota", quotaWait: WAIT },
-      CODEX_MODELS,
+      [CODEX],
     );
-    for (const label of ["Model", "Effort", "Access mode"]) {
-      expect(html).toMatch(new RegExp(`aria-label="${label}"[^>]*disabled=""`));
-    }
+    expect(html).toMatch(/aria-label="Permissions[^>]*disabled=""/);
+    expect(html).not.toMatch(/aria-label="AI and model[^>]*disabled=""/);
   });
+});
+
+it("explains first-send folder creation only for a private draft", () => {
+  const html = render({ workspaceId: "private-s1", projectId: null, cwd: "", messages: [] });
+  expect(html).toContain("Gomsoon creates a folder when you send your first message.");
+  expect(render({ messages: [] })).toContain("/repo");
 });

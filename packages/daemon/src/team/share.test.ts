@@ -811,6 +811,22 @@ describe("a start that does not finish", () => {
 });
 
 describe("after sharing starts", () => {
+  it("keeps personal moves and deletions separate from shared chats", async () => {
+    const h = await start();
+    const shared = await h.chat(h.workspaceId);
+    const other = await h.chat(h.otherId);
+    await h.share();
+    const move = async (id: string, projectId: string | null) => {
+      const { body } = await h.api("GET", "/api/chat/sessions/" + id);
+      return h.api("POST", "/api/chat/sessions/" + id + "/move", { projectId, revision: body.session.revision });
+    };
+    const refused = { status: 409, body: { error: "shared_project" } };
+    expect(await move(other, h.workspaceId)).toMatchObject(refused);
+    expect(await move(shared, null)).toMatchObject(refused);
+    expect(await h.api("POST", "/api/chat/sessions/" + shared + "/delete", { trash: false })).toMatchObject(refused);
+    expect((await move(other, null)).status).toBe(200);
+  }, 30_000);
+
   it("runs no shared prompt with personal access, and leaves other work alone", async () => {
     const h = await start();
     const shared = await h.chat(h.workspaceId);

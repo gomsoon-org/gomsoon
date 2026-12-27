@@ -887,6 +887,16 @@ dialog.gm-dialog[open] {
   font-size: 0.9em;
 }
 
+.ws-local-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
 .ws-link {
   color: #93c5fd;
   text-decoration: underline;
@@ -1160,36 +1170,43 @@ dialog.gm-dialog[open] {
   flex-wrap: wrap;
 }
 
-.ws-composer-pills > select {
-  flex: 1 1 96px;
+/* The AI and model button gives way before the permission, whose last word is the one that matters. */
+.ws-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  max-width: max-content;
+  max-width: 100%;
+  cursor: pointer;
+  font-family: inherit;
 }
 
-/* A model name is cut only when the row has no room, and the effort word never is. */
-.ws-composer-pills > select.ws-model-pill {
+.ws-pick:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.ws-pick-model {
   flex: 0 1 auto;
 }
 
-.ws-composer-pills > select.ws-fit-pill {
+.ws-pick-mode {
   flex: none;
 }
 
-/* The access mode keeps its whole label, since its last word is the one that matters. */
-.ws-access {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.ws-pick-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-pick-rest {
   flex: none;
+  white-space: nowrap;
 }
 
-.ws-access.full,
-.ws-settings-button.full {
-  color: var(--gm-amber);
-}
-
-.ws-access.full > select,
-.ws-select-pill.ws-settings-button.full {
+.ws-select-pill.ws-pick.full {
   border-color: var(--gm-amber);
   background: var(--gm-amber-soft);
   color: var(--gm-amber);
@@ -1206,213 +1223,318 @@ dialog.gm-dialog[open] {
   margin-right: 2px;
 }
 
-.ws-settings-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 36px;
-  cursor: pointer;
-  font-family: inherit;
-}
-
-.ws-settings-button:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.ws-settings-rest {
+.ws-mark {
   flex: none;
-  white-space: pre;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: #555b66;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
 }
 
-.ws-settings-button {
-  gap: 0;
+.ws-pick > .ws-mark {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-size: 9px;
 }
 
-.ws-settings-button > .ws-warn-icon {
-  margin-right: 6px;
+.ws-mark.claude {
+  background: #b5573a;
 }
 
-.ws-settings-button > [aria-hidden="true"]:last-child {
-  margin-left: 6px;
+.ws-mark.codex {
+  background: #3f6fd8;
 }
 
-.ws-settings-model {
+.ws-mark.antigravity {
+  background: #7a55c7;
+}
+
+.ws-mark.gemini {
+  background: #1b737f;
+}
+
+.ws-switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 820px;
+  margin: 0 auto 8px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--gm-accent-soft);
+  color: var(--gm-accent-ink);
+  font-size: 13px;
+}
+
+.ws-switch > span:nth-child(2) {
+  flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.ws-settings-sheet {
-  width: min(440px, calc(100vw - 24px));
-  max-height: min(82dvh, 640px);
+/* Where the chat moved to another AI. */
+.ws-moved {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--gm-muted);
+  font-size: 12.5px;
+}
+
+.ws-moved::before,
+.ws-moved::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--gm-border-strong);
+}
+
+.ws-panel {
+  inset: auto auto var(--panel-bottom, 80px) var(--panel-left, 8px);
+  max-width: calc(100vw - 16px);
+  margin: 0;
   padding: 0;
   border: 1px solid var(--gm-border-strong);
   border-radius: 14px;
   background: var(--gm-elevated);
   color: var(--gm-ink);
-  overscroll-behavior: contain;
-}
-
-.ws-settings-sheet::backdrop {
-  background: rgba(0, 0, 0, 0.55);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
-.ws-sheet-body {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 14px 14px calc(14px + env(safe-area-inset-bottom));
-}
-
-.ws-sheet-body fieldset {
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-
-.ws-sheet-body legend {
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--gm-muted);
-  margin-bottom: 6px;
-}
-
-.ws-sheet-list {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--gm-border);
-  border-radius: 10px;
+.ws-panel::backdrop {
+  background: rgba(0, 0, 0, 0.35);
   overflow: hidden;
-  background: var(--gm-surface);
+  overscroll-behavior: contain;
 }
 
-.ws-sheet-models {
-  max-height: 190px;
-  overflow-y: auto;
+.ws-model-panel {
+  width: 480px;
+  max-height: none;
+  height: min(460px, calc(100dvh - var(--panel-bottom, 80px) - 8px));
 }
 
-.ws-sheet-list label {
+.ws-mode-panel {
+  width: 340px;
+  max-height: calc(100dvh - var(--panel-bottom, 80px) - 8px);
+}
+
+.ws-panel-body {
   display: flex;
-  flex-shrink: 0;
+  flex-direction: column;
+  height: 100%;
+  max-height: inherit;
+}
+
+.ws-panel-head {
+  flex: none;
+  display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  padding: 7px 12px;
-  font-size: 13px;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  padding: 4px 6px 4px 12px;
   border-bottom: 1px solid var(--gm-border);
+}
+
+.ws-panel-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ws-panel-head button {
+  min-width: 56px;
+  min-height: 40px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--gm-accent-ink);
+  font: inherit;
+  font-size: 14px;
   cursor: pointer;
 }
 
-.ws-sheet-list label:last-child {
-  border-bottom: 0;
+.ws-panel-two {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  min-height: 0;
 }
 
-.ws-sheet-list label:has(input:checked) {
-  background: var(--gm-accent-soft);
+.ws-panel-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--gm-border-strong) transparent;
 }
 
-.ws-sheet-list label.full {
+.ws-panel-providers {
+  border-right: 1px solid var(--gm-border);
+  background: var(--gm-surface);
+}
+
+.ws-panel-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-panel-providers .ws-panel-item {
+  gap: 7px;
+  padding: 6px 8px;
+}
+
+.ws-panel-item:hover {
+  background: color-mix(in srgb, var(--gm-ink) 6%, transparent);
+}
+
+.ws-panel-item.full {
   color: var(--gm-amber);
 }
 
-.ws-sheet-list label.full:has(input:checked) {
+.ws-panel-item[aria-pressed="true"] {
+  background: var(--gm-accent-soft);
+}
+
+.ws-panel-item.full[aria-pressed="true"] {
   background: var(--gm-amber-soft);
 }
 
-.ws-sheet-list label > span {
+.ws-panel-item[aria-pressed="true"]::after {
+  content: "✓";
+  color: var(--gm-success);
+  font-weight: 700;
+}
+
+.ws-panel-providers .ws-panel-item[aria-pressed="true"] {
+  box-shadow: inset 3px 0 0 var(--gm-accent);
+}
+
+.ws-panel-providers .ws-panel-item[aria-pressed="true"]::after {
+  content: none;
+}
+
+.ws-panel-name {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.ws-sheet-list small {
+.ws-panel-name small {
   display: block;
   color: var(--gm-muted);
-  font-size: 11.5px;
-}
-
-.ws-sheet-list em {
-  font-style: normal;
-  font-size: 11px;
-  color: var(--gm-muted);
-}
-
-.ws-segments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.ws-segments label {
-  position: relative;
-  flex: 1 1 56px;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  min-height: 34px;
-  border: 1px solid var(--gm-border);
-  border-radius: 8px;
   font-size: 12px;
+}
+
+.ws-panel-note {
+  margin: 0;
+  padding: 12px;
+  color: var(--gm-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* Keeps its height, so the lists above do not move when a model without levels is picked. */
+.ws-panel-effort {
+  box-sizing: border-box;
+  flex: none;
+  min-height: 84px;
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--gm-border);
+}
+
+.ws-panel-effort h3 {
+  margin: 0 0 6px;
+  color: var(--gm-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.ws-panel-effort p {
+  margin: 0;
+  color: var(--gm-muted);
+  font-size: 12.5px;
+}
+
+.ws-panel-segments {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(66px, 1fr));
+  gap: 5px;
+}
+
+.ws-panel-segments button {
+  min-height: 40px;
+  padding: 0 2px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 8px;
   background: var(--gm-surface);
+  color: var(--gm-ink);
+  font: inherit;
+  font-size: 12.5px;
   cursor: pointer;
 }
 
-.ws-segments label:has(input:checked) {
+.ws-panel-segments button[aria-pressed="true"] {
   border-color: var(--gm-accent);
   background: var(--gm-accent-soft);
+  font-weight: 700;
 }
 
-.ws-segments input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.ws-segments label:has(input:focus-visible) {
-  outline: 2px solid var(--gm-ink);
-  outline-offset: 2px;
-}
-
-/* Done stays in reach when the sheet is taller than the screen. */
-.ws-sheet-body > .ws-btn {
-  position: sticky;
-  bottom: 0;
-  flex: none;
+.ws-panel :is(.ws-panel-item, .ws-panel-head button, .ws-panel-segments button):focus-visible {
+  outline: 2px solid var(--gm-accent);
+  outline-offset: -2px;
 }
 
 @media (max-width: 860px) {
-  .ws-composer-pills > .ws-wide-only {
-    display: none;
+  .ws-select-pill.ws-pick {
+    min-height: 40px;
   }
 
-  .ws-settings-sheet {
+  .ws-panel {
+    inset: auto 0 0;
     width: 100%;
     max-width: 100%;
-    margin: auto 0 0;
+    border-width: 1px 0 0;
     border-radius: 16px 16px 0 0;
   }
-}
 
-@media (min-width: 861px) {
-  .ws-composer-pills > .ws-phone-only {
-    display: none;
+  .ws-model-panel {
+    height: 560px;
+    max-height: 78dvh;
   }
-}
 
-.ws-provider-pill {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  .ws-mode-panel {
+    max-height: 78dvh;
+  }
+
+  .ws-mode-panel .ws-panel-list {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .ws-panel-two {
+    grid-template-columns: 132px minmax(0, 1fr);
+  }
+
+  .ws-panel-providers .ws-panel-item {
+    font-size: 12.5px;
+  }
 }
 
 .ws-select-pill {
@@ -2574,3 +2696,67 @@ dialog.gm-dialog[open] {
 .team-file:hover { background: var(--gm-elevated); }
 .team-file[aria-pressed="true"] { color: var(--gm-accent-ink); background: var(--gm-accent-soft); }
 .team-file + p { margin-top: 20px; }
+
+.gm-delete-folder {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+}
+
+.gm-delete-folder legend {
+  color: var(--gm-ink-soft);
+  font-size: 13px;
+  padding: 0;
+}
+
+.gm-delete-folder .gm-mono {
+  font-size: 13px;
+  margin: 6px 0 14px;
+  overflow-wrap: anywhere;
+}
+
+.gm-delete-folder label {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 9px;
+  cursor: pointer;
+}
+
+.gm-delete-folder input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--gm-accent);
+}
+
+.gm-delete-warning {
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.gm-delete-summary {
+  color: var(--gm-accent-ink);
+  font-size: 14px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--gm-elevated);
+}
+
+.gm-delete-summary.trash {
+  color: #ffbc94;
+}
+
+.gm-ghost-btn.gm-delete-submit {
+  min-height: 42px;
+  border: 0;
+  background: #b62832;
+  color: white;
+  font-weight: 600;
+}
+
+.gm-ghost-btn.gm-delete-submit:hover:not(:disabled) {
+  background: #c12f38;
+}

@@ -1,15 +1,14 @@
 /** The dialog that makes a new schedule or changes one. */
 import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  accessModesFor,
   MAX_SCHEDULE_PROMPT_CHARS,
   type ProviderCatalogSnapshot,
   type Schedule,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import { createSchedule, updateSchedule } from "../api";
-import { modeText } from "../lib/chat-options";
-import { AUTO_MODE_META, getModeDescription } from "../components/ChatTimeline";
+import { modeChoices, modeText } from "../lib/chat-options";
+import { effortLabel } from "../lib/providers";
 import { CRON_PRESETS, describeCron, formatWhen, previewRuns } from "./format";
 import {
   effortLevels,
@@ -17,6 +16,7 @@ import {
   initialForm,
   modelChoices,
   modelValue,
+  usualEffort,
   pickModel,
   timeZoneChoices,
   toRequest,
@@ -103,6 +103,7 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
 
   const preset = CRON_PRESETS.find((p) => p.cron === form.cron.trim())?.cron;
   const levels = effortLevels(catalogs, form);
+  const usual = usualEffort(catalogs, form);
   const folders = folderChoices(workspaces, form.cwd);
 
   const submit = async (event: FormEvent) => {
@@ -240,7 +241,7 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
               <select
                 className="gm-input"
                 value={modelValue(form.provider, form.model)}
-                onChange={(e) => change(pickModel(form, e.target.value))}
+                onChange={(e) => change(pickModel(form, e.target.value, catalogs))}
               >
                 {modelChoices(catalogs, form).map((choice) => (
                   <option key={choice.value} value={choice.value}>
@@ -250,23 +251,26 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
               </select>
             </label>
             <label className="sch-field">
-              <span>Access mode</span>
+              <span>Permissions</span>
               <select
                 className="gm-input"
                 value={form.mode}
                 onChange={(e) => change({ mode: e.target.value as ScheduleFormState["mode"] })}
               >
-                <option value="plan">Plan</option>
-                <option value="ask">Ask</option>
-                <option value="auto">{AUTO_MODE_META[form.provider].label}</option>
-                {accessModesFor(form.provider).includes("full") && (
-                  <option value="full">{modeText(form.provider, "full").label}</option>
-                )}
+                {modeChoices(
+                  form.provider,
+                  catalogs.find((c) => c.provider === form.provider),
+                  form.mode,
+                ).map((mode) => (
+                  <option key={mode} value={mode}>
+                    {modeText(form.provider, mode).label}
+                  </option>
+                ))}
               </select>
               <small>
-                {form.mode === "ask"
-                  ? "A run waits until you answer its permission questions."
-                  : getModeDescription(form.provider, form.mode)}
+                {modeText(form.provider, form.mode).detail}
+                {(form.mode === "ask" || form.mode === "edits") &&
+                  ". A run waits until you answer its questions"}
               </small>
             </label>
           </div>
@@ -280,10 +284,10 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
                   value={form.reasoningEffort}
                   onChange={(e) => change({ reasoningEffort: e.target.value })}
                 >
-                  <option value="">Default effort</option>
+                  <option value="">{usual ? `Default (${effortLabel(usual)})` : "Default effort"}</option>
                   {levels.map((level) => (
                     <option key={level} value={level}>
-                      {level}
+                      {effortLabel(level)}
                     </option>
                   ))}
                 </select>

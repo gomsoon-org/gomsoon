@@ -1,60 +1,253 @@
-import { useId, useRef, useState, type PointerEvent } from "react";
-import type {
-  ChatSessionProvider,
-  ModelDescriptor,
-  PermissionMode,
-  UpdateChatSettingsRequest,
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import {
+  CHAT_PROVIDER_IDS,
+  type ChatSessionProvider,
+  type ModelDescriptor,
+  type PermissionMode,
+  type ProviderCatalogSnapshot,
+  type UpdateChatSettingsRequest,
 } from "@gomsoon/protocol";
-import { changeModel, chatOptions, modeText, type ChatChoice } from "../lib/chat-options";
+import {
+  changeModel,
+  isUnrestricted,
+  modeChoices,
+  modeText,
+  pickedModel,
+  pickRequest,
+  usedMode,
+  type ChatChoice,
+} from "../lib/chat-options";
+import { rememberedEffort } from "../lib/chat-preferences";
 import { effortLabel } from "../lib/providers";
+import { PROVIDER_LABELS } from "../lib/provider-labels";
 import { useBackHandler } from "../lib/back-stack";
 
 export interface ChatSettingsProps {
   provider: ChatSessionProvider;
-  /** The provider's CLI model list, empty when the CLI could not give one. */
-  catalog: ModelDescriptor[];
+  /** What each provider's CLI reports, empty until the daemon has asked them. */
+  catalogs: readonly ProviderCatalogSnapshot[];
   choice: ChatChoice;
-  disabled: boolean;
-  onChange: (change: UpdateChatSettingsRequest) => void;
+  /** Room for the notice that a switch puts above the composer, which the panel must not cover. */
+  leavesRoom: boolean;
+  modeDisabled: boolean;
+  onPick: (provider: ChatSessionProvider, change: UpdateChatSettingsRequest) => void;
+  onPickMode: (mode: PermissionMode) => void;
 }
 
-const NO_MODEL = "Default model";
-
-function effortName(level: string): string {
-  return level ? effortLabel(level) : "Default effort";
+/** The providers a chat can use now. A daemon that does not report its modes cannot move a chat. */
+export function usableProviders(
+  catalogs: readonly ProviderCatalogSnapshot[],
+  current: ChatSessionProvider,
+): ChatSessionProvider[] {
+  return CHAT_PROVIDER_IDS.filter((id) => {
+    if (id === current) return true;
+    const catalog = catalogs.find((c) => c.provider === id);
+    return Boolean(
+      catalog?.enabled && catalog.available && catalog.accessModes && catalog.models.length > 0,
+    );
+  });
 }
 
-/** Separate controls on a wide screen; on a phone one button that opens all of them. */
-export function ChatSettings({ provider, catalog, choice, disabled, onChange }: ChatSettingsProps) {
-  const options = chatOptions(provider, catalog, choice);
-  const { models, modes, mode } = options;
-  const model = models.find((m) => m.id === options.model);
-  const effort = options.effort ?? "";
-  // Leaving the effort to the CLI is what an unsaved effort means, and a choice of its own where
-  // the list names no default.
-  const offersDefault = options.efforts.length > 0 && (!effort || !model?.defaultReasoningLevel);
-  const efforts = offersDefault ? ["", ...options.efforts] : options.efforts;
-  const full = mode === "full";
+/** Two buttons under the message box: one for the AI, its model and effort, one for permissions. */
+export function ChatSettings({
+  provider,
+  catalogs,
+  choice,
+  leavesRoom,
+  modeDisabled,
+  onPick,
+  onPickMode,
+}: ChatSettingsProps) {
+  const [open, setOpen] = useState<"model" | "mode" | null>(null);
+  const [seen, setSeen] = useState(provider);
+  const snapshot = (id: ChatSessionProvider) => catalogs.find((c) => c.provider === id);
+  const models = snapshot(provider)?.models ?? [];
+  const picked = pickedModel(provider, models, choice);
+  const modes = modeChoices(provider, snapshot(provider), choice.mode, picked.model);
+  const mode = usedMode(modes, choice.mode);
+  const unrestricted = isUnrestricted(provider, mode);
+  const effort = picked.effort && effortLabel(picked.effort);
 
+  const pickModel = (model: ModelDescriptor) =>
+    onPick(
+      seen,
+      changeModel(seen, model, seen === provider ? picked.effort : rememberedEffort(seen, snapshot(seen))),
+    );
+  const pickEffort = (level: string) => {
+    if (picked.model) onPick(provider, pickRequest(provider, picked.model, level));
+  };
+  const seenModels = snapshot(seen)?.models ?? [];
+
+  return (
+    <>
+      <button
+        type="button"
+        className="ws-select-pill ws-pick ws-pick-model"
+        aria-haspopup="dialog"
+        aria-label={`AI and model: ${[PROVIDER_LABELS[provider], picked.label, effort].filter(Boolean).join(", ")}`}
+        onClick={() => {
+          setSeen(provider);
+          setOpen("model");
+        }}
+      >
+        <ProviderMark provider={provider} />
+        <span className="ws-pick-text">{picked.label}</span>
+        {effort && <span className="ws-pick-rest">· {effort}</span>}
+        <span aria-hidden="true">▾</span>
+      </button>
+      <button
+        type="button"
+        className={`ws-select-pill ws-pick ws-pick-mode${unrestricted ? " full" : ""}`}
+        aria-haspopup="dialog"
+        aria-label={`Permissions: ${modeText(provider, mode).label}`}
+        disabled={modeDisabled}
+        onClick={() => setOpen("mode")}
+      >
+        {unrestricted && <Warning />}
+        <span className="ws-pick-text">{modeText(provider, mode).label}</span>
+        <span aria-hidden="true">▾</span>
+      </button>
+
+      <Panel
+        open={open === "model"}
+        className="ws-model-panel"
+        title="AI and model"
+        reserve={leavesRoom ? 56 : 0}
+        onClose={() => setOpen(null)}
+      >
+        <div className="ws-panel-two">
+          <div className="ws-panel-list ws-panel-providers" role="group" aria-label="AI">
+            {usableProviders(catalogs, provider).map((id) => (
+              <button
+                key={id}
+                type="button"
+                className="ws-panel-item"
+                aria-pressed={seen === id}
+                onClick={() => setSeen(id)}
+              >
+                <ProviderMark provider={id} />
+                <span className="ws-panel-name">{PROVIDER_LABELS[id]}</span>
+              </button>
+            ))}
+          </div>
+          <div
+            key={seen}
+            className="ws-panel-list"
+            role="group"
+            aria-label={`${PROVIDER_LABELS[seen]} models`}
+          >
+            {seenModels.map((model) => (
+              <button
+                key={model.id}
+                type="button"
+                className="ws-panel-item"
+                aria-pressed={seen === provider && model.id === picked.model?.id}
+                onClick={() => pickModel(model)}
+              >
+                <span className="ws-panel-name">{model.label}</span>
+              </button>
+            ))}
+            {seenModels.length === 0 && (
+              <p className="ws-panel-note">
+                {snapshot(seen)?.error?.message ?? "The list of models is not here yet."}
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="ws-panel-effort">
+          <h3>{seen === provider && picked.model ? `Effort for ${picked.label}` : "Effort"}</h3>
+          {seen !== provider || (!picked.model && picked.efforts.length === 0) ? (
+            <p>Choose a model first</p>
+          ) : picked.efforts.length === 0 ? (
+            <p>This model has no effort setting</p>
+          ) : (
+            <div className="ws-panel-segments" role="group" aria-label="Effort">
+              {picked.efforts.map((level) => (
+                <button
+                  key={level}
+                  type="button"
+                  aria-pressed={level === picked.effort}
+                  onClick={() => pickEffort(level)}
+                >
+                  {effortLabel(level)}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </Panel>
+
+      <Panel
+        open={open === "mode"}
+        className="ws-mode-panel"
+        title={`${PROVIDER_LABELS[provider]} permissions`}
+        reserve={0}
+        onClose={() => setOpen(null)}
+      >
+        <div className="ws-panel-list" role="group" aria-label="Permissions">
+          {modes.map((item) => (
+            <button
+              key={item}
+              type="button"
+              className={`ws-panel-item${isUnrestricted(provider, item) ? " full" : ""}`}
+              aria-pressed={item === mode}
+              onClick={() => onPickMode(item)}
+            >
+              <span className="ws-panel-name">
+                {isUnrestricted(provider, item) && <Warning />}
+                {modeText(provider, item).label}
+                <small>{modeText(provider, item).detail}</small>
+              </span>
+            </button>
+          ))}
+        </div>
+      </Panel>
+    </>
+  );
+}
+
+/** Over the composer on a wide screen, from the bottom edge on a phone. */
+function Panel({
+  open,
+  className,
+  title,
+  reserve,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  className: string;
+  title: string;
+  reserve: number;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pressedOutside = useRef(false);
-  const id = useId();
-  const [sheetOpen, setSheetOpen] = useState(false);
-  useBackHandler(sheetOpen, () => dialog.current?.close());
+  useBackHandler(open, () => dialog.current?.close());
 
-  const pickModel = (next: string) => onChange(changeModel(provider, catalog, choice, next));
-  // The effort alone, so that a model the chat only reports is not remembered as the person's pick.
-  const pickEffort = (level: string) => onChange({ reasoningEffort: level || null });
-  const pickMode = (next: PermissionMode) => onChange({ mode: next });
-
-  const open = () => {
-    const sheet = dialog.current;
-    if (!sheet) return;
-    sheet.showModal();
-    setSheetOpen(true);
-    // Also scrolls a long model list to the chosen model.
-    sheet.querySelector<HTMLInputElement>("input:checked")?.focus();
-  };
+  useEffect(() => {
+    const panel = dialog.current;
+    if (!open || !panel) return;
+    const button = panel.ownerDocument.activeElement?.getBoundingClientRect();
+    const composer = panel.closest(".ws-composer-box");
+    const place = () => {
+      const box = composer?.getBoundingClientRect();
+      if (!box) return;
+      const left = Math.min(button?.left ?? box.left, window.innerWidth - panel.offsetWidth - 8);
+      panel.style.setProperty("--panel-left", `${Math.max(8, left)}px`);
+      panel.style.setProperty("--panel-bottom", `${window.innerHeight - box.top + 8 + reserve}px`);
+    };
+    if (!panel.open) panel.showModal();
+    place();
+    for (const chosen of panel.querySelectorAll('.ws-panel-item[aria-pressed="true"]')) {
+      chosen.scrollIntoView({ block: "nearest" });
+    }
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+    // The room is the same for as long as the panel is open, so that picking does not move it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   // Safari has no closedby="any", so a tap on the backdrop is handled here.
   const outside = (event: PointerEvent<HTMLDialogElement>) => {
@@ -69,157 +262,46 @@ export function ChatSettings({ provider, catalog, choice, disabled, onChange }: 
   };
 
   return (
-    <>
-      {models.length > 0 && (
-        <select
-          aria-label="Model"
-          className="ws-select-pill ws-wide-only ws-model-pill gm-mono"
-          value={model?.id ?? ""}
-          title={model?.label ?? NO_MODEL}
-          disabled={disabled}
-          onChange={(e) => pickModel(e.target.value)}
-        >
-          {!model && (
-            <option value="" disabled>
-              {NO_MODEL}
-            </option>
-          )}
-          {models.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-        </select>
+    <dialog
+      ref={dialog}
+      className={`ws-panel ${className}`}
+      aria-label={title}
+      {...({ closedby: "any" } as object)}
+      onClose={onClose}
+      onPointerDown={(e) => {
+        pressedOutside.current = outside(e);
+      }}
+      onPointerUp={(e) => {
+        if (pressedOutside.current && outside(e)) e.currentTarget.close();
+      }}
+    >
+      {open && (
+        <div className="ws-panel-body">
+          <div className="ws-panel-head">
+            <h2>{title}</h2>
+            <button type="button" onClick={() => dialog.current?.close()}>
+              Done
+            </button>
+          </div>
+          {children}
+        </div>
       )}
-      {efforts.length > 0 && (
-        <select
-          aria-label="Effort"
-          className="ws-select-pill ws-wide-only ws-fit-pill gm-mono"
-          value={effort}
-          disabled={disabled}
-          onChange={(e) => pickEffort(e.target.value)}
-        >
-          {efforts.map((level) => (
-            <option key={level} value={level}>
-              {effortName(level)}
-            </option>
-          ))}
-        </select>
-      )}
-      <span className={`ws-wide-only ws-access${full ? " full" : ""}`}>
-        {full && <Warning />}
-        <select
-          aria-label="Access mode"
-          className="ws-select-pill"
-          title={modeText(provider, mode).detail}
-          value={mode}
-          disabled={disabled}
-          onChange={(e) => pickMode(e.target.value as PermissionMode)}
-        >
-          {modes.map((item) => (
-            <option key={item} value={item}>
-              {modeText(provider, item).label}
-            </option>
-          ))}
-        </select>
-      </span>
+    </dialog>
+  );
+}
 
-      <button
-        type="button"
-        className={`ws-select-pill ws-phone-only ws-settings-button${full ? " full" : ""}`}
-        aria-haspopup="dialog"
-        disabled={disabled}
-        onClick={open}
-      >
-        {full && <Warning />}
-        <span className="sr-only">Chat settings: </span>
-        {/* A long model name gives way, so that the access mode stays readable. */}
-        <span className="ws-settings-model">{model?.label ?? NO_MODEL}</span>
-        <span className="ws-settings-rest">
-          {[efforts.length > 0 && effortName(effort), modeText(provider, mode).label]
-            .filter(Boolean)
-            .map((part) => ` · ${part}`)
-            .join("")}
-        </span>
-        <span aria-hidden="true">▾</span>
-      </button>
-      <dialog
-        ref={dialog}
-        className="ws-settings-sheet"
-        aria-label="Chat settings"
-        {...({ closedby: "any" } as object)}
-        onClose={() => setSheetOpen(false)}
-        onPointerDown={(e) => {
-          pressedOutside.current = outside(e);
-        }}
-        onPointerUp={(e) => {
-          if (pressedOutside.current && outside(e)) e.currentTarget.close();
-        }}
-      >
-        <form method="dialog" className="ws-sheet-body">
-          {models.length > 0 && (
-            <fieldset disabled={disabled}>
-              <legend>Model</legend>
-              <div className="ws-sheet-list ws-sheet-models">
-                {models.map((m) => (
-                  <label key={m.id}>
-                    <input
-                      type="radio"
-                      name={`${id}-model`}
-                      checked={m.id === model?.id}
-                      onChange={() => pickModel(m.id)}
-                    />
-                    <span>{m.label}</span>
-                    {m.isDefault && <em>default</em>}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          )}
-          {efforts.length > 0 && (
-            <fieldset disabled={disabled}>
-              <legend>Effort</legend>
-              <div className="ws-segments">
-                {efforts.map((level) => (
-                  <label key={level}>
-                    <input
-                      type="radio"
-                      name={`${id}-effort`}
-                      checked={level === effort}
-                      onChange={() => pickEffort(level)}
-                    />
-                    {effortName(level)}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          )}
-          <fieldset disabled={disabled}>
-            <legend>Access</legend>
-            <div className="ws-sheet-list">
-              {modes.map((item) => (
-                <label key={item} className={item === "full" ? "full" : undefined}>
-                  <input
-                    type="radio"
-                    name={`${id}-access`}
-                    checked={item === mode}
-                    onChange={() => pickMode(item)}
-                  />
-                  <span>
-                    {item === "full" && <Warning />}
-                    {modeText(provider, item).label}
-                    <small>{modeText(provider, item).detail}</small>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <button type="submit" className="ws-btn primary">
-            Done
-          </button>
-        </form>
-      </dialog>
-    </>
+const MARKS: Record<ChatSessionProvider, string> = {
+  claude: "Cl",
+  codex: "Cx",
+  antigravity: "Ag",
+  gemini: "Ge",
+};
+
+export function ProviderMark({ provider }: { provider: ChatSessionProvider }) {
+  return (
+    <span className={`ws-mark ${provider}`} aria-hidden="true">
+      {MARKS[provider]}
+    </span>
   );
 }
 

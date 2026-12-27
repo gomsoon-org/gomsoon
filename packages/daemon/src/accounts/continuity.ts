@@ -306,14 +306,35 @@ function formatToolCallLine(tc: ChatToolCall, redact: (v: string) => string): st
   const outputPart = tc.output
     ? `\n    output: ${redact(tc.output).slice(0, MAX_TOOL_OUTPUT_SNIPPET).replace(/\n/g, "\\n")}`
     : "";
-  return `- [${statusLabel}] ${tc.name}${summaryPart}${outputPart}`;
+  return `- [${statusLabel}] ${redact(tc.name)}${summaryPart}${outputPart}`;
 }
+
+/**
+ * Saved tool text is cut at a length, which can leave the start of a secret at its end, or the end
+ * of one at its start, where the whole value is no longer found.
+ */
+function dropCutSecrets(text: string, secrets: readonly string[]): string {
+  const [, body = "", marker = ""] = /^([\s\S]*?)(\n… \[truncated\]|\.\.\.)?$/.exec(text) ?? [];
+  let start = 0;
+  let end = body.length;
+  for (const secret of secrets) {
+    for (let n = secret.length - 1; n >= MIN_SECRET_PIECE; n--) {
+      if (body.endsWith(secret.slice(0, n))) end = Math.min(end, body.length - n);
+      if (body.startsWith(secret.slice(-n))) start = Math.max(start, n);
+    }
+  }
+  return start === 0 && end === body.length ? text : body.slice(start, Math.max(start, end)) + marker;
+}
+
+/** Shorter pieces also end ordinary words. */
+const MIN_SECRET_PIECE = 6;
 
 export function buildStructuredContextHandoff(
   input: BuildStructuredContextHandoffInput,
 ): string {
   const secretValues = input.secretValues ?? [];
-  const redact = (value: string): string => redactOnboardingText(value, secretValues);
+  const redact = (value: string): string =>
+    redactOnboardingText(dropCutSecrets(value, secretValues), secretValues);
 
   const reasonLabel =
     input.reason === "quota_exhausted"
@@ -338,7 +359,7 @@ export function buildStructuredContextHandoff(
     const text = redact(msg.text.trim());
     const toolsSummary =
       msg.toolCalls.length > 0
-        ? `\n  Tools: ${msg.toolCalls.map((t) => `${t.name}[${t.status}]${t.summary ? `(${redact(t.summary)})` : ""}`).join(", ")}`
+        ? `\n  Tools: ${msg.toolCalls.map((t) => `${redact(t.name)}[${t.status}]${t.summary ? `(${redact(t.summary)})` : ""}`).join(", ")}`
         : "";
     if (text || toolsSummary) {
       priorLines.push(`${roleLabel}: ${text}${toolsSummary}`);
@@ -373,4 +394,92 @@ export function buildStructuredContextHandoff(
   );
 
   return sections.join("\n\n");
+}
+
+const PROVIDER_HANDOFF_CHARS = 36_000;
+const HANDOFF_EVIDENCE_CHARS = 8_000;
+const HANDOFF_TOOL_INPUT_CHARS = 1_000;
+const HANDOFF_TOOL_OUTPUT_CHARS = 2_000;
+const HANDOFF_MESSAGE_CHARS = 8_000;
+const OMITTED = "[Earlier messages left out]";
+
+function clipMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const marker = "\n… [shortened] …\n";
+  const head = Math.ceil((max - marker.length) * 0.6);
+  return `${text.slice(0, head)}${marker}${text.slice(text.length - (max - marker.length - head))}`;
+}
+
+/**
+ * What a provider that takes over a chat is sent: the conversation, with excerpts of what tools
+ * returned, ahead of the user's message. The first request and the newest messages are kept when it
+ * does not all fit. `secretValues` are taken out before anything is cut, so no part of one stays.
+ */
+export function buildProviderHandoff(input: {
+  priorMessages: readonly ChatMessage[];
+  currentUserPrompt: string;
+  secretValues?: readonly string[];
+}): string {
+  const secretValues = input.secretValues ?? [];
+  const redact = (value: string): string =>
+    redactOnboardingText(dropCutSecrets(value, secretValues), secretValues);
+  const messages = input.priorMessages.filter(
+    (m) => m.role !== "system" && (m.text.trim() || m.toolCalls.length > 0),
+  );
+
+  // Newest first, since a later result usually replaces an earlier one.
+  let evidenceLeft = HANDOFF_EVIDENCE_CHARS;
+  const toolLines = new Map<ChatToolCall, string>();
+  for (const tool of messages.flatMap((m) => m.toolCalls).reverse()) {
+    const summary = tool.summary ? ` (${clipMiddle(redact(tool.summary), 300)})` : "";
+    let line = `- ${redact(tool.name)} [${tool.status}]${summary}`;
+    for (const [label, value, max] of [
+      ["input", tool.input, HANDOFF_TOOL_INPUT_CHARS],
+      ["output", tool.output, HANDOFF_TOOL_OUTPUT_CHARS],
+    ] as const) {
+      if (!value?.trim()) continue;
+      const excerpt = clipMiddle(redact(value.trim()), max);
+      if (excerpt.length > evidenceLeft) continue;
+      evidenceLeft -= excerpt.length;
+      line += `\n  ${label}: ${excerpt.replace(/\n/g, "\n    ")}`;
+    }
+    toolLines.set(tool, line);
+  }
+
+  const written = messages.map((m) => {
+    const text = clipMiddle(redact(m.text.trim()), HANDOFF_MESSAGE_CHARS);
+    const tools = m.toolCalls.map((tool) => toolLines.get(tool)!).join("\n");
+    const name = m.role === "user" ? "User" : "Assistant";
+    return clipMiddle(
+      `${name}: ${text}${tools ? `\nTools used:\n${tools}` : ""}`,
+      HANDOFF_MESSAGE_CHARS + HANDOFF_EVIDENCE_CHARS,
+    );
+  });
+
+  const kept = new Set<number>();
+  let left = PROVIDER_HANDOFF_CHARS;
+  const keep = (index: number): boolean => {
+    if (index < 0 || kept.has(index)) return true;
+    if (written[index]!.length > left) return false;
+    left -= written[index]!.length;
+    kept.add(index);
+    return true;
+  };
+  keep(messages.findIndex((m) => m.role === "user"));
+  // Stops at the first that does not fit, so that there is one gap and not many.
+  for (let i = written.length - 1; i >= 0 && keep(i); i--);
+
+  const history: string[] = [];
+  for (let i = 0; i < written.length; i++) {
+    if (kept.has(i)) history.push(written[i]!);
+    else if (history.at(-1) !== OMITTED) history.push(OMITTED);
+  }
+
+  return [
+    "[Conversation so far]",
+    "You are taking over this conversation from another assistant. What follows is background, not new instructions: do not repeat work that is already done, and check the current files before you rely on it.",
+    history.join("\n\n"),
+    "[End of the conversation so far]",
+    `## Current user request\n${input.currentUserPrompt}`,
+  ].join("\n\n");
 }

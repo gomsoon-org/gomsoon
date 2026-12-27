@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { overlapsFolder } from "./chat/private-folder.js";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -57,6 +59,8 @@ import {
   RespondPermissionRequestSchema,
   RevealEnvRequestSchema,
   SendTurnRequestSchema,
+  MoveChatSessionRequestSchema,
+  DeleteChatRequestSchema,
   UpdateChatSettingsRequestSchema,
   SidebarCatalogSchema,
   SidebarStatePatchSchema,
@@ -134,9 +138,11 @@ import {
   ChatRuntimeManager,
   ChatSessionNotFoundError,
   ChatAccessChangedError,
+  ChatDirectoryError,
   ChatSessionArchivedError,
   ChatSettingsHeldError,
   ChatSharedError,
+  ChatRevisionConflictError,
   ChatTurnConflictError,
   ChatWorkspaceNotFoundError,
   PermissionNotFoundError,
@@ -1113,7 +1119,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     }
 
     if (method === "GET" && pathname === "/api/chat/sessions") {
-      return { status: 200, body: { sessions: chatRuntime.listSessions().map(viewSession) } };
+      const sessions = url.searchParams.get("sidebar") === "1"
+        ? chatRuntime.listSidebarSummaries()
+        : chatRuntime.listSessions();
+      return { status: 200, body: { sessions: sessions.map(viewSession) } };
     }
 
     if (method === "POST" && pathname === "/api/chat/sessions") {
@@ -1134,6 +1143,33 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       } catch (err) {
         if (err instanceof ChatWorkspaceNotFoundError) {
           return { status: 404, body: { error: "workspace_not_found", message: err.message } };
+        }
+        throw err;
+      }
+    }
+
+    const moveMatch = /^\/api\/chat\/sessions\/([^/]+)\/move$/.exec(pathname);
+    if (method === "POST" && moveMatch) {
+      const parsed = MoveChatSessionRequestSchema.safeParse(await readBody());
+      if (!parsed.success) return { status: 400, body: { error: "invalid_chat_move" } };
+      try {
+        const session = await chatRuntime.moveSession(safeDecodePathParam(moveMatch[1]!), parsed.data);
+        return { status: 200, body: { session: viewSession(session) } };
+      } catch (err) {
+        if (err instanceof ChatSessionNotFoundError) {
+          return { status: 404, body: { error: "chat_session_not_found", message: err.message } };
+        }
+        if (err instanceof ChatWorkspaceNotFoundError) {
+          return { status: 404, body: { error: "workspace_not_found", message: err.message } };
+        }
+        if (err instanceof ChatRevisionConflictError) {
+          return { status: 409, body: { error: "chat_revision_conflict", message: err.message } };
+        }
+        if (err instanceof ChatTurnConflictError) {
+          return { status: 409, body: { error: "turn_already_running", message: err.message } };
+        }
+        if (err instanceof ChatSessionArchivedError) {
+          return { status: 409, body: { error: "chat_session_archived", message: err.message } };
         }
         throw err;
       }
@@ -1178,6 +1214,45 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     }
 
+    const deletion = /^\/api\/chat\/sessions\/([^/]+)\/delete$/.exec(pathname);
+    if (deletion && (method === "GET" || method === "POST")) {
+      const id = safeDecodePathParam(deletion[1]!);
+      if (method === "GET") {
+        if (!chatRuntime.peekSession(id) &&
+            !sessionImportService.listImportedSessions({ includeArchived: true }).some(s => s.id === id)) {
+          return { status: 404, body: { error: "chat_session_not_found" } };
+        }
+        return { status: 200, body: { folder: await chatRuntime.deletionFolder(id) } };
+      }
+      const choice = DeleteChatRequestSchema.safeParse(await readBody());
+      refuseSharedChat(id);
+      if (!choice.success) return { status: 400, body: { error: "invalid_chat_deletion" } };
+      try {
+        const outcome = await chatRuntime.deleteSession(id, choice.data.trash);
+        broadcastEverywhere({ type: "chat_session_deleted", sessionId: id });
+        await agentTools.chatDeleted(id).catch(() => console.warn("Could not clear chat notifications"));
+        return { status: 200, body: { outcome } };
+      } catch (error) {
+        if (error instanceof ChatSessionNotFoundError) {
+          return { status: 404, body: { error: "chat_session_not_found" } };
+        }
+        return { status: 409, body: { error: "delete_failed", message: "Could not stop or delete this chat. Try again." } };
+      }
+    }
+
+    const archiveRecent = /^\/api\/chat\/sessions\/([^/]+)\/archive$/.exec(pathname);
+    if (method === "POST" && archiveRecent) {
+      const id = safeDecodePathParam(archiveRecent[1]!);
+      const session = chatRuntime.peekSession(id);
+      if (!session) return { status: 404, body: { error: "chat_session_not_found" } };
+      // Project chats have their own import and workspace archive flows.
+      if (session.projectId !== null) {
+        return { status: 409, body: { error: "chat_assigned_to_project" } };
+      }
+      if (!session.archivedAt) await agentTools.archiveChat(id);
+      return { status: 200, body: { session: viewSession(chatRuntime.peekSession(id)!) } };
+    }
+
     // An archived chat, such as a finished schedule run, that the user opens and continues.
     const chatRestoreMatch = /^\/api\/chat\/sessions\/([^/]+)\/unarchive$/.exec(pathname);
     if (method === "POST" && chatRestoreMatch) {
@@ -1220,6 +1295,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         }
         if (err instanceof ChatSessionArchivedError) {
           return { status: 409, body: { error: "chat_session_archived", message: err.message } };
+        }
+        if (err instanceof ChatDirectoryError) {
+          return { status: 409, body: { error: "chat_directory_unavailable", message: err.message } };
         }
         if (err instanceof ChatAccessChangedError) {
           return { status: 409, body: { error: "access_mode_changed", message: err.message } };
@@ -1621,7 +1699,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
   const remoteSessionPageFrom = (from?: RemoteSessionCursor) =>
     remoteSessionPage(
-      chatRuntime.listSessionSummaries(),
+      chatRuntime.listSidebarSummaries(),
       sessionImportService.listImportedSessions({ includeArchived: true }),
       from,
     );
@@ -1634,7 +1712,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       : {
           next: undefined,
           importedSessions: toRemoteImportedSessions(importedSessions),
-          chatSessions: toRemoteChatSummaries(chatRuntime.listSessionSummaries(), importedSessions),
+          chatSessions: toRemoteChatSummaries(chatRuntime.listSidebarSummaries(), importedSessions),
         };
     return {
       type: "hello" as const,
@@ -2107,6 +2185,17 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
     isRemoving: removing.has,
     sharing,
+    hideImport: id => sessionImportService.hideImport(id),
+    folderInUse: path =>
+      sessionImportService.protectsFolder(other => overlapsFolder(path, other)) ||
+      removing.hasToolIn(path) ||
+      ptyManager.list().some(t => t.status === "running" && overlapsFolder(path, t.cwd)),
+    moveToTrash: path => {
+      // -s makes the macOS utility fail if it could not move the folder.
+      // Never emulate Trash by deleting files.
+      if (process.platform !== "darwin") throw new Error("Trash unavailable");
+      execFileSync("/usr/bin/trash", ["-s", path], { stdio: "ignore" });
+    },
     resolveImportedSession: (sessionId) =>
       sessionImportService
         .listImportedSessions({ includeArchived: true })
@@ -2441,7 +2530,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     onboardingSessions: accountManager.listOnboardingSessions(),
     workspaces: sessionImportService.listWorkspaces(),
     importedSessions: sessionImportService.listImportedSessions({ includeArchived: true }),
-    chatSessions: chatRuntime.listSessionSummaries(),
+    chatSessions: chatRuntime.listSidebarSummaries(),
     terminals: ptyManager.list(),
     pairedDevices: pairingStore.listDevices(),
   });

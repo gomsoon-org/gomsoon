@@ -1,0 +1,72 @@
+name: Bug report
+description: Report a crash, broken behavior, or regression in Gomsoon
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for crashes, broken behavior, or regressions. For security vulnerabilities, use [Private Vulnerability Reporting](https://github.com/gomsoon-org/gomsoon/security/advisories/new) instead of opening a public issue.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Android
+        - Self-hosted relay
+        - Multiple / Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Gomsoon version
+      placeholder: e.g. 0.1.0 or commit SHA
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: OS version
+      placeholder: e.g. macOS 15.2, Android 15
+    validations:
+      required: true
+  - type: checkboxes
+    id: providers
+    attributes:
+      label: Agent providers involved
+      options:
+        - label: Claude Code
+        - label: Codex
+        - label: Gemini CLI
+        - label: Antigravity
+        - label: None / General UI or daemon
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: Describe what happened and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Run ...
+        3. See error ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Mac app logs live at `~/.gomsoon/logs/gomsoon.log`. Remove any tokens, keys, or private paths before pasting.
+      render: text
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: Optional screenshots or recordings showing the issue.

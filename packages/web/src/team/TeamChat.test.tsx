@@ -265,6 +265,19 @@ it("shows current owner approval requests inside the chat header", () => {
   );
   expect(html).toContain("Team · Needs approval");
 });
+it("shows a shared Markdown path without opening it on the reader’s computer", () => {
+  vi.stubGlobal("gomsoonDesktop", { localLinks: true });
+  const view = reduceTeam([event(1, "chat", {
+    of: "message", tree: "main", chat: "topic", member: "sam", createdAt: "2026-01-01T00:00:00Z",
+    run: null, message: "m1", role: "assistant", text: "[folder](/tmp/docs)",
+  })]);
+  const html = render(
+    <TeamConversation items={[...view.items.values()]} runs={[]} session={room} name={() => "Sam"} result={() => null} />
+  );
+  expect(html).toContain("/tmp/docs");
+  expect(html).not.toContain("data-local-path");
+});
+
 it("keeps interleaved answers, tools and results with each request and renders assistant Markdown", () => {
   const place = { tree: "main", chat: "topic", member: "sam", createdAt: "2026-01-01T00:00:00Z" };
   const message = (seq: number, run: string | null, role: string, text: string) =>

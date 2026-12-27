@@ -6,6 +6,7 @@ import {
   type ProviderId,
 } from "@gomsoon/protocol";
 import { PROVIDER_LABELS } from "../lib/provider-labels";
+import { heldChoices } from "../lib/provider-switch";
 import { useNow } from "../lib/use-now";
 import {
   ACCOUNT_BADGE_LABELS,
@@ -47,7 +48,10 @@ export function ChatAccountStatus({
   onOpenSettings: (provider: ProviderId, workspaceKey?: string | null) => void;
 }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const { provider } = session;
+  const readHeld = () => heldChoices.get(session.sessionId);
+  const held = useSyncExternalStore(heldChoices.subscribe, readHeld, readHeld);
+  // An empty chat has nothing to move, so it is already the other provider's.
+  const provider = (session.messages.length === 0 && held?.provider) || session.provider;
   const pool = snapshot.accounts.providers[provider];
   const nowMs = useNow(
     Boolean(session.quotaWait) || Boolean(pool?.accounts.some((a) => a.status === "cooldown")),

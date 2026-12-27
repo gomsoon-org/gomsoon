@@ -300,3 +300,12 @@ describe("the session list of a paired device", () => {
     expect(changedSessions([], imported)).toBeNull();
   });
 });
+
+it("keeps active chats ahead of archived Recents when a paired hello is full", () => {
+  const archived = Array.from({ length: 500 }, (_, i) => ({
+    ...session([]), sessionId: `old-${i}`, projectId: null, archivedAt: NOW,
+  }));
+  const all = [...archived, session([])];
+  expect(toRemoteChatSummaries(all, [])[0]?.sessionId).toBe("s1");
+  expect(remoteSessionPage(all, []).chatSessions[0]?.sessionId).toBe("s1");
+});

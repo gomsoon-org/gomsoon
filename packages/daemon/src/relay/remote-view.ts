@@ -176,14 +176,17 @@ export function toRemoteImportedSessions(
   return takeWithinBytes(newestFirst, REMOTE_IMPORTED_SESSIONS_BYTES);
 }
 
-/** `summaries` come newest first. Archived chats are left out, as in the sidebar on the Mac. */
+/** Preserve newest-first ordering within each group. Active chats get the frame budget first. */
 export function toRemoteChatSummaries(
   summaries: readonly ChatSessionState[],
   imported: readonly ImportedSessionRecord[],
 ): ChatSessionState[] {
   const archived = new Set(imported.filter((s) => s.archivedAt !== null).map((s) => s.id));
   return takeWithinBytes(
-    summaries.filter((s) => !archived.has(s.sessionId)).map(toRemoteSession),
+    summaries
+      .filter((s) => !archived.has(s.sessionId))
+      .sort((a, b) => Number(Boolean(a.archivedAt)) - Number(Boolean(b.archivedAt)))
+      .map(toRemoteSession),
     REMOTE_CHAT_SUMMARIES_BYTES,
   );
 }

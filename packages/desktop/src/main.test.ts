@@ -56,6 +56,7 @@ async function launch(options: Launch = {}) {
     readonly sent: unknown[][] = [];
     readonly focus = vi.fn();
     readonly webContents = {
+      ipc: new EventEmitter(),
       setWindowOpenHandler: () => {},
       executeJavaScript: async (script: string) => void this.scripts.push(script),
       getURL: () => this.loaded.at(-1) ?? "",

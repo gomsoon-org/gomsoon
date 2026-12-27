@@ -57,6 +57,31 @@ export function collectProviderSecretValues(
   return values;
 }
 
+/**
+ * The secrets of every provider, for text that one of them wrote and another is sent. An ordinary
+ * setting, such as `1` or `true`, is left out unless its name says it is a secret: taking it out
+ * would spoil the text.
+ */
+export function collectAllSecretValues(
+  config: Pick<DaemonConfig, "providerEnv" | "providers">,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const values = new Set<string>();
+  const environments = [
+    ...Object.values(config.providerEnv ?? {}),
+    ...Object.values(config.providers ?? {}).map((provider) => provider?.env),
+  ];
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value && isSensitiveEnvKey(key)) values.add(value);
+  }
+  for (const env of environments) {
+    for (const [key, value] of Object.entries(env ?? {})) {
+      if (value && (isSensitiveEnvKey(key) || value.length >= 8)) values.add(value);
+    }
+  }
+  return [...values];
+}
+
 export interface ResolvedProviderCommand {
   binary: string;
   prefixArgs: string[];

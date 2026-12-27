@@ -1,13 +1,15 @@
-/** What a chat can choose, from the provider's CLI model list. Used by every place that offers it. */
+/** What a chat can choose, from what the provider's CLI reports. Used by every place that offers it. */
 import {
+  ACCESS_RANK,
   accessModesFor,
-  supportedMode,
+  defaultMode,
+  offeredModes,
   type ChatSessionProvider,
   type ModelDescriptor,
   type PermissionMode,
+  type ProviderCatalogSnapshot,
   type UpdateChatSettingsRequest,
 } from "@gomsoon/protocol";
-import { modelOptions } from "./providers";
 
 export interface ChatChoice {
   model?: string;
@@ -17,114 +19,227 @@ export interface ChatChoice {
   keepsOwnModel?: boolean;
 }
 
-export interface ChatOptions extends ChatChoice {
-  models: ModelDescriptor[];
-  /** Empty where the effort is not a setting of its own. */
+interface ModelPick {
+  /** The entry of the CLI's list that the chat runs. Missing when the app cannot tell. */
+  model?: ModelDescriptor;
+  label: string;
+  /** Empty for a model without effort levels. */
   efforts: string[];
-  modes: PermissionMode[];
+  /** Missing when the CLI does not say which one it uses. */
+  effort?: string;
 }
 
-/** Antigravity names the effort in the model ID, and the Gemini CLI has no effort setting. */
-const hasEffortSetting = (provider: ChatSessionProvider) =>
-  provider === "claude" || provider === "codex";
+/** The Gemini CLI has no effort setting. */
+function levelsOf(provider: ChatSessionProvider, model: ModelDescriptor | undefined): string[] {
+  return provider === "gemini" ? [] : (model?.reasoningLevels ?? []);
+}
 
-/** The lists to offer and the choice they allow that is closest to the one asked for. */
-export function chatOptions(
+/** agy names the effort in the model ID, so its IDs are taken apart to be shown. */
+function findModel(
   provider: ChatSessionProvider,
-  catalog: ModelDescriptor[],
-  choice: ChatChoice,
-): ChatOptions {
-  const listed = modelOptions(provider, catalog, choice.model);
-  const models =
-    choice.model && !listed.some((m) => m.id === choice.model)
-      ? [
-          ...listed,
-          {
-            id: choice.model,
-            label: choice.model,
-            provider,
-            isDefault: false,
-            supportsReasoningEffort: false,
-            reasoningLevels: [],
-          },
-        ]
-      : listed;
-  const usual = models.find((m) => m.isDefault);
-  // A chat with no model of its own runs the CLI's default, which the user's settings or account can
-  // set to another model than the one listed as default. So no model is named until one is saved.
-  const effortSetting = hasEffortSetting(provider);
-  const selected = choice.model ? models.find((m) => m.id === choice.model) : undefined;
-  // The listed default's levels are still offered before a model is picked.
-  const leveled = selected ?? (effortSetting && !choice.keepsOwnModel ? usual : undefined);
-  const levels = leveled?.reasoningLevels ?? [];
-  // With no list to check it against, a saved effort is still sent, so it is still shown.
-  const unlisted = !leveled || !listed.some((m) => m.id === leveled.id);
-  const known = levels.length === 0 && unlisted && choice.effort ? [choice.effort] : levels;
-  const efforts = effortSetting ? known : [];
-  // With no saved effort none is named: the CLI's own may differ from the one its list marks. A saved
-  // one the model lacks gives way to the listed default, which is then what gets sent.
-  const effort = choice.effort
-    ? [choice.effort, selected?.defaultReasoningLevel].find(
-        (level) => level !== undefined && efforts.includes(level),
-      )
-    : undefined;
+  models: readonly ModelDescriptor[],
+  id: string,
+): { model: ModelDescriptor; effort?: string } | undefined {
+  const model = models.find((m) => m.id === id) ?? models.find((m) => m.aliases?.includes(id));
+  if (model) return { model };
+  if (provider !== "antigravity") return undefined;
+  for (const candidate of models) {
+    const effort = candidate.reasoningLevels.find((level) => `${candidate.id}-${level}` === id);
+    if (effort) return { model: candidate, effort };
+  }
+  return undefined;
+}
+
+/** The model a chat starts with when nothing was chosen. */
+function usualModel(models: readonly ModelDescriptor[]): ModelDescriptor | undefined {
+  return models.find((m) => m.isDefault) ?? models[0];
+}
+
+/**
+ * What the chat runs. A chosen model that the CLI no longer lists gives way to the CLI's default, and
+ * an effort the model lacks to that model's own, so that what is shown can be sent.
+ */
+export function pickedModel(
+  provider: ChatSessionProvider,
+  models: readonly ModelDescriptor[],
+  choice: Omit<ChatChoice, "mode">,
+): ModelPick {
+  if (models.length === 0) {
+    // Nothing to check the choice against, so it is kept as it is.
+    return {
+      label: choice.model ?? "Default model",
+      efforts: choice.effort ? [choice.effort] : [],
+      effort: choice.effort,
+    };
+  }
+  if (!choice.model && choice.keepsOwnModel) return { label: "Current model", efforts: [] };
+  const found = choice.model ? findModel(provider, models, choice.model) : undefined;
+  const model = found?.model ?? usualModel(models)!;
+  const efforts = levelsOf(provider, model);
+  const gone = choice.model !== undefined && !found;
+  const wanted = gone ? undefined : (found?.effort ?? choice.effort);
   return {
-    models,
-    model: selected?.id,
+    model,
+    label: model.label,
     efforts,
-    effort,
-    modes: accessModesFor(provider),
-    mode: supportedMode(provider, choice.mode),
+    effort: [wanted, model.defaultReasoningLevel].find((level) => level && efforts.includes(level)),
   };
 }
 
-/** The listed default effort of the model the options name, where effort is a setting. */
-function usualEffort({ models, model, efforts }: ChatOptions): string | undefined {
-  const level = models.find((m) => m.id === model)?.defaultReasoningLevel;
-  return efforts.find((offered) => offered === level);
-}
-
-/** The effort to send with a turn: what was chosen, unless the list shows the model lacks it. */
-export function turnEffort(
+/** The model and effort as a request names them. */
+export function pickRequest(
   provider: ChatSessionProvider,
-  catalog: ModelDescriptor[],
-  choice: ChatChoice,
-): string | null {
-  if (!choice.effort) return null;
-  const { efforts, effort } = chatOptions(provider, catalog, choice);
-  if (efforts.length > 0) return effort ?? null;
-  // A model the list shows without effort levels takes none; an unlisted one keeps what was saved.
-  const listed = catalog.some((m) => m.id === choice.model);
-  return listed && hasEffortSetting(provider) ? null : choice.effort;
+  model: ModelDescriptor,
+  effort: string | undefined,
+): { model: string; reasoningEffort: string | null } {
+  return provider === "antigravity"
+    ? { model: effort ? `${model.id}-${effort}` : model.id, reasoningEffort: null }
+    : { model: model.id, reasoningEffort: effort ?? null };
 }
 
-/** What to change when another model is picked. */
+/** The model and effort to send with a message: the ones on show, or the saved ones without a list. */
+export function turnModel(
+  provider: ChatSessionProvider,
+  models: readonly ModelDescriptor[],
+  choice: Omit<ChatChoice, "mode">,
+): { model: string | null; reasoningEffort: string | null } {
+  const { model, effort } = pickedModel(provider, models, choice);
+  if (model) return pickRequest(provider, model, effort);
+  return { model: choice.model ?? null, reasoningEffort: choice.effort ?? null };
+}
+
+/** What to change when a model is picked: the effort stays if the model has it. */
 export function changeModel(
   provider: ChatSessionProvider,
-  catalog: ModelDescriptor[],
-  choice: ChatChoice,
-  model: string,
+  model: ModelDescriptor,
+  effort?: string,
 ): UpdateChatSettingsRequest {
-  const options = chatOptions(provider, catalog, { ...choice, model });
-  return { model, reasoningEffort: options.effort ?? usualEffort(options) ?? null };
+  const levels = levelsOf(provider, model);
+  const next = [effort, model.defaultReasoningLevel].find((level) => level && levels.includes(level));
+  return pickRequest(provider, model, next);
 }
 
-const AUTO_MODES: Record<ChatSessionProvider, { label: string; detail: string }> = {
-  claude: { label: "Auto (Bypass)", detail: "Runs tools and changes files without asking" },
-  codex: { label: "Auto (Workspace)", detail: "Changes files in this folder without asking. No network" },
-  antigravity: { label: "Auto (Full access)", detail: "Approves edits and commands without asking" },
-  gemini: { label: "Auto", detail: "Runs tools without asking" },
+/** The modes to offer, and the one in use even if only older chats still have it. */
+export function modeChoices(
+  provider: ChatSessionProvider,
+  snapshot: ProviderCatalogSnapshot | undefined,
+  current?: PermissionMode,
+  model?: ModelDescriptor,
+): PermissionMode[] {
+  const known = snapshot?.accessModes;
+  // A daemon from before the modes had the CLI's names has only these.
+  const offered: PermissionMode[] = known
+    ? offeredModes(provider).filter((mode) => known.includes(mode))
+    : snapshot
+      ? provider === "codex"
+        ? ["ask", "auto", "full", "plan"]
+        : ["ask", "plan", "auto"]
+      : offeredModes(provider);
+  const usable = offered.filter((mode) => runsIn(provider, mode, model));
+  const keeps =
+    current && !usable.includes(current) && accessModesFor(provider).includes(current) &&
+    runsIn(provider, current, model);
+  return keeps ? [...usable, current] : usable;
+}
+
+/** Claude Code refuses its auto mode for a model that does not support it. */
+function runsIn(
+  provider: ChatSessionProvider,
+  mode: PermissionMode,
+  model: ModelDescriptor | undefined,
+): boolean {
+  return !(provider === "claude" && mode === "review" && model?.supportsAutoMode === false);
+}
+
+/** The offered mode that lets an agent do as much as `limit`, or the closest one that allows less. */
+function widestWithin(modes: readonly PermissionMode[], limit: PermissionMode): PermissionMode | undefined {
+  return modes
+    .filter((mode) => mode !== "plan" && ACCESS_RANK[mode] <= ACCESS_RANK[limit])
+    .sort((a, b) => ACCESS_RANK[b] - ACCESS_RANK[a])[0];
+}
+
+/** The mode the chat runs in: the chosen one, or the closest offered one that allows no more. */
+export function usedMode(modes: readonly PermissionMode[], chosen: PermissionMode): PermissionMode {
+  if (modes.includes(chosen)) return chosen;
+  // Where the CLI's reviewer cannot decide, the person does.
+  if (chosen === "review" && modes.includes("ask")) return "ask";
+  return widestWithin(modes, chosen) ?? "plan";
+}
+
+/** The mode a new chat starts in. */
+export function startMode(
+  provider: ChatSessionProvider,
+  modes: readonly PermissionMode[],
+  remembered?: PermissionMode,
+): PermissionMode {
+  return remembered && modes.includes(remembered) ? remembered : usedMode(modes, defaultMode(provider));
+}
+
+/**
+ * The mode a chat gets with another provider: the one last used there, held to what the chat allows
+ * now. A chat that only plans keeps planning. Codex has nothing between planning and working in the
+ * project, so its default is the least a chat that asked before can get.
+ */
+export function switchMode(
+  provider: ChatSessionProvider,
+  modes: readonly PermissionMode[],
+  current: PermissionMode,
+  remembered?: PermissionMode,
+): PermissionMode {
+  if (current === "plan") return "plan";
+  const start = startMode(provider, modes, remembered);
+  if (ACCESS_RANK[start] <= ACCESS_RANK[current]) return start;
+  return widestWithin(modes, current) ?? usedMode(modes, defaultMode(provider));
+}
+
+/** Whether nothing holds the agent back: no questions, no reviewer and no sandbox. */
+export function isUnrestricted(provider: ChatSessionProvider, mode: PermissionMode): boolean {
+  return mode === "full" || (mode === "auto" && provider !== "codex");
+}
+
+const PLAN = { label: "Plan", detail: "Reads and plans, changes nothing" };
+const BEFORE_CHANGES = "Asks before edits and commands";
+const EDITS = "Edits files without asking; asks before other actions";
+const NEVER_ASKS = "Runs everything without asking";
+
+/** Each CLI's own names for the modes. */
+const MODES: Record<
+  ChatSessionProvider,
+  Partial<Record<PermissionMode, { label: string; detail: string }>>
+> = {
+  claude: {
+    ask: { label: "Manual", detail: BEFORE_CHANGES },
+    edits: { label: "Accept edits", detail: EDITS },
+    plan: PLAN,
+    review: { label: "Auto", detail: "A safety check reviews each action instead of you" },
+    auto: { label: "Bypass permissions", detail: NEVER_ASKS },
+  },
+  codex: {
+    edits: { label: "Default permissions", detail: "Works in the project; asks before it goes outside it" },
+    review: { label: "Auto-review", detail: "Works in the project; a reviewer answers for you beyond it" },
+    full: { label: "Full access", detail: "No sandbox: uses the network and any file without asking" },
+    plan: PLAN,
+    ask: { label: "Ask first", detail: "Asks before commands that Codex does not trust" },
+    auto: { label: "Project only", detail: "Works in the project without asking. No network" },
+  },
+  antigravity: {
+    ask: { label: "Default", detail: BEFORE_CHANGES },
+    edits: { label: "Accept edits", detail: EDITS },
+    review: { label: "Auto", detail: "A safety check reviews actions instead of you" },
+    plan: PLAN,
+    auto: { label: "Skip permissions", detail: NEVER_ASKS },
+  },
+  gemini: {
+    ask: { label: "Default", detail: BEFORE_CHANGES },
+    edits: { label: "Auto edit", detail: EDITS },
+    plan: PLAN,
+    auto: { label: "YOLO", detail: NEVER_ASKS },
+  },
 };
 
 export function modeText(
   provider: ChatSessionProvider,
   mode: PermissionMode,
 ): { label: string; detail: string } {
-  if (mode === "auto") return AUTO_MODES[provider];
-  if (mode === "full") {
-    return { label: "Full access", detail: "Uses the network and changes files anywhere, without asking" };
-  }
-  return mode === "ask"
-    ? { label: "Ask", detail: "Asks before it runs a tool or changes a file" }
-    : { label: "Plan", detail: "Reads and plans, changes nothing" };
+  return MODES[provider][mode] ?? { label: mode, detail: "" };
 }
