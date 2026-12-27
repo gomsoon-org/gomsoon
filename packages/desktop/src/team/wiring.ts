@@ -5,7 +5,7 @@
  * a saved link, and it names no path on this computer.
  */
 import { basename, join } from "node:path";
-import type { RunningDaemon } from "@gomsoon/daemon";
+import type { DesktopBridgeClient, RunningDaemon } from "@gomsoon/daemon";
 import { openGuest } from "@gomsoon/daemon/dist/team/guest.js";
 import { committed, TeamError } from "@gomsoon/daemon/dist/team/journal.js";
 import { TeamRequestSchema, type TeamEvent, type TeamResponse, type TeamTyping } from "@gomsoon/protocol";
@@ -27,7 +27,7 @@ export type SharedUpdate =
 export type SharedReply = { ok: true; value: unknown } | { ok: false; code: string };
 
 export interface SharedOptions extends Pick<TeamAppOptions, "env" | "folder" | "vault" | "engine"> {
-  daemon: RunningDaemon["team"];
+  daemon: RunningDaemon["team"] | DesktopBridgeClient["team"];
   tell(update: SharedUpdate): void;
   notify(title: string, body: string): void;
   /** Asks the user where a file goes. Nothing is written when they do not say. */
@@ -151,7 +151,7 @@ export function startShared(options: SharedOptions): Shared {
     // The owner's own files and clearing up after a share that ended need no team connection.
     switch (asked["op"]) {
       case "owner.shares":
-        return daemon.owner.shares();
+        return await daemon.owner.shares();
       case "owner.held":
         return daemon.owner.held(text("share"));
       case "owner.discard": {
@@ -187,13 +187,13 @@ export function startShared(options: SharedOptions): Shared {
         if (env["GOMSOON_TEAM_OPERATOR_ROUTE"]) await team.hosting.catch(() => {});
         const saved = await member.shares().catch(() => undefined);
         return {
-          configured: true, invitation, shares: saved ?? member.liveShares(), owned: daemon.owner.shares(),
+          configured: true, invitation, shares: saved ?? member.liveShares(), owned: await daemon.owner.shares(),
           ...(saved ? {} : { storageError: true }),
           ...(team.ordinary() === undefined ? {} : { ordinary: team.ordinary() }),
         };
       }
       case "owner.cancelStart":
-        return daemon.owner.cancelStart(text("request"));
+        return await daemon.owner.cancelStart(text("request"));
       case "ordinary":
         if (typeof asked["enabled"] !== "boolean" || team.ordinary() === undefined) throw new TeamError("invalid");
         team.useOrdinary(asked["enabled"]);
@@ -261,7 +261,7 @@ export function startShared(options: SharedOptions): Shared {
       }
       case "owner.invites": {
         const share = text("share");
-        if (!daemon.owner.shares().some(item => item.share === share && !item.ended)) throw new TeamError("not_allowed");
+        if (!(await daemon.owner.shares()).some(item => item.share === share && !item.ended)) throw new TeamError("not_allowed");
         // A reload cannot recover the link. Its owner can still cancel it.
         const now = Date.now();
         return (committed(share)?.invites ?? []).flatMap(({ id, issued, state }) => {
@@ -286,7 +286,7 @@ export function startShared(options: SharedOptions): Shared {
         if (!request.success || request.data.share !== share) throw new TeamError("invalid");
         if (ownCallOnly.has(request.data.action)) throw new TeamError("unsupported");
         // Ending a share ends its connections.
-        if (daemon.owner.shares().some((found) => found.share === share && found.ended)) {
+        if ((await daemon.owner.shares()).some((found) => found.share === share && found.ended)) {
           throw new TeamError("not_allowed");
         }
         return connection.send(request.data);

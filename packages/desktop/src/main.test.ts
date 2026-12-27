@@ -55,6 +55,7 @@ async function launch(options: Launch = {}) {
     focus: vi.fn(),
     relaunch: vi.fn(),
     quit: vi.fn(),
+    exit: vi.fn(),
   });
   let menuTemplate: MenuItemConstructorOptions[] | undefined;
   const Menu = {
@@ -101,8 +102,21 @@ async function launch(options: Launch = {}) {
     owner: { shares: () => [], claims: async () => [claim], onDestination: () => () => {} },
   };
   const daemon = {
-    port: 4100, team: sharing, close: vi.fn(async () => {}), reconnectRelayNow: vi.fn(), userLeftMac: vi.fn(),
+    info: { pid: 4242, host: "127.0.0.1", port: 4100, appVersion: "0.0.0", managedByDesktop: true, desktopSocket: "/tmp/d.sock", startedAt: "2026-12-28T00:00:00.000Z" },
+    host: "127.0.0.1",
+    port: 4100,
+    team: sharing,
+    reconnectRelayNow: vi.fn(async () => {}),
+    userLeftMac: vi.fn(async () => {}),
+    setUserActive: vi.fn(async () => {}),
+    shutdown: vi.fn(async () => {}),
+    disconnect: vi.fn(),
+    onClose: vi.fn(() => () => {}),
   };
+  const stopDaemonGracefully = vi.fn(async () => {
+    await daemon.shutdown();
+    daemon.disconnect();
+  });
   const handlers = new Map<string, (event: unknown, message: unknown) => unknown>();
   const open = vi.fn<() => Promise<{ canceled: boolean; filePaths: string[] }>>();
   const save = vi.fn(async () => ({ canceled: true, filePath: "" }));
@@ -144,9 +158,12 @@ async function launch(options: Launch = {}) {
     shell: { openExternal: vi.fn() },
   }));
   vi.doMock("@gomsoon/daemon", () => ({
-    resolveGomsoonHome: () => "/Users/dev/.gomsoon", startDaemon: async () => daemon,
+    resolveGomsoonHome: () => "/Users/dev/.gomsoon",
   }));
-  vi.doMock("@gomsoon/daemon/dist/team/guest.js", () => ({ configureGuestRuntime: () => {} }));
+  vi.doMock("./daemon-manager.js", () => ({
+    ensureDesktopDaemon: async () => daemon,
+    stopDaemonGracefully,
+  }));
   vi.doMock("./log-file.js", () => ({ logToFile: () => {} }));
   vi.doMock("./path-hydrate.js", () => ({ hydrateGuiProcessPath: () => {} }));
   vi.doMock("./login-item.js", () => ({ loginItemFor: () => ({}), startedAtLogin: () => !!options.atLogin }));
@@ -159,11 +176,16 @@ async function launch(options: Launch = {}) {
   await import("./main.js");
 
   return {
-    app, Menu, daemon, team, startTeam, updater, windows, powerMonitor, safeStorage, engine, stopServing, save, shown, open,
+    app, Menu, daemon, stopDaemonGracefully, team, startTeam, updater, windows, powerMonitor, safeStorage, engine, stopServing, save, shown, open,
     menuTemplate: () => menuTemplate,
     /** The page turning the notification sound on or off. */
     setSound: (enabled: boolean) =>
       handlers.get("gomsoon:set-notification-sound")!({ senderFrame: windows[0]!.webContents.mainFrame }, enabled),
+    setKeepRunningAfterQuit: (keepRunningAfterQuit: boolean) =>
+      handlers.get("gomsoon:desktop-settings-set")!(
+        { senderFrame: windows[0]!.webContents.mainFrame },
+        { keepRunningAfterQuit },
+      ),
     pick: (senderFrame: unknown) => handlers.get("gomsoon:pick-folder")!({ senderFrame }, undefined),
     /** One call over the team bridge, from a frame showing `url`. */
     ask: async (message: unknown, url: string | undefined = "http://127.0.0.1:4100/") =>
@@ -297,26 +319,54 @@ describe("waking and quitting", () => {
     expect(app.team.reconnectNow).toHaveBeenCalledTimes(2);
   });
 
-  it("closes the team side at quit, and wakes it no more", async () => {
+  it("closes the team side and stops the daemon at quit by default, exiting via app.exit(0)", async () => {
     const app = await launch();
     await app.ready();
     const event = { preventDefault: vi.fn() };
     app.app.emit("before-quit", event);
     expect(event.preventDefault).toHaveBeenCalled();
     expect(app.team.close).toHaveBeenCalledOnce();
-    expect(app.daemon.close).toHaveBeenCalledOnce();
+    expect(app.stopDaemonGracefully).toHaveBeenCalledOnce();
     app.powerMonitor.emit("resume");
     expect(app.team.reconnectNow).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(app.app.quit).toHaveBeenCalled());
+    await vi.waitFor(() => expect(app.app.exit).toHaveBeenCalledWith(0));
+  });
+
+  it("keeps the daemon running on Cmd+Q when keepRunningAfterQuit is enabled, and stops it via Quit and Stop Daemon", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const folder = mkdtempSync(join(tmpdir(), "gomsoon-keep-running-"));
+    try {
+      const app = await launch({ userData: folder });
+      await app.ready();
+      app.setKeepRunningAfterQuit(true);
+      const event = { preventDefault: vi.fn() };
+      app.app.emit("before-quit", event);
+      await vi.waitFor(() => expect(app.app.exit).toHaveBeenCalledWith(0));
+      expect(app.stopDaemonGracefully).not.toHaveBeenCalled();
+      expect(app.daemon.disconnect).toHaveBeenCalledOnce();
+
+      const app2 = await launch({ userData: folder });
+      await app2.ready();
+      const submenu = app2.menuTemplate()![0]!.submenu as MenuItemConstructorOptions[];
+      const quitAndStop = submenu.find((item) => item.label === "Quit and Stop Daemon")!;
+      expect(quitAndStop.accelerator).toBe("Option+Command+Q");
+      quitAndStop.click?.({} as never, undefined, {} as never);
+      expect(app2.app.quit).toHaveBeenCalledOnce();
+      app2.app.emit("before-quit", { preventDefault: vi.fn() });
+      await vi.waitFor(() => expect(app2.app.exit).toHaveBeenCalledWith(0));
+      expect(app2.stopDaemonGracefully).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it("sets the Gomsoon app menu and restarts cleanly after shutting down the daemon", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     const order: string[] = [];
     const app = await launch();
-    app.daemon.close.mockImplementation(async () => { order.push("daemon.close"); });
+    app.stopDaemonGracefully.mockImplementation(async () => { order.push("stopDaemon"); });
     app.app.relaunch.mockImplementation(() => { order.push("app.relaunch"); });
-    app.app.quit.mockImplementation(() => { order.push("app.quit"); });
+    app.app.exit.mockImplementation(() => { order.push("app.exit"); });
     await app.ready();
 
     expect(app.app.setAboutPanelOptions).toHaveBeenCalledWith({
@@ -331,9 +381,9 @@ describe("waking and quitting", () => {
     // Repeated clicks while shutting down only trigger one relaunch.
     restartItem.click?.({} as never, undefined, {} as never);
     restartItem.click?.({} as never, undefined, {} as never);
-    await vi.waitFor(() => expect(app.app.quit).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(app.app.exit).toHaveBeenCalledOnce());
     expect(app.team.close).toHaveBeenCalledOnce();
-    expect(order).toEqual(["daemon.close", "app.relaunch", "app.quit"]);
+    expect(order).toEqual(["stopDaemon", "app.relaunch", "app.exit"]);
   });
 
   it("installs a ready update instead of relaunching directly on Restart Gomsoon", async () => {

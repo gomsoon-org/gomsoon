@@ -3,19 +3,21 @@ import { SetLoginItemRequestSchema, type LoginItemStatus } from "@gomsoon/protoc
 
 /** Given by the desktop app; a daemon run on its own has nothing to register. */
 export interface LoginItemHost {
-  read(): { openAtLogin: boolean; needsApproval: boolean };
-  write(openAtLogin: boolean): void;
+  read(): { openAtLogin: boolean; needsApproval: boolean } | undefined | Promise<{ openAtLogin: boolean; needsApproval: boolean } | undefined>;
+  write(openAtLogin: boolean): void | { openAtLogin: boolean; needsApproval: boolean } | undefined | Promise<void | { openAtLogin: boolean; needsApproval: boolean } | undefined>;
 }
 
-export function loginItemStatus(host: LoginItemHost | undefined): LoginItemStatus {
+export async function loginItemStatus(host: LoginItemHost | undefined): Promise<LoginItemStatus> {
   if (!host) return { supported: false, openAtLogin: false, needsApproval: false };
-  return { supported: true, ...host.read() };
+  const reading = await host.read();
+  if (!reading) return { supported: false, openAtLogin: false, needsApproval: false };
+  return { supported: true, ...reading };
 }
 
-export function setLoginItem(
+export async function setLoginItem(
   host: LoginItemHost | undefined,
   body: unknown,
-): { status: number; body: unknown } {
+): Promise<{ status: number; body: unknown }> {
   const parsed = SetLoginItemRequestSchema.safeParse(body);
   if (!parsed.success) {
     return { status: 400, body: { error: "invalid_login_item", message: "Send openAtLogin" } };
@@ -24,6 +26,11 @@ export function setLoginItem(
     const message = "Only the Mac app can be set to open at login";
     return { status: 409, body: { error: "login_item_unsupported", message } };
   }
-  host.write(parsed.data.openAtLogin);
-  return { status: 200, body: loginItemStatus(host) };
+  const written = await host.write(parsed.data.openAtLogin);
+  if (written) return { status: 200, body: { supported: true, ...written } };
+  const status = await loginItemStatus(host);
+  if (!status.supported) {
+    return { status: 409, body: { error: "login_item_unsupported", message: "Only the Mac app can be set to open at login" } };
+  }
+  return { status: 200, body: status };
 }

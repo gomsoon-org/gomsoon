@@ -3,9 +3,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor, safeStorage, shell } from "electron";
-import { resolveGomsoonHome, startDaemon, type NotificationTarget, type RunningDaemon } from "@gomsoon/daemon";
-import { configureGuestRuntime } from "@gomsoon/daemon/dist/team/guest.js";
+import {
+  resolveGomsoonHome,
+  type DesktopBridgeClient,
+  type NotificationTarget,
+} from "@gomsoon/daemon";
 import { APP_DISPLAY_NAME, buildMacMenuTemplate } from "./app-menu.js";
+import { ensureDesktopDaemon, stopDaemonGracefully } from "./daemon-manager.js";
+import { desktopSettings, serveDesktopSettings, type DesktopSettingsStore } from "./desktop-settings.js";
 import { openLocalLink } from "./local-links.js";
 import { openOutside } from "./external-links.js";
 import { logToFile } from "./log-file.js";
@@ -15,6 +20,7 @@ import { notificationSound, serveNotificationSound, type NotificationSound } fro
 import { macNotificationSender, targetFragment } from "./notifications.js";
 import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
+import { createQuitLifecycle } from "./quit-lifecycle.js";
 import { linkKind } from "./team/invite.js";
 import { peerWindow } from "./team/peer-window.js";
 import { startShared, type Shared, type SharedUpdate } from "./team/wiring.js";
@@ -24,8 +30,14 @@ import type { MacUpdater } from "./updater.js";
 const currentDir = dirname(fileURLToPath(import.meta.url));
 /** After this long without input, or once the screen is locked, the user is not at the Mac. */
 const AWAY_SECONDS = 3 * 60;
-let runningDaemon: RunningDaemon | undefined;
+const IDLE_POLL_MS = 15_000;
+
+let daemonClient: DesktopBridgeClient | undefined;
+let startupController: AbortController | undefined;
+let startupPromise: Promise<void> | undefined;
 let detachPowerMonitor: (() => void) | undefined;
+let stopIdleSync: (() => void) | undefined;
+let stopDaemonCloseWatch: (() => void) | undefined;
 let mainWindow: BrowserWindow | undefined;
 let pendingDeepLinkUrl: string | undefined;
 let pendingTargetFragment: string | undefined;
@@ -33,8 +45,6 @@ let pendingTargetFragment: string | undefined;
 let pendingTeamLink: string | undefined;
 let shared: Shared | undefined;
 let macUpdater: MacUpdater | undefined;
-let quitting = false;
-let cleanupDone = false;
 
 function resolveWebDistDir(): string | undefined {
   const packagedDir = join(process.resourcesPath, "web-dist");
@@ -67,9 +77,14 @@ function setWindowFragment(window: BrowserWindow, fragment: string): void {
 
 let sender: ReturnType<typeof macNotificationSender> | undefined;
 let soundPreference: NotificationSound | undefined;
+let settingsStore: DesktopSettingsStore | undefined;
 
 function sound(): NotificationSound {
   return (soundPreference ??= notificationSound(join(app.getPath("userData"), "notification-sound.json")));
+}
+
+function settings(): DesktopSettingsStore {
+  return (settingsStore ??= desktopSettings(join(app.getPath("userData"), "desktop-settings.json")));
 }
 
 /** One way to the system's notifications, so that what it allows counts for all of them. */
@@ -95,7 +110,7 @@ function openTarget(target: NotificationTarget | undefined): void {
     return;
   }
   pendingTargetFragment = fragment;
-  if (runningDaemon) void createMainWindow(runningDaemon.port);
+  if (daemonClient) void createMainWindow(daemonClient.port);
 }
 
 async function createMainWindow(daemonPort: number): Promise<void> {
@@ -137,6 +152,7 @@ async function createMainWindow(daemonPort: number): Promise<void> {
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
   serveNotificationSound(window.webContents, origin, sound());
+  serveDesktopSettings(window.webContents, origin, settings());
   await window.loadURL(page);
 
   if (pendingDeepLinkUrl) {
@@ -157,7 +173,7 @@ app.on("open-url", (event, url) => {
     if (shared) shared.openLink(url);
     else pendingTeamLink = url;
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
-    else if (runningDaemon) void createMainWindow(runningDaemon.port);
+    else if (daemonClient) void createMainWindow(daemonClient.port);
     return;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -165,62 +181,163 @@ app.on("open-url", (event, url) => {
     mainWindow.focus();
   } else {
     pendingDeepLinkUrl = url;
-    if (runningDaemon) {
-      void createMainWindow(runningDaemon.port);
+    if (daemonClient) {
+      void createMainWindow(daemonClient.port);
     }
   }
 });
 
 logToFile(join(resolveGomsoonHome(), "logs"));
 
+async function cleanUpApp({ stopDaemon }: { stopDaemon: boolean }): Promise<void> {
+  if (startupController) {
+    startupController.abort();
+    await startupPromise?.catch(() => undefined);
+  }
+  stopDaemonCloseWatch?.();
+  stopDaemonCloseWatch = undefined;
+  stopIdleSync?.();
+  stopIdleSync = undefined;
+  detachPowerMonitor?.();
+  detachPowerMonitor = undefined;
+  shared?.close();
+  shared = undefined;
+  const client = daemonClient;
+  daemonClient = undefined;
+  if (client) {
+    if (stopDaemon) {
+      await stopDaemonGracefully(client);
+    } else {
+      client.disconnect();
+    }
+  }
+}
+
+const quitLifecycle = createQuitLifecycle({
+  app,
+  getKeepRunningAfterQuit: () => settings().get().keepRunningAfterQuit,
+  cleanup: cleanUpApp,
+});
+
+function restartApp(): void {
+  if (macUpdater?.state().status === "ready") {
+    void macUpdater.install();
+    return;
+  }
+  quitLifecycle.restart();
+}
+
 app.whenReady().then(async () => {
   if (process.platform === "darwin") {
     app.setAboutPanelOptions({ applicationName: APP_DISPLAY_NAME, applicationVersion: app.getVersion() });
-    Menu.setApplicationMenu(Menu.buildFromTemplate(buildMacMenuTemplate({ onRestart: restartApp })));
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate(
+        buildMacMenuTemplate({
+          onRestart: restartApp,
+          onQuitAndStopDaemon: () => quitLifecycle.quitAndStopDaemon(),
+        }),
+      ),
+    );
   }
   hydrateGuiProcessPath();
-  configureGuestRuntime({
-    resources: app.isPackaged ? join(process.resourcesPath, "team") : join(currentDir, "native", "team"),
-    cache: join(app.getPath("userData"), app.isPackaged ? "team-images" : "team-images-dev"),
-    packaged: app.isPackaged,
-  });
+
+  const loginItem = loginItemFor(app);
   const staticDir = resolveWebDistDir();
-  try {
-    runningDaemon = await startDaemon({
-      staticDir,
-      // What plugins' version requirements are checked against.
+  const teamResources = app.isPackaged ? join(process.resourcesPath, "team") : join(currentDir, "native", "team");
+  const teamCache = join(app.getPath("userData"), app.isPackaged ? "team-images" : "team-images-dev");
+
+  const controller = new AbortController();
+  startupController = controller;
+  const boot = (async () => {
+    daemonClient = await ensureDesktopDaemon({
+      homeDir: resolveGomsoonHome(),
       appVersion: app.getVersion(),
-      loginItem: loginItemFor(app),
-      notificationSender: notifications(),
-      userIsHere: () => powerMonitor.getSystemIdleState(AWAY_SECONDS) === "active",
+      isPackaged: app.isPackaged,
+      staticDir,
+      teamResources,
+      teamCache,
+      signal: controller.signal,
+      handlers: {
+        sendNotification: (notification) => notifications().send(notification),
+        readLoginItem: () => loginItem?.read(),
+        writeLoginItem: (openAtLogin) => {
+          if (!loginItem) return undefined;
+          loginItem.write(openAtLogin);
+          return loginItem.read();
+        },
+      },
     });
+  })();
+  startupPromise = boot;
+  try {
+    await boot;
   } catch (error) {
+    if (controller.signal.aborted) return;
     // Such as another daemon on the same data folder, or its port being taken.
     const reason = error instanceof Error ? error.message : String(error);
     dialog.showErrorBox("Gomsoon could not start", reason);
-    app.quit();
+    app.exit(1);
     return;
+  } finally {
+    if (startupController === controller) {
+      startupController = undefined;
+      startupPromise = undefined;
+    }
   }
-  startTeamSide(runningDaemon);
-  detachPowerMonitor = attachPowerMonitorReconnect(powerMonitor, runningDaemon, {
-    onWake: () => shared?.wake(),
+
+  if (!daemonClient) return;
+  stopDaemonCloseWatch = daemonClient.onClose(() => {
+    daemonClient = undefined;
   });
-  powerMonitor.on("lock-screen", () => runningDaemon?.userLeftMac());
-  powerMonitor.on("suspend", () => runningDaemon?.userLeftMac());
+
+  startTeamSide(daemonClient);
+  const syncActive = () => {
+    const active = powerMonitor.getSystemIdleState(AWAY_SECONDS) === "active";
+    void daemonClient?.setUserActive(active).catch(() => undefined);
+  };
+  syncActive();
+  const idleTimer = setInterval(syncActive, IDLE_POLL_MS);
+  idleTimer.unref();
+  const onLeave = () => {
+    void daemonClient?.setUserActive(false).catch(() => undefined);
+    void daemonClient?.userLeftMac().catch(() => undefined);
+  };
+  powerMonitor.on("lock-screen", onLeave);
+  powerMonitor.on("suspend", onLeave);
+  stopIdleSync = () => {
+    clearInterval(idleTimer);
+    powerMonitor.off?.("lock-screen", onLeave);
+    powerMonitor.off?.("suspend", onLeave);
+  };
+
+  detachPowerMonitor = attachPowerMonitorReconnect(
+    powerMonitor,
+    {
+      reconnectRelayNow: () => {
+        syncActive();
+        void daemonClient?.reconnectRelayNow().catch(() => undefined);
+      },
+    },
+    { onWake: () => shared?.wake() },
+  );
+
   // Only a packaged build has a version and a signature that a release can replace.
   if (app.isPackaged) {
-    macUpdater = startMacUpdates({ appOrigin: `http://127.0.0.1:${runningDaemon.port}`, beforeInstall: shutDownDaemon });
+    macUpdater = startMacUpdates({
+      appOrigin: `http://127.0.0.1:${daemonClient.port}`,
+      beforeInstall: () => quitLifecycle.prepareForUpdateInstall(),
+    });
   }
   // Started at login, the app only runs schedules until someone opens it or follows a link.
   if (!startedAtLogin(app) || pendingDeepLinkUrl || pendingTargetFragment || pendingTeamLink) {
     pendingTeamLink = undefined;
-    await createMainWindow(runningDaemon.port);
+    await createMainWindow(daemonClient.port);
   }
 
   app.on("activate", () => {
     // The hidden team window does not count: only the app's own window is one to come back to.
-    if (!mainWindow && runningDaemon) {
-      void createMainWindow(runningDaemon.port);
+    if (!mainWindow && daemonClient) {
+      void createMainWindow(daemonClient.port);
     }
   });
 });
@@ -249,7 +366,7 @@ async function chooseSave(name: string): Promise<string | undefined> {
 }
 
 /** Off unless a setup server is configured. Whatever fails here leaves the rest of the app as it was. */
-function startTeamSide(daemon: RunningDaemon): void {
+function startTeamSide(daemon: DesktopBridgeClient): void {
   try {
     const appOrigin = new URL(process.env["GOMSOON_WEB_DEV_URL"] || `http://127.0.0.1:${daemon.port}`).origin;
     shared = startShared({
@@ -271,43 +388,4 @@ function startTeamSide(daemon: RunningDaemon): void {
   }
 }
 
-async function shutDownDaemon(): Promise<void> {
-  detachPowerMonitor?.();
-  detachPowerMonitor = undefined;
-  shared?.close();
-  shared = undefined;
-  const daemon = runningDaemon;
-  if (daemon) {
-    await Promise.race([
-      daemon.close().catch(() => undefined),
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 3000);
-        timer.unref();
-      }),
-    ]);
-  }
-  runningDaemon = undefined;
-  cleanupDone = true;
-}
-
-function restartApp(): void {
-  if (quitting) return;
-  quitting = true;
-  if (macUpdater?.state().status === "ready") {
-    void macUpdater.install();
-    return;
-  }
-  void shutDownDaemon().finally(() => {
-    app.relaunch();
-    app.quit();
-  });
-}
-
-app.on("before-quit", (event) => {
-  if (cleanupDone || !runningDaemon) return;
-  // Always prevent immediate quit while daemon teardown is still running (even on repeated Cmd+Q).
-  event.preventDefault();
-  if (quitting) return;
-  quitting = true;
-  void shutDownDaemon().finally(() => app.quit());
-});
+app.on("before-quit", (event) => quitLifecycle.handleBeforeQuit(event));

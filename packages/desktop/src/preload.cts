@@ -26,6 +26,10 @@ if (process.argv.includes("--gomsoon-team-peer")) {
       get: (): Promise<unknown> => ipcRenderer.invoke("gomsoon:notification-sound"),
       set: (enabled: boolean): Promise<void> => ipcRenderer.invoke("gomsoon:set-notification-sound", enabled),
     },
+    desktopSettings: {
+      get: (): Promise<unknown> => ipcRenderer.invoke("gomsoon:desktop-settings-get"),
+      set: (patch: unknown): Promise<unknown> => ipcRenderer.invoke("gomsoon:desktop-settings-set", patch),
+    },
     team: {
       call: (message: unknown): Promise<unknown> => ipcRenderer.invoke("gomsoon:team", message),
       onUpdate: (listener: (update: unknown) => void): (() => void) => {

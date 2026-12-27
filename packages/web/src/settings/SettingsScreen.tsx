@@ -36,6 +36,7 @@ import {
 import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { LoginItemRow } from "./LoginItemRow";
+import { KeepRunningRow } from "./KeepRunningRow";
 import { NotificationSettings } from "../notifications/NotificationSettings";
 import { PhoneNotificationSettings } from "../notifications/PhoneNotificationSettings";
 import { thisPhone } from "../notifications/this-phone";
@@ -1913,6 +1914,7 @@ export function SettingsScreen({
                 </div>
 
                 <LoginItemRow className={rowClass("ctrl-daemon-login")} />
+                <KeepRunningRow className={rowClass("ctrl-daemon-keep-running")} />
                 <div className={rowClass("ctrl-daemon-resume")} data-control-id="ctrl-daemon-resume" tabIndex={-1}>
                   <div>
                     <div className="gm-setting-label">Resume chats on restart</div>

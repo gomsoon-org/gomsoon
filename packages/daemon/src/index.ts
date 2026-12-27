@@ -20,6 +20,23 @@ import type { PluginTiming } from "./plugins/process.js";
 import { createRequire } from "node:module";
 
 export type { LoginItemHost } from "./login-item.js";
+export {
+  connectDesktopBridge,
+  createDesktopBridgeHost,
+  desktopSocketPath,
+  readRuntimeInfo,
+  removeRuntimeInfo,
+  runtimeInfoPath,
+  startDesktopBridge,
+  writeRuntimeInfo,
+  type DaemonRuntimeInfo,
+  type DesktopBridgeClient,
+  type DesktopBridgeClientHandlers,
+  type DesktopBridgeHost,
+  type DesktopBridgeServer,
+  type LoginItemReading,
+  type RemoteOwnerDesk,
+} from "./desktop-bridge.js";
 import { AgentToolsService } from "./agent-tools/service.js";
 import { NotificationCenter } from "./notifications/center.js";
 import { Phones } from "./notifications/phones.js";
@@ -3281,11 +3298,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         return;
       }
       if (method === "GET") {
-        sendJson(req, res, 200, loginItemStatus(options.loginItem));
+        sendJson(req, res, 200, await loginItemStatus(options.loginItem));
         return;
       }
       if (method === "PUT") {
-        const result = setLoginItem(options.loginItem, await readJsonBody(req));
+        const result = await setLoginItem(options.loginItem, await readJsonBody(req));
         sendJson(req, res, result.status, result.body);
         return;
       }
