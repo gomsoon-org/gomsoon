@@ -1,3 +1,4 @@
+import { MarkdownContent } from "./MarkdownContent";
 import type { ChatToolCall } from "@gomsoon/protocol";
 
 function ToolDetails({ call }: { call: ChatToolCall }) {
@@ -17,16 +18,21 @@ function ToolDetails({ call }: { call: ChatToolCall }) {
   </details>;
 }
 
-export function ToolActivity({ calls, streaming }: { calls: ChatToolCall[]; streaming: boolean }) {
-  const failed = calls.filter(c => c.status === "error");
+export function ToolActivity({ calls, streaming, work, notes }: {
+  calls: ChatToolCall[];
+  streaming: boolean;
+  work: { text: string; failed: number };
+  notes: string[];
+}) {
   const working = streaming || calls.some(c => c.status === "pending" || c.status === "running");
-  const status = working ? "Working" : failed.length ? "Finished with errors" : "Completed";
-  const summary = `${status} · ${calls.length} ${calls.length === 1 ? "action" : "actions"}`;
-  return <div className="ws-tool-list">
-    {failed.length === calls.length ? <span className="ws-activity">{summary}</span> : <details className="ws-activity">
-      <summary>{summary}</summary>
-      {calls.filter(c => c.status !== "error").map(c => <ToolDetails key={c.id} call={c} />)}
-    </details>}
-    {failed.map(c => <ToolDetails key={c.id} call={c} />)}
-  </div>;
+  const status = working ? "Working" : work.failed ? "Finished with errors" : "Completed";
+  const summary = status + " · " + calls.length + (calls.length === 1 ? " action" : " actions");
+  return <details className="ws-activity">
+    <summary>
+      <span>{summary} · {work.text}</span>
+      {work.failed > 0 && <strong>{work.failed} failed</strong>}
+    </summary>
+    {notes.map((text, i) => <MarkdownContent key={i} text={text} />)}
+    {calls.map(c => <ToolDetails key={c.id} call={c} />)}
+  </details>;
 }

@@ -422,6 +422,28 @@ it("explains first-send folder creation only for a private draft", () => {
   expect(render({ messages: [] })).toContain("/repo");
 });
 
+describe("question visibility", () => {
+  it("keeps questions outside closed tool details after a partial reply", () => {
+    const html = render({ messages: [
+      {
+        id: "a", role: "assistant", streaming: false, timestamp: T(1),
+        text: "Q1. Proceed?\n\nQ2. Apply?",
+        toolCalls: [
+          { id: "1", name: "Read", summary: "file", status: "error", output: "failure details" },
+          { id: "2", name: "Bash", summary: "ls", status: "running" },
+        ],
+      },
+      { id: "u", role: "user", streaming: false, timestamp: T(2), text: "q1 A", toolCalls: [] },
+    ] });
+    expect(html).not.toMatch(/<details[^>]* open/);
+    expect(html).toContain("1 failed");
+    expect(html).toContain("failure details");
+    expect(html.lastIndexOf("</details>")).toBeLessThan(html.indexOf("Q1."));
+    expect(html.match(/class="ws-question"/g)).toHaveLength(2);
+    expect(html.match(/data-pending-question/g)).toHaveLength(1);
+  });
+});
+
 it("shows six input rows and one collapsed activity count, keeping failures visible", () => {
   const html = render({ messages: [{
     id: "a", role: "assistant", text: "", timestamp: T(1), streaming: true, attachments: [],
@@ -450,5 +472,6 @@ it("keeps reporting progress after the last tool and shows the count when all to
   ] }] });
   expect(failed).toContain("Finished with errors · 1 action");
   expect(failed).toContain("check failed");
-  expect(failed).not.toContain('<details class="ws-activity">');
+  expect(failed).toContain('1 failed');
+  expect(failed).toContain('<details class="ws-activity">');
 });

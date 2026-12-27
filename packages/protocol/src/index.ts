@@ -684,6 +684,8 @@ export const RespondPermissionRequestSchema = z.object({
 export type RespondPermissionRequest = z.infer<typeof RespondPermissionRequestSchema>;
 
 export const ChatToolCallSchema = z.object({
+  /** UTF-16 length of the assistant text when this call first appeared. */
+  textOffset: z.number().int().nonnegative().optional(),
   id: z.string().min(1),
   name: z.string().min(1),
   status: z.enum(["pending", "running", "done", "error"]).default("running"),
