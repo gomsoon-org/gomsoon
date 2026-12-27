@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.29",
+    date: "2026-12-27",
+    summary: "Compare account limits before you pick a model.",
+    changes: [
+      "See remaining percentages above Projects and in the model picker. Open Usage to pin individual limits, reorder accounts or switch to percentages used.",
+      "Check reset times and compare up to 90 days of local history. Personal agents can read current limits without account names.",
+      "Mac downloads now require Apple silicon.",
+    ],
+  },
+  {
     version: "0.1.24",
     date: "2026-12-27",
     summary: "Open links in bold and italic chat text.",
