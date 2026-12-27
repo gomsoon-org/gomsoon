@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { activeToken, chooseItem, editDraft, draftText, renderPrompt } from "./prompt-choices";
+import { draftWithPrompt } from "./InterruptedNotice";
 import { recentFolders, folderPath } from "./folder-choices";
 
 describe("prompt suggestions", () => {
@@ -18,6 +19,13 @@ describe("prompt suggestions", () => {
     expect(renderPrompt(draft, "claude")).toBe(text);
     expect(renderPrompt(draft, "codex")).toBe(text.replace("/grill", "$grill").replace("/research", "$research"));
     expect(renderPrompt(editDraft(draft, text.slice(14), 0), "codex")).toBe('$research "two words"\n\nCheck /tmp and /research');
+  });
+  it("preserves the selected skill when a rewind appends a previous prompt", () => {
+    const { draft } = chooseItem("/ha high ", 3, { kind: "skill", name: "handoff" });
+    const text = draftWithPrompt(draftText(draft), "Check /handoff");
+    const restored = editDraft(draft, text, text.length);
+    expect(renderPrompt(restored, "codex")).toBe("$handoff high\n\nCheck /handoff");
+    expect(renderPrompt(restored, "claude")).toBe("/handoff high\n\nCheck /handoff");
   });
   it("inserts at the caret and stops converting a skill changed into a path", () => {
     const pick = chooseItem("hi /gr now", 6, { kind: "skill", name: "grill-me" });
