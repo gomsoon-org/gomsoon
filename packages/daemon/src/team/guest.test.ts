@@ -789,13 +789,13 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("real Linux guest", () =>
     }
   }, 300_000);
 
-  it("checks both Mac slices and refuses a valid signature without the entitlement", async () => {
+  it("checks the arm64-only helper and refuses a valid signature without the entitlement", async () => {
     const resources = await testResources();
     const root = await folder();
     const helper = join(root, "TeamGuest");
     await copyFile(join(resources, "TeamGuest"), helper);
     const archs = execFileSync("/usr/bin/lipo", ["-archs", helper], { encoding: "utf8" });
-    expect(archs.trim().split(/\s+/).sort()).toEqual(["arm64", "x86_64"]);
+    expect(archs.trim()).toBe("arm64");
     execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", "com.gomsoon.TeamGuest", helper],
       { stdio: "pipe" });
     configureGuestRuntime({ resources: root, cache: join(root, "cache"), packaged: false });

@@ -22,11 +22,8 @@ execFileSync(
     "-bundle",
     "-undefined",
     "dynamic_lookup",
-    // Both kinds of Mac, so that either release build can be made on either.
     "-arch",
     "arm64",
-    "-arch",
-    "x86_64",
     "-mmacosx-version-min=13.0",
     "-I",
     headers,
