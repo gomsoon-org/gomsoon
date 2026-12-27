@@ -25,7 +25,20 @@ import { releaseSnapshot, snapshot, snapshotChanges, type Snapshot } from "./sna
 const hooks = vi.hoisted(() => ({
   /** Sees every file about to be opened, so that a test can change it first. */
   open: undefined as undefined | ((path: string) => Promise<void>),
+  /** Runs once a survey is done with the files, before its caller goes on. */
+  surveyed: undefined as undefined | (() => Promise<void>),
 }));
+vi.mock("./ignore.js", async (original) => {
+  const real = await original<typeof import("./ignore.js")>();
+  const survey = async (...args: Parameters<typeof real.survey>) => {
+    const found = await real.survey(...args);
+    const then = hooks.surveyed;
+    hooks.surveyed = undefined;
+    await then?.();
+    return found;
+  };
+  return { ...real, survey };
+});
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
   const open = async (...args: Parameters<typeof real.open>) => {
@@ -105,6 +118,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   hooks.open = undefined;
+  hooks.surveyed = undefined;
   await closeTeam();
   vi.unstubAllEnvs();
   while (temporary.length) {
@@ -935,5 +949,33 @@ describe("a download under way, and the host user's own git exclusions", () => {
     expect((await parts.next()).done).toBe(false);
     expect((await parts.next()).done).toBe(false);
     expect((await parts.next()).done).toBe(true);
+  });
+});
+
+describe("a download whose rules change while the tree is being looked at", () => {
+  const data = () => ({ "kept/data.bin": randomBytes(1024) });
+
+  it.each([
+    ["is rewritten", { ".gomsoonignore": "nothing\n" }, ".gomsoonignore"],
+    ["appears at the top", {}, ".gomsoonignore"],
+    ["appears beside the file", {}, "kept/.gomsoonignore"],
+  ])("does not start when a rules file %s", async (_, rules, changed) => {
+    const root = await tree({ ...data(), ...rules });
+    hooks.surveyed = () => write(root, { [changed]: "data.bin\n" });
+    await expect(openDownload(member, "main", "kept/data.bin")).rejects.toMatchObject({ code: "stale" });
+  });
+
+  it("does not start when a rules file that held the file back is removed", async () => {
+    const root = await tree({ ...data(), ".gomsoonignore": "nothing\n" });
+    hooks.surveyed = () => unlink(join(root, ".gomsoonignore"));
+    await expect(openDownload(member, "main", "kept/data.bin")).rejects.toMatchObject({ code: "stale" });
+  });
+
+  it("goes on when the rules stay as they were read", async () => {
+    await tree({ ...data(), ".gomsoonignore": "other\n", "kept/.gomsoonignore": "else\n" });
+    const file = await openDownload(member, "main", "kept/data.bin");
+    let size = 0;
+    for await (const bytes of file.chunks()) size += bytes.byteLength;
+    expect(size).toBe(1024);
   });
 });

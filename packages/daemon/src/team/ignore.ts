@@ -38,6 +38,8 @@ export interface Survey {
   repositories: Map<string, Set<string>>;
   /** The `.gomsoonignore` files in force, by folder. */
   rules: Map<string, string>;
+  /** The name each of them goes by on disk. */
+  ruleNames: Map<string, string>;
 }
 
 const rulesName = ".gomsoonignore";
@@ -182,7 +184,9 @@ async function namesIn(path: string): Promise<Buffer[]> {
 }
 
 export async function survey({ root, storage, grants }: TreeView): Promise<Survey> {
-  const result: Survey = { entries: [], excluded: new Map(), omitted: 0, repositories: new Map(), rules: new Map() };
+  const result: Survey = {
+    entries: [], excluded: new Map(), omitted: 0, repositories: new Map(), rules: new Map(), ruleNames: new Map(),
+  };
   const { entries, excluded, rules } = result;
   const links: { path: string; ignored: boolean }[] = [];
   const grantedBelow = (folder: string) => [...grants].some((path) => path.startsWith(folder + "/"));
@@ -246,7 +250,10 @@ export async function survey({ root, storage, grants }: TreeView): Promise<Surve
           const text = await readRepositoryFile(full, name).catch((error: Error) => {
             throw new TeamError("failed", { cause: error });
           });
-          if (text !== undefined) rules.set(folder.path, text);
+          if (text !== undefined) {
+            rules.set(folder.path, text);
+            result.ruleNames.set(folder.path, name);
+          }
         }
         found.push({ path, folder, info: await stampOf(join(root, path)) });
       }

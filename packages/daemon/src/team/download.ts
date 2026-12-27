@@ -11,13 +11,14 @@ import { endedRun, nameable, resultOf, reviewHeld, stillEnded, stillHeld } from 
 import { resultLinks } from "./merge.js";
 import { guarded, openSeen, reading, sameStamp, stillCurrent, treeView, type Stamp } from "./files.js";
 import { attachmentFile } from "./history.js";
-import { survey } from "./ignore.js";
+import { readRepositoryFile } from "../worktrees/repository-file.js";
+import { survey, type Survey } from "./ignore.js";
 import { TeamError } from "./journal.js";
 import { authorized } from "./roster.js";
 import { changedFiles, gitIgnores, type Snapshot } from "./snapshot.js";
 
 /** Small enough that little is under way when access ends. */
-const PART_BYTES = 256 * 1024;
+export const PART_BYTES = 256 * 1024;
 
 export const maySend = (active: boolean, sameVersion: boolean): boolean => active && sameVersion;
 
@@ -52,9 +53,9 @@ function release(actor: Actor, sameVersion: boolean): void {
   if (!maySend(active, sameVersion)) throw new TeamError(active ? "stale" : "not_allowed");
 }
 
-/** The files whose rules can take `path` out of what is shared, as they are now. */
-async function rulesOver(paths: string[]): Promise<string> {
-  const files = new Set<string>();
+/** The files whose rules can take `path` out of what is shared, and `also`, as they are now. */
+async function rulesOver(paths: string[], also: string[]): Promise<string> {
+  const files = new Set(also);
   for (const path of paths) {
     for (let folder = dirname(path); ; folder = dirname(folder)) {
       for (const name of [".gitignore", ".gomsoonignore", ".git/info/exclude"]) files.add(join(folder, name));
@@ -68,6 +69,29 @@ async function rulesOver(paths: string[]): Promise<string> {
   return found.join();
 }
 
+/**
+ * Stamps the rules files of `paths`, then asks whether those of Gomsoon still
+ * read as `found` went by them: they may have changed while it looked. Anything
+ * later shows in the stamps, which `unchanged` compares.
+ */
+async function pinRules(root: string, found: Survey, paths: string[]) {
+  const folders = new Set([""]);
+  for (const path of paths) {
+    for (let folder = posix.dirname(path); folder !== "."; folder = posix.dirname(folder)) folders.add(folder);
+  }
+  const own = [...folders].map((folder) => ({ folder, name: found.ruleNames.get(folder) ?? ".gomsoonignore" }));
+  const full = paths.map((path) => join(root, path));
+  const also = own.map(({ folder, name }) => join(root, folder, name));
+  const stamps = await rulesOver(full, also);
+  for (const { folder, name } of own) {
+    // A file where a folder would be holds no rules.
+    const text = await readRepositoryFile(join(root, folder), name).catch((error: NodeJS.ErrnoException) =>
+      error.code === "ENOTDIR" ? undefined : null);
+    if (text !== found.rules.get(folder)) throw new TeamError("stale");
+  }
+  return { unchanged: async () => (await rulesOver(full, also)) === stamps };
+}
+
 export function openDownload(actor: Actor, tree: string, relative: string): Promise<Download> {
   return guarded(async () => {
     const view = await treeView(actor, tree);
@@ -79,8 +103,7 @@ export function openDownload(actor: Actor, tree: string, relative: string): Prom
     if (link) entry = named.get(posix.join(posix.dirname(link.path), link.target));
     if (entry?.type !== "file") throw new TeamError("not_found");
     const { path, stamp } = entry;
-    const paths = [join(view.root, relative), join(view.root, path)];
-    const rules = await rulesOver(paths);
+    const rules = await pinRules(view.root, found, [relative, path]);
     stillCurrent(actor, view);
     const size = Number(stamp.size);
 
@@ -89,17 +112,19 @@ export function openDownload(actor: Actor, tree: string, relative: string): Prom
         const bytes = await guarded(async () => {
           const now = await treeView(actor, tree);
           const same = now.root === view.root && now.dev === view.dev && now.ino === view.ino &&
-            (await rulesOver(paths)) === rules &&
             (!link || (await readlink(join(view.root, link.path)).catch(() => undefined)) === link.original);
           if (!same) throw new TeamError("stale");
           // Not held while the part is on its way: a change to the tree does not wait for a member.
-          return reading(view.root, async () => {
+          const read = await reading(view.root, async () => {
             // Asked of git each time: the host user's own exclusions are in no file that is watched here.
             const asked = [...new Set([relative, path])].filter((name) => !view.grants.has(name));
             const { ignored, unknown } = await gitIgnores(view, found, asked);
             if (ignored.size || unknown.size) throw new TeamError("stale");
             return part(view.root, path, stamp, at, Math.min(PART_BYTES, size - at));
           });
+          // Looked at last, with the part already read.
+          if (!(await rules.unchanged())) throw new TeamError("stale");
+          return read;
         });
         release(actor, true);
         stillCurrent(actor, view);
@@ -161,9 +186,7 @@ export function openHeld(
     }
     const { view, current } = review;
     const { root, stamp, size } = await resultFile(taken, path);
-    // The project's rules for this name, as they are now.
-    const paths = [join(view.root, path)];
-    const rules = await rulesOver(paths);
+    const rules = await pinRules(view.root, current, [path]);
     stillCurrent(actor, view);
     stillHeld(actor, run, revision);
 
@@ -171,13 +194,14 @@ export function openHeld(
       for (let at = 0; at < size; at += PART_BYTES) {
         const bytes = await guarded(async () => {
           const now = await treeView(actor, tree);
-          const same = now.root === view.root && now.dev === view.dev && now.ino === view.ino &&
-            (await rulesOver(paths)) === rules;
+          const same = now.root === view.root && now.dev === view.dev && now.ino === view.ino;
           if (!same) throw new TeamError("stale");
           const { ignored, unknown } = view.grants.has(path) ? { ignored: new Set(), unknown: new Set() }
             : await reading(view.root, () => gitIgnores(view, current, [path]));
           if (ignored.size || unknown.size) throw new TeamError("stale");
-          return part(root, path, stamp, at, Math.min(PART_BYTES, size - at));
+          const read = await part(root, path, stamp, at, Math.min(PART_BYTES, size - at));
+          if (!(await rules.unchanged())) throw new TeamError("stale");
+          return read;
         });
         release(actor, true);
         stillCurrent(actor, view);

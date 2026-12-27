@@ -273,7 +273,7 @@ describe("a member's computer", () => {
           if (action !== "heldFile") return void await reply("accepted", { seq: 0, run: null });
           asked.push(body);
           await reply("heldFile", { transfer: "held-1", ...body, size: held.length });
-          await pipe.chunk("held-1", held);
+          await pipe.chunk("held-1", held.byteLength, async () => held);
           await reply("transfer", { transfer: "held-1", state: "done" });
         },
       });

@@ -8,7 +8,7 @@ import {
   TeamIdSchema, type Actor, type ChatSessionProvider, type TeamEvent, type TeamResponse, type TeamTyping,
 } from "@gomsoon/protocol";
 import { codeOf, HOST_DEVICE, perform, response, teamRequest, type Sink } from "./commands.js";
-import type { Download } from "./download.js";
+import { PART_BYTES, type Download } from "./download.js";
 import { guarded } from "./files.js";
 import { allHistory, refreshHistory } from "./history.js";
 import { TeamError } from "./journal.js";
@@ -41,8 +41,8 @@ export function dispatch(actor: Actor, message: unknown): Promise<TeamEvent[]> {
 /** Where one connection's messages go: over a team channel, or to the host's own window. */
 interface Outlet {
   send(message: object): Promise<unknown>;
-  /** Settles once the part has been taken. */
-  chunk(transfer: string, bytes: Uint8Array): Promise<unknown>;
+  /** Reads the next part when there is room for it. Settles once it was taken, with false after the last. */
+  chunk(transfer: string, length: number, read: () => Promise<Uint8Array | undefined>): Promise<boolean>;
   close(): void;
 }
 
@@ -102,8 +102,9 @@ function session(actor: Actor, outlet: Outlet): { take(value: unknown): void; cl
     transfers++;
     void (async () => {
       try {
-        // Nothing more is read until the member has taken the part before.
-        for await (const bytes of file.chunks()) await outlet.chunk(id, bytes);
+        // A part is read, and with that looked at again, only when it is about to leave.
+        const parts = file.chunks()[Symbol.asyncIterator]();
+        while (await outlet.chunk(id, PART_BYTES, async () => (await parts.next()).value));
         await end({ state: "done" });
       } catch (error) {
         // A connection that ended has nobody left to tell.
@@ -178,7 +179,11 @@ export async function serveOwner(
   if (!actor) throw new TeamError("not_allowed");
   const connection = session(actor, {
     send: async (message) => hear(message as TeamEvent),
-    chunk: async (transfer, part) => bytes(transfer, part),
+    chunk: async (transfer, _, read) => {
+      const part = await read();
+      if (part) bytes(transfer, part);
+      return !!part;
+    },
     close: () => {},
   });
   return { send: connection.take, close: connection.close };

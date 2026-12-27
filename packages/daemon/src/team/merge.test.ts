@@ -32,6 +32,22 @@ import { createSharing, type Sharing, type SharingHost } from "./share.js";
 import { relatedVersion } from "./snapshot.js";
 import { accept, archive, collected, prepare } from "./turns.js";
 
+const hooks = vi.hoisted(() => ({
+  /** Runs once a survey is done with the files, before its caller goes on. */
+  surveyed: undefined as undefined | (() => Promise<void>),
+}));
+vi.mock("./ignore.js", async (original) => {
+  const real = await original<typeof import("./ignore.js")>();
+  const survey = async (...args: Parameters<typeof real.survey>) => {
+    const found = await real.survey(...args);
+    const then = hooks.surveyed;
+    hooks.surveyed = undefined;
+    await then?.();
+    return found;
+  };
+  return { ...real, survey };
+});
+
 const NOW = "2026-01-01T00:00:00.000Z";
 /** Whether temporary folders keep apart names that differ only in case. */
 const caseSensitive = !existsSync(tmpdir().toUpperCase());
@@ -154,6 +170,7 @@ afterEach(async () => {
   await sharing?.close();
   sharing = undefined;
   scripts.clear();
+  hooks.surveyed = undefined;
   [nudged, uncollectable] = [[], false];
   vi.unstubAllEnvs();
   while (temporary.length) await rm(temporary.pop()!, { recursive: true, force: true });
@@ -971,6 +988,12 @@ describe("the content of a held change", () => {
     for (const path of ["src/app.ts", ".env", "missing.txt", "../notes.txt"]) {
       await expect(read(member, run, path), path).rejects.toMatchObject({ code: "not_found" });
     }
+  });
+
+  it("is not given when the rules change while the project is being looked at", async () => {
+    const run = await conflicted();
+    hooks.surveyed = () => write(repo, { ".gomsoonignore": "notes.txt\n" });
+    await expect(read(member, run)).rejects.toMatchObject({ code: "stale" });
   });
 
   it("is not given for a file that is not shared now, or that the run deleted", async () => {

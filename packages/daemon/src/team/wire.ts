@@ -2,7 +2,9 @@
  * How the two ends of a team connection pace what they send. A channel says
  * nothing about when a message has arrived, so the far end acknowledges how many
  * bytes it has taken, and no more than one window is ever unacknowledged. What
- * does not fit waits here, and is asked about again right before it leaves.
+ * does not fit waits here, and is asked about again right before it leaves. A
+ * part of a file does not wait here as bytes: room is held for it while it is
+ * read, and messages sent meanwhile may leave before it.
  */
 export const WINDOW_BYTES = 4 * 1024 * 1024;
 /** A far end that stops taking is let go once this much waits for it. */
@@ -28,14 +30,20 @@ export interface PipeOptions {
 export interface TeamPipe {
   /** Settles once the message has left. Rejects when the connection closed first. */
   send(message: object): Promise<void>;
-  /** Settles once the far end has taken these bytes, so that nothing more is read for a member who left. */
-  chunk(transfer: string, bytes: Uint8Array): Promise<void>;
+  /**
+   * Asks `read` for at most `length` bytes once there is room for them, so that
+   * what allowed them is looked at right before they leave. Settles once the far
+   * end has taken them, so that nothing more is read for a member who left, or
+   * with false when there was nothing left to read.
+   */
+  chunk(transfer: string, length: number, read: () => Promise<Uint8Array | undefined>): Promise<boolean>;
   close(): void;
 }
 
 interface Waiting {
-  frame: Uint8Array;
-  left(sent: number): void;
+  /** The room in the window that it needs before it may go. */
+  size: number;
+  go(): void;
   reject(error: Error): void;
 }
 
@@ -58,6 +66,8 @@ function decode(data: Uint8Array): { chunk: [string, Uint8Array] } | { value: ob
 export function teamPipe(channel: Frames, options: PipeOptions): TeamPipe {
   let sent = 0;
   let acked = 0;
+  /** Room held for parts that are being read. */
+  let reserved = 0;
   let waitingBytes = 0;
   let received = 0;
   let taken = 0;
@@ -93,27 +103,67 @@ export function teamPipe(channel: Frames, options: PipeOptions): TeamPipe {
   function pump() {
     while (waiting.length) {
       const next = waiting[0]!;
-      if (sent > acked && sent - acked + next.frame.byteLength > WINDOW_BYTES) return;
+      const unsettled = sent - acked + reserved;
+      if (unsettled > 0 && unsettled + next.size > WINDOW_BYTES) return;
       if (!permitted()) return;
       waiting.shift();
-      waitingBytes -= next.frame.byteLength;
-      sent += next.frame.byteLength;
-      put(next.frame);
-      next.left(sent);
+      next.go();
     }
   }
 
-  function enqueue(frame: Uint8Array, confirmed: boolean): Promise<void> {
+  function send(message: object): Promise<void> {
+    const frame = encode(message);
+    const size = frame.byteLength;
     return new Promise((resolve, reject) => {
       if (closed) return reject(gone());
-      if (frame.byteLength > WINDOW_BYTES) return reject(new RangeError("The message is too large"));
-      waitingBytes += frame.byteLength;
+      if (size > WINDOW_BYTES) return reject(new RangeError("The message is too large"));
+      waitingBytes += size;
       waiting.push({
-        frame,
+        size,
         reject,
-        left: (at) => confirmed ? void unconfirmed.push({ at, resolve, reject }) : resolve(),
+        go: () => {
+          waitingBytes -= size;
+          sent += size;
+          put(frame);
+          if (closed) reject(gone());
+          else resolve();
+        },
       });
       if (waitingBytes > MAX_WAITING_BYTES) return close();
+      pump();
+    });
+  }
+
+  function chunk(transfer: string, length: number, read: () => Promise<Uint8Array | undefined>): Promise<boolean> {
+    const id = new TextEncoder().encode(transfer);
+    const size = 2 + id.byteLength + length;
+    return new Promise((resolve, reject) => {
+      if (closed) return reject(gone());
+      if (size > WINDOW_BYTES) return reject(new RangeError("The message is too large"));
+      const go = () => {
+        reserved += size;
+        read().then((bytes) => {
+          reserved -= size;
+          if (!permitted()) return reject(gone());
+          if (!bytes) resolve(false);
+          else {
+            const frame = new Uint8Array(2 + id.byteLength + bytes.byteLength);
+            frame.set([CHUNK, id.byteLength]);
+            frame.set(id, 2);
+            frame.set(bytes, 2 + id.byteLength);
+            sent += frame.byteLength;
+            put(frame);
+            if (closed) return reject(gone());
+            unconfirmed.push({ at: sent, resolve: () => resolve(true), reject });
+          }
+          pump();
+        }, (error: unknown) => {
+          reserved -= size;
+          reject(error);
+          pump();
+        });
+      };
+      waiting.push({ size, go, reject });
       pump();
     });
   }
@@ -142,16 +192,5 @@ export function teamPipe(channel: Frames, options: PipeOptions): TeamPipe {
     }).catch(close);
   });
 
-  return {
-    send: (message) => enqueue(encode(message), false),
-    chunk: (transfer, bytes) => {
-      const id = new TextEncoder().encode(transfer);
-      const frame = new Uint8Array(2 + id.byteLength + bytes.byteLength);
-      frame.set([CHUNK, id.byteLength]);
-      frame.set(id, 2);
-      frame.set(bytes, 2 + id.byteLength);
-      return enqueue(frame, true);
-    },
-    close,
-  };
+  return { send, chunk, close };
 }

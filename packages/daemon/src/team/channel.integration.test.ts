@@ -148,21 +148,23 @@ async function until<T>(probe: () => T | Promise<T>, what = "the expected state"
 }
 
 /** Two ends of an in-process channel. Closing either stops both. */
-function wires(): { near: Frames; far: Frames; open: () => boolean; parts: () => number } {
+function wires(): { near: Frames; far: Frames; open: () => boolean; parts: () => number; bytes: () => number } {
   let open = true;
-  /** How many frames of file bytes the host's end has sent. */
+  /** How many frames of file bytes the host's end has sent, and how many bytes in all. */
   let parts = 0;
+  let bytes = 0;
   const listeners: ((data: Uint8Array) => void)[] = [() => {}, () => {}];
   const end = (own: number): Frames => ({
     send: (data) => {
       const copy = new Uint8Array(data);
       if (own === 0 && copy[0] === 0) parts++;
+      if (own === 0) bytes += copy.byteLength;
       setImmediate(() => { if (open) listeners[1 - own]!(copy); });
     },
     close: () => { open = false; },
     onFrame: (fn) => { listeners[own] = fn; },
   });
-  return { near: end(0), far: end(1), open: () => open, parts: () => parts };
+  return { near: end(0), far: end(1), open: () => open, parts: () => parts, bytes: () => bytes };
 }
 
 /** A member's side of one connection. */
@@ -170,10 +172,14 @@ function connect(daemon: RunningDaemon, actor: Actor, { holding = false } = {}) 
   const channel = wires();
   const messages: Json[] = [];
   const files = new Map<string, Uint8Array[]>();
-  /** Parts not yet acknowledged, when the test is holding them back. */
+  /** Parts and messages not yet acknowledged, when the test is holding them back. */
   const unacknowledged: (() => void)[] = [];
+  let holdMessages = false;
   const pipe = teamPipe(channel.far, {
-    message: (value) => void messages.push(value as Json),
+    message: (value) => {
+      messages.push(value as Json);
+      return holdMessages ? new Promise<void>((resolve) => unacknowledged.push(resolve)) : undefined;
+    },
     chunk: (transfer, bytes) => {
       files.set(transfer, [...(files.get(transfer) ?? []), bytes.slice()]);
       return holding ? new Promise<void>((resolve) => unacknowledged.push(resolve)) : undefined;
@@ -190,7 +196,9 @@ function connect(daemon: RunningDaemon, actor: Actor, { holding = false } = {}) 
     files,
     open: channel.open,
     parts: channel.parts,
+    bytes: channel.bytes,
     unacknowledged,
+    hold: (messagesToo: boolean) => { holdMessages = messagesToo; },
     close,
     send,
     events: () => messages.filter((m) => m.seq !== undefined),
@@ -581,6 +589,77 @@ describe("file bytes over a team channel", () => {
     const late = connect(daemon, sam);
     expect(late.open()).toBe(false);
   }, 60_000);
+});
+
+describe("a part of a file that is waiting for room", () => {
+  it("is not sent once the permission for the file or the held change is gone", async () => {
+    const base = await realpath(await mkdtemp(join(root, "waiting-")));
+    const project = join(base, "project");
+    // Names long enough that a few listings fill the window.
+    const folder = join("a".repeat(200), "b".repeat(200));
+    await mkdir(join(project, folder), { recursive: true });
+    for (let at = 0; at < 1_000; at++) await writeFile(join(project, folder, "f" + at), "");
+    await writeFile(join(project, ".gitignore"), "local.bin\n");
+    await writeFile(join(project, "local.bin"), Buffer.alloc(900_000, "l"));
+    await writeFile(join(project, "big.txt"), "one\n");
+    await promisify(execFile)("git", ["-C", project, "init", "-q"]);
+    await daemon?.close();
+    daemon = await boot(base);
+    const tree = await addWorkspace(daemon, project);
+    const owner = ownerOf(() => daemon!);
+    const [preview] = await owner("share", { op: "preview", project: tree });
+    const [started] = await owner("share", { op: "start", project: tree, preview: preview!.body.preview });
+    const share = started!.share as string;
+    const sam = await admit(daemon, owner, share, "Sam");
+    expect((await owner("grantFile", { op: "grant", tree, path: "local.bin", policy: 0 }, share))[0]!.type)
+      .toBe("accepted");
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
+
+    /** Takes one part, fills the window, lets that part go, and only then takes away what allowed it. */
+    async function takenAway(action: string, body: Json, request: string, take: () => Promise<Json[]>) {
+      const member = connect(daemon!, sam, { holding: true });
+      const answer = await member.ask(action, body, request);
+      expect(answer.type).toBe(action);
+      await until(() => member.unacknowledged.length, "the first part");
+      member.hold(true);
+      const before = member.bytes();
+      for (let at = 0; at < 14; at++) await member.send("files", { tree, cursor: null }, `${request}-${at}`);
+      await until(() => member.bytes() - before > 3_000_000, "a full window");
+      await settle();
+      member.unacknowledged.shift()!();
+      await settle();
+      expect(member.parts()).toBe(1);
+      expect((await take())[0]!.type).toBe("accepted");
+      await settle();
+      member.hold(false);
+      const outcome = await until(() => {
+        while (member.unacknowledged.length) member.unacknowledged.shift()!();
+        return member.answers(request).find((m) => m.type === "transfer");
+      }, "the end of the transfer");
+      expect(member.parts()).toBe(1);
+      expect(outcome.body).toMatchObject({ state: "failed", code: "stale" });
+      member.close();
+    }
+
+    await takenAway("download", { tree, path: "local.bin" }, "granted", () =>
+      owner("grantFile", { op: "withdraw", tree, path: "local.bin", policy: 1 }, share));
+
+    const author = connect(daemon, sam);
+    await signIn(author, "login-waiting");
+    const run = (await author.ask("send", { tree, chat: null, provider: "codex", text: "Big", mode: "auto" }))
+      .body.run as string;
+    const turn = await until(() => turns.find((t) => t.prompt === "Big"), "the turn");
+    await turn.write("big.txt", "x".repeat(600_000));
+    await writeFile(join(project, "big.txt"), "mine\n");
+    turn.finish("Done");
+    await until(() => author.events().find((e) => e.body.run === run && e.body.state === "held"), "the held change");
+    const held = await author.ask("held", { tree, change: run });
+    author.close();
+
+    const revision = held.body.revision as number;
+    await takenAway("heldFile", { tree, change: run, revision, path: "big.txt" }, "held", () =>
+      owner("resolve", { tree, change: run, revision, resolution: "discard" }, share));
+  }, 120_000);
 });
 
 describe("the other team commands", () => {
