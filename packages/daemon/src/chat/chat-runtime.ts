@@ -1563,13 +1563,18 @@ export class ChatRuntimeManager {
       updatedAt: new Date().toISOString(),
       revision: state.revision + 1,
     };
-    const saving = this.persistSession({ ...state, ...changes }, checkFolders);
+    // A pending Claude fork must never resume the full, pre-rewind transcript in a new folder.
+    if (state.cwd !== next.cwd && journal(state)?.resumeAt) throw new ChatTurnConflictError(sessionId);
+    const moved = { ...cloneState(state), ...changes };
+    restoreJournal(moved, journal(state));
+    const saving = this.persistSession(moved, checkFolders);
     // Other writers can proceed against the original state if this move fails.
     this.moving.set(sessionId, saving.catch(() => undefined));
     try {
       await saving;
       if (state.cwd !== next.cwd) this.allowedGrantsBySession.delete(sessionId);
       Object.assign(state, changes);
+      refreshControls(state);
     } finally {
       this.moving.delete(sessionId);
     }

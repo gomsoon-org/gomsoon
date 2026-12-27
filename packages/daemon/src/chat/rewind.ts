@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { z } from "zod/v3";
-import { ChatMessageSchema, type ChatSessionState, type RewindChatRequest } from "@gomsoon/protocol";
+import { ChatMessageSchema, type ChatMessage, type ChatSessionState, type RewindChatRequest } from "@gomsoon/protocol";
 import { createTimeoutSignal, NdjsonProcessClient } from "../providers/ndjson-rpc.js";
 import { isValidNativeSessionId } from "../accounts/continuity.js";
 
@@ -20,7 +20,7 @@ const journalSchema = z.object({
   resumeAt: z.string().optional(),
   undo: z.object({
     token: z.string().uuid(),
-    messages: z.array(ChatMessageSchema),
+    messages: z.array(z.custom<ChatMessage>(value => ChatMessageSchema.safeParse(value).success)),
     nativeId: z.string(),
     anchors: z.array(anchorSchema),
   }).optional(),
