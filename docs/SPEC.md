@@ -66,6 +66,14 @@ Moving keeps the same conversation and leaves existing files in place. Future tu
 - Each confirmation starts with **Keep this folder**. Only a verified, idle, private folder created for this chat can be moved to Trash. Moving the chat into a project and back does not transfer ownership of the project folder. Other chats sharing a folder can still use it after the original chat is gone.
 - The Mac checks the folder again on confirmation. If it is no longer eligible or the system Trash utility is unavailable, Gomsoon keeps the files and reports the outcome. Archiving a chat never moves its files.
 
+## Subscription usage
+
+- Select the percentages above Projects to see the limits of each connected account. Pin individual limits, drag accounts or use the arrows to order them, and choose how many fit on the sidebar. The default is three. Additional pins appear behind a count. These choices and the Used or Remaining preference are local to the device and host.
+- The AI menu shows a limiting percentage when a reading is available. Use the account cards for model-specific limits and reset times. Low remaining limits change color at 20% and 10%. Usage never changes which model runs or sends a notification.
+- History compares accounts over the same window length. Select a series to hide it. A reset or a long gap breaks the line. A forecast requires a sustained decline within the same reset cycle and appears only when the current pace would exhaust the limit before reset.
+- While the app is visible it checks the host cache every minute. Codex uses the app server. Antigravity uses its usage command. Claude Code and Gemini CLI need compatible English interactive quota screens. The host also accepts quota events from active Codex and Claude turns. Missing readings stay unavailable and failed refreshes mark older values as stale.
+- The daemon keeps a rolling 90-day history in a private usage.json file in its home folder. Paired devices get account aliases. Personal agents can call the read-only get_usage tool for current limits without account names or history.
+
 ## Chat settings
 
 Two buttons under the message box choose what a chat runs on. One opens the AI, its model and its effort in one panel, the other the permissions. A turn that is running keeps the settings it started with; what is picked meanwhile applies when it ends. A reply waiting for quota keeps its permission until the wait ends.

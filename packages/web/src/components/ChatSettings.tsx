@@ -1,3 +1,4 @@
+import { useUsage, UsagePercent } from "../usage/Usage";
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   CHAT_PROVIDER_IDS,
@@ -23,6 +24,7 @@ import { PROVIDER_LABELS } from "../lib/provider-labels";
 import { useBackHandler } from "../lib/back-stack";
 
 export interface ChatSettingsProps {
+  usageAccount?: (provider: ChatSessionProvider) => string | null | undefined;
   provider: ChatSessionProvider;
   /** What each provider's CLI reports, empty until the daemon has asked them. */
   catalogs: readonly ProviderCatalogSnapshot[];
@@ -50,6 +52,7 @@ export function usableProviders(
 
 /** Two buttons under the message box: one for the AI, its model and effort, one for permissions. */
 export function ChatSettings({
+  usageAccount,
   provider,
   catalogs,
   choice,
@@ -59,6 +62,7 @@ export function ChatSettings({
   onPickMode,
 }: ChatSettingsProps) {
   const [open, setOpen] = useState<"model" | "mode" | null>(null);
+  const usage = useUsage();
   const [seen, setSeen] = useState(provider);
   const snapshot = (id: ChatSessionProvider) => catalogs.find((c) => c.provider === id);
   const models = snapshot(provider)?.models ?? [];
@@ -117,6 +121,7 @@ export function ChatSettings({
       >
         <div className="ws-panel-two">
           <div className="ws-panel-list ws-panel-providers" role="group" aria-label="AI">
+            {usage && <div className="usage-caption">AI · {usage.used ? "Used" : "Remaining"}</div>}
             {usableProviders(catalogs, provider).map((id) => (
               <button
                 key={id}
@@ -127,6 +132,8 @@ export function ChatSettings({
               >
                 <ProviderMark provider={id} />
                 <span className="ws-panel-name">{PROVIDER_LABELS[id]}</span>
+                {usage && <UsagePercent provider={id} accountId={open === "model" ? usageAccount?.(id) : undefined}
+                  model={id === provider ? picked.model?.id : snapshot(id)?.models[0]?.id} />}
               </button>
             ))}
           </div>
@@ -154,6 +161,10 @@ export function ChatSettings({
             )}
           </div>
         </div>
+        {usage && <button type="button" className="usage-link" onClick={(event) => {
+          event.currentTarget.closest("dialog")?.close();
+          usage.open();
+        }}>Usage &amp; history →</button>}
         <div className="ws-panel-effort">
           <h3>{seen === provider && picked.model ? `Effort for ${picked.label}` : "Effort"}</h3>
           {seen !== provider || (!picked.model && picked.efforts.length === 0) ? (

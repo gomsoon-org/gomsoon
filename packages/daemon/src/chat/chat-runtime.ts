@@ -301,6 +301,7 @@ export interface ChatRuntimeOptions {
   resolveImportedSession?: (sessionId: string) => ImportedSessionRecord | null;
   loadImportedTranscript?: (sessionId: string) => Promise<SessionTranscript | null>;
   onEvent?: (event: ChatRuntimeEvent) => void;
+  onUsage?: (provider: "claude" | "codex", accountId: string | undefined, info: unknown) => void;
   /** Gives a turn access to the built-in agent tools; null when they are off. */
   agentTools?: {
     isAwaiting?(id: string): boolean;
@@ -3840,6 +3841,7 @@ export class ChatRuntimeManager {
             if (info) {
               const status = typeof info["status"] === "string" ? info["status"] : undefined;
               const resetsAt = readResetsAt(info) ?? null;
+              this.options.onUsage?.("claude", execOpts.accountId, info);
               claudeSignals.rateLimitInfo = { status, resetsAt };
             }
             return;
@@ -4320,6 +4322,9 @@ export class ChatRuntimeManager {
         const method = typeof msg["method"] === "string" ? msg["method"] : "";
         const params = isRecord(msg["params"]) ? msg["params"] : {};
 
+        if (method === "account/rateLimits/updated") {
+          this.options.onUsage?.("codex", execOpts.accountId, params);
+        }
         if (method === "thread/name/updated" && activeThreadId && params["threadId"] === activeThreadId) {
           this.providerTitle(state, params["threadName"]);
         }

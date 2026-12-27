@@ -1,3 +1,4 @@
+import { UsageProvider } from "./usage/Usage";
 import { useArchiveActions } from "./components/ArchiveActions";
 
 import { draftText, editDraft, type PromptDraft } from "./components/prompt-choices";
@@ -1563,7 +1564,7 @@ export function App() {
   );
 
   return (
-    <>
+    <UsageProvider host={activeRemoteHost?.deviceId ?? "local"} connected={wsConnected}>
       {!resumeLater && recoverable.length > 0 && (
         <RestartRecovery sessions={recoverable} workspaces={workspaces} close={() => setResumeLater(true)} />
       )}
@@ -2076,6 +2077,6 @@ export function App() {
       <PluginConsent />
       {archives.dialogs}
       <PluginToasts />
-    </>
+    </UsageProvider>
   );
 }

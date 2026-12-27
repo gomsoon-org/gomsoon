@@ -1,3 +1,4 @@
+import { UsageStrip } from "../usage/Usage";
 import { arrayMove } from "@dnd-kit/sortable";
 import { RECENTS_ORDER_KEY, type SidebarWorkspaceSort, type WorkspaceSummary } from "@gomsoon/protocol";
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
@@ -832,6 +833,7 @@ export function Sidebar({
       {/* Scrollable Navigation Rail */}
       <div className="sb-navigation">
       <nav aria-label="Projects and chats" className="sb-scroll" inert={!!moveChat.chat}>
+        <UsageStrip />
         <div className="sb-section-label">Projects</div>
         {controller.catalog.projects.length === 0 ? (
           <div className="sb-empty-card">

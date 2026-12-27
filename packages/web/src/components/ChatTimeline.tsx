@@ -53,6 +53,7 @@ import { OlderMessages } from "./OlderMessages";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
 
 export interface ChatTimelineProps {
+  usageAccount?: (provider: ChatSessionState["provider"]) => string | null | undefined;
   session: ChatSessionState;
   worktreeBase?: string | null;
   mainFolderAvailable?: boolean;
@@ -149,6 +150,7 @@ function PermissionCard({
 }
 
 export function ChatTimeline({
+  usageAccount,
   session,
   worktreeBase,
   mainFolderAvailable,
@@ -835,6 +837,7 @@ export function ChatTimeline({
             <div className="ws-composer-pills">
               <AttachButton onFiles={addFiles} />
               <ChatSettings
+                usageAccount={usageAccount}
                 provider={provider}
                 catalogs={catalogs}
                 choice={{ ...choice, mode }}

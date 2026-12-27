@@ -2,6 +2,7 @@ import type { PromptDraft } from "./prompt-choices";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   accountOrderScopeId,
+  resolveProviderAccountOrder,
   type ChatSessionState,
   type GitDiffScope,
   type ProviderCatalogSnapshot,
@@ -25,7 +26,7 @@ import {
 import type { OutgoingTurn } from "../lib/provider-switch";
 import type { FollowUpAction } from "../lib/follow-ups";
 import type { AccountsStore } from "../accounts/accounts-store";
-import { retryAccount } from "../accounts/chat-account-view";
+import { describeHeaderAccount, retryAccount } from "../accounts/chat-account-view";
 import { BranchIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
@@ -430,6 +431,17 @@ export function WorkspaceWorkbench({
             ) : (
               <ChatErrorBoundary key={session.sessionId} onReload={onReloadChat}>
                 <ChatTimeline
+                  usageAccount={(provider) => {
+                    const snapshot = accountsStore.getSnapshot();
+                    if (isRemoteHost || !snapshot.hydrated) return undefined;
+                    const pool = snapshot.accounts.providers[provider];
+                    if (!pool) return undefined;
+                    const { accounts } = resolveProviderAccountOrder(pool, accountOrderScopeId(workspace));
+                    return describeHeaderAccount(
+                      session.provider === provider ? session : { status: "idle" },
+                      { ...pool, accounts }, Date.now(),
+                    ).accountId;
+                  }}
                   session={session}
                   worktreeBase={base?.id === session.sessionId ? base.branch : null}
                   mainFolderAvailable={workspace.git?.linked === false}
