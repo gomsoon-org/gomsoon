@@ -38,6 +38,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (msg.type !== "user") return;
   appendFileSync(${JSON.stringify(runLog)}, "run\\n");
   if (line.includes("Resume the interrupted task")) return done();
+  if (line.includes("choice")) text("Which project should I use?");
   if (line.includes("hang")) return text("Half of the answer");
   if (line.includes("ask")) return out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" } } });
   done();
@@ -184,6 +185,7 @@ describe("a chat whose turn did not end normally", () => {
     });
     const session = await (await start()).getSession("chat-1");
     expect(session?.status).toBe("idle");
+    expect(session?.sidebarOutcome).toBe("failed");
     expect(session?.messages.map((m) => m.interrupted)).toEqual([undefined, undefined, undefined, true]);
   });
 
@@ -195,6 +197,7 @@ describe("a chat whose turn did not end normally", () => {
     await vi.waitFor(() => expect(events.some((e) => e.type === "chat_turn_delta")).toBe(true), 5000);
     await runtime.dispose();
     const after = await (await start()).getSession(sessionId);
+    expect(after?.sidebarOutcome).toBe("failed");
     expect(after?.messages.at(-1)).toMatchObject({ text: "Half of the answer", interrupted: true });
   });
 
@@ -206,6 +209,7 @@ describe("a chat whose turn did not end normally", () => {
     await vi.waitFor(() => expect(events.some((e) => e.type === "chat_turn_delta")).toBe(true), 5000);
     await runtime.cancelTurn(sessionId);
     await runtime.waitForIdle(sessionId);
+    expect(runtime.peekSession(sessionId)?.sidebarOutcome).toBeUndefined();
     expect((await runtime.getSession(sessionId))?.messages.at(-1)?.interrupted).toBeUndefined();
   });
 
@@ -340,5 +344,52 @@ describe("an approval", () => {
       "chat_permission_resolved",
       "chat_turn_finished",
     ]);
+  });
+});
+
+describe("shared sidebar results", () => {
+  it("persists an unread completion and broadcasts a single read without reordering", async () => {
+    const { start, events } = await setup();
+    const first = await start();
+    const { sessionId } = await first.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await first.sendTurn(sessionId, { prompt: "finish" });
+    await first.waitForIdle(sessionId);
+    await first.dispose();
+    const runtime = await start();
+    const summary = runtime.listSidebarSummaries()[0]!;
+    expect(summary.sidebarOutcome).toBe("done");
+    events.length = 0;
+    await runtime.markResultSeen(sessionId);
+    await runtime.markResultSeen(sessionId);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: "chat_session_updated",
+      session: { sessionId, updatedAt: summary.updatedAt, revision: summary.revision + 1 },
+    });
+    expect(runtime.peekSession(sessionId)?.sidebarOutcome).toBeUndefined();
+    await runtime.dispose();
+    expect((await start()).peekSession(sessionId)?.sidebarOutcome).toBeUndefined();
+  });
+
+  it("keeps questions until answered and skips unread results on screen", async () => {
+    const { start } = await setup();
+    const runtime = await start({ isOnScreen: () => true });
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "choice" });
+    await runtime.waitForIdle(sessionId);
+    await runtime.markResultSeen(sessionId);
+    expect(runtime.peekSession(sessionId)?.sidebarOutcome).toBe("needs_input");
+    await runtime.sendTurn(sessionId, { prompt: "first" });
+    await runtime.waitForIdle(sessionId);
+    expect(runtime.peekSession(sessionId)?.sidebarOutcome).toBeUndefined();
+  });
+
+  it("keeps background work distinct from an unread answer", async () => {
+    const { start } = await setup();
+    const runtime = await start({ agentTools: { open: () => null, isAwaiting: () => true } });
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "finish" });
+    await runtime.waitForIdle(sessionId);
+    expect(runtime.listSidebarSummaries()[0]?.sidebarOutcome).toBe("waiting");
   });
 });

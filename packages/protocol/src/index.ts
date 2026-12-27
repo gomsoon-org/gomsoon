@@ -217,7 +217,7 @@ export const SidebarStatePatchSchema = z.object({
 });
 export type SidebarStatePatch = z.infer<typeof SidebarStatePatchSchema>;
 
-export const WorkspaceStatusSchema = z.enum(["active", "needs_input", "idle", "done"]);
+export const WorkspaceStatusSchema = z.enum(["active", "needs_input", "idle", "done", "waiting", "failed"]);
 export type WorkspaceStatus = z.infer<typeof WorkspaceStatusSchema>;
 
 export const ProjectSummarySchema = z.object({
@@ -870,6 +870,8 @@ export const ChatSessionStateSchema = z.object({
   parentSessionId: z.string().min(1).optional(),
   /** Archived chats leave the lists but keep their transcript. */
   archivedAt: z.string().datetime().optional(),
+  /** Result of the last turn, shared by the sidebar on all devices. */
+  sidebarOutcome: z.enum(["done", "needs_input", "waiting", "failed"]).optional(),
   status: ChatSessionStatusSchema.default("idle"),
   revision: z.number().int().nonnegative().default(0),
   activeTurnId: z.string().min(1).nullable().optional(),

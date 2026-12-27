@@ -158,3 +158,18 @@ describe("Pinned chat display and move destinations", () => {
     expect(unpinnedHtml).toContain("disabled");
   });
 });
+
+it("renders the same right-hand status in Pinned and Projects", () => {
+  const controller = makeController(["w-proj"]);
+  const chat = controller.catalog.workspaces[0]!;
+  for (const [status, label] of [
+    ["active", "Running"], ["waiting", "Waiting"], ["needs_input", "Needs you"],
+    ["failed", "Failed"], ["done", "Done"], ["idle", "Idle"],
+  ] as const) {
+    chat.status = status;
+    controller.projected = projectSidebarView(controller.catalog, controller.sidebarState);
+    const html = renderToStaticMarkup(<Sidebar controller={controller} />);
+    expect(html.split(`</span>${label}</span>`).length - 1).toBeGreaterThanOrEqual(2);
+    expect(html).not.toContain("sb-age");
+  }
+});

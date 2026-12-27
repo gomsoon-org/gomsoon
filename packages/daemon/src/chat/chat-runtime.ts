@@ -1,3 +1,4 @@
+import { asksForReply } from "./reply-status.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, realpathSync, renameSync, statSync } from "node:fs";
@@ -271,6 +272,7 @@ export class ChatDirectoryError extends Error {
 }
 
 export interface ChatRuntimeOptions {
+  isOnScreen?: (id: string) => boolean;
   documentsDir?: string;
   folderInUse?: (path: string) => boolean;
   moveToTrash?: (path: string) => void;
@@ -294,6 +296,7 @@ export interface ChatRuntimeOptions {
   onEvent?: (event: ChatRuntimeEvent) => void;
   /** Gives a turn access to the built-in agent tools; null when they are off. */
   agentTools?: {
+    isAwaiting?(id: string): boolean;
     open(context: ToolCaller): AgentToolsConnection | null;
   };
 }
@@ -1028,6 +1031,7 @@ export class ChatRuntimeManager {
       } else {
         delete sanitized.restartRecovery;
       }
+      if (sess.status !== sanitized.status) sanitized.sidebarOutcome = "failed";
       this.sessions.set(sanitized.sessionId, sanitized);
     }
   }
@@ -1386,6 +1390,18 @@ export class ChatRuntimeManager {
 
   private emit(event: ChatRuntimeEvent): void {
     this.options.onEvent?.(event);
+  }
+
+  async markResultSeen(id: string): Promise<void> {
+    while (this.moving.has(id)) await this.moving.get(id);
+    if (this.deleting.has(id) || this.disposed) return;
+    const state = this.sessions.get(id);
+    if (!state || state.sidebarOutcome !== "done") return;
+    delete state.sidebarOutcome;
+    this.bumpRevision(state);
+    // Do not reorder the sidebar when a user reads a result.
+    void this.persistSession(state).catch(() => console.warn("Could not save chat read state"));
+    this.emit({ type: "chat_session_updated", session: cloneState(state) });
   }
 
   listSessions(): ChatSessionState[] {
@@ -1958,6 +1974,7 @@ export class ChatRuntimeManager {
     this.applySettings(state, { mode, model, reasoningEffort });
     delete state.errorAccountLabel;
     state.status = "running";
+    delete state.sidebarOutcome;
     state.activeTurnId = turnId;
     state.quotaWait = null;
     state.error = null;
@@ -2039,6 +2056,7 @@ export class ChatRuntimeManager {
     saved();
 
     if (run.cancelled) {
+      if (run.cancelReason === "daemon_restart") state.sidebarOutcome = "failed";
       state.status = "idle";
       state.activeTurnId = null;
       state.quotaWait = null;
@@ -2075,6 +2093,13 @@ export class ChatRuntimeManager {
       state!.quotaWait = null;
       finalizeUnfinishedToolCalls([assistantMessage]);
       if (run.cancelled && run.cancelReason === "daemon_restart") assistantMessage.interrupted = true;
+      if (run.cancelled) {
+        if (run.cancelReason === "daemon_restart") state!.sidebarOutcome = "failed";
+      } else if (state!.status === "idle") {
+        if (this.options.agentTools?.isAwaiting?.(sessionId)) state!.sidebarOutcome = "waiting";
+        else if (asksForReply(assistantMessage.text)) state!.sidebarOutcome = "needs_input";
+        else if (!this.options.isOnScreen?.(sessionId)) state!.sidebarOutcome = "done";
+      }
       state!.activeTurnId = null;
       state!.updatedAt = new Date().toISOString();
       this.bumpRevision(state!);
