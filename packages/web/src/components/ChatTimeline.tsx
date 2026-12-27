@@ -54,6 +54,7 @@ import { MarkdownContent } from "./MarkdownContent";
 import { OlderMessages } from "./OlderMessages";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
 import { revealMessage, transcripts } from "./transcript-find";
+import { createBottomScrollController, isAtBottom, type BottomScrollController } from "./scroll-on-send";
 
 export interface ChatTimelineProps {
   usageAccount?: (provider: ChatSessionState["provider"]) => string | null | undefined;
@@ -206,9 +207,15 @@ export function ChatTimeline({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const { replies, pending: unanswered } = useMemo(() => conversation(session.messages), [session.messages]);
   const pendingKey = JSON.stringify([...unanswered.keys()]);
-  const stickToBottomRef = useRef(true);
-  // Where the chat last put itself.
-  const putTopRef = useRef(0);
+  const scrollCtrlRef = useRef<BottomScrollController | null>(null);
+  if (!scrollCtrlRef.current) {
+    scrollCtrlRef.current = createBottomScrollController({
+      getElement: () => scrollRef.current,
+      onShowJumpChange: setShowJumpBottom,
+    });
+  }
+  const scrollCtrl = scrollCtrlRef.current;
+  const [sendScrollSeq, setSendScrollSeq] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -224,7 +231,7 @@ export function ChatTimeline({
     const el = scrollRef.current;
     if (!el || front === shownFrontRef.current) return;
     shownFrontRef.current = front;
-    if (!stickToBottomRef.current) el.scrollTop = el.scrollHeight - fromEndRef.current;
+    if (!scrollCtrl.isSticking()) el.scrollTop = el.scrollHeight - fromEndRef.current;
   }, [front]);
 
   const [loadedOlder, setLoadedOlder] = useState(false);
@@ -243,9 +250,7 @@ export function ChatTimeline({
     const clear = revealMessage(el, messageId, query, scroll);
     if (scroll) {
       // A match further up stays on show: neither a reply nor an earlier page pulls the chat away.
-      stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-      putTopRef.current = -1;
-      setShowJumpBottom(!stickToBottomRef.current);
+      scrollCtrl.setSticking(isAtBottom(el), -1);
     }
     return clear;
   }, []);
@@ -263,14 +268,8 @@ export function ChatTimeline({
   useEffect(() => () => transcripts.remove(session.sessionId, reveal), [session.sessionId, reveal]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
-    const el = scrollRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
-    // A glide is still where it started, which the reader may jump back to.
-    putTopRef.current = behavior === "auto" ? el.scrollTop : -1;
-    stickToBottomRef.current = true;
-    setShowJumpBottom(false);
-  }, []);
+    scrollCtrl.scrollToBottom(behavior);
+  }, [scrollCtrl]);
 
   const composing = useRef(false);
   composing.current = Boolean(draftText(draft).trim());
@@ -278,9 +277,7 @@ export function ChatTimeline({
   // Auto-follow streaming output only while user is anchored near bottom
   const lastMsgTextLen = replyLength(session.messages);
   useEffect(() => {
-    if (stickToBottomRef.current && !composing.current) {
-      scrollToBottom("auto");
-    }
+    scrollCtrl.followIfSticking(composing.current);
   }, [
     session.sessionId,
     session.messages.length,
@@ -289,23 +286,29 @@ export function ChatTimeline({
     session.pendingPermissions.length,
     session.accountSwitches?.length,
     session.quotaWait?.waitToken,
-    scrollToBottom,
+    scrollCtrl,
   ]);
+
+  useEffect(() => {
+    if (sendScrollSeq > 0 && scrollCtrl.isSticking()) {
+      scrollCtrl.scrollToBottom("auto");
+    }
+  }, [sendScrollSeq, scrollCtrl]);
 
   // The timeline gets shorter when the header or composer wraps, which would hide its last item
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current && !composing.current) scrollToBottom("auto");
+      scrollCtrl.followIfSticking(composing.current);
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [scrollToBottom]);
+  }, [scrollCtrl]);
 
   const followCards = useCallback(() => {
-    if (stickToBottomRef.current && !composing.current) scrollToBottom("auto");
-  }, [scrollToBottom]);
+    scrollCtrl.followIfSticking(composing.current);
+  }, [scrollCtrl]);
 
   // A file dropped outside the chat would otherwise replace the app with the file.
   useEffect(() => {
@@ -329,16 +332,7 @@ export function ChatTimeline({
     if (sent.length) attachmentDrafts.release(session.sessionId, sent);
   }, [session.sessionId, session.messages, session.queue]);
 
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const atBottom = distance < 80;
-    // Its own scroll can be heard after more has arrived, which is not the reader leaving.
-    if (!atBottom && el.scrollTop === putTopRef.current) return;
-    stickToBottomRef.current = atBottom;
-    setShowJumpBottom(!atBottom);
-  };
+  const handleScroll = () => scrollCtrl.handleScroll();
 
   const isRunning =
     session.status === "running" || session.status === "waiting_permission" || submitting;
@@ -471,6 +465,7 @@ export function ChatTimeline({
         { status: session.status, ...seen },
         behavior,
       );
+      const follow = scrollCtrl.onTurnSubmitStart(turn);
       await onSendTurn(turn);
       // A follow-up to a running reply carries no choice, which therefore stays held.
       if (turn.mode !== undefined) {
@@ -485,10 +480,20 @@ export function ChatTimeline({
         sending.map((item) => item.id),
       );
       setListOpenFor(null);
-      stickToBottomRef.current = true;
+      if (follow && scrollCtrl.onTurnSubmitSettled(turn)) {
+        setSendScrollSeq((n) => n + 1);
+      }
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleFollowUp = async (action: FollowUpAction) => {
+    const ok = await onFollowUp(action);
+    if (scrollCtrl.onFollowUpSettled(action, ok)) {
+      setSendScrollSeq((n) => n + 1);
+    }
+    return ok;
   };
 
   const handleCancel = async () => {
@@ -816,7 +821,7 @@ export function ChatTimeline({
             queue={queue}
             paused={session.queuePaused === true}
             busy={busy}
-            onAction={onFollowUp}
+            onAction={handleFollowUp}
           />
         )}
 
