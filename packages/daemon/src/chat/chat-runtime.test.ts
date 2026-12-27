@@ -992,3 +992,120 @@ rl.on("line", () => {
     expect(freshState?.messages[0]?.text).toBe(wrappedPrompt);
   });
 });
+
+describe("automatic chat titles", () => {
+  async function fixture() {
+    const dir = await makeTempDir("gomsoon-naming-");
+    const command = await writeFakeCli(dir, "fake.mjs", `
+      console.log(JSON.stringify({type: "ai-title", aiTitle: "Native task"}));
+      console.log(JSON.stringify({type: "result", subtype: "success", is_error: false}));
+    `);
+    return {
+      homeDir: join(dir, "home"),
+      getConfig: () => DaemonConfigSchema.parse({ providers: { claude: { command } } }),
+      resolveWorkspace: (id: string) => ({
+        id, name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      }),
+    };
+  }
+
+  it("defers a command-only turn until the first task and cancels late titles on archive", async () => {
+    const config = await fixture();
+    let complete!: (value: { title: string }) => void;
+    const pending = new Promise<{ title: string }>((resolve) => { complete = resolve; });
+    const generateNames = vi.fn((_provider: string, _launch: unknown, _prompt: string, _signal: AbortSignal) => pending);
+    const runtime = await ChatRuntimeManager.create({ ...config, generateNames });
+    runtimes.push(runtime);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "/interview-me /grill-me" });
+    await runtime.waitForIdle(sessionId);
+    expect(runtime.peekSession(sessionId)?.title).toBe("New chat");
+    expect(generateNames).not.toHaveBeenCalled();
+    await runtime.sendTurn(sessionId, { prompt: "Fix login" });
+    await runtime.waitForIdle(sessionId);
+    expect(generateNames).toHaveBeenCalledOnce();
+    await runtime.archiveSession(sessionId);
+    expect(generateNames.mock.calls[0]![3].aborted).toBe(true);
+    await runtime.unarchiveSession(sessionId);
+    complete({ title: "Stale" });
+    await pending;
+    expect(runtime.peekSession(sessionId)?.title).not.toBe("Stale");
+  });
+
+  it("protects a legacy custom title even when the first message names a branch", async () => {
+    const config = await fixture();
+    const runtime = await ChatRuntimeManager.create(config);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws", provider: "claude", title: "Saved" });
+    await runtime.dispose();
+    const file = join(config.homeDir, "chat-sessions", sessionId + ".json");
+    const legacy = JSON.parse(await readFile(file, "utf8"));
+    delete legacy.titleSource;
+    await writeFile(file, JSON.stringify(legacy));
+    const generateNames = vi.fn(async () => ({ title: "Generated", branch: "fix-login" }));
+    const reopened = await ChatRuntimeManager.create({
+      ...config, generateNames,
+      resolveWorkspace: (id) => ({ ...config.resolveWorkspace(id), pendingBranch: "initial" }),
+      prepareBranchNaming: async () => (generate) => { void generate(new AbortController().signal); },
+    });
+    runtimes.push(reopened);
+    await reopened.sendTurn(sessionId, { prompt: "Fix login" });
+    await reopened.waitForIdle(sessionId);
+    expect(generateNames).toHaveBeenCalledOnce();
+    expect(await reopened.setSessionTitle(sessionId, "#123 Fix login", true)).toBe(false);
+    expect(reopened.peekSession(sessionId)?.title).toBe("Saved");
+  });
+
+  it("uses a provider title on failure without retrying on the next turn", async () => {
+    const generateNames = vi.fn(async () => { throw new Error("unavailable"); });
+    const runtime = await ChatRuntimeManager.create({ ...await fixture(), generateNames });
+    runtimes.push(runtime);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "/interview-me /grill-me\nFix login" });
+    await runtime.waitForIdle(sessionId);
+    expect(runtime.peekSession(sessionId)?.title).toBe("Native task");
+    await runtime.sendTurn(sessionId, { prompt: "continue" });
+    await runtime.waitForIdle(sessionId);
+    expect(generateNames).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a ticket title across a late generation and restart", async () => {
+    const config = await fixture();
+    let resolve!: (result: { title: string }) => void;
+    const pending = new Promise<{ title: string }>((done) => { resolve = done; });
+    const runtime = await ChatRuntimeManager.create({ ...config, generateNames: () => pending });
+    runtimes.push(runtime);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "/interview-me /grill-me\nFix login" });
+    await runtime.waitForIdle(sessionId);
+    await runtime.setSessionTitle(sessionId, "#42 Fix login", true);
+    resolve({ title: "Too late" });
+    await pending;
+    await runtime.dispose();
+    const reopened = await ChatRuntimeManager.create(config);
+    runtimes.push(reopened);
+    expect(reopened.peekSession(sessionId)).toMatchObject({ title: "#42 Fix login", titleSource: "ticket" });
+  });
+
+  it("migrates old prompt titles on disk without changing their history or order", async () => {
+    const config = await fixture();
+    const runtime = await ChatRuntimeManager.create(config);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "Fix login" });
+    await runtime.waitForIdle(sessionId);
+    await runtime.dispose();
+    const file = join(config.homeDir, "chat-sessions", sessionId + ".json");
+    const legacy = JSON.parse(await readFile(file, "utf8"));
+    delete legacy.titleSource;
+    legacy.title = "Fix login";
+    await writeFile(file, JSON.stringify(legacy));
+    const generateNames = vi.fn(async () => ({ title: "Repair login" }));
+    const reopened = await ChatRuntimeManager.create({ ...config, generateNames });
+    runtimes.push(reopened);
+    await vi.waitFor(() => expect(reopened.peekSession(sessionId)?.title).toBe("Repair login"));
+    await reopened.dispose();
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+      title: "Repair login", updatedAt: legacy.updatedAt, messages: legacy.messages,
+    });
+    expect(generateNames).toHaveBeenCalledOnce();
+  });
+});

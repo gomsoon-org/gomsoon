@@ -351,6 +351,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const harness = await start(
       (logFile) => `
 import { appendFileSync, readFileSync } from "node:fs";
+if (process.argv.includes("--ephemeral")) process.exit(0); // Standalone naming process.
 appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args: process.argv.slice(2), prompt: readFileSync(0, "utf8") }) + "\\n");
 console.log(JSON.stringify({ type: "thread.started", thread_id: "thread-exec-1" }));
 console.log(JSON.stringify({ type: "turn.completed" }));
