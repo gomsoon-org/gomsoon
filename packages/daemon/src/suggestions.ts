@@ -54,7 +54,7 @@ async function addCommands(
 }
 
 /** Project entries win. A personal skill may be linked to a shared installation. */
-export async function commands(cwd: string, provider: ChatSessionProvider, roots: AccountRoots) {
+export async function commands(cwd: string | null, provider: ChatSessionProvider, roots: AccountRoots) {
   const sources: Record<ChatSessionProvider, CommandSource> = {
     claude: {
       project: [".claude"], user: [roots.claudeDir],
@@ -77,7 +77,7 @@ export async function commands(cwd: string, provider: ChatSessionProvider, roots
   const byName = new Map<string, PromptSuggestion>();
   const isDirectory = async (path: string) => (await lstat(path).catch(() => null))?.isDirectory();
   const locations = [
-    ...source.project.map(dir => ({ root: join(cwd, dir), personal: false })),
+    ...(cwd ? source.project.map(dir => ({ root: join(cwd, dir), personal: false })) : []),
     ...source.user.map(root => ({ root, personal: true })),
   ];
   for (const { root, personal } of locations) {

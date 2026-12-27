@@ -245,3 +245,26 @@ it("restores sent files alongside a draft without uploading or deleting them", a
   expect(states(drafts)).toEqual(["draft.pdf:done"]);
   expect(removed).toEqual([]);
 });
+
+it("stages files locally for unsent drafts and uploads them when the session is created", async () => {
+  const { drafts, uploaded, removed } = setup();
+  drafts.add("draft:ws-1:worktree", [file("a.pdf"), file("b.pdf")], { deferUpload: true });
+  await drafts.idle();
+  expect(states(drafts, "draft:ws-1:worktree")).toEqual(["a.pdf:done", "b.pdf:done"]);
+  expect(uploaded).toEqual([]);
+
+  const firstId = drafts.items("draft:ws-1:worktree")[0]!.id;
+  drafts.remove("draft:ws-1:worktree", firstId);
+  expect(removed).toEqual([]);
+  expect(states(drafts, "draft:ws-1:worktree")).toEqual(["b.pdf:done"]);
+
+  const uploadedIds = await drafts.uploadDeferred("draft:ws-1:worktree", "real-session-1", [
+    drafts.items("draft:ws-1:worktree")[0]!.id,
+  ]);
+  expect(uploadedIds).toHaveLength(1);
+  expect(uploaded.map((item) => item.name)).toEqual(["b.pdf"]);
+  // Moving uploaded files transfers them to the real session and clears the draft key.
+  drafts.moveUploaded("draft:ws-1:worktree", "real-session-1", uploadedIds);
+  expect(drafts.items("draft:ws-1:worktree")).toEqual([]);
+  expect(states(drafts, "real-session-1")).toEqual(["b.pdf:done"]);
+});

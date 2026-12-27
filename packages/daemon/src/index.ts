@@ -1084,6 +1084,26 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     }
 
+    if (method === "GET" && pathname === "/api/suggestions") {
+      const workspaceId = url.searchParams.get("workspaceId");
+      let cwd: string | null = null;
+      if (workspaceId) {
+        const workspace = sessionImportService.listWorkspaces().find((w) => w.id === workspaceId && !w.archivedAt);
+        if (!workspace) return { status: 404, body: { error: "workspace_not_found" } };
+        cwd = workspace.cwd;
+      }
+      const kind = url.searchParams.get("kind");
+      const provider = ChatSessionProviderSchema.safeParse(url.searchParams.get("provider"));
+      if (kind === "slash" && provider.success) {
+        return { status: 200, body: { items: await commands(cwd, provider.data, suggestionRoots) } };
+      }
+      if (kind === "file") {
+        const items = cwd ? await suggestFiles(cwd, url.searchParams.get("q") ?? "") : [];
+        return { status: 200, body: { items } };
+      }
+      return { status: 400, body: { error: "invalid_suggestion_request" } };
+    }
+
     const suggestions = /^\/api\/chat\/sessions\/([^/]+)\/suggestions$/.exec(pathname);
     if (method === "GET" && suggestions) {
       const session = chatRuntime.peekSession(safeDecodePathParam(suggestions[1]!));

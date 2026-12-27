@@ -15,6 +15,7 @@ import {
   normalizeRelayWebSocketBaseUrl,
   parsePairingUri,
   type ChatSessionProvider,
+  type ChatSessionState,
   type ImportedSessionRecord,
   type NativeSessionProvider,
   type NativeSessionsListResponse,
@@ -31,7 +32,15 @@ import {
 } from "@gomsoon/protocol";
 import { computePublicKeyFingerprint } from "@gomsoon/relay/e2ee";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { OutgoingTurn } from "./lib/provider-switch";
+import { heldChoices, type OutgoingTurn } from "./lib/provider-switch";
+import {
+  applyDraftSettings,
+  createPendingDraft,
+  pendingDraftToSession,
+  sendPendingDraft,
+  type DraftSendFailureContext,
+  type PendingChatDraft,
+} from "./lib/pending-draft";
 import type { FollowUpAction } from "./lib/follow-ups";
 import { DeleteChatDialog } from "./components/DeleteChatDialog";
 import { createAccountsStore } from "./accounts/accounts-store";
@@ -249,6 +258,11 @@ export function App() {
 
   const [sessionLoading, setSessionLoading] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<PendingChatDraft | null>(null);
+  const pendingDraftRef = useRef<PendingChatDraft | null>(null);
+  pendingDraftRef.current = pendingDraft;
+  const draftSendingKeysRef = useRef(new Set<string>());
+  const preserveErrorForRef = useRef<string | null>(null);
 
   const [addWsOpen, setAddWsOpen] = useState(false);
   const [pendingMove, setPendingMove] = useState<string | null>(null);
@@ -533,16 +547,38 @@ export function App() {
     [sidebarController.catalog.workspaces, selectedSessionId],
   );
 
+  const draftWorkspace = useMemo<WorkspaceRecord | null>(() => {
+    if (!pendingDraft) return null;
+    if (pendingDraft.workspaceId === null) {
+      const now = new Date().toISOString();
+      return { id: "recents", name: "Recents", cwd: "", createdAt: now, updatedAt: now };
+    }
+    return workspaces.find((w) => w.id === pendingDraft.workspaceId && !w.archivedAt) ?? null;
+  }, [pendingDraft, workspaces]);
+
+  const draftSession = useMemo(
+    () => (pendingDraft && draftWorkspace ? pendingDraftToSession(pendingDraft, draftWorkspace) : null),
+    [pendingDraft, draftWorkspace],
+  );
+
+  useEffect(() => {
+    if (!pendingDraft?.workspaceId || !workspaces.length) return;
+    if (!workspaces.some((w) => w.id === pendingDraft.workspaceId && !w.archivedAt)) {
+      setPendingDraft(null);
+    }
+  }, [pendingDraft, workspaces]);
+
   const team = useTeam(
     workspaces.filter(w => !w.archivedAt),
-    workspaces.find(w => !w.archivedAt && w.id === (selectedWorkspace?.id ?? activeCatalogWorkspace?.id)) ?? null,
+    workspaces.find(w => !w.archivedAt && w.id === ((pendingDraft?.workspaceId !== null ? draftWorkspace?.id : null) ?? selectedWorkspace?.id ?? activeCatalogWorkspace?.id)) ?? null,
     !nativeMobile && activeRemoteHost === null && activeView === "workspace",
   );
 
-  const handleSelectWorkspace = useCallback(
-    () => selectPersonal(team.leaveRoom, setActiveView),
-    [team.leaveRoom],
-  );
+  const handleSelectWorkspace = useCallback(() => {
+    setPendingDraft(null);
+    setSendError(null);
+    selectPersonal(team.leaveRoom, setActiveView);
+  }, [team.leaveRoom]);
 
   const loadStateFromHttp = useCallback(async () => {
     // A paired Mac's hello brings all of this, and its changes are sent as they happen.
@@ -595,6 +631,7 @@ export function App() {
       setAdding(false);
       setNewWsPath("");
       setNewWsError(null);
+      setPendingDraft(null);
       setDraftsBySession({});
       deletePreviewSeq.current += 1;
       daemonBootIdRef.current = null;
@@ -936,7 +973,11 @@ export function App() {
     }
     let cancelled = false;
     setSessionLoading(true);
-    setSendError(null);
+    if (preserveErrorForRef.current === hydratableSessionId) {
+      preserveErrorForRef.current = null;
+    } else {
+      setSendError(null);
+    }
     fetchChatSession(hydratableSessionId)
       .then((hydrated) => {
         if (cancelled) return;
@@ -1060,6 +1101,23 @@ export function App() {
     setBanner({ kind: "info", text: `Moved "${moved.title}".` });
   }, [chatSessionsMap]);
 
+  const openPendingDraft = useCallback(
+    (workspaceId: string | null, newWorktreeOnSend?: true) => {
+      setSendError(null);
+      setPendingDraft(
+        createPendingDraft({
+          workspaceId,
+          newWorktreeOnSend,
+          hostKey: activeHostKeyRef.current,
+          provider: chatProvider,
+          ...newChatSettings(chatProvider, catalogOf(chatProvider)),
+        }),
+      );
+      selectPersonal(team.leaveRoom, setActiveView);
+    },
+    [chatProvider, catalogOf, team.leaveRoom],
+  );
+
   const handleAddWorkspace = useCallback(async () => {
     const cwd = newWsPath.trim();
     if (!folderPath(cwd) || adding) return;
@@ -1078,46 +1136,109 @@ export function App() {
         await loadStateFromHttp();
         return;
       }
-      const createdChat = await createChatSession({
-        workspaceId: workspace.id,
-        newWorktreeOnSend: workspace.git?.root && !workspace.git.linked ? true : undefined,
-        provider: chatProvider,
-        ...newChatSettings(chatProvider, catalogOf(chatProvider)),
-      });
-      if (host !== hostGenerationRef.current) return;
-      setChatSessionsMap((prev) => ({ ...prev, [createdChat.sessionId]: createdChat }));
-      sidebarController.selectWorkspace(createdChat.sessionId);
-      handleSelectWorkspace();
+      const worktreeOnSend = workspace.git?.root && !workspace.git.linked ? true : undefined;
+      setWorkspaces((prev) => (prev.some((w) => w.id === workspace.id) ? prev : [...prev, workspace]));
       setNewWsPath("");
       setAddWsOpen(false);
+      openPendingDraft(workspace.id, worktreeOnSend);
       await loadStateFromHttp();
     } catch (err) {
       if (host === hostGenerationRef.current) setNewWsError(err instanceof Error ? err.message : String(err));
     } finally {
       if (host === hostGenerationRef.current) setAdding(false);
     }
-  }, [pendingMove, moveChat, adding, newWsPath, chatProvider, catalogOf, loadStateFromHttp, sidebarController, handleSelectWorkspace]);
+  }, [pendingMove, moveChat, adding, newWsPath, openPendingDraft, loadStateFromHttp, sidebarController]);
 
-  const handleNewChatInWorkspace = useCallback(
-    async (workspaceId: string | null, newWorktreeOnSend?: true) => {
+  const handleChangeDraftSettings = useCallback(
+    async (change: UpdateChatSettingsRequest) => {
+      if (!pendingDraft) return;
+      setSendError(null);
+      rememberChoice(pendingDraft.provider, change);
+      setPendingDraft((prev) => (prev ? applyDraftSettings(prev, change) : prev));
+    },
+    [pendingDraft],
+  );
+
+  const handleSendDraftTurn = useCallback(
+    async (input: OutgoingTurn) => {
+      const draft = pendingDraftRef.current;
+      if (!draft) throw new Error("No active draft to send.");
+      if (draftSendingKeysRef.current.has(draft.key)) {
+        throw new Error("Sending this draft is already in progress.");
+      }
+      const host = hostGenerationRef.current;
+      draftSendingKeysRef.current.add(draft.key);
+      setSendError(null);
+      const clientRequestId = failedSends.requestId(draft.key, input);
       try {
-        const created = await createChatSession({
-          newWorktreeOnSend,
-          workspaceId,
-          provider: chatProvider,
-          ...newChatSettings(chatProvider, catalogOf(chatProvider)),
-        });
-        setChatSessionsMap((prev) => ({ ...prev, [created.sessionId]: created }));
-        sidebarController.selectWorkspace(created.sessionId);
-        handleSelectWorkspace();
+        const result = await sendPendingDraft(
+          draft,
+          input,
+          {
+            createSession: createChatSession,
+            uploadDeferred: (key, sessionId, ids) => attachmentDrafts.uploadDeferred(key, sessionId, ids),
+            sendTurn: (sessionId, req) =>
+              sendChatTurn(sessionId, req).catch((err) => {
+                if (!(err instanceof UnreadableChatError)) throw err;
+                setUnreadable([sessionId], true);
+                return null;
+              }),
+            fetchSession: fetchChatSession,
+            deleteSession: deleteChat,
+          },
+          clientRequestId,
+        );
+        if (host !== hostGenerationRef.current) return;
+        failedSends.succeeded(draft.key);
+        if (input.provider) {
+          const { provider, mode, model, reasoningEffort } = input;
+          rememberChoice(provider, { ...(input.modePicked ? { mode } : {}), model, reasoningEffort });
+          chooseProvider(provider);
+        }
+        heldChoices.delete(draft.key);
+        setDraftsBySession((prev) =>
+          withoutSentDraft(prev, draft.key, input.prompt, input.provider ?? input.seen.provider),
+        );
+        const finalSession = result.session ?? result.created;
+        setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, finalSession));
+        if (pendingDraftRef.current?.key === draft.key) {
+          setPendingDraft(null);
+          sidebarController.selectWorkspace(finalSession.sessionId);
+          selectPersonal(team.leaveRoom, setActiveView);
+        }
       } catch (err) {
-        setBanner({
-          kind: "error",
-          text: `Failed to start chat: ${err instanceof Error ? err.message : String(err)}`,
-        });
+        if (host !== hostGenerationRef.current) return;
+        const failure =
+          err instanceof Error && "createdSession" in err
+            ? (err as unknown as DraftSendFailureContext)
+            : undefined;
+        if (failure?.createdSession) {
+          const created = failure.createdSession;
+          failedSends.succeeded(draft.key);
+          failedSends.failed(created.sessionId, failure.normalizedTurn, clientRequestId);
+          heldChoices.delete(draft.key);
+          attachmentDrafts.moveUploaded(draft.key, created.sessionId, failure.uploadedAttachmentIds);
+          setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, created));
+          setDraftsBySession((prev) => {
+            const { [draft.key]: text, ...rest } = prev;
+            return text !== undefined ? { ...rest, [created.sessionId]: text } : rest;
+          });
+          preserveErrorForRef.current = created.sessionId;
+          if (pendingDraftRef.current?.key === draft.key) {
+            setPendingDraft(null);
+            sidebarController.selectWorkspace(created.sessionId);
+            selectPersonal(team.leaveRoom, setActiveView);
+          }
+        } else {
+          failedSends.failed(draft.key, input, clientRequestId);
+        }
+        setSendError(err instanceof Error ? err.message : String(err));
+        throw err;
+      } finally {
+        draftSendingKeysRef.current.delete(draft.key);
       }
     },
-    [chatProvider, catalogOf, sidebarController, handleSelectWorkspace],
+    [chooseProvider, failedSends, setUnreadable, sidebarController, team.leaveRoom],
   );
 
   // One request per chat at a time, so an earlier change cannot arrive after a later one.
@@ -1343,7 +1464,7 @@ export function App() {
   }, [openPluginScreen, handleOpenRunChat]);
 
   usePresence(
-    activeView === "workspace" ? selectedSessionId : null,
+    activeView === "workspace" && !draftSession ? selectedSessionId : null,
     (chatId) => {
       thisPhone?.lookAt(chatId);
       return wsClientRef.current?.send({ type: "client_presence", chatId }) ?? false;
@@ -1457,7 +1578,7 @@ export function App() {
   const worktrees = useWorktreeDialogs({
     workspaces,
     providerPicker,
-    openChat: handleNewChatInWorkspace,
+    openChat: async (id) => openPendingDraft(id),
     reload: loadStateFromHttp,
     notify: setBanner,
   });
@@ -1532,12 +1653,12 @@ export function App() {
             }
           });
       }}
-      onNewChat={() => void handleNewChatInWorkspace(null)}
+      onNewChat={() => openPendingDraft(null)}
       onArchiveChat={archiveTask}
       onDeleteChat={openDeletion}
-      onNewChatInProject={(projectId) => void handleNewChatInWorkspace(projectId)}
+      onNewChatInProject={(projectId) => openPendingDraft(projectId)}
       places={worktrees.places}
-      onNewWorktreeChat={(id) => void handleNewChatInWorkspace(id, true)}
+      onNewWorktreeChat={(id) => openPendingDraft(id, true)}
       onNewWorktree={worktrees.openNewWorktree}
       onRemoveProject={archives.preview}
       onRestoreWorkspace={handleRestoreSession}
@@ -1548,6 +1669,7 @@ export function App() {
       onOpenSchedules={handleOpenSchedules}
       schedulesActive={activeView === "schedules"}
       pluginScreenActive={activeView === "plugin"}
+      draftActive={activeView === "workspace" && draftSession !== null}
       pluginDestinations={
         <>
           {resumeLater && recoverable.length > 0 && (
@@ -1668,7 +1790,7 @@ export function App() {
           <main className="app-main">
             {team.panel}
             {team.chat ?? (<>
-            {team.trigger && !(selectedWorkspace && selectedLiveSession) && (
+            {team.trigger && !((draftWorkspace && draftSession) || (selectedWorkspace && selectedLiveSession)) && (
               <div className="team-launch">{team.trigger}</div>
             )}
             {banner && (
@@ -1692,7 +1814,7 @@ export function App() {
               </div>
             )}
 
-            {activeView === "workspace" && selectedSessionId && archivedAt && (
+            {activeView === "workspace" && !draftSession && selectedSessionId && archivedAt && (
               <div className="gm-banner info" style={{ margin: "10px 14px 0" }}>
                 {desktopSidebarCollapsed && !isMobileViewport && <button className="gm-ghost-btn"
                   onClick={() => setDesktopSidebarCollapsed(false)}>Show sidebar</button>}
@@ -1729,6 +1851,47 @@ export function App() {
                 catalogs={providerCatalogs}
                 chats={chatSessionsMap}
                 onOpenChat={handleOpenRunChat}
+              />
+            ) : draftWorkspace && draftSession ? (
+              <WorkspaceWorkbench
+                key={JSON.stringify([hostKey, draftSession.sessionId])}
+                hostKey={hostKey}
+                teamAction={team.trigger}
+                workspace={draftWorkspace}
+                privateFolder={pendingDraft?.workspaceId === null}
+                isMobileViewport={isMobileViewport}
+                session={draftSession}
+                isDraft
+                catalogs={providerCatalogs}
+                draft={draftsBySession[draftSession.sessionId] ?? ""}
+                onDraftChange={(val) =>
+                  setDraftsBySession((prev) => ({
+                    ...prev,
+                    [draftSession.sessionId]: val,
+                  }))
+                }
+                sessionLoading={false}
+                sendError={sendError}
+                wsClient={wsClientRef.current}
+                wsConnected={wsConnected}
+                connectionReady={connectionSettled}
+                unreadable={false}
+                onReloadChat={async () => null}
+                onRewind={undefined}
+                onLoadOlder={async () => undefined}
+                terminals={terminals}
+                subscribeTerminalEvents={subscribeTerminalEvents}
+                onSendTurn={handleSendDraftTurn}
+                onFollowUp={async () => false}
+                onChangeSettings={handleChangeDraftSettings}
+                onCancelTurn={async () => undefined}
+                onRespondPermission={async () => undefined}
+                accountsStore={accountsStore}
+                isRemoteHost={activeRemoteHost !== null}
+                onOpenAccountSettings={handleOpenAccountSettings}
+                isImported={false}
+                sidebarCollapsed={desktopSidebarCollapsed}
+                onToggleSidebar={() => setDesktopSidebarCollapsed((v) => !v)}
               />
             ) : archivedAt && selectedLiveSession ? (
               <ChatTimeline key={selectedLiveSession.sessionId} session={{ ...selectedLiveSession, archivedAt }}

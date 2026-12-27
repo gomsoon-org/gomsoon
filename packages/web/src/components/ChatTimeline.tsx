@@ -55,6 +55,7 @@ import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWait
 export interface ChatTimelineProps {
   usageAccount?: (provider: ChatSessionState["provider"]) => string | null | undefined;
   session: ChatSessionState;
+  isDraft?: boolean;
   worktreeBase?: string | null;
   mainFolderAvailable?: boolean;
   /** What each provider's CLI reports. */
@@ -152,6 +153,7 @@ function PermissionCard({
 export function ChatTimeline({
   usageAccount,
   session,
+  isDraft = false,
   worktreeBase,
   mainFolderAvailable,
   catalogs,
@@ -193,7 +195,8 @@ export function ChatTimeline({
   const [dropping, setDropping] = useState(false);
   const { items: attachments, notice } = useAttachmentDrafts(session.sessionId);
   const listOpen = listOpenFor === session.sessionId && attachments.length > 0;
-  const addFiles = (files: File[]) => attachmentDrafts.add(session.sessionId, files);
+  const addFiles = (files: File[]) =>
+    attachmentDrafts.add(session.sessionId, files, isDraft ? { deferUpload: true } : undefined);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const { replies, pending: unanswered } = useMemo(() => conversation(session.messages), [session.messages]);
@@ -809,6 +812,7 @@ export function ChatTimeline({
           <PromptInput
             key={session.sessionId}
             sessionId={session.sessionId}
+            suggestionTarget={isDraft ? { workspaceId: session.projectId ?? null } : session.sessionId}
             provider={provider}
             textareaRef={textareaRef}
             draft={draft}
