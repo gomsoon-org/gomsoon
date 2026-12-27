@@ -64,6 +64,39 @@ export function Claim({
   );
 }
 
+export function Destination({
+  origin,
+  requester,
+  run,
+  purpose,
+  busy,
+  decide,
+}: {
+  origin: string;
+  requester: string;
+  run: string;
+  purpose: string;
+  busy?: boolean;
+  decide: (allow: boolean) => void;
+}) {
+  return (
+    <div className="team-row">
+      <b>{origin}</b>
+      <small>
+        Requested by {requester} · Run {run}
+      </small>
+      <div className="team-actions">
+        <button className="ws-btn danger" disabled={busy} onClick={() => decide(false)}>
+          Deny destination
+        </button>
+        <button className="ws-btn" disabled={busy || !purpose.trim()} onClick={() => decide(true)}>
+          Allow destination
+        </button>
+      </div>
+    </div>
+  );
+}
+
 async function loadAccess(share: string) {
   const events: TeamEvent[] = [];
   let after = 0;
@@ -360,30 +393,26 @@ export function MemberPanel({
             {origins
               .filter((o) => !access.allowed.includes(o.origin))
               .map((o) => (
-                <div className="team-row" key={o.origin}>
-                  <b>{o.origin}</b>
-                  <small>
-                    Requested by {access.people.find((p) => p.member === o.member)?.name ?? o.member} · Run {o.run}
-                  </small>
-                  <button
-                    className="ws-btn"
-                    disabled={busy || !purpose.trim()}
-                    onClick={() =>
-                      change(async () => {
-                        await owner(share, "grantOrigin", {
-                          op: "grant",
-                          origin: o.origin,
-                          policy: access.policy,
-                          purpose: purpose.trim(),
-                        });
-                        resolveOrigin(o.origin);
-                        setPurpose("");
-                      })
-                    }
-                  >
-                    Allow destination
-                  </button>
-                </div>
+                <Destination
+                  key={o.origin}
+                  origin={o.origin}
+                  requester={access.people.find((p) => p.member === o.member)?.name ?? o.member}
+                  run={o.run}
+                  purpose={purpose}
+                  busy={busy}
+                  decide={(allow) =>
+                    change(async () => {
+                      const asked = { origin: o.origin, policy: access.policy };
+                      await owner(
+                        share,
+                        "grantOrigin",
+                        allow ? { ...asked, op: "grant", purpose: purpose.trim() } : { ...asked, op: "dismiss" }
+                      );
+                      resolveOrigin(o.origin);
+                      if (allow) setPurpose("");
+                    })
+                  }
+                />
               ))}
             {access.allowed.map((origin) => (
               <div key={origin} className="team-row">

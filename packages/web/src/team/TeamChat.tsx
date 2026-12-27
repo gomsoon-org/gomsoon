@@ -26,6 +26,41 @@ import {
 } from "./state";
 
 type Act = (action: TeamRequest["action"], body: object) => void;
+
+/** What the author agrees to before a message goes on from files that changed, or that cannot be checked. */
+export function ChangeWarning({
+  warning,
+  cancel,
+  proceed,
+}: {
+  warning: Body<"context">;
+  cancel: () => void;
+  proceed: () => void;
+}) {
+  return (
+    <>
+      <p>
+        {warning.unreadable
+          ? "The record of which files this chat used cannot be read, so changes cannot be checked. Codex will be asked to read the project files again."
+          : "These files changed since this chat used them. Codex will be asked to read them again."}
+      </p>
+      {warning.paths.map((p) => (
+        <div className="team-row" key={p}>
+          {p}
+        </div>
+      ))}
+      <footer>
+        <button className="ws-btn" onClick={cancel}>
+          Cancel
+        </button>
+        <button className="ws-btn primary" onClick={proceed}>
+          {warning.unreadable ? "Continue and re-read" : "Continue"}
+        </button>
+      </footer>
+    </>
+  );
+}
+
 export function RunControls({
   run,
   member,
@@ -247,7 +282,7 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
       const generation = epoch.current;
       let checked = draft.checked;
       if (chat && checked === undefined) {
-        const answer = await teamRequest(session, "history", { of: "context", tree, chat });
+        const answer = await teamRequest(session, "history", { of: "context", tree, chat, recover: true });
         if (generation !== epoch.current) return;
         if (answer.type !== "context" || answer.body.member !== member) throw new Error("stale");
         const context = answer.body;
@@ -490,7 +525,9 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
                   : panel === "tasks"
                     ? tasks.length + " tasks running"
                     : panel === "warning"
-                      ? "Files changed"
+                      ? warning?.unreadable
+                        ? "Files cannot be checked"
+                        : "Files changed"
                       : panel === "create"
                         ? "New worktree"
                         : panel === "archive"
@@ -546,24 +583,7 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
                 </>
               )}
               {panel === "warning" && warning && (
-                <>
-                  <p>
-                    These files changed since this chat used them. Codex will be asked to read them again.
-                  </p>
-                  {warning.paths.map((p) => (
-                    <div className="team-row" key={p}>
-                      {p}
-                    </div>
-                  ))}
-                  <footer>
-                    <button className="ws-btn" onClick={hide}>
-                      Cancel
-                    </button>
-                    <button className="ws-btn primary" onClick={() => send(true)}>
-                      Continue
-                    </button>
-                  </footer>
-                </>
+                <ChangeWarning warning={warning} cancel={hide} proceed={() => send(true)} />
               )}
               {panel === "create" && (
                 <>

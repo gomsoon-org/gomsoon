@@ -2,12 +2,28 @@ import { expect, it } from "vitest";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { TeamEventSchema } from "@gomsoon/protocol";
 import { reduceTeam, shouldWarn } from "./state";
-import { RunControls } from "./TeamChat";
+import { ChangeWarning, RunControls } from "./TeamChat";
 
 it("warns once per relevant version", () => {
   expect(shouldWarn(null, "changed")).toBe(true);
   expect(shouldWarn("changed", "changed")).toBe(false);
   expect(shouldWarn("changed", null)).toBe(false);
+});
+
+it("says when earlier file records cannot be read, and asks before going on", () => {
+  const warned = (unreadable?: true) =>
+    render(
+      <ChangeWarning
+        warning={{ member: "sam", paths: [], version: "v", ...(unreadable ? { unreadable } : {}) }}
+        cancel={() => {}}
+        proceed={() => {}}
+      />
+    );
+  expect(warned(true)).toContain("cannot be read");
+  expect(warned(true)).toContain("read the project files again");
+  expect(warned(true)).toContain("Continue and re-read");
+  expect(warned()).toContain("These files changed since this chat used them");
+  expect(warned()).not.toContain("cannot be read");
 });
 
 const event = (seq: number, type: string, body: object) =>

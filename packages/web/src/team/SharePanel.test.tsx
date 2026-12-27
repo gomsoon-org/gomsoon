@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { canInvite, SharePanel, startSharing } from "./SharePanel";
 import { Account, Connection, JoinPanel, signInAction } from "./JoinPanel";
-import { Claim, roster } from "./MemberPanel";
+import { Claim, Destination, roster } from "./MemberPanel";
 import { covers, ownerIssue, issue, sendTeam, teamStatus, type Preview } from "./client";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -242,4 +242,29 @@ it("targets cancellation after submission and reports a late success", async () 
 it("offers a status retry for a missing desktop reply", async () => {
   vi.stubGlobal("gomsoonDesktop", {team:{call:async ()=>undefined}});
   await expect(teamStatus()).rejects.toThrow("unavailable");
+});
+
+it("lets the owner deny a waiting destination without giving it a purpose", () => {
+  const decisions: boolean[] = [];
+  const card = (purpose: string) => (
+    <Destination
+      origin="https://api.example.com"
+      requester="Sam"
+      run="run-1"
+      purpose={purpose}
+      decide={(allow) => decisions.push(allow)}
+    />
+  );
+  const html = render(card(""));
+  expect(html).toContain("Requested by Sam · Run run-1");
+  expect(html).toMatch(/<button class="ws-btn danger">Deny destination<\/button>/);
+  expect(html).toMatch(/<button class="ws-btn" disabled="">Allow destination<\/button>/);
+  const press = (label: string) => {
+    const find = (node: any): any => Array.isArray(node) ? node.map(find).find(Boolean)
+      : node?.props?.children === label ? node : node?.props && find(node.props.children);
+    find(Destination(card("Test data").props)).props.onClick();
+  };
+  press("Deny destination");
+  press("Allow destination");
+  expect(decisions).toEqual([false, true]);
 });

@@ -10,7 +10,7 @@ import {
 } from "@gomsoon/protocol";
 import { endedChanges, discardEnded, heldChange, type HeldChange } from "./conflicts.js";
 import { openAttachment, openDownload, openEnded, openHeld, type Download } from "./download.js";
-import { allowDestination, allowedDestinations } from "./egress.js";
+import { allowDestination, allowedDestinations, dismissDestination } from "./egress.js";
 import { approveInvite, cancelInvite, claimant, createInvite, rejectInvite } from "./enrollment.js";
 import { grantFile } from "./files.js";
 import { allHistory, chatPage, recordHistory, refreshHistory } from "./history.js";
@@ -151,7 +151,7 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
     case "history": {
       const { body } = request;
       if (body.of === "context") {
-        const context = await chatContext(actor, body.tree, body.chat);
+        const context = await chatContext(actor, body.tree, body.chat, undefined, body.recover);
         return void await reply("context", body.chat ? context : { ...context, latest: await lastSeq(actor) });
       }
       if (body.of === "chat") {
@@ -316,12 +316,16 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
         if ((committed(actor.share)?.fileGrants?.policy ?? 0) !== policy) throw new TeamError("stale");
         // Nothing is awaited from the owner check to the approval, which is made as it is called.
         if (!authorized(actor)) throw new TeamError("not_allowed");
+        if (op === "dismiss") {
+          if (!dismissDestination(actor.share, origin)) throw new TeamError("stale");
+          return accepted();
+        }
         await allowDestination(actor.share, origin, op === "grant").catch(() => {
           throw new TeamError("invalid");
         });
         return accepted();
       };
-      if (op === "withdraw") return taking(change);
+      if (op !== "grant") return taking(change);
       const granted = await granting(change);
       // Approvals last as long as the daemon: a repeat of an earlier one may name none.
       if (!allowedDestinations(actor.share).includes(origin)) throw new TeamError("stale");

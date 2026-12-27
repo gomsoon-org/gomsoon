@@ -1023,6 +1023,13 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     };
   };
 
+  /** A shared project's chats are put away and brought back for the whole team, by a team request only. */
+  const refuseSharedChat = (sessionId: string): void => {
+    const cwd = chatRuntime.peekSession(sessionId)?.cwd ??
+      sessionImportService.listImportedSessions({ includeArchived: true }).find((s) => s.id === sessionId)?.cwd;
+    if (cwd && sharing.blocks(cwd)) throw new ChatSharedError();
+  };
+
   /** Workspaces, chat, diffs, and terminals: the same routes for local HTTP and paired devices. */
   const handleAgentApi = async (
     method: string,
@@ -1178,6 +1185,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (!chatRuntime.peekSession(sessionId)) {
         return { status: 404, body: { error: "chat_session_not_found" } };
       }
+      refuseSharedChat(sessionId);
       await chatRuntime.unarchiveSession(sessionId);
       return { status: 200, body: { session: viewSession(chatRuntime.peekSession(sessionId)!) } };
     }
@@ -1557,6 +1565,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (!isImported) {
         return { status: 404, body: { error: "session_not_found" } };
       }
+      refuseSharedChat(sessionId);
       const updated = await agentTools.setImportedArchived(sessionId, action === "archive");
       if (!updated) {
         return { status: 404, body: { error: "session_not_found" } };
@@ -2899,6 +2908,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (method === "POST" && archiveMatch) {
       const sessionId = safeDecodePathParam(archiveMatch[1]!);
       const action = archiveMatch[2];
+      refuseSharedChat(sessionId);
       const updated = await agentTools.setImportedArchived(sessionId, action === "archive");
       if (!updated) {
         sendJson(req, res, 404, { error: "session_not_found" });

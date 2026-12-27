@@ -36,7 +36,8 @@ export function publicationQueue(state: Readonly<TeamState>): string[] {
   const runs = new Map(state.runs?.map((run) => [run.id, run]));
   return state.completed.filter((id) => {
     const run = runs.get(id);
-    return run?.held === null && !!run.changed && published(state, id)?.state !== "applied";
+    // A plan changes nothing, whatever a record of it says.
+    return run?.mode !== "plan" && run?.held === null && !!run.changed && published(state, id)?.state !== "applied";
   });
 }
 

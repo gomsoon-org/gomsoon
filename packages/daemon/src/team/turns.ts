@@ -231,8 +231,14 @@ function related(events: TeamEvent[], chat: string): TeamEvent[] {
   });
 }
 
-/** Only the authenticated caller learns what changed. Fingerprints never enter public history. */
-export async function chatContext(actor: Actor, tree?: string, chat?: string, events?: TeamEvent[]) {
+/**
+ * Only the authenticated caller learns what changed. Fingerprints never enter public history.
+ * Records that cannot be read fail the whole check, unless the caller can `recover`: then the
+ * answer says so and its version names the loss, which a message has to acknowledge.
+ */
+export async function chatContext(
+  actor: Actor, tree?: string, chat?: string, events?: TeamEvent[], recover = false,
+): Promise<{ member: string; paths: string[]; version: string | null; unreadable?: true }> {
   if (!tree && !chat) return { member: actor.member, paths: [], version: null };
   if (!tree || !chat) throw new TeamError("invalid");
   events ??= await allHistory(actor);
@@ -265,11 +271,16 @@ export async function chatContext(actor: Actor, tree?: string, chat?: string, ev
       before.set(path, version);
     }
   };
+  const lost: string[] = [];
   for (const run of committed(actor.share)?.runs ?? []) {
     if (run.tree !== tree || run.chat !== chat) continue;
     const seen = direct.get(run.id);
     if (run.readIndex !== undefined) {
-      const groups = await readGroups(actor.share, run.id, run.readIndex);
+      const groups = await readGroups(actor.share, run.id, run.readIndex).catch((error: unknown) => {
+        if (!recover) throw error;
+        lost.push(run.id + ":" + run.readIndex!.digest);
+        return [];
+      });
       for (const [call, files] of groups) {
         for (const [path, version] of files) observe(path, version, Math.max(calls.get(call) ?? 0, seen?.get(path) ?? 0));
       }
@@ -279,7 +290,10 @@ export async function chatContext(actor: Actor, tree?: string, chat?: string, ev
   }
   const paths: string[] = [];
   const version = before.size ? await relatedVersion(actor, tree, [...before.keys()], { before, changed: paths }) : null;
-  return { member: actor.member, paths, version };
+  if (!lost.length) return { member: actor.member, paths, version };
+  // Never "nothing changed": the loss stays in the version for as long as the records do not read.
+  const named = `lost-${hash([actor.share, tree, chat, lost, version]).slice(0, 32)}`;
+  return { member: actor.member, paths, version: named, unreadable: true };
 }
 
 /** Everything a run is told, fixed when it is accepted. */
@@ -382,7 +396,8 @@ function conclude(record: TeamRun, state: TeamState, end: End) {
   const outcome: RunState = removed || record.stop ? "cancelled"
     : end.failure === "usage_limit" ? "limited"
     : end.failure === "interrupted" ? "interrupted"
-    : end.failure || !end.collected ? "failed" : "completed";
+    // A plan's copies are thrown away, so there is nothing it has to collect.
+    : end.failure || (!end.collected && record.mode !== "plan") ? "failed" : "completed";
   Object.assign(record, {
     state: outcome,
     failure: end.failure ?? (end.staged && !end.collected ? "failed" : undefined),
@@ -508,14 +523,18 @@ function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live, 
   };
 }
 
-const toolNames: Record<string, string> = { run_command: "Command", read_file: "Read", write_file: "Write" };
+const toolNames: Record<string, string> = {
+  run_command: "Command", read_file: "Read", write_file: "Write", install_packages: "Command",
+};
+const installCommand = "npm ci";
 
 /** A tool call as members may see it: a file is named only when it was shared from the start. */
 function toolEntry(run: TeamRun, shared: ReadonlySet<string>, { step, tool, args, status, output }: ToolStep) {
   const name = toolNames[tool];
   if (!name) return undefined;
-  const command = tool === "run_command" && Array.isArray(args?.argv) ? args.argv.map(String).join(" ") : "";
-  const path = tool !== "run_command" && shared.has(args?.path) ? String(args.path) : "";
+  const command = tool === "install_packages" ? installCommand
+    : tool === "run_command" && Array.isArray(args?.argv) ? args.argv.map(String).join(" ") : "";
+  const path = name !== "Command" && shared.has(args?.path) ? String(args.path) : "";
   const detail = command ? [command, status === "running" ? "" : output].filter(Boolean).join("\n") : path;
   return {
     type: "chat",
@@ -655,7 +674,7 @@ export function createTurns(host: TurnsHost) {
     });
     await catchUp(share);
     if (run.state === "limited") sayWaiting(share, run);
-    if (run.state === "completed" && !run.held) handOn(share, run.id);
+    if (run.state === "completed" && !run.held && run.mode !== "plan") handOn(share, run.id);
   }
 
   /**
@@ -737,7 +756,9 @@ export function createTurns(host: TurnsHost) {
 
   /** Asks the run's author about one call, and waits however long the answer takes. */
   async function permit(actor: Actor, run: TeamRun, live: Live, writer: Writer, tool: string, args: any) {
-    const detail = tool === "run_command" ? JSON.stringify(args.argv) : `${JSON.stringify(args.path)}\n${args.content}`;
+    const detail = tool === "install_packages"
+      ? installCommand + ": install the lockfile's packages, then run their scripts without the registry"
+      : tool === "run_command" ? JSON.stringify(args.argv) : `${JSON.stringify(args.path)}\n${args.content}`;
     // What cannot be shown whole cannot be agreed to.
     if (detail.length > textLimit) return false;
     const permission = `perm-${randomUUID()}`;
@@ -838,8 +859,10 @@ export function createTurns(host: TurnsHost) {
     if (!await writer.written()) failure = "failed";
     if (!finished) failure ??= "interrupted";
 
-    const links = guest && staged ? await gather(guest, taken!) : undefined;
-    if (guest && staged && !links) {
+    // Nothing in a plan's scratch copy is ever taken out of its VM.
+    const gathers = staged && run.mode !== "plan";
+    const links = guest && gathers ? await gather(guest, taken!) : undefined;
+    if (guest && gathers && !links) {
       // The work is only in the guest, so the guest stays.
       stranded.set(run.id, { share: actor.share, guest, snapshot: taken! });
     } else if (guest) {
@@ -862,11 +885,11 @@ export function createTurns(host: TurnsHost) {
           return undefined;
         });
     }
-    // Copies that no guest was given hold nothing to compare with.
-    if (taken && !staged) await releaseSnapshot(taken).catch(note("Unused copies could not be removed:"));
+    // Copies that no guest was given, or that nothing is collected from, hold nothing to compare with.
+    if (taken && !gathers) await releaseSnapshot(taken).catch(note("Unused copies could not be removed:"));
 
-    const end: End = { failure, staged, collected: !!links, ...(changes ? { changes } : {}) };
-    if (taken && staged) await keepEnd(taken, end).catch(note("A shared run's end could not be kept:"));
+    const end: End = { failure, staged: gathers, collected: !!links, ...(changes ? { changes } : {}) };
+    if (taken && gathers) await keepEnd(taken, end).catch(note("A shared run's end could not be kept:"));
     // If it cannot be saved now it is tried again; the provider is never asked twice for it.
     await finish(actor.share, run.id, end).catch((error: unknown) => {
       console.error("How a shared run ended could not be saved:", error);
@@ -904,9 +927,15 @@ export function createTurns(host: TurnsHost) {
     actor: Actor, request: Request<"send" | "retry">, run: TeamRun, files: Attached[], events: TeamEvent[],
     retried?: TeamRun,
   ): Promise<string> {
-    const context = run.title ? null : await chatContext(actor, run.tree, run.chat, events);
-    if (request.action === "send" && request.body.checked !== undefined &&
-        request.body.checked !== (context?.version ?? null)) throw new TeamError("stale");
+    const context = run.title ? null
+      : await chatContext(actor, run.tree, run.chat, events, request.action === "send");
+    if (request.action === "send") {
+      // Only a client that was told of unreadable records can name them.
+      if (context?.unreadable && request.body.checked === undefined) throw new TeamError("failed");
+      if (request.body.checked !== undefined && request.body.checked !== (context?.version ?? null)) {
+        throw new TeamError("stale");
+      }
+    }
     const hold = run.attachments?.length ? await host.hold(run.chat, run.attachments) : undefined;
     try {
       await transact(actor.share, (state) => {
@@ -938,7 +967,10 @@ export function createTurns(host: TurnsHost) {
       throw error;
     }
     await hold?.commit().catch(note("Sent files could not be marked:"));
-    const reminder = context?.paths.length ? "\n\nRe-read these changed files before working: " + JSON.stringify(context.paths) : "";
+    const reminder = (context?.unreadable
+      ? "\n\nThe record of which files this chat read could not be read. Do not assume any file is unchanged: " +
+        "read every project file you depend on again before working." : "") +
+      (context?.paths.length ? "\n\nRe-read these changed files before working: " + JSON.stringify(context.paths) : "");
     launch(actor, run, compose(events, run, files) + reminder);
     return run.id;
   }
@@ -1208,9 +1240,10 @@ export function createTurns(host: TurnsHost) {
           if (end && unfinished(run)) conclude(run, state, end);
           else if (unfinished(run)) {
             const active = !state.ended && state.members.some((m) => m.id === run.member && m.state === "active");
+            const work = run.mode !== "plan" && !!run.snapshot;
             Object.assign(run, {
-              state: "interrupted", failure: "interrupted", collected: false, changed: !!run.snapshot,
-              held: !run.snapshot ? null : active ? "interrupted" : "requester_removed",
+              state: "interrupted", failure: "interrupted", collected: false, changed: work,
+              held: !work ? null : active ? "interrupted" : "requester_removed",
             });
           }
           return run.reported ? [] : [structuredClone(run)];

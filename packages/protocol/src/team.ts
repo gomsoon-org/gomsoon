@@ -168,7 +168,15 @@ export const TeamRequestSchema = z.discriminatedUnion("action", [
   request(
     "history",
     z.discriminatedUnion("of", [
-      z.object({ of: z.literal("context"), tree: TeamIdSchema.optional(), chat: TeamIdSchema.optional() }).strict(),
+      z
+        .object({
+          of: z.literal("context"),
+          tree: TeamIdSchema.optional(),
+          chat: TeamIdSchema.optional(),
+          /** The client can tell its user that file records are unreadable, and have that acknowledged. */
+          recover: z.literal(true).optional(),
+        })
+        .strict(),
       /** Events after the last sequence number this client has. */
       z
         .object({
@@ -278,6 +286,10 @@ export const TeamRequestSchema = z.discriminatedUnion("action", [
         .strict(),
       z
         .object({ op: z.literal("withdraw"), origin: TeamOriginSchema, policy: CounterSchema })
+        .strict(),
+      /** Declines a destination that is waiting to be approved. Nothing is allowed by it. */
+      z
+        .object({ op: z.literal("dismiss"), origin: TeamOriginSchema, policy: CounterSchema })
         .strict(),
     ]),
   ),
@@ -505,6 +517,8 @@ export const TeamResponseSchema = z.discriminatedUnion("type", [
   /** `seq` is the last event the request caused so far. */
   response("context", z.object({
     member: TeamIdSchema, paths: z.array(TeamPathSchema), version: TeamIdSchema.nullable(), latest: CounterSchema.optional(),
+    /** Some of what this chat read cannot be checked: `version` names that, and a message has to name it. */
+    unreadable: z.literal(true).optional(),
   }).strict()),
   response("accepted", z.object({ seq: CounterSchema, run: TeamIdSchema.nullable() }).strict()),
   response("error", z.object({ code: TeamErrorCodeSchema }).strict()),

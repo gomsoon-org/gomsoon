@@ -969,6 +969,80 @@ describe("after sharing starts", () => {
     await eventually(async () => (await h.ran()).includes("phone private"));
     expect(await h.ran()).not.toContain("phone");
   }, 30_000);
+
+  it("leaves archiving a shared chat to the team, from the desktop and a paired phone alike", async () => {
+    const box = await sandbox();
+    const relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    relays.push(relay);
+    const h = await start(box, { host: "127.0.0.1", relayUrl: `ws://${relay.host}:${relay.port}/relay` });
+    const linked = join(h.root, "linked");
+    git(h.repo, "worktree", "add", "-b", "side", linked);
+    const side = await h.addWorkspace(linked);
+    const open = await h.chat(h.workspaceId);
+    const covered = await h.chat(side);
+    const mine = await h.chat(h.otherId);
+    for (const id of [open, covered, mine]) await h.turn(id, "Hello");
+    const imported = await importChat(h, "s-old", h.repo, ["question", "answer"]);
+    const coveredImport = await importChat(h, "s-side", linked, ["question", "answer"]);
+    const ownImport = await importChat(h, "s-mine", h.other, ["question", "answer"]);
+    const share = await h.share();
+
+    const offer = parsePairingUri(h.daemon.createPairingOffer().uri);
+    await eventually(async () => h.daemon.getRelayStatus().status === "connected");
+    const phone = await connectPhone(offer);
+    await phone.send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+    await phone.next((m) => m.type === "auth_ok");
+    let seq = 0;
+    const rpc = async (method: string, path: string) => {
+      const id = `rpc-${(seq += 1)}`;
+      await phone.send({ type: "rpc_request", id, method, path });
+      return (await phone.next((m) => m.type === "rpc_response" && m.id === id)) as { status: number; body: any };
+    };
+    const archivedImports = async () => (await h.api("GET", "/api/sessions/imported?includeArchived=1")).body.sessions
+      .filter((found: { archivedAt?: string | null }) => found.archivedAt).map((found: { id: string }) => found.id);
+
+    const actor = await owner(share);
+    const put = (tree: string, chat: string, action: "archive" | "restore") => ({
+      version: 1 as const, share, request: `${action}-${chat}`, action, body: { tree, chat },
+    });
+    const refused = async () => {
+      for (const call of [(path: string) => h.api("POST", path), (path: string) => rpc("POST", path)]) {
+        for (const id of [imported, coveredImport]) {
+          for (const action of ["archive", "unarchive"]) {
+            expect(await call(`/api/sessions/${id}/${action}`))
+              .toMatchObject({ status: 409, body: { error: "shared_project" } });
+          }
+        }
+        for (const id of [open, covered]) {
+          expect(await call(`/api/chat/sessions/${id}/unarchive`))
+            .toMatchObject({ status: 409, body: { error: "shared_project" } });
+        }
+      }
+    };
+    await refused();
+    expect(await archivedImports()).toEqual([]);
+
+    // The team's own way still reaches them, and the personal one cannot undo it.
+    expect(await archive(actor, put(h.workspaceId, open, "archive") as never)).toEqual({ archived: true });
+    expect(await archive(actor, put(side, coveredImport, "archive") as never)).toEqual({ archived: true });
+    await refused();
+    expect(await h.state(open)).toMatchObject({ archivedAt: expect.any(String) });
+    expect(await archivedImports()).toEqual([coveredImport]);
+    await restore(actor, put(h.workspaceId, open, "restore") as never);
+    await restore(actor, put(side, coveredImport, "restore") as never);
+    expect((await h.state(open)).archivedAt).toBeUndefined();
+    expect(await archivedImports()).toEqual([]);
+
+    // What is private is controlled as before.
+    for (const call of [(path: string) => h.api("POST", path), (path: string) => rpc("POST", path)]) {
+      expect((await call(`/api/sessions/${ownImport}/archive`)).status).toBe(200);
+      expect(await archivedImports()).toEqual([ownImport]);
+      expect((await call(`/api/sessions/${ownImport}/unarchive`)).status).toBe(200);
+      expect((await call(`/api/chat/sessions/${mine}/unarchive`)).status).toBe(200);
+      expect((await call("/api/sessions/unknown/archive")).status).toBe(404);
+    }
+    expect(await archivedImports()).toEqual([]);
+  }, 30_000);
 });
 
 describe("shared history", () => {
@@ -1218,7 +1292,9 @@ describe("the host's record of a shared project", () => {
     const actor = await owner(await h.share());
     const first = await history(actor, 0);
 
-    await h.api("POST", `/api/sessions/${old}/archive`);
+    expect((await h.api("POST", `/api/sessions/${old}/archive`)).status).toBe(409);
+    // Put away on the host by something other than a team request: the history still picks it up.
+    await h.daemon.archiveSession(old);
     await rm(linked, { recursive: true, force: true });
     const added = await history(actor, first.at(-1)!.seq);
     expect(added.map((e) => e.body)).toEqual([

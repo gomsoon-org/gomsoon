@@ -35,6 +35,8 @@ const tools = [
     { argv: { type: "array", items: text, minItems: 1 } }),
   tool("read_file", "Reads a text file of the project, up to 256 KiB.", { path: text }),
   tool("write_file", "Creates or replaces a text file of the project.", { path: text, content: text }),
+  tool("install_packages", "Installs the packages in the project's npm lockfile (npm ci). Only this can reach the " +
+    "package registry; the packages' own scripts then run without it.", {}),
 ];
 // The shared chats, offered only to a run whose caller answers for them.
 const chatTools = [
@@ -98,8 +100,15 @@ const isCommand = (args: any) =>
   Array.isArray(args?.argv) && args.argv.length > 0 && args.argv.every((part: unknown) => typeof part === "string");
 const isWrite = (args: any) => relative(args?.path) && typeof args.content === "string";
 /** A call that would run and could change the project. */
-const changes = (name: unknown, args: unknown) =>
+const changes = (name: unknown, args: unknown) => name === "install_packages" ||
   (name === "run_command" && isCommand(args)) || (name === "write_file" && isWrite(args));
+
+/** A file tool's path without "." parts, so that one file has one name. */
+function named(name: unknown, args: any) {
+  if ((name !== "read_file" && name !== "write_file") || !relative(args?.path)) return args;
+  const parts = args.path.split("/").filter((part: string) => part && part !== ".");
+  return { ...args, path: (parts.join("/") || ".") + (args.path.endsWith("/") ? "/" : "") };
+}
 
 async function useTool(guest: Guest, name: unknown, args: any, cancel: Promise<void>, reads: string[]) {
   let printed = Buffer.alloc(0);
@@ -120,12 +129,17 @@ async function useTool(guest: Guest, name: unknown, args: any, cancel: Promise<v
       });
       return reply(true, "exit " + code + "\n" + shown(maxOutput));
     }
+    if (name === "install_packages") {
+      const code = await guest.install({ output, cancel });
+      return reply(true, "exit " + code + "\n" + shown(maxOutput));
+    }
+    // After "--" Node takes nothing for an option of its own, and "./" keeps a name a name.
     if (name === "read_file" && relative(args?.path)) {
-      const code = await guest.exec(["node", "-e", readScript, args.path], { output, cancel });
+      const code = await guest.exec(["node", "-e", readScript, "--", "./" + args.path], { output, cancel });
       return code === 0 ? reply(true, shown(4 * maxOutput)) : reply(false, "The file could not be read");
     }
     if (name === "write_file" && isWrite(args)) {
-      const code = await guest.exec(["node", "-e", writeScript, args.path],
+      const code = await guest.exec(["node", "-e", writeScript, "--", "./" + args.path],
         { input: Buffer.from(args.content), cancel });
       return code === 0 ? reply(true, "Written") : reply(false, "The file could not be written");
     }
@@ -260,13 +274,13 @@ export async function* runProvider(
       const next = queue.then(async () => {
         if (outcome) return gone();
         if (shared.read && chatToolNames.has(params.tool)) return readChats(shared, params.tool, params.arguments);
-        const call = { step: ++steps, tool: String(params.tool), args: params.arguments };
-        if (changes(params.tool, params.arguments)) {
+        const call = { step: ++steps, tool: String(params.tool), args: named(params.tool, params.arguments) };
+        if (changes(params.tool, call.args)) {
           if (shared.readOnly) return reply(false, "Nothing can be changed in a request for a plan");
           if (shared.permit) {
             // A run that ends while its author is being asked runs nothing.
             const allowed = await Promise.race([
-              shared.permit(call.tool, params.arguments), over.then(() => false),
+              shared.permit(call.tool, call.args), over.then(() => false),
             ]);
             if (outcome) return gone();
             if (!allowed) {
@@ -277,7 +291,7 @@ export async function* runProvider(
         }
         shared.progress?.({ ...call, status: "running", output: "" });
         const reads: string[] = [];
-        const result = await useTool(guest, params.tool, params.arguments, over, reads);
+        const result = await useTool(guest, params.tool, call.args, over, reads);
         // What a stopped command printed is not sent on.
         if (outcome && outcome !== "completed") return gone();
         shared.progress?.({

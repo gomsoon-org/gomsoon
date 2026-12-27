@@ -465,7 +465,8 @@ describe("runs", () => {
     });
     expect(start.baseInstructions).toEqual(expect.any(String));
     expect(start.developerInstructions).toEqual(expect.any(String));
-    expect(start.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(["run_command", "read_file", "write_file"]);
+    expect(start.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(
+      ["run_command", "read_file", "write_file", "install_packages"]);
     expect(vm.codex.sent("turn/start")[0].input).toEqual([{ type: "text", text: "hello", text_elements: [] }]);
     vm.codex.say(run.threadId, "Hel");
     vm.codex.notify("thread/tokenUsage/updated", { threadId: run.threadId, tokenUsage: { total: 9 } });
@@ -500,7 +501,8 @@ describe("runs", () => {
     const wrote = await vm.codex.tool(b.threadId, "write_file", { path: "src/b.js", content: "new" });
     expect(wrote.result.success).toBe(true);
     expect(first.calls.map((call) => call.argv)).toEqual([["npm", "test"]]);
-    expect(second.calls.map((call) => [call.argv.at(-1), call.input])).toEqual([["src/a.js", undefined], ["src/b.js", "new"]]);
+    expect(second.calls.map((call) => [call.argv.slice(3), call.input]))
+      .toEqual([[["--", "./src/a.js"], undefined], [["--", "./src/b.js"], "new"]]);
     for (const run of [a, b]) vm.codex.finish(run.threadId);
     await Promise.all([a.done, b.done]);
   });

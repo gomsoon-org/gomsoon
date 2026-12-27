@@ -33,7 +33,7 @@ export interface Guest {
   /** Runs a task command, with command rights only. */
   exec(argv: string[], io?: CommandIo): Promise<number>;
   /** Installs the locked dependencies; their scripts run without registry access. */
-  install(): Promise<number>;
+  install(io?: Pick<CommandIo, "output" | "cancel">): Promise<number>;
   /** Copies a prefiltered private tree into the empty work folder. */
   stage(root: string): Promise<void>;
   /**
@@ -331,15 +331,19 @@ async function start(helper: string, boot: string, network?: Network): Promise<G
 
   const guest: Guest = {
     exec: (argv, io) => exclusive(async () => run(argv, { kind: "command" }, io)),
-    install: () => exclusive(async () => {
+    install: (io = {}) => exclusive(async () => {
+      let stopped = false;
+      void io.cancel?.then(() => { stopped = true; }, () => {});
       const npm = [
         "npm", "ci", "--no-audit", "--no-fund", "--registry=http://registry.npmjs.org/",
         "--replace-registry-host=npmjs", "--cache=/tmp/npm-" + randomUUID(), "--git=/bin/false",
       ];
       // First fetch with every script off, then install again offline as an
       // ordinary command, which is when the scripts run.
-      const fetched = await run([...npm, "--ignore-scripts"], { kind: "install" });
-      return fetched || run([...npm, "--offline"], { kind: "command" });
+      const fetched = await run([...npm, "--ignore-scripts"], { kind: "install" }, io);
+      // A stop can arrive just as the download ends: no script is started after it.
+      if (fetched || stopped) return fetched || 130;
+      return run([...npm, "--offline"], { kind: "command" }, io);
     }),
     stage: (root) => exclusive(async () => {
       const frames = await sourceFrames(root);

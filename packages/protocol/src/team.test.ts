@@ -138,6 +138,8 @@ const requests: [action: string, body: Json][] = [
   ["grantFile", { op: "withdraw", tree: "tree-1", path: "notes/plan.txt", policy: 2 }],
   ["grantOrigin", { op: "grant", origin: "https://api.example.com", purpose: "Test data", policy: 2 }],
   ["grantOrigin", { op: "withdraw", origin: "https://api.example.com:8443", policy: 2 }],
+  ["grantOrigin", { op: "dismiss", origin: "https://api.example.com", policy: 2 }],
+  ["history", { of: "context", ...place, recover: true }],
   ["retry", { run: "run-1" }],
   ["files", { tree: "tree-1", cursor: null }],
   ["files", { tree: "tree-1", cursor: "src/app.ts" }],
@@ -172,6 +174,7 @@ const events: [type: string, body: Json][] = [
 const responses: [type: string, body: Json][] = [
   ["accepted", { seq: 7, run: "run-1" }],
   ["error", { code: "stale" }],
+  ["context", { member: "member-1", paths: [], version: "lost-1", unreadable: true }],
   ["preview", {
     preview: "preview-1", policy: 1, runs: 1, automations: 0, omitted: 0, unplaced: 0,
     trees: [{ tree: "tree-1", name: "Example", chats: 3, archived: 1 }],

@@ -14,7 +14,9 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AttachmentStore } from "../attachments/store.js";
 import { handoff } from "./context.js";
-import { allowDestination, Egress } from "./egress.js";
+import { ownerDesk, teamRequest, type OwnerHost } from "./commands.js";
+import { publicationQueue } from "./conflicts.js";
+import { allowDestination, allowedDestinations, Egress } from "./egress.js";
 import { approveInvite, createInvite, enroll } from "./enrollment.js";
 import { resultWriter, sourceFrames } from "./guest-files.js";
 import type { CliEvents, CommandIo } from "./guest.js";
@@ -57,6 +59,10 @@ class FakeVm {
   readonly log: string[] = [];
   closed = false;
   member = "";
+  /** Each command as it was given. */
+  readonly commands: string[][] = [];
+  /** An install here lasts until it is told to stop. */
+  slowInstall = false;
   failCollect = broken.collect;
   private events?: CliEvents;
   private sources: string[] = [];
@@ -76,12 +82,16 @@ class FakeVm {
   /** Only what the file tools of a run ask for; any other command does nothing. */
   async exec(argv: string[], io?: CommandIo) {
     this.log.push("exec");
+    this.commands.push(argv);
     if (argv[0] !== "node") {
       if (argv[0] === "read-project") io?.readFiles?.(["src/app.ts", ".env", "../outside"]);
       io?.output?.(Buffer.from("ran " + argv.join(" ")));
       return 0;
     }
-    const path = join(this.work, argv[3]!);
+    // As Node reads it: before "--", a leading dash is one of its own options and not a name.
+    const at = argv[3] === "--" ? 4 : 3;
+    if (at === 3 && argv[3]!.startsWith("-")) return 9;
+    const path = join(this.work, argv[at]!);
     if (io?.input) {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, io.input);
@@ -89,6 +99,15 @@ class FakeVm {
       io?.output?.(await readFile(path));
     }
     return 0;
+  }
+
+  async install(io: CommandIo = {}) {
+    this.log.push("install");
+    io.output?.(Buffer.from("added 1 package\n"));
+    if (!this.slowInstall) return 0;
+    await io.cancel;
+    this.log.push("install stopped");
+    return 130;
   }
 
   async collect(into: string) {
@@ -398,6 +417,124 @@ it("fails closed on missing or damaged read metadata only in its own chat", asyn
   expect(turns).toHaveLength(1);
 });
 
+it("goes on from damaged read records only once the author has acknowledged it", async () => {
+  const h = await shared({ unrelated: {} });
+  const id = await accept(h.member, send(h.member, "Read it"));
+  const only = await turn(0);
+  await only.tool("read_file", { path: "src/app.ts" });
+  only.finish();
+  await ended(h.share, id);
+  const chat = await chatOf(h.member, id);
+  const stopped = await accept(h.member, send(h.member, "Stop this", { chat }));
+  await turn(1);
+  await accept(h.member, cancel(h.member, stopped));
+  await ended(h.share, stopped);
+  const folder = join(h.home, "team");
+  const file = join(folder, (await readdir(folder)).find(name => name.endsWith(".reads"))!);
+  const damaged = (await readFile(file, "utf8")).replace("app.ts", "bad.ts");
+  await writeFile(file, damaged);
+  const desk = ownerDesk({ requests: join(h.home, "starts.json") } as OwnerHost);
+  const context = () => chatContext(h.member, "ws-1", chat, undefined, true);
+  const next = (checked?: string | null) =>
+    accept(h.member, send(h.member, "Continue", { chat, ...(checked === undefined ? {} : { checked }) }));
+
+  const found = await context();
+  expect(found).toMatchObject({ unreadable: true, paths: [], version: expect.stringMatching(/^lost-[0-9a-f]{32}$/) });
+  expect(await context()).toEqual(found);
+  const [told] = await desk.request({
+    version: 1, share: h.share, request: "lost-context", action: "history",
+    body: { of: "context", tree: "ws-1", chat, recover: true },
+  });
+  expect(told).toMatchObject({ type: "context", body: { unreadable: true } });
+  expect(TeamResponseSchema.safeParse(told).success).toBe(true);
+  // Another chat is neither held up nor told anything.
+  const other = await chatContext(h.member, "ws-1", "unrelated", undefined, true);
+  expect(other).toEqual({ member: h.member.member, paths: [], version: null });
+
+  // A client that knows nothing of this is refused as before, and so is a retry.
+  await expect(next()).rejects.toMatchObject({ code: "failed" });
+  await expect(next(null)).rejects.toMatchObject({ code: "stale" });
+  await expect(next("lost-" + "0".repeat(32))).rejects.toMatchObject({ code: "stale" });
+  await expect(accept(h.member, retry(h.member, stopped))).rejects.toMatchObject({ code: "failed" });
+  expect(turns).toHaveLength(2);
+
+  const run = await next(found.version);
+  const after = await turn(2);
+  expect(after.prompt).toContain("Do not assume any file is unchanged");
+  await after.tool("write_file", { path: "src/later.ts", content: "later\n" });
+  after.finish();
+  await ended(h.share, run);
+  // Nothing that was kept is thrown away or rewritten.
+  expect(await readFile(file, "utf8")).toBe(damaged);
+  // The records stay unreadable, so it is never taken to mean that nothing changed.
+  expect(await context()).toMatchObject({ unreadable: true });
+  await writeFile(join(h.repo, "src/app.ts"), "external edit");
+  await rm(file);
+  expect(await context()).toMatchObject({ unreadable: true });
+});
+
+it("gives a later change of a file it can still follow its own acknowledgement", async () => {
+  const h = await shared();
+  const first = await accept(h.member, send(h.member, "Read it"));
+  (await turn(0).then(async only => { await only.tool("read_file", { path: "src/app.ts" }); return only; })).finish();
+  await ended(h.share, first);
+  const chat = await chatOf(h.member, first);
+  const folder = join(h.home, "team");
+  await rm(join(folder, (await readdir(folder)).find(name => name.endsWith(".reads"))!));
+  const context = () => chatContext(h.member, "ws-1", chat, undefined, true);
+  const lost = await context();
+  const run = await accept(h.member, send(h.member, "Read again", { chat, checked: lost.version }));
+  const only = await turn(1);
+  await only.tool("read_file", { path: "src/app.ts" });
+  only.finish();
+  await ended(h.share, run);
+  expect(await context()).toEqual(lost);
+  await writeFile(join(h.repo, "src/app.ts"), "external edit");
+  const changed = await context();
+  expect(changed).toMatchObject({ unreadable: true, paths: ["src/app.ts"] });
+  expect(changed.version).not.toBe(lost.version);
+  await expect(accept(h.member, send(h.member, "Go on", { chat, checked: lost.version })))
+    .rejects.toMatchObject({ code: "stale" });
+});
+
+it("gives the file tools any file name as a name, never as an option", async () => {
+  const h = await shared();
+  await writeFile(join(h.repo, "-notes.txt"), "kept\n");
+  const run = await accept(h.member, send(h.member, "Read them"));
+  const only = await turn(0);
+  expect(await only.tool("read_file", { path: "-notes.txt" }))
+    .toMatchObject({ success: true, contentItems: [{ text: "kept\n" }] });
+  expect(await only.tool("write_file", { path: "./-new.txt", content: "new\n" })).toMatchObject({ success: true });
+  expect(await only.tool("read_file", { path: "./../outside" })).toMatchObject({ success: false });
+  expect(projectVms()[0]!.commands.map((argv) => argv.slice(3)))
+    .toEqual([["--", "./-notes.txt"], ["--", "./-new.txt"]]);
+  only.finish();
+  await ended(h.share, run);
+  const kept = (await collected(h.share, run))!;
+  expect(await readFile(join(kept.result, "-new.txt"), "utf8")).toBe("new\n");
+});
+
+it("follows a file named with a leading ./ as the same file", async () => {
+  const h = await shared();
+  const run = await accept(h.member, send(h.member, "Read it"));
+  const chat = await chatOf(h.member, run);
+  const only = await turn(0);
+  expect(await only.tool("read_file", { path: "./src/./app.ts" })).toMatchObject({ success: true });
+  only.finish();
+  await ended(h.share, run);
+  const calls = (await history(h.owner, 0)).flatMap((event) =>
+    event.type === "chat" && event.body.of === "tool" && event.body.status === "done" ? [event.body.detail] : []);
+  expect(calls).toEqual(["src/app.ts"]);
+  await writeFile(join(h.repo, "src/app.ts"), "external edit");
+  expect((await chatContext(h.member, "ws-1", chat)).paths).toEqual(["src/app.ts"]);
+});
+
+it("queues nothing of a plan for publication, whatever its record says", () => {
+  const run = (id: string, mode: string) => ({ id, mode, held: null, changed: true });
+  const state = { completed: ["a", "b"], runs: [run("a", "plan"), run("b", "auto")], publications: [] };
+  expect(publicationQueue(state as unknown as Parameters<typeof publicationQueue>[0])).toEqual(["b"]);
+});
+
 it("keeps command reads private and scoped to actual staged files rather than argument text", async () => {
   const h = await shared();
   await writeFile(join(h.repo, "unrelated"), "not read");
@@ -522,7 +659,8 @@ describe("a request in a shared chat", () => {
     await expect(stat(join(vm.work, ".env"))).rejects.toThrow();
     expect(first.prompt).toBe("Change the app");
     expect(first.member).toBe(h.member.member);
-    expect(first.tools).toEqual(["run_command", "read_file", "write_file", "list_chats", "read_chat"]);
+    expect(first.tools)
+      .toEqual(["run_command", "read_file", "write_file", "install_packages", "list_chats", "read_chat"]);
 
     await first.tool("write_file", { path: "src/app.ts", content: "two\n" });
     first.say("Do");
@@ -1014,13 +1152,109 @@ describe("asking the author before a change", () => {
     expect(await ended(h.share, run)).toMatchObject({ state: "completed" });
   });
 
+  it("applies nothing of a plan, whatever its scratch copy holds", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Plan it", { mode: "plan" }));
+    const only = await turn(0);
+    const vm = projectVms()[0]!;
+    await writeFile(join(vm.work, "src/app.ts"), "unexpected\n");
+    only.finish();
+    expect(await ended(h.share, run)).toMatchObject({ state: "completed", changed: false, held: null });
+    expect(vm.log).not.toContain("collect");
+    expect(vm.closed).toBe(true);
+    await settle();
+    expect(h.published).toEqual([]);
+    expect(await collected(h.share, run)).toBeUndefined();
+    expect(eventTypes(await history(h.owner, 0), "file")).toEqual([]);
+    expect(await readFile(join(h.repo, "src/app.ts"), "utf8")).toBe("one\n");
+  });
+
+  it("holds nothing of a plan that the daemon did not see end", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Plan it", { mode: "plan" }));
+    (await turn(0)).finish();
+    await ended(h.share, run);
+    await sharing!.close();
+    openTeam(h.home);
+    await transact(h.share, (state) => {
+      // As the record stood while it was still running.
+      Object.assign(state.runs![0]!, {
+        state: "running", reported: false, snapshot: { root: join(h.home, "gone", "tree") }, held: undefined,
+      });
+      state.completed.length = 0;
+    });
+    await closeTeam();
+    sharing = createSharing(h.host);
+    await sharing.open();
+    expect(await ended(h.share, run)).toMatchObject({ state: "interrupted", changed: false, held: null });
+    expect(eventTypes(await history((await actorFor(h.share, "host"))!, 0), "file")).toEqual([]);
+  });
+
+  it("installs the locked packages with a tool of its own, in every mode that may change", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Install"));
+    const only = await turn(0);
+    expect(await only.tool("install_packages", {}))
+      .toMatchObject({ success: true, contentItems: [{ text: "exit 0\nadded 1 package\n" }] });
+    const vm = projectVms()[0]!;
+    expect(vm.log.filter((step) => step === "install")).toHaveLength(1);
+    only.finish();
+    await ended(h.share, run);
+    const done = (await history(h.owner, 0)).flatMap((event) =>
+      event.type === "chat" && event.body.of === "tool" && event.body.status === "done" ? [event.body] : []);
+    expect(done).toMatchObject([{ name: "Command", detail: "npm ci\nexit 0\nadded 1 package\n" }]);
+  });
+
+  it("installs in ask mode only what its author allowed, and nothing for a plan", async () => {
+    const h = await shared();
+    const author = connect(h.member);
+    const run = await accept(h.member, send(h.member, "Install", { mode: "ask" }));
+    const only = await turn(0);
+    const denied = only.tool("install_packages", {});
+    const first = await until(() => questions(author.got)[0]);
+    expect(first.body).toMatchObject({ tool: "Command", detail: expect.stringContaining("npm ci") });
+    await accept(h.member, consent(h.member, run, first.body.permission, "deny"));
+    expect(await denied).toMatchObject({ success: false });
+    expect(projectVms()[0]!.log).not.toContain("install");
+    const allowed = only.tool("install_packages", {});
+    const second = await until(() => questions(author.got)[1]);
+    await accept(h.member, consent(h.member, run, second.body.permission, "allow_once"));
+    expect(await allowed).toMatchObject({ success: true });
+    expect(projectVms()[0]!.log.filter((step) => step === "install")).toHaveLength(1);
+    only.finish();
+    await ended(h.share, run);
+    author.link.close();
+
+    const plan = await accept(h.member, send(h.member, "Plan", { mode: "plan" }));
+    const planned = await turn(1);
+    expect(planned.tools).not.toContain("install_packages");
+    expect(await planned.tool("install_packages", {})).toMatchObject({ success: false });
+    expect(projectVms()[1]!.log).not.toContain("install");
+    planned.finish();
+    await ended(h.share, plan);
+  });
+
+  it("stops an install that is under way when its run is stopped", async () => {
+    const h = await shared();
+    const run = await accept(h.member, send(h.member, "Install", { mode: "full" }));
+    const only = await turn(0);
+    const vm = projectVms()[0]!;
+    vm.slowInstall = true;
+    void only.tool("install_packages", {});
+    await until(() => vm.log.includes("install"));
+    await accept(h.member, cancel(h.member, run));
+    expect(await ended(h.share, run)).toMatchObject({ state: "cancelled" });
+    expect(vm.log).toContain("install stopped");
+  });
+
   it("gives full mode nothing beyond the shared project", async () => {
     const h = await shared();
     const author = connect(h.member);
     const run = await accept(h.member, send(h.member, "Do it all", { mode: "full" }));
     const only = await turn(0);
     const vm = projectVms()[0]!;
-    expect(only.tools).toEqual(["run_command", "read_file", "write_file", "list_chats", "read_chat"]);
+    expect(only.tools)
+      .toEqual(["run_command", "read_file", "write_file", "install_packages", "list_chats", "read_chat"]);
     await expect(stat(join(vm.work, ".env"))).rejects.toThrow();
     expect(await only.tool("write_file", { path: "../outside", content: "x" })).toMatchObject({ success: false });
     expect(await only.tool("write_file", { path: "src/app.ts", content: "two\n" })).toMatchObject({ success: true });
@@ -1434,12 +1668,12 @@ describe("what only one person is told", () => {
     return connection.heard;
   };
   /** A command in the project VM asks for an address, over the guest's only way out. */
-  function reach(vm: FakeVm, authority: string) {
+  function reach(vm: FakeVm, authority: string, id = 1) {
     const token = vm.egress.grant({ kind: "command" });
     const auth = Buffer.from("run:" + token).toString("base64");
-    vm.egress.receive({ t: "open", id: 1 });
+    vm.egress.receive({ t: "open", id });
     vm.egress.receive({
-      t: "data", id: 1,
+      t: "data", id,
       data: Buffer.from(`CONNECT ${authority} HTTP/1.1\r\nProxy-Authorization: Basic ${auth}\r\n\r\n`)
         .toString("base64"),
     });
@@ -1471,6 +1705,56 @@ describe("what only one person is told", () => {
     expect(turns).toHaveLength(1);
     owner.close();
     member.close();
+  });
+
+  it("lets the owner alone deny a waiting destination, which approves nothing and frees its place", async () => {
+    const h = await shared();
+    const owner = hears(h.owner, "origin");
+    const run = await accept(h.member, send(h.member, "Fetch a lot"));
+    const only = await turn(0);
+    const vm = projectVms()[0]!;
+    let asked = 0;
+    const want = (name: string) => reach(vm, name + ".example.com:443", ++asked);
+    for (let at = 0; at < 20; at++) want("h" + at);
+    await until(() => owner.heard.length === 20);
+    want("later");
+    await settle();
+    expect(owner.heard).toHaveLength(20);
+
+    const desk = ownerDesk({ requests: join(h.home, "starts.json") } as OwnerHost);
+    let denials = 0;
+    const denial = (origin: string, policy = 0): TeamRequest => ({
+      version: 1, share: h.share, request: "deny-" + ++denials, action: "grantOrigin",
+      body: { op: "dismiss", origin, policy },
+    });
+    const answer = async (request: TeamRequest) => (await desk.request(request)).at(-1);
+    const origin = "https://h0.example.com";
+    expect(() => teamRequest(h.member, denial(origin))).toThrow(expect.objectContaining({ code: "not_allowed" }));
+    expect(await answer(denial(origin, 1))).toMatchObject({ type: "error", body: { code: "stale" } });
+    expect(await answer(denial("https://never.example.com")))
+      .toMatchObject({ type: "error", body: { code: "stale" } });
+    expect(once(h.owner, "origin")).toHaveLength(20);
+
+    const first = denial(origin);
+    expect(await answer(first)).toMatchObject({ type: "accepted" });
+    expect(once(h.owner, "origin")).toHaveLength(19);
+    expect(allowedDestinations(h.share)).toEqual([]);
+    want("later");
+    await until(() => owner.heard.length === 21);
+    expect(owner.heard[20]).toMatchObject({ body: { origin: "https://later.example.com", run } });
+
+    // The same request again changes nothing; the address can be asked for again and denied again.
+    expect(await answer(denial("https://h1.example.com"))).toMatchObject({ type: "accepted" });
+    want("h0");
+    await until(() => owner.heard.length === 22);
+    expect(await answer(first)).toMatchObject({ type: "accepted" });
+    expect(once(h.owner, "origin")).toHaveLength(20);
+    expect(await answer(denial(origin))).toMatchObject({ type: "accepted" });
+    expect(once(h.owner, "origin")).toHaveLength(19);
+    expect(allowedDestinations(h.share)).toEqual([]);
+    only.finish();
+    await ended(h.share, run);
+    owner.close();
   });
 
   it("tells the author alone what a waiting run waits for, also after a restart, and until it ends", async () => {

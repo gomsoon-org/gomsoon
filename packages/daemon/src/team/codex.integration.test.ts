@@ -193,7 +193,7 @@ describe.runIf(enabled)("pinned provider CLI", () => {
         for await (const chunk of
           runProvider(project, who, "write a file and check it", new Request("http://localhost").signal)) text += chunk;
         expect(JSON.parse(text)).toEqual({
-          offered: ["run_command", "read_file", "write_file"],
+          offered: ["run_command", "read_file", "write_file", "install_packages"],
           outputs: [
             "Written",
             "exit 0\nLinux\nfrom the model\n",

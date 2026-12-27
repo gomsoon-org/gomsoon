@@ -76,7 +76,8 @@ class FakeVm {
   }
   async exec(argv: string[], io?: CommandIo) {
     if (argv[0] !== "node") return 0;
-    const path = join(this.work, argv[3]!);
+    // The name follows "--", where Node takes nothing for an option of its own.
+    const path = join(this.work, argv[argv[3] === "--" ? 4 : 3]!);
     if (io?.input) {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, io.input);

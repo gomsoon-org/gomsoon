@@ -79,6 +79,20 @@ export async function allowDestination(share: string, origin: string, enabled: b
   for (const gateway of gateways) gateway.withdraw(share, url.origin);
 }
 
+/**
+ * The owner declines a destination that is waiting to be approved: the question
+ * is withdrawn and its place is free, and nothing is allowed. A later refused
+ * connection may ask again. Returns false when nothing was waiting for it.
+ */
+export function dismissDestination(share: string, origin: string): boolean {
+  const waiting = questions.get(share);
+  const withdraw = waiting?.get(origin);
+  if (!withdraw) return false;
+  withdraw();
+  waiting!.delete(origin);
+  return true;
+}
+
 /** What the owner has approved for a share, as long as this daemon runs: none of it is kept. */
 export const allowedDestinations = (share: string): string[] => [...(approvals.get(share) ?? [])].sort();
 

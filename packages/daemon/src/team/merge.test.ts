@@ -365,7 +365,7 @@ describe("comparing a finished run with the project", () => {
         .toEqual([five("red"), "other\n", undefined]);
 
       expect(await runOf(second)).toMatchObject({ held: "conflict" });
-      expect(await entryOf(second)).toEqual({ run: second, state: "held", revision: 1 });
+      expect(await entryOf(second)).toEqual({ run: second, state: "held", revision: 1, conflicts: ["src/app.ts"] });
       expect(await queue()).not.toContain(second);
       expect(await fileEvents(second)).toEqual([
         { of: "change", tree: "ws-1", change: second, run: second, revision: 1, state: "held", reason: "conflict" },
@@ -709,7 +709,7 @@ describe("a change that is held", () => {
     // Its completion was passed on before anything had been compared.
     nudged = [];
     await ask(member, run, 1, "retry");
-    expect(await entryOf(run)).toEqual({ run, state: "held", revision: 2 });
+    expect(await entryOf(run)).toEqual({ run, state: "held", revision: 2, conflicts: ["notes.txt"] });
     await expect(ask(member, run, 1, "retry")).rejects.toMatchObject({ code: "stale" });
 
     expect(nudged).toEqual([]);
@@ -733,7 +733,7 @@ describe("a change that is held", () => {
     await ask(member, run, 1, "retry");
     await write(repo, { "notes.txt": "again\n" });
     expect(await prepare(share, run)).toBeUndefined();
-    expect(await entryOf(run)).toEqual({ run, state: "held", revision: 3 });
+    expect(await entryOf(run)).toEqual({ run, state: "held", revision: 3, conflicts: ["notes.txt"] });
     expect(await queue()).toEqual([]);
   });
 

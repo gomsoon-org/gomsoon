@@ -222,6 +222,74 @@ macTest("closes a guest that reports processes outliving their step", async () =
   }
 }, 20_000);
 
+// A guest that notes each request and answers its commands with success. With
+// `held`, it answers the first only once it has been told to stop it.
+async function notingHelper(held: boolean) {
+  const host = await imageFixture();
+  const helper = join(host.resources, "TeamGuest");
+  const noted = join(host.resources, "noted");
+  execFileSync("/usr/bin/cc", ["-x", "c", "-", "-o", helper], {
+    input: [
+      "#include <stdio.h>",
+      "#include <string.h>",
+      "#include <unistd.h>",
+      "static char line[131072];",
+      "int main(int count, char **args) {",
+      '  if (count == 2) { puts("arm64"); return 0; }',
+      '  FILE *noted = fopen(' + JSON.stringify(noted) + ', "w"), *stops = fdopen(4, "r");',
+      '  int held = ' + Number(held) + ';',
+      '  puts("READY"); fflush(stdout);',
+      "  while (fgets(line, sizeof line, stdin)) {",
+      "    fputs(line, noted); fflush(noted);",
+      '    int captured = strstr(line, "\\"capture\\":true") != NULL;',
+      "    if (held && fgets(line, sizeof line, stops)) { fputs(line, noted); fflush(noted); held = 0; }",
+      '    if (captured) puts("{\\"t\\":\\"out\\",\\"data\\":\\"b2sK\\"}");',
+      '    puts("{\\"t\\":\\"exit\\",\\"code\\":0}"); fflush(stdout);',
+      "  }",
+      "  sleep(1); return 0;",
+      "}",
+    ].join("\n"),
+  });
+  signFixture(helper);
+  configureGuestRuntime(host);
+  return async () => (await readFile(noted, "utf8").catch(() => "")).split("\n").filter(Boolean)
+    .map((line) => JSON.parse(line) as { t: string; step: number; argv?: string[] });
+}
+
+macTest("installs with scripts off and then offline, and shows what both printed", async () => {
+  const noted = await notingHelper(false);
+  const guest = await openGuest("run", "default");
+  try {
+    const printed: string[] = [];
+    expect(await guest.install({ output: (chunk) => printed.push(String(chunk)) })).toBe(0);
+    expect(printed).toEqual(["ok\n", "ok\n"]);
+    const asked = await noted();
+    expect(asked.map(({ t, step }) => [t, step])).toEqual([["exec", 1], ["exec", 2]]);
+    expect(asked.map(({ argv }) => [argv!.slice(0, 2), argv!.at(-1)]))
+      .toEqual([[["npm", "ci"], "--ignore-scripts"], [["npm", "ci"], "--offline"]]);
+  } finally {
+    await guest.close();
+  }
+}, 20_000);
+
+macTest("stops an install through its step, and starts no script after that", async () => {
+  const noted = await notingHelper(true);
+  const guest = await openGuest("run", "default");
+  try {
+    let stop = () => {};
+    const cancel = new Promise<void>((resolve) => { stop = resolve; });
+    const installed = guest.install({ cancel });
+    // Bounded by the test's own limit.
+    while (!(await noted()).length) await new Promise((resolve) => setTimeout(resolve, 10));
+    stop();
+    // The first phase still answers with success: what matters is that no second one follows.
+    expect(await installed).not.toBe(0);
+    expect((await noted()).map(({ t, step }) => [t, step])).toEqual([["exec", 1], ["stop", 1]]);
+  } finally {
+    await guest.close();
+  }
+}, 20_000);
+
 macTest("keeps a provider VM free of project files and commands, in either order", async () => {
   await replyingHelper('{"t":"exit","code":0}');
   const source = await folder();
