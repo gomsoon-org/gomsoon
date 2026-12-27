@@ -119,6 +119,114 @@ describe("plugin calls", () => {
     await expect(calls.handle("p", "nothing", {})).rejects.toThrow("Unknown call: nothing");
   });
 
+  it("lists providers with backward-compatible modes alongside modeDetails and defaultMode", async () => {
+    const { bridge: calls } = bridge({
+      providers: {
+        discoverAll: async () => [
+          {
+            provider: "claude",
+            enabled: true,
+            available: true,
+            binaryPath: "/usr/local/bin/claude",
+            models: [
+              {
+                id: "claude-opus-5-6",
+                label: "Opus 5.6",
+                provider: "claude",
+                isDefault: true,
+                supportsReasoningEffort: true,
+                reasoningLevels: ["low", "medium", "high"],
+              },
+            ],
+            discoveredAt: "2026-12-27T00:00:00.000Z",
+          },
+          {
+            provider: "codex",
+            enabled: true,
+            available: true,
+            binaryPath: "/usr/local/bin/codex",
+            models: [
+              {
+                id: "gpt-6",
+                label: "GPT-6",
+                provider: "codex",
+                isDefault: true,
+                supportsReasoningEffort: true,
+                reasoningLevels: ["medium", "high"],
+              },
+            ],
+            discoveredAt: "2026-12-27T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    const list = (await calls.handle("p", "providers.list", {})) as Array<{
+      id: string;
+      modes: string[];
+      modeDetails: Array<{ id: string; name: string; detail: string; unrestricted: boolean }>;
+      defaultMode: string;
+    }>;
+    const claude = list.find((item) => item.id === "claude")!;
+    expect(claude.modes).toEqual(["auto", "review", "edits", "ask", "plan"]);
+    expect(claude.defaultMode).toBe("review");
+    expect(claude.modeDetails.map((m) => [m.id, m.name, m.unrestricted])).toEqual([
+      ["plan", "Plan", false],
+      ["ask", "Manual", false],
+      ["edits", "Accept edits", false],
+      ["review", "Auto", false],
+      ["auto", "Bypass permissions", true],
+    ]);
+    for (const m of claude.modeDetails) expect(m.detail).not.toBe("");
+
+    const codex = list.find((item) => item.id === "codex")!;
+    expect(codex.modes).toEqual(["full", "auto", "review", "edits", "ask", "plan"]);
+    expect(codex.defaultMode).toBe("edits");
+    expect(codex.modeDetails.map((m) => [m.id, m.name, m.unrestricted])).toEqual([
+      ["plan", "Plan", false],
+      ["edits", "Default permissions", false],
+      ["review", "Auto-review", false],
+      ["full", "Full access", true],
+    ]);
+  });
+
+  it("falls back from Claude review mode to ask when the chosen model does not support auto mode", async () => {
+    const { bridge: calls, chat } = bridge({
+      providers: {
+        discoverAll: async () => [
+          {
+            provider: "claude",
+            enabled: true,
+            available: true,
+            binaryPath: "/usr/local/bin/claude",
+            models: [
+              {
+                id: "claude-haiku-5-5",
+                label: "Haiku 5.5",
+                provider: "claude",
+                isDefault: false,
+                supportsReasoningEffort: false,
+                reasoningLevels: [],
+                supportsAutoMode: false,
+              },
+            ],
+            discoveredAt: "2026-12-27T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    await calls.handle("p", "agents.start", {
+      workspaceId: "ws-1",
+      provider: "claude",
+      model: "claude-haiku-5-5",
+      mode: "review",
+      prompt: "Do it",
+    });
+    expect(chat.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "claude", model: "claude-haiku-5-5", mode: "ask" }),
+    );
+    expect(chat.sendTurn).toHaveBeenCalledWith("chat-2", expect.objectContaining({ mode: "ask" }));
+  });
+
   it("turns chat events into plugin events", () => {
     const events = eventsForChat(
       { type: "chat_turn_finished", sessionId: "chat-1", turnId: "t", status: "error", error: "boom", revision: 1 },

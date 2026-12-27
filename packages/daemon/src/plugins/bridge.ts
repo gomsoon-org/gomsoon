@@ -10,6 +10,7 @@ import {
   CHAT_PROVIDER_IDS,
   type ChatSessionProvider,
   defaultMode,
+  offeredModeDetails,
   PermissionModeSchema,
   supportedMode,
   type ChatSessionState,
@@ -174,6 +175,8 @@ export class PluginBridge {
           name: PROVIDER_NAMES[catalog.provider] ?? catalog.provider,
           available: catalog.available && catalog.enabled,
           modes: accessModesFor(catalog.provider),
+          modeDetails: offeredModeDetails(catalog.provider),
+          defaultMode: defaultMode(catalog.provider),
           models: catalog.models.map((model) => ({
             id: model.id,
             name: model.label,
@@ -209,7 +212,17 @@ export class PluginBridge {
       if (!path.isAbsolute(input.directory!)) throw new Error("directory must be an absolute path");
       workspaceId = (await workspaces.createWorkspace({ cwd: input.directory! })).workspace.id;
     }
-    const mode = supportedMode(input.provider, input.mode ?? defaultMode(input.provider));
+    let mode = supportedMode(input.provider, input.mode ?? defaultMode(input.provider));
+    if (input.provider === "claude" && mode === "review" && input.model) {
+      const catalogs = await this.deps.providers.discoverAll({
+        timeoutMs: getConfig().catalogRefreshTimeoutMs,
+      });
+      const claude = catalogs.find((catalog) => catalog.provider === "claude");
+      const matched = claude?.models.find(
+        (model) => model.id === input.model || model.aliases?.includes(input.model!),
+      );
+      if (matched?.supportsAutoMode === false) mode = "ask";
+    }
     const state = await chat.createSession({
       workspaceId,
       provider: input.provider,

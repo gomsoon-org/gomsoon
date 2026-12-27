@@ -141,11 +141,26 @@ export interface Workspace {
   directory: string;
 }
 
+export interface AccessModeInfo {
+  id: AccessMode;
+  /** The provider CLI's own label for this mode. */
+  name: string;
+  /** A short description of what the mode allows. */
+  detail: string;
+  /** Whether nothing holds the agent back: no questions, no reviewer and no sandbox. */
+  unrestricted: boolean;
+}
+
 export interface ProviderInfo {
   id: Provider;
   name: string;
   available: boolean;
+  /** Every access mode the provider accepts, from most to least permissive. */
   modes: AccessMode[];
+  /** The modes the provider offers for new chats, from least to most permissive, with labels and risk flags. */
+  modeDetails?: AccessModeInfo[];
+  /** The mode a new chat starts in for this provider. */
+  defaultMode?: AccessMode;
   models: Array<{ id: string; name: string; efforts: string[] }>;
 }
 
