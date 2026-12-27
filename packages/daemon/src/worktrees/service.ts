@@ -12,7 +12,7 @@ import type {
   WorktreeSetup,
 } from "@gomsoon/protocol";
 import { WORKSPACE_NOT_FOUND } from "@gomsoon/protocol";
-import type { ChatRuntimeManager } from "../chat/chat-runtime.js";
+import type { ChatRuntimeEvent, ChatRuntimeManager } from "../chat/chat-runtime.js";
 import type { SessionImportService } from "../sessions/session-importer.js";
 import { resolveDefaultShell, type PtyTerminalManager } from "../terminal/pty-manager.js";
 import {
@@ -29,6 +29,7 @@ import { renamePlaceholder } from "./auto-name.js";
 import { randomBranchName } from "./names.js";
 import { isWithin, type RemovingFolders } from "./removing.js";
 import { assertOwned, examineWorktree, removeWorktree, type OwnedWorktree } from "./remove.js";
+import { RemoteSync } from "./remote-sync.js";
 import { commonDirOf, listBranches, listWorktrees, mainCheckout, mustGit } from "./repository.js";
 import { planCleanup, runCleanup } from "./teardown.js";
 import { commandHash, CONFIG_FILE, readCommands, CommandApprovals, setupScript, type CommandList } from "./setup.js";
@@ -123,6 +124,8 @@ export class WorktreeService {
   private readonly setups = new Set<RunningSetup>();
   private closed = false;
   private readonly naming = new Map<string, AbortController>();
+  private readonly remoteSync = new RemoteSync();
+  private readonly busySessions = new Set<string>();
   private readonly watcher: NodeJS.Timeout;
   private branches: string;
 
@@ -144,6 +147,27 @@ export class WorktreeService {
     this.closed = true;
     clearInterval(this.watcher);
     for (const job of this.naming.values()) job.abort();
+    this.remoteSync.close();
+    this.busySessions.clear();
+  }
+
+  /** Refreshes the remote base ref when a worktree chat finishes a turn, avoiding periodic polling. */
+  onChatEvent(event: ChatRuntimeEvent): void {
+    if (this.closed || event.type !== "chat_session_updated") return;
+    const { session } = event;
+    const busy = session.status === "running" || Boolean(session.activeTurnId);
+    if (busy) {
+      this.busySessions.add(session.sessionId);
+      return;
+    }
+    if (!this.busySessions.delete(session.sessionId)) return;
+    const record =
+      (session.workspaceId ? this.deps.workspaces.getWorkspace(session.workspaceId) : undefined) ??
+      this.deps.workspaces.listWorkspaces().find((w) => w.cwd === session.cwd);
+    if (!record?.worktree || this.archiving.has(record.id) || this.deps.removing.has(record.cwd)) {
+      return;
+    }
+    void this.remoteSync.refresh(record.cwd, record.worktree.commonDir, record.worktree.base, "background");
   }
 
   runningSetups(): RunningSetup[] {
@@ -494,7 +518,11 @@ export class WorktreeService {
     return this.removal(workspaceId);
   }
 
-  async removal(workspaceId: string, agent = false): Promise<WorkspaceRemoval> {
+  async removal(
+    workspaceId: string,
+    agent = false,
+    { refreshRemote = true }: { refreshRemote?: boolean } = {},
+  ): Promise<WorkspaceRemoval> {
     const record = this.workspace(workspaceId);
     let found: Inspection | null = null;
     let keptReason: string | undefined;
@@ -502,6 +530,14 @@ export class WorktreeService {
     if (owned) {
       try {
         found = await examineWorktree(owned);
+        if (
+          found &&
+          found.unpushed.count > 0 &&
+          refreshRemote &&
+          (await this.remoteSync.refresh(owned.path, owned.commonDir, owned.base, "archive"))
+        ) {
+          found = await examineWorktree(owned);
+        }
       } catch (error) {
         if (!(error instanceof WorktreeError)) throw error;
         keptReason = error.message;
@@ -565,12 +601,12 @@ export class WorktreeService {
   }
 
   /** Never run cleanup hooks or discard ignored files on a sidebar action. */
-  async canRelease(record: WorkspaceRecord): Promise<boolean> {
+  async canRelease(record: WorkspaceRecord, refreshRemote = true): Promise<boolean> {
     if (!record.worktree || this.deciding.has(record.id) || this.deps.removing.hasToolIn(record.cwd) ||
         this.affected(record.id).length !== 1 || this.deps.workspaces.allWorkspaces().some(
           w => w.id !== record.id && isWithin(w.cwd, record.cwd))) return false;
     try {
-      const check = await this.removal(record.id);
+      const check = await this.removal(record.id, false, { refreshRemote });
       return check.removesFolder && !!check.branch && !check.teardown && !check.keptReason &&
         !check.changed.length && !check.untracked.length && !check.operation &&
         !check.submodules.length && !check.repositories.length && !check.commits.count &&
@@ -628,7 +664,7 @@ export class WorktreeService {
       release = this.deps.removing.hold(asked.cwd, Boolean(asked.worktree));
       const removal = await this.removal(workspaceId, byAgent);
       if (idleOnly && (!removal.branch || removal.needsConfirmation ||
-          !(await this.canRelease(asked)) || this.activity([asked], asked.cwd).chats.length)) {
+          !(await this.canRelease(asked, false)) || this.activity([asked], asked.cwd).chats.length)) {
         return { status: "blocked", removal };
       }
       const cleanup = removal.teardown;

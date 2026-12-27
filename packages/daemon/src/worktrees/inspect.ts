@@ -37,6 +37,7 @@ export interface InspectOptions {
 }
 
 const SHOWN_SUBJECTS = 20;
+const SQUASH_CANDIDATE_LIMIT = 200;
 const STATUS_TIMEOUT_MS = 60_000;
 const OPERATIONS: ReadonlyArray<readonly [string, string]> = [
   ["MERGE_HEAD", "merge"],
@@ -63,7 +64,7 @@ export async function inspectWorktree(
 
 async function inspect(path: string, options: InspectOptions): Promise<Inspection> {
   const env = await resolveFilterNeutralizationEnv(path);
-  const run = async (args: string[], okCodes: number[] = [0]) => {
+  const run: Run = async (args, okCodes = [0], runOptions = {}) => {
     // Settings that would let git believe a file is unchanged without reading it.
     const trust = [
       "core.ignoreStat=false",
@@ -73,9 +74,15 @@ async function inspect(path: string, options: InspectOptions): Promise<Inspectio
     ].flatMap((setting) => ["-c", setting]);
     const result = await runGit(path, [...trust, ...args], undefined, env, {
       timeoutMs: STATUS_TIMEOUT_MS,
+      input: runOptions.input,
     });
+    if (runOptions.allowOverflow && result.maxBufferExceeded) return result;
     // Git reports success while warning that it skipped something it could not open or read.
-    if (!okCodes.includes(result.exitCode) || result.maxBufferExceeded || /could not |unable to /i.test(result.stderr)) {
+    if (
+      !okCodes.includes(result.exitCode) ||
+      result.maxBufferExceeded ||
+      /could not |unable to /i.test(result.stderr)
+    ) {
       throw new WorktreeUnreadableError(path, result.stderr.trim() || `git ${args[0]} failed`);
     }
     return result;
@@ -229,7 +236,11 @@ async function addTree(hash: Hash, root: string): Promise<void> {
   }
 }
 
-type Run = (args: string[], okCodes?: number[]) => Promise<{ exitCode: number; stdout: string }>;
+type Run = (
+  args: string[],
+  okCodes?: number[],
+  options?: { input?: string; allowOverflow?: boolean },
+) => Promise<{ exitCode: number; stdout: string; maxBufferExceeded: boolean }>;
 
 /** Edits to files marked assume-unchanged or skip-worktree, which `status` leaves out. */
 async function overlooked(
@@ -295,18 +306,76 @@ async function unpushedCommits(
   return { count, subjects };
 }
 
-/** True when merging `head` into `target` would change nothing, though `head` changed something. */
+/** True when `head`'s changes have already reached `target`, including via squash merge. */
 async function contentReached(run: Run, head: string, target: string): Promise<boolean> {
-  const base = await run(["merge-base", target, head], [0, 1]);
-  if (base.exitCode !== 0) return false;
+  const baseResult = await run(["merge-base", target, head], [0, 1]);
+  if (baseResult.exitCode !== 0) return false;
+  const base = baseResult.stdout.trim();
   const plain = ["--quiet", "--no-ext-diff", "--no-textconv"];
-  const own = await run(["diff", ...plain, base.stdout.trim(), head, "--"], [0, 1]);
+  const own = await run(["diff", ...plain, base, head, "--"], [0, 1]);
   if (own.exitCode === 0) return false;
   // Exit 1 is a conflict; 128 and up a git too old to say. Neither shows the work arrived.
   const merged = await run(["merge-tree", "--write-tree", target, head], [0, 1, 128, 129]);
-  if (merged.exitCode !== 0) return false;
-  const tree = await run(["rev-parse", `${target}^{tree}`]);
-  return merged.stdout.split("\n")[0] === tree.stdout.trim();
+  if (merged.exitCode === 0) {
+    const tree = await run(["rev-parse", `${target}^{tree}`]);
+    if (merged.stdout.split("\n")[0] === tree.stdout.trim()) return true;
+  }
+  // Later commits on `target` can conflict with `merge-tree` even though the squash commit landed.
+  return patchReached(run, base, head, target);
+}
+
+/** True when a single non-merge commit on `target`'s first-parent line matches `base..head`'s patch. */
+async function patchReached(
+  run: Run,
+  base: string,
+  head: string,
+  target: string,
+): Promise<boolean> {
+  const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-renames"];
+  const touched = await run(["diff", "--name-only", ...diffFlags, "-z", base, head, "--"]);
+  const firstFile = touched.stdout.split("\0").find(Boolean);
+  if (!firstFile) return false;
+
+  const log = await run([
+    "log",
+    "--first-parent",
+    "--no-merges",
+    `--max-count=${SQUASH_CANDIDATE_LIMIT}`,
+    "--format=%H",
+    `${base}..${target}`,
+    "--",
+    firstFile,
+  ]);
+  const candidates = log.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+  if (candidates.length === 0) return false;
+
+  const branchDiff = await run(
+    ["diff-tree", "-p", ...diffFlags, "--binary", base, head, "--"],
+    [0],
+    { allowOverflow: true },
+  );
+  if (branchDiff.maxBufferExceeded || !branchDiff.stdout) return false;
+
+  // `--verbatim` preserves whitespace so indentation-only edits are never treated as merged.
+  const branchPatch = await run(["patch-id", "--verbatim"], [0, 129], { input: branchDiff.stdout });
+  if (branchPatch.exitCode !== 0) return false;
+  const branchId = branchPatch.stdout.trim().split(/\s+/)[0];
+  if (!branchId || /^0+$/.test(branchId)) return false;
+
+  const candidateDiffs = await run(
+    ["diff-tree", "-p", ...diffFlags, "--binary", "--stdin"],
+    [0],
+    { input: `${candidates.join("\n")}\n`, allowOverflow: true },
+  );
+  if (candidateDiffs.maxBufferExceeded || !candidateDiffs.stdout) return false;
+
+  const candidatePatches = await run(["patch-id", "--verbatim"], [0, 129], {
+    input: candidateDiffs.stdout,
+  });
+  if (candidatePatches.exitCode !== 0) return false;
+  return candidatePatches.stdout
+    .split("\n")
+    .some((line) => line.startsWith(`${branchId} `));
 }
 
 /** Whether every step from the top down to `file` is a folder, none of them a link. */
