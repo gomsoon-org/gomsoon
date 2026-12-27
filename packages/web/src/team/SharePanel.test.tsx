@@ -3,7 +3,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { canInvite, SharePanel, startSharing } from "./SharePanel";
 import { Account, Connection, JoinPanel, signInAction } from "./JoinPanel";
 import { Claim, roster } from "./MemberPanel";
-import { issue, sendTeam, teamStatus, type Preview } from "./client";
+import { covers, ownerIssue, issue, sendTeam, teamStatus, type Preview } from "./client";
 
 afterEach(() => vi.unstubAllGlobals());
 const preview: Preview = {
@@ -203,4 +203,43 @@ it("labels temporary access and keeps leave available", () => {
   expect(html).toMatch(/temporary/i);
   expect(html).toMatch(/restart/i);
   expect(html).toContain("Leave project");
+});
+
+it("does not mistake a status failure for disabled setup", async () => {
+  vi.stubGlobal("gomsoonDesktop", {team: {call: async () => ({ok:false, code:"unavailable"})}});
+  await expect(teamStatus()).rejects.toThrow("unavailable");
+});
+it("recognizes covered worktrees and leaves ended trees available", () => {
+  const active = {share:"s",project:"main",covered:["side"],policy:0,ended:false};
+  expect(covers(active,"side")).toBe(true);
+  expect(covers(active,"elsewhere")).toBe(false);
+  expect(covers({...active,ended:true},"side")).toBe(false);
+  expect(ownerIssue(new Error("not_allowed"))).not.toMatch(/invitation/i);
+});
+it("targets cancellation after submission and reports a late success", async () => {
+  const controller = new AbortController();
+  const sent: string[] = [];
+  let finish!: () => void;
+  let id = "";
+  vi.stubGlobal("gomsoonDesktop", {team:{call:async (input:{op:string;message?:{request:string};request?:string})=>{
+    if(input.op==="owner.prepare") return {ok:true,value:{ready:true}};
+    if(input.op==="owner.cancelStart") {
+      sent.push(input.request!);
+      return {ok:true,value:false};
+    }
+    id=input.message!.request;
+    await new Promise<void>(resolve=>{finish=resolve;});
+    return {ok:true,value:[{type:"accepted",version:1,request:id,share:"late",body:{seq:1,run:null}}]};
+  }}});
+  const pending=startSharing("p",preview,true,()=>!controller.signal.aborted,controller.signal);
+  await vi.waitFor(()=>expect(id).not.toBe(""));
+  controller.abort();
+  finish();
+  expect(await pending).toBe("late");
+  expect(sent).toEqual([id]);
+});
+
+it("offers a status retry for a missing desktop reply", async () => {
+  vi.stubGlobal("gomsoonDesktop", {team:{call:async ()=>undefined}});
+  await expect(teamStatus()).rejects.toThrow("unavailable");
 });

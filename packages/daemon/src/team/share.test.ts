@@ -394,6 +394,47 @@ describe("before sharing starts", () => {
 });
 
 describe("starting to share", () => {
+  it("cancels only the requested start while private work continues", async () => {
+    const h = await start();
+    const busy = await h.chat(h.workspaceId);
+    const second = await h.chat(h.workspaceId);
+    const release = join(h.root, "release");
+    releases.push(release);
+    const preview = await h.daemon.previewShare(h.workspaceId);
+    expect((await h.send(busy, `HOLD ${release}`)).status).toBe(202);
+    await eventually(async () => (await h.ran()).length === 1);
+    const desk = h.daemon.team.owner;
+    const message = { version: 1, share: "unshared", request: "start-a", action: "share",
+      body: { op: "start", project: h.workspaceId, preview: preview.preview } };
+    const pending = desk.request(message);
+    const edit = () => h.api("PATCH", `/api/chat/sessions/${second}`, { mode: "auto" });
+    await eventually(async () => (await edit()).status === 409);
+    expect(desk.cancelStart("another")).toBe(false);
+    expect((await edit()).status).toBe(409);
+    expect(desk.cancelStart(message.request)).toBe(true);
+    expect(await pending).toMatchObject([{ type: "error", body: { code: "interrupted" } }]);
+    expect((await edit()).status).toBe(200);
+    expect((await h.state(busy)).activeTurnId).toBeTruthy();
+    await writeFile(release, "");
+    await eventually(async () => !(await h.state(busy)).activeTurnId);
+    expect(desk.shares()).toEqual([]);
+    expect(await desk.request(message)).toMatchObject([{ type: "error", body: { code: "interrupted" } }]);
+    const active = await h.share();
+    expect(desk.cancelStart(message.request)).toBe(false);
+    expect(desk.shares()).toMatchObject([{ share: active, ended: false }]);
+  }, 30_000);
+
+  it("lists covered workspaces for the owner without paths", async () => {
+    const h = await start();
+    const linked = join(h.root, "linked");
+    git(h.repo, "worktree", "add", "-b", "side", linked);
+    const side = await h.addWorkspace(linked);
+    const share = await h.share();
+    expect(h.daemon.team.owner.shares()).toEqual([
+      { share, project: h.workspaceId, ended: false, policy: 0, covered: [side] },
+    ]);
+  });
+
   it("waits for a running turn to end and starts no new one meanwhile", async () => {
     const h = await start();
     const busy = await h.chat(h.workspaceId);

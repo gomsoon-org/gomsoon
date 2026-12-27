@@ -32,6 +32,12 @@ import { configureTeamTurns, createTurns, type TurnRuntime, type Turns } from ".
 /** What the owner is shown before agreeing. `preview` names exactly this. */
 export type SharePreview = Extract<TeamResponse, { type: "preview" }>["body"];
 
+/** One owner request can stop waiting without stopping any of the work it waits for. */
+export interface StartCancellation {
+  cancelled: Promise<void>;
+  isCancelled(): boolean;
+}
+
 /** What no one who may only read the folder names can be left to guess. */
 const NOTICES: SharePreview["notices"] = ["history", "command_output", "linux_only", "future_worktrees"];
 const FILE_LIMIT = 10_000;
@@ -578,19 +584,22 @@ export function createSharing(host: SharingHost) {
     return { anchor, scope, trees, records, surveys, preview };
   }
 
-  async function change(project: string, consentRevision: string): Promise<string> {
+  async function change(project: string, consentRevision: string, cancel?: StartCancellation): Promise<string> {
     const stopped = () => {
-      if (closing) throw new TeamError("interrupted");
+      if (closing || cancel?.isCancelled()) throw new TeamError("interrupted");
     };
+    stopped();
     const first = await inspect(project);
     if (first.preview.preview !== consentRevision) throw new TeamError("stale");
     // An automation that would run in the shared project has to be paused by the owner first.
     if (first.preview.automations) throw new TeamError("unsupported");
     openJournal();
 
+    stopped();
+    const cancelled = cancel ? Promise.race([cancel.cancelled, abandoned]) : abandoned;
     pending = first.scope;
     try {
-      await host.workspaces.settled();
+      await Promise.race([host.workspaces.settled(), cancelled]);
       // Nothing new starts there now, so what still runs can only end.
       for (;;) {
         stopped();
@@ -601,7 +610,7 @@ export function createSharing(host: SharingHost) {
         ];
         if (!running.length) break;
         // A command may never end, and closing the daemon does not wait for it.
-        await Promise.race([Promise.all(running), abandoned]);
+        await Promise.race([Promise.all(running), cancelled]);
       }
       const found = await inspect(project);
       stopped();
@@ -626,11 +635,12 @@ export function createSharing(host: SharingHost) {
       const history = startingHistory(share, found.anchor.name, trees, found.records);
       await mkdir(dirname(historyFile(share)), { recursive: true, mode: 0o700 });
       await chmod(dirname(historyFile(share)), 0o700);
+      stopped();
       await save(historyFile(share), history);
       await listed(async () => {
         await save(scopesFile, [...scopes, { ...scope, unconfirmed: true }]);
         try {
-          await createShare(share, { project, device: "host", name: "Owner" });
+          await createShare(share, { project, device: "host", name: "Owner" }, stopped);
         } catch (error) {
           // Kept closed unless it is certain that no share was made.
           const recorded = await recordedShares().then((all) => all.includes(share), () => true);
@@ -736,6 +746,12 @@ export function createSharing(host: SharingHost) {
       }
     },
 
+    /** Additional registered worktrees, including those opened since the project was shared. */
+    covered(share: string): string[] {
+      const scope = active().find(item => item.share === share);
+      return scope ? scope.trees.map(item => item.tree).filter(id => id !== scope.project) : [];
+    },
+
     preview(project: string): Promise<SharePreview> {
       return inspect(project).then((found) => found.preview);
     },
@@ -744,10 +760,10 @@ export function createSharing(host: SharingHost) {
      * Shares a project as the owner saw it in the preview `consentRevision`
      * names. Waits for the host's own runs there to end.
      */
-    startShare(project: string, consentRevision: string): Promise<string> {
+    startShare(project: string, consentRevision: string, cancel?: StartCancellation): Promise<string> {
       if (closing) return Promise.reject(new TeamError("interrupted"));
       if (transition) return Promise.reject(new TeamError("unavailable"));
-      const started = change(project, consentRevision).finally(() => {
+      const started = change(project, consentRevision, cancel).finally(() => {
         transition = undefined;
       });
       transition = started;

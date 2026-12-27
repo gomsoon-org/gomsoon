@@ -3,7 +3,7 @@ import type { TeamEvent } from "@gomsoon/protocol";
 import { Code } from "./JoinPanel";
 import {
   call,
-  issue,
+  ownerIssue,
   owner,
   prepare,
   request,
@@ -131,7 +131,7 @@ export function MemberPanel({
   const [purpose, setPurpose] = useState("");
   const [tree, setTree] = useState("");
   const [path, setPath] = useState("");
-  const { run, busy, error } = useAction();
+  const { run, busy, error } = useAction(ownerIssue);
 
   useEffect(() => {
     let live = true;
@@ -141,7 +141,7 @@ export function MemberPanel({
         if (live) setAccess(value);
       },
       (e) => {
-        if (live) setFailure(issue(e));
+        if (live) setFailure(ownerIssue(e));
       }
     );
     return () => {

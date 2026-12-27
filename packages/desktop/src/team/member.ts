@@ -618,6 +618,16 @@ export function teamMember(options: MemberOptions) {
       status(share, "stopped");
     },
 
+    /** A vault failure must not take away leave or owner controls. Never include a join still being checked. */
+    liveShares() {
+      return [...shares.values()].flatMap(at => !closed && (at.pipe || at.leaving || at.temporary) ? [{
+        share: at.share, connected: !!at.pipe && !at.leaving,
+        ...(at.temporary ? { unsaved: true } : {}),
+        ...(at.leaving ? { leaving: true } : {}),
+        ...(at.stopped ? { stopped: true } : {}),
+      }] : []);
+    },
+
     async shares(): Promise<{ share: string; connected: boolean; leaving?: true; stopped?: true; unsaved?: true }[]> {
       // Keep the saved list authoritative for reconnects. Only the window sees this overlay.
       const entries = new Map<string, Saved & { unsaved?: true }>((await saved()).map(entry => [entry.share, entry]));

@@ -388,19 +388,20 @@ class Uncertain extends Error {}
  * only after the sync that a restart needs in order to find `next`. `pending` is
  * called once `safe` is sure to be on disk.
  */
-async function commit(file: string, safe: string, next: string, pending?: () => void) {
+async function commit(file: string, safe: string, next: string, pending?: () => void, beforeCommit?: () => void) {
   await save(pendingOf(file), safe);
   pending?.();
   await save(file, next);
-  await markCommitted(file);
+  await markCommitted(file, beforeCommit);
   // A marked record that stays, or that a power cut brings back, says the same.
   await unlink(pendingOf(file)).catch(() => {});
 }
 
-async function markCommitted(file: string) {
+async function markCommitted(file: string, beforeCommit?: () => void) {
   const handle = await open(pendingOf(file), "r+");
   try {
     const { size } = await handle.stat();
+    beforeCommit?.();
     try {
       const { bytesWritten } = await handle.write(commitMark, size);
       if (bytesWritten !== commitMark.length) throw new Error("Short write");
@@ -477,7 +478,7 @@ function retry(current: Journal, share: string, delay = 1_000) {
 }
 
 /** Starts the record of a new share. Refuses an ID that was ever used. */
-export function createState(state: TeamState): Promise<void> {
+export function createState(state: TeamState, beforeCommit?: () => void): Promise<void> {
   return serial(state.share, async (current, file) => {
     try {
       await mkdir(current.folder, { recursive: true, mode: 0o700 });
@@ -490,13 +491,14 @@ export function createState(state: TeamState): Promise<void> {
       let begun = false;
       try {
         // A restart in the middle finds a share that nobody can use.
-        await commit(file, JSON.stringify({ ...state, ended: true }), text, () => { begun = true; });
+        await commit(file, JSON.stringify({ ...state, ended: true }), text, () => { begun = true; }, beforeCommit);
       } catch (error) {
         // The record goes first: while the unmarked pending one stays, it wins.
         const removed = await rm(file, { force: true })
           .then(() => rm(pendingOf(file), { force: true }))
           .then(() => syncFolder(current.folder))
           .then(() => true, () => false);
+        if (removed && error instanceof TeamError && error.code === "interrupted") throw error;
         const outcome = begun && !removed ? "indeterminate" : "failed";
         throw new TeamSaveError(outcome, outcome === "failed", { cause: error });
       }

@@ -51,7 +51,7 @@ const actorOf = (share: string, member: TeamMember): Actor =>
 
 /** Starts sharing a project, with the host's owner as its first member. */
 export async function createShare(
-  share: string, owner: { project: string; device: string; name: string },
+  share: string, owner: { project: string; device: string; name: string }, beforeCommit?: () => void,
 ): Promise<Actor> {
   const member: TeamMember = {
     id: randomUUID(), name: owner.name, role: "owner", device: owner.device, epoch: 1, state: "active",
@@ -60,7 +60,7 @@ export async function createShare(
   await createState({
     version: 1, share, project: owner.project, ended: false, members: [member], invites: [],
     requests: [], completed: [], publications: [],
-  });
+  }, beforeCommit);
   return actorOf(share, member);
 }
 

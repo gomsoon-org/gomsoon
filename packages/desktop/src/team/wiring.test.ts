@@ -361,6 +361,41 @@ describe("shared projects in the app", () => {
     expect((await call(computer("guest", otherDaemon).make(), { op: "owner.invites", share })).ok).toBe(false);
   });
 
+  it("keeps live and owned controls when the membership vault cannot open", async () => {
+    const host = computer("host", daemon.team);
+    const side = host.make();
+    const sam = computer("sam", otherDaemon);
+    const member = sam.make();
+    const share = await shareProject(side);
+    await join_(host, side, sam, member, share, "Sam");
+    const broken = vi.spyOn(vault, "decryptString").mockImplementation(() => { throw new Error("private"); });
+    try {
+      expect(await member.handle({ op: "status" })).toEqual({ ok: true, value: {
+        configured: true, invitation: null, shares: [{ share, connected: true }], owned: [], storageError: true,
+      } });
+      await writeFile(join(dir, "host", "team-keys", "shares.sealed"), "bad");
+      expect(await side.handle({ op: "status" })).toMatchObject({ ok: true, value: {
+        configured: true, owned: [{ share, ended: false }], storageError: true,
+      } });
+      expect((await owner(side, share, "end", {})).type).toBe("accepted");
+    } finally {
+      broken.mockRestore();
+    }
+  });
+
+  it("routes cancellation to the outstanding start and reports late cancellation", async () => {
+    const side = computer("host", daemon.team).make();
+    const preview = await owner(side, "unshared", "share", { op: "preview", project: tree });
+    const message = teamRequest("unshared", "share", { op: "start", project: tree, preview: preview.body.preview });
+    const pending = call(side, { op: "owner.request", message });
+    expect(await value(side, { op: "owner.cancelStart", request: message.request })).toBe(true);
+    expect(await pending).toMatchObject({ ok: true, value: [{ type: "error", body: { code: "interrupted" } }] });
+    expect(await value(side, { op: "owner.shares" })).toEqual([]);
+    const share = await shareProject(side);
+    expect(await value(side, { op: "owner.cancelStart", request: message.request })).toBe(false);
+    expect(await value(side, { op: "owner.shares" })).toMatchObject([{ share, ended: false }]);
+  });
+
   it("reports isolation only after a guest starts and closes", async () => {
     const side = computer("host", daemon.team).make();
     guest.mockRejectedValueOnce(new Error("private failure"))

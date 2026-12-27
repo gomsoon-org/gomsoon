@@ -19,7 +19,7 @@ import { committed, digestOf, openShares, TeamError } from "./journal.js";
 import { grantOnce, startOnce, withdrawOnce } from "./ledger.js";
 import { revokeLogin } from "./login.js";
 import { actorFor, authorized, endShare, leave, removeMember } from "./roster.js";
-import type { SharePreview } from "./share.js";
+import type { SharePreview, StartCancellation } from "./share.js";
 import { replay, onQuestion } from "./timeline.js";
 import { createTree } from "./trees.js";
 import { accept, archive, restore } from "./turns.js";
@@ -327,7 +327,8 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
 
 export interface OwnerHost {
   preview(project: string): Promise<SharePreview>;
-  startShare(project: string, revision: string): Promise<string>;
+  startShare(project: string, revision: string, cancel?: StartCancellation): Promise<string>;
+  covered?(share: string): string[];
   /** The file in which share starts are written down. */
   requests: string;
 }
@@ -338,6 +339,7 @@ export interface OwnerHost {
  * member or a paired phone says reaches it.
  */
 export function ownerDesk(host: OwnerHost) {
+  const starts = new Map<string, () => void>();
   const ownerOf = async (share: string) => {
     const actor = await actorFor(share, HOST_DEVICE);
     if (!actor) throw new TeamError("not_allowed");
@@ -361,12 +363,23 @@ export function ownerDesk(host: OwnerHost) {
         } else {
           const { project, preview } = request.body;
           out.push(await once([HOST_DEVICE], request, async () => {
-            const started = await startOnce(host.requests, request, async () => {
-              const share = await host.startShare(project, preview);
-              return { share, seq: await lastSeq(await ownerOf(share)) };
+            let stopped = false;
+            const cancelled = new Promise<void>(resolve => {
+              starts.set(request.request, () => {
+                stopped = true;
+                resolve();
+              });
             });
-            return response({ share: started.share, request: request.request }, "accepted",
-              { seq: started.seq, run: null });
+            try {
+              const started = await startOnce(host.requests, request, async () => {
+                const share = await host.startShare(project, preview, { cancelled, isCancelled: () => stopped });
+                return { share, seq: await lastSeq(await ownerOf(share)) };
+              });
+              return response({ share: started.share, request: request.request }, "accepted",
+                { seq: started.seq, run: null });
+            } finally {
+              starts.delete(request.request);
+            }
           }));
         }
       } catch (error) {
@@ -375,9 +388,18 @@ export function ownerDesk(host: OwnerHost) {
       return out;
     },
 
+    /** The original reply decides the outcome if cancellation races the commit. */
+    cancelStart(request: string) {
+      const start = starts.get(request);
+      start?.();
+      return !!start;
+    },
+
     /** Every share this host has a record of. `policy` is what a grant has to name. */
-    shares: () => openShares().map(({ share, project, ended, fileGrants }) =>
-      ({ share, project, ended, policy: fileGrants?.policy ?? 0 })),
+    shares: () => openShares().map(({ share, project, ended, fileGrants }) => {
+      const covered = host.covered?.(share);
+      return { share, project, ended, policy: fileGrants?.policy ?? 0, ...(covered?.length ? { covered } : {}) };
+    }),
 
     /** Who is waiting to be let in, with the number to compare. */
     async claims(share: string) {

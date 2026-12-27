@@ -3607,7 +3607,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       connectOwner: serveOwner,
       owner: ownerDesk({
         preview: (project) => sharing.preview(project),
-        startShare: (project, revision) => sharing.startShare(project, revision),
+        startShare: (project, revision, cancel) => sharing.startShare(project, revision, cancel),
+        covered: (share) => sharing.covered(share),
         // Beside the folder of share records, which holds nothing but those.
         requests: join(homeDir, "team-share-requests.json"),
       }),

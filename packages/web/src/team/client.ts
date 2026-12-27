@@ -9,11 +9,12 @@ import { useEffect, useRef, useState } from "react";
 
 export type Body<T extends TeamResponse["type"]> = Extract<TeamResponse, { type: T }>["body"];
 export type Preview = Body<"preview">;
-export type Owned = { share: string; project: string; ended: boolean; policy: number };
+export type Owned = { share: string; project: string; covered?: string[]; ended: boolean; policy: number };
 export type Entry = { share: string; connected: boolean; unsaved?: boolean; stopped?: boolean; leaving?: boolean; reason?: string };
 export type TeamStatus = {
   configured: true;
   ordinary?: boolean;
+  storageError?: boolean;
   invitation: string | null;
   shares: Entry[];
   owned: Owned[];
@@ -33,15 +34,32 @@ export const teamBridge = () => (globalThis as { gomsoonDesktop?: { team?: Bridg
 
 export async function call<T = void>(op: string, args: object = {}): Promise<T> {
   const reply = await teamBridge()?.call({ op, ...args });
-  if (!reply?.ok) throw new Error(reply?.code ?? "unsupported");
+  if (!reply?.ok) throw new Error(reply?.code ?? "unavailable");
   return reply.value as T;
 }
 
 export async function teamStatus() {
-  const status = await call<TeamStatus>("status").catch(() => null);
-  return status?.configured === true && Array.isArray(status.owned) && Array.isArray(status.shares)
-    ? status
-    : null;
+  if (!teamBridge()) return null;
+  const status = await call<TeamStatus | { configured: false }>("status").catch(error => {
+    if (error instanceof Error && error.message === "unsupported") return null;
+    throw error;
+  });
+  if (status === null || status?.configured === false) return null;
+  if (status?.configured !== true || !Array.isArray(status.owned) || !Array.isArray(status.shares)) {
+    throw new Error("unavailable");
+  }
+  return status;
+}
+
+export function covers(owned: Owned, id: string | undefined) {
+  return !owned.ended && !!id && (owned.project === id || !!owned.covered?.includes(id));
+}
+
+export function ownerIssue(error: unknown) {
+  if (error instanceof Error && error.message === "not_allowed") {
+    return "This action is unavailable. Check whether the project is already shared and refresh access.";
+  }
+  return issue(error);
 }
 
 export function issue(error: unknown): string {
@@ -83,8 +101,8 @@ export function issue(error: unknown): string {
   }
 }
 
-export function request(share: string, action: TeamRequest["action"], body: object): TeamRequest {
-  return TeamRequestSchema.parse({ version: 1, share, request: crypto.randomUUID(), action, body });
+export function request(share: string, action: TeamRequest["action"], body: object, id?: string): TeamRequest {
+  return TeamRequestSchema.parse({ version: 1, share, request: id ?? crypto.randomUUID(), action, body });
 }
 
 export type Invite = { invite: string; expiresAt: string; link?: string };
@@ -118,9 +136,11 @@ export async function owner<T extends "accepted" | "preview" | "invite" = "accep
   share: string,
   action: TeamRequest["action"],
   body: object,
-  expected: T = "accepted" as T
+  expected: T = "accepted" as T,
+  id?: string
 ) {
-  const answer = (await answers(request(share, action, body))).at(-1);
+  const message = request(share, action, body, id);
+  const answer = (await answers(message)).at(-1);
   if (answer?.type !== expected) throw new Error("invalid");
   return answer as Extract<Answer, { type: T }>;
 }
@@ -130,7 +150,7 @@ export async function prepare() {
 }
 
 /** Keep overlapping changes out, including a double click before React paints. */
-export function useAction() {
+export function useAction(describe = issue) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const active = useRef(false);
@@ -149,7 +169,7 @@ export function useAction() {
     try {
       await work(() => mounted.current);
     } catch (error) {
-      setError(issue(error));
+      setError(describe(error));
     } finally {
       active.current = false;
       setBusy(false);

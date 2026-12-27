@@ -183,10 +183,17 @@ export function startShared(options: SharedOptions): Shared {
     if (!team || !member) throw new TeamError("unsupported");
 
     switch (asked["op"]) {
-      case "status":
+      case "status": {
         if (env["GOMSOON_TEAM_OPERATOR_ROUTE"]) await team.hosting.catch(() => {});
-        return { configured: true, invitation, shares: await member.shares(), owned: daemon.owner.shares(),
-          ...(team.ordinary() === undefined ? {} : { ordinary: team.ordinary() }) };
+        const saved = await member.shares().catch(() => undefined);
+        return {
+          configured: true, invitation, shares: saved ?? member.liveShares(), owned: daemon.owner.shares(),
+          ...(saved ? {} : { storageError: true }),
+          ...(team.ordinary() === undefined ? {} : { ordinary: team.ordinary() }),
+        };
+      }
+      case "owner.cancelStart":
+        return daemon.owner.cancelStart(text("request"));
       case "ordinary":
         if (typeof asked["enabled"] !== "boolean" || team.ordinary() === undefined) throw new TeamError("invalid");
         team.useOrdinary(asked["enabled"]);

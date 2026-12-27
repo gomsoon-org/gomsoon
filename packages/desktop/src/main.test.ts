@@ -94,6 +94,8 @@ async function launch(options: Launch = {}) {
   }
   const team = {
     hosting: options.team === "cannot host" ? Promise.reject(new Error(teamLink)) : Promise.resolve(),
+    ordinary: () => undefined,
+    useOrdinary: vi.fn(),
     openLink: vi.fn(() => "link-1"),
     reconnectNow: vi.fn(),
     close: vi.fn(),

@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Egress } from "./egress.js";
 import type { CliEvents, Guest } from "./guest.js";
 import type { Identity } from "./identity.js";
-import { openShares, openTeam, recordedShares, transact, type TeamState } from "./journal.js";
+import { openShares, openTeam, recordedShares, TeamError, transact, type TeamState } from "./journal.js";
 import { login, providerSession, revokeLogin } from "./login.js";
 import {
   actorFor, allowed, authorized, bindGuest, closeTeam, createShare, endShare, finishCleanup, leave, memberLogin, permits,
@@ -1361,6 +1361,20 @@ describe("cleanup", () => {
 });
 
 describe("journal", () => {
+  it("can still cancel creation just before writing the commit mark", async () => {
+    const beforeCommit = () => {
+      const draft = JSON.parse(readFileSync(join(home, "team", "pending-share.json"), "utf8"));
+      expect(draft.ended).toBe(false);
+      expect(openShares()).toEqual([]);
+      throw new TeamError("interrupted");
+    };
+    await expect(createShare("pending-share", { project: "p", device: "host", name: "Owner" }, beforeCommit))
+      .rejects.toMatchObject({ code: "interrupted" });
+    expect(await recordedShares()).toEqual([]);
+    await restart();
+    expect(await actorFor("pending-share", "host")).toBeUndefined();
+  });
+
   it("never creates a share by reading it", async () => {
     await shared();
     expect(await actorFor("unknown", "device-a")).toBeUndefined();
