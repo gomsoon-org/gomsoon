@@ -1,3 +1,6 @@
+import { type PromptDraft, renderPrompt } from "./prompt-choices";
+import { ToolActivity } from "./ToolActivity";
+import { PromptInput } from "./PromptInput";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   PermissionMode,
@@ -39,8 +42,8 @@ export interface ChatTimelineProps {
   mainFolderAvailable?: boolean;
   /** What each provider's CLI reports. */
   catalogs: readonly ProviderCatalogSnapshot[];
-  draft: string;
-  onDraftChange: (value: string) => void;
+  draft: PromptDraft;
+  onDraftChange: (value: PromptDraft) => void;
   loading: boolean;
   sendError: string | null;
   onSendTurn: (input: OutgoingTurn) => Promise<void>;
@@ -357,13 +360,14 @@ export function ChatTimeline({
     if (Object.keys(change).length > 0) void handleChangeSettings(change);
   }, [held, outdated, session.provider, isRunning, waitingForQuota, setHeld, handleChangeSettings]);
 
+  const outgoingPrompt = renderPrompt(draft, provider);
   const handleSubmit = async () => {
-    if (!readyToSend(draft, attachments) || isRunning) return;
+    if (!readyToSend(outgoingPrompt, attachments) || isRunning) return;
     const sending = attachments;
     setSubmitting(true);
     try {
       await onSendTurn({
-        prompt: draft.trim(),
+        prompt: outgoingPrompt.trim(),
         firstFolder: session.newWorktreeOnSend
           ? { workspaceId: session.workspaceId, target: useMain ? "main" : "worktree" }
           : undefined,
@@ -433,7 +437,7 @@ export function ChatTimeline({
     prompt === null
       ? null
       : () => {
-          onDraftChange(draftWithPrompt(draft, prompt));
+          onDraftChange(draftWithPrompt(outgoingPrompt, prompt));
           textareaRef.current?.focus();
         };
 
@@ -539,47 +543,8 @@ export function ChatTimeline({
                       <SentAttachments sessionId={session.sessionId} attachments={msg.attachments} />
                     ) : null}
 
-                    {work.text && (
-                      <details className="ws-work">
-                        <summary>
-                          <span>{work.text}</span>
-                          {work.failed > 0 && <strong>{work.failed} failed</strong>}
-                        </summary>
-                        {reply?.notes.map((note, i) => <MarkdownContent key={i} text={note} />)}
-                        <div className="ws-tool-list">
-                          {msg.toolCalls.map((tc) => (
-                            <details key={tc.id} className="ws-tool-card">
-                              <summary>
-                                <span className="ws-tool-summary-left">
-                                  <span className={`ws-dot ${tc.status}`} aria-hidden="true" />
-                                  <strong className="gm-mono">{tc.name}</strong>
-                                  {tc.summary && (
-                                    <span className="gm-mono ws-tool-target">{tc.summary}</span>
-                                  )}
-                                </span>
-                                <span className="gm-mono ws-tool-status">{tc.status}</span>
-                              </summary>
-                              {(tc.input || tc.output) && (
-                                <div className="ws-tool-body gm-mono">
-                                  {tc.input && (
-                                    <div>
-                                      <div className="ws-tool-section-label">Input</div>
-                                      <pre>{tc.input}</pre>
-                                    </div>
-                                  )}
-                                  {tc.output && (
-                                    <div>
-                                      <div className="ws-tool-section-label">Output</div>
-                                      <pre>{tc.output}</pre>
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </details>
-                          ))}
-                        </div>
-                      </details>
-                    )}
+                    {work.text && <ToolActivity calls={msg.toolCalls} streaming={isStreaming}
+                      work={work} notes={reply?.notes ?? []} />}
                     {reply ? reply.visible.map(part => part.question ? (
                       <section key={part.id} className="ws-question" data-pending-question={unanswered.has(part.id) ? "" : undefined} tabIndex={-1}>
                         <MarkdownContent text={part.text} />
@@ -629,14 +594,12 @@ export function ChatTimeline({
         </div>
       </div>
 
-      {showJumpBottom && (
-        <button
-          type="button"
-          className="ws-jump-btn"
-          onClick={() => scrollToBottom("smooth")}
-        >
-          ↓ Latest
-        </button>
+      {showJumpBottom && session.messages.length > 0 && (
+        <div className="ws-jump-anchor">
+          <button type="button" className="ws-jump-btn" onClick={() => scrollToBottom("smooth")}>
+            ↓ Latest
+          </button>
+        </div>
       )}
 
       {/* Mounted before the events, because screen readers skip a live region that appears with
@@ -710,26 +673,15 @@ export function ChatTimeline({
               {notice}
             </div>
           )}
-          <textarea
-            ref={textareaRef}
-            className="ws-textarea"
-            aria-label="Prompt input"
-            rows={2}
-            value={draft}
-            onChange={(e) => onDraftChange(e.target.value)}
-            onPaste={(e) => {
-              const files = Array.from(e.clipboardData.files);
-              if (files.length === 0) return;
-              // Apps such as spreadsheets copy text with a picture of it; the text still pastes.
-              if (!e.clipboardData.types.includes("text/plain")) e.preventDefault();
-              addFiles(files);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void handleSubmit();
-              }
-            }}
+          <PromptInput
+            key={session.sessionId}
+            sessionId={session.sessionId}
+            provider={provider}
+            textareaRef={textareaRef}
+            draft={draft}
+            onChange={onDraftChange}
+            onFiles={addFiles}
+            onSubmit={() => void handleSubmit()}
             placeholder={
               session.nativeId && !switching
                 ? `Continue this ${providerLabel} session… (Enter to send, Shift+Enter for newline)`
@@ -772,7 +724,7 @@ export function ChatTimeline({
                 <button
                   type="button"
                   className="ws-btn primary"
-                  disabled={!readyToSend(draft, attachments)}
+                  disabled={!readyToSend(outgoingPrompt, attachments)}
                   onClick={() => void handleSubmit()}
                 >
                   Send ↵
