@@ -3,7 +3,7 @@ import { useArchiveActions } from "./components/ArchiveActions";
 
 import { draftText, editDraft, type PromptDraft } from "./components/prompt-choices";
 import { FolderPicker } from "./components/FolderPicker";
-import { folderPath } from "./components/folder-choices";
+import { folderPath, localFolderPicker } from "./components/folder-choices";
 import { ArchivedTasks, groupTasks, type ArchivedChat } from "./sidebar/ArchivedTasks";
 import { fetchArchivedWorkspaces, restoreArchivedChat, restoreWorkspace, type ArchivedWorkspace } from "./api";
 import { ChatTimeline } from "./components/ChatTimeline";
@@ -1933,7 +1933,7 @@ export function App() {
               void handleAddWorkspace();
             }}
           >
-            {addWsOpen && <FolderPicker key={hostKey} workspaces={workspaces} chats={unifiedSessions} disabled={adding}
+            {addWsOpen && <FolderPicker key={hostKey} pickFolder={nativeMobile ? undefined : localFolderPicker(hostKey)} workspaces={workspaces} chats={unifiedSessions} disabled={adding}
               onSelect={path => { setNewWsPath(path); setNewWsError(null); }} />}
             <div className="folder-actions">
               {!pendingMove && providerPicker}

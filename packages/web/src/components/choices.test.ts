@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { activeToken, chooseItem, editDraft, draftText, renderPrompt } from "./prompt-choices";
 import { draftWithPrompt } from "./InterruptedNotice";
-import { recentFolders, folderPath } from "./folder-choices";
+import { localFolderPicker, recentFolders, folderPath } from "./folder-choices";
 
 describe("prompt suggestions", () => {
   it("does not treat a URL, email, hash or absolute subpath as a mention", () => {
@@ -59,4 +59,11 @@ it("credits a linked chat to its original folder without offering that worktree 
   const other = { id: "other", name: "Other", cwd: "/other", updatedAt: "2" };
   const activity = [{ projectId: linked.id, updatedAt: "3" }];
   expect(recentFolders([other, linked, home], activity, "")).toEqual([home, other]);
+});
+
+it("only uses the desktop picker when browsing the local computer", () => {
+  const pickFolder = async () => "/project";
+  expect(localFolderPicker(null, { pickFolder })).toBe(pickFolder);
+  expect(localFolderPicker("remote", { pickFolder })).toBeUndefined();
+  expect(localFolderPicker(null, {})).toBeUndefined();
 });
