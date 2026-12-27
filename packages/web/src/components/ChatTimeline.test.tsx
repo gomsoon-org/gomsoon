@@ -376,6 +376,13 @@ describe("ChatTimeline follow-ups", () => {
       (match) => [match[2]!.replace(/<[^>]+>/g, ""), match[1]!],
     );
 
+  it("keeps global message preferences out of idle and busy composers", () => {
+    for (const html of [render({ messages: [] }), render({ status: "running" })]) {
+      expect(html).not.toContain("Follow-ups:");
+      expect(html).not.toContain("While the agent works");
+    }
+  });
+
   it("offers Steer and Queue with the default last and highlighted while the agent works", () => {
     const html = render({ status: "running" });
     const shown = buttons(html);

@@ -9,6 +9,7 @@ describe("settings search engine", () => {
     const sectionIds = SETTINGS_SECTIONS.map((s) => s.id);
     expect(sectionIds).toEqual([
       "sidebar",
+      "messages",
       "shortcuts",
       "providers",
       "profiles",
@@ -24,6 +25,12 @@ describe("settings search engine", () => {
       .filter((id): id is string => id !== null);
     expect(new Set(controlIds).size).toBe(controlIds.length);
     expect(SETTINGS_CATALOG.length).toBeGreaterThanOrEqual(16);
+  });
+
+  it("finds the shared message controls by behavior and send key", () => {
+    for (const query of ["steer", "queue", "send enter"]) {
+      expect(searchSettings(items, query)[0]?.controlId).toBe("ctrl-messages");
+    }
   });
 
   it("opens the Antigravity account tab from settings search", () => {

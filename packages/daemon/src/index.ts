@@ -66,6 +66,7 @@ import {
   RevealEnvRequestSchema,
   SendTurnRequestSchema,
   FollowUpActionSchema,
+  FollowUpSettingsSchema,
   MoveChatSessionRequestSchema,
   DeleteChatRequestSchema,
   UpdateChatSettingsRequestSchema,
@@ -1312,6 +1313,17 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (method === "POST" && resumeMatch) {
       const accepted = chatRuntime.resumeInterrupted(safeDecodePathParam(resumeMatch[1]!));
       return { status: accepted ? 200 : 409, body: { accepted } };
+    }
+
+    if (pathname === "/api/chat/follow-up-settings") {
+      if (method === "GET") return { status: 200, body: chatRuntime.getFollowUpSettings() };
+      if (method === "PATCH") {
+        const parsed = FollowUpSettingsSchema.partial().strict().safeParse(await readBody());
+        if (!parsed.success || !Object.keys(parsed.data).length) {
+          return { status: 400, body: { error: "invalid_follow_up_settings" } };
+        }
+        return { status: 200, body: await chatRuntime.updateFollowUpSettings(parsed.data) };
+      }
     }
 
     const followUpMatch = /^\/api\/chat\/sessions\/([^/]+)\/follow-ups$/.exec(pathname);

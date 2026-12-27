@@ -1,12 +1,8 @@
 import { useState } from "react";
 import {
-  BEHAVIOR_LABELS,
-  sendShortcuts,
   type FollowUpAction,
-  type FollowUpSettings,
   type QueuedFollowUp,
 } from "../lib/follow-ups";
-import { comboLabel } from "../shortcuts/shortcuts";
 
 export interface QueueEdit {
   id: string;
@@ -143,42 +139,5 @@ export function FollowUpQueue({
       onDelete={(id) => void run({ action: "delete", id })}
       onResume={() => void run({ action: "resume" })}
     />
-  );
-}
-
-export function FollowUpSettingsPanel({
-  settings,
-  onChange,
-}: {
-  settings: FollowUpSettings;
-  onChange: (next: FollowUpSettings) => void;
-}) {
-  const keys = sendShortcuts(settings.sendKey);
-  const choice = <K extends keyof FollowUpSettings>(key: K, value: FollowUpSettings[K], label: string) => (
-    <button
-      type="button"
-      className={`ws-btn${settings[key] === value ? " primary" : ""}`}
-      aria-pressed={settings[key] === value}
-      onClick={() => onChange({ ...settings, [key]: value })}
-    >
-      {label}
-    </button>
-  );
-  return (
-    <div className="ws-followup-settings" role="group" aria-label="Follow-up settings">
-      <div className="ws-followup-row" role="group" aria-label="While the agent works">
-        <span>While the agent works</span>
-        {choice("behavior", "steer", BEHAVIOR_LABELS.steer)}
-        {choice("behavior", "queue", BEHAVIOR_LABELS.queue)}
-      </div>
-      <div className="ws-followup-row" role="group" aria-label="Send with">
-        <span>Send with</span>
-        {choice("sendKey", "enter", comboLabel("Enter"))}
-        {choice("sendKey", "modEnter", comboLabel("Mod+Enter"))}
-      </div>
-      <p>
-        {keys.newline} adds a new line. These settings apply to all chats.
-      </p>
-    </div>
   );
 }

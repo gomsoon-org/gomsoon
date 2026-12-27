@@ -309,6 +309,8 @@ export interface ChatRuntimeOptions {
   };
 }
 
+type FollowUpSettings = NonNullable<ChatSessionState["followUpSettings"]>;
+
 interface PendingPermissionEntry {
   request: PermissionRequest;
   scopeKey: string;
@@ -1921,7 +1923,7 @@ export class ChatRuntimeManager {
     }
   }
 
-  private followUpSettings: NonNullable<ChatSessionState["followUpSettings"]> = {
+  private followUpSettings: FollowUpSettings = {
     behavior: "steer", sendKey: "enter",
   };
   private readonly followUpLocks = new Map<string, Promise<void>>();
@@ -1947,6 +1949,28 @@ export class ChatRuntimeManager {
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
   }
 
+  getFollowUpSettings() {
+    return { ...this.followUpSettings };
+  }
+
+  updateFollowUpSettings(change: Partial<FollowUpSettings>) {
+    return this.serial("", () => this.writeFollowUpSettings(change));
+  }
+
+  // Both the legacy session action and Settings hold the global lock here.
+  private async writeFollowUpSettings(change: Partial<FollowUpSettings>) {
+    if (this.disposed) throw new Error("Chat runtime closed");
+    const settings = FollowUpSettingsSchema.parse({ ...this.followUpSettings, ...change });
+    await writeJsonAtomic0600(join(this.options.homeDir, "follow-ups.json"), settings);
+    this.followUpSettings = settings;
+    for (const chat of this.sessions.values()) {
+      chat.followUpSettings = settings;
+      this.bumpRevision(chat);
+      this.emit({ type: "chat_session_updated", session: cloneState(chat) });
+    }
+    return this.getFollowUpSettings();
+  }
+
   async followUp(id: string, action: FollowUpAction): Promise<ChatSessionState> {
     const stops = this.stopRequests.get(id);
     return this.serial(action.action === "settings" ? "" : id, async () => {
@@ -1955,14 +1979,7 @@ export class ChatRuntimeManager {
       if (this.disposed || this.deleting.has(id) || this.moving.has(id) || this.isArchived(id))
         throw new ChatTurnConflictError(id);
       if (action.action === "settings") {
-        const settings = FollowUpSettingsSchema.parse(action);
-        await writeJsonAtomic0600(join(this.options.homeDir, "follow-ups.json"), settings);
-        this.followUpSettings = settings;
-        for (const chat of this.sessions.values()) {
-          chat.followUpSettings = settings;
-          this.bumpRevision(chat);
-          this.emit({ type: "chat_session_updated", session: cloneState(chat) });
-        }
+        await this.writeFollowUpSettings(action);
       } else if (action.action === "resume") {
         if (!state.queue?.length || stops !== this.stopRequests.get(id)) throw new ChatTurnConflictError(id);
         await this.dispatchQueue(state, true);

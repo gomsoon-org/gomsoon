@@ -1458,8 +1458,7 @@ dialog.gm-dialog[open] {
 
 /* Follow-ups: what waits above the message box, and how the next one is sent. */
 .ws-composer-banner,
-.ws-queue,
-.ws-followup-settings {
+.ws-queue {
   max-width: 820px;
   margin: 0 auto 8px;
 }

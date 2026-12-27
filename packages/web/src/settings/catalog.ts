@@ -2,6 +2,7 @@ import type { ChatSessionProvider } from "@gomsoon/protocol";
 
 export type SettingsSectionId =
   | "sidebar"
+  | "messages"
   | "shortcuts"
   | "providers"
   | "profiles"
@@ -26,6 +27,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "Sidebar preferences",
     description: "Visibility toggles and synced layout summary shared across desktop and mobile.",
     keywords: ["sidebar", "navigation", "rail", "layout", "order", "pins"],
+  },
+  {
+    id: "messages",
+    group: "Workspace",
+    label: "Messages",
+    description: "Choose how to send messages in all chats.",
+    keywords: ["messages", "chat"],
   },
   {
     id: "shortcuts",
@@ -115,6 +123,14 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     description: "Keep projects visible even when they have no active sessions.",
     controlId: "ctrl-sidebar-empty",
     keywords: ["empty", "projects", "visibility", "sidebar", "folders"],
+  },
+  {
+    id: "messages.followUps",
+    section: "messages",
+    title: "Follow-ups and send key",
+    description: "Steer the current reply or queue a message. Choose the shortcut for sending.",
+    controlId: "ctrl-messages",
+    keywords: ["steer", "queue", "send", "enter", "follow-ups"],
   },
   {
     id: "shortcuts.list",

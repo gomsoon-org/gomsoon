@@ -110,6 +110,39 @@ describe("@gomsoon/daemon", () => {
     }
   });
 
+  it("sets message preferences before the first chat and updates existing chats", async () => {
+    tempHome = await mkdtemp(join(tmpdir(), "gomsoon-messages-"));
+    daemon = await startDaemon({
+      homeDir: tempHome,
+      config: { host: "127.0.0.1", port: 0 },
+      autoDiscoverDefaultAccounts: false,
+    });
+    const api = `http://${daemon.host}:${daemon.port}/api/chat`;
+    const url = `${api}/follow-up-settings`;
+    const patch = (body: object) => fetch(url, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect(await (await fetch(url)).json()).toEqual({ behavior: "steer", sendKey: "enter" });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await patch({ behavior: "queue" });
+      expect(await response.json()).toEqual({ behavior: "queue", sendKey: "enter" });
+    }
+    const created = await fetch(`${api}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: null, provider: "claude" }),
+    });
+    const { session } = await created.json();
+    expect(session.followUpSettings.behavior).toBe("queue");
+    expect((await patch({ sendKey: "invalid" })).status).toBe(400);
+    expect((await patch({ sendKey: "modEnter" })).status).toBe(200);
+    const expected = { behavior: "queue", sendKey: "modEnter" };
+    expect(await (await fetch(url)).json()).toEqual(expected);
+    expect((await (await fetch(`${api}/sessions`)).json()).sessions[0].followUpSettings).toEqual(expected);
+  });
+
   it("archives and restores global and project chats independently", async () => {
     tempHome = await mkdtemp(join(tmpdir(), "gomsoon-recents-"));
     daemon = await startDaemon({
