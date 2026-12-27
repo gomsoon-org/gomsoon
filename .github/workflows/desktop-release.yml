@@ -76,19 +76,11 @@ jobs:
     needs: [ensure-release]
     if: ${{ !cancelled() && (needs.ensure-release.result == 'success' || needs.ensure-release.result == 'skipped') }}
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-latest
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x64
     permissions:
       contents: read
       id-token: write
       attestations: write
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -139,6 +131,7 @@ jobs:
 
       - name: Install dependencies and build workspace
         run: |
+          test "$(uname -m)" = arm64
           pnpm install --frozen-lockfile
           pnpm build
           pnpm typecheck
@@ -167,7 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           # A prerelease tag would otherwise name the update file after its channel (beta-mac.yml).
-          args=(--config electron-builder.yml --mac "--${{ matrix.arch }}" --publish never -c.detectUpdateChannel=false)
+          args=(--config electron-builder.yml --mac --arm64 --publish never -c.detectUpdateChannel=false)
           if [[ "$IS_UNSIGNED_DRY_RUN" == "true" ]]; then
             args+=("-c.mac.identity=null" "-c.mac.notarize=false")
           else
@@ -203,40 +196,35 @@ jobs:
             spctl --assess --type execute --verbose=2 "$app_path"
           done
 
-      - name: Generate SHA-256 checksums
+      - name: Validate Apple silicon update files and generate SHA-256 checksums
         working-directory: packages/desktop/release
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          files=(./*.dmg ./*.zip)
-          if (( ${#files[@]} == 0 )); then
-            echo "::error::No DMG or ZIP artifacts produced."
-            exit 1
-          fi
-          shasum -a 256 -- "${files[@]#./}" > "SHA256SUMS-desktop-macos-${{ matrix.arch }}.txt"
+          node ../scripts/validate-mac-manifest.mjs latest-mac.yml "$RELEASE_VERSION"
+          base="Gomsoon-$RELEASE_VERSION-arm64"
+          shasum -a 256 -- "$base.dmg" "$base.zip" > SHA256SUMS-desktop-macos.txt
 
       - name: Attest macOS release binaries
         if: env.IS_UNSIGNED_DRY_RUN != 'true'
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            packages/desktop/release/*.dmg
-            packages/desktop/release/*.zip
+            packages/desktop/release/*-arm64.dmg
+            packages/desktop/release/*-arm64.zip
 
       - name: Hand the build to the assemble job
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-macos-${{ matrix.arch }}
+          name: desktop-macos-arm64
           path: |
-            packages/desktop/release/*.dmg
-            packages/desktop/release/*.zip
-            packages/desktop/release/*.blockmap
+            packages/desktop/release/*-arm64.dmg
+            packages/desktop/release/*-arm64.zip
+            packages/desktop/release/*-arm64.*.blockmap
             packages/desktop/release/latest-mac.yml
-            packages/desktop/release/SHA256SUMS-desktop-macos-${{ matrix.arch }}.txt
+            packages/desktop/release/SHA256SUMS-desktop-macos.txt
           if-no-files-found: error
           retention-days: 7
 
-  # The app looks for one latest-mac.yml per release, so the two builds are joined here.
   assemble-macos:
     needs: [build-macos]
     if: ${{ !cancelled() && needs.build-macos.result == 'success' }}
@@ -245,45 +233,18 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-        with:
-          version: 12.21.0
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install the merge script's dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
-
       - uses: actions/download-artifact@v4
         with:
           name: desktop-macos-arm64
-          path: ${{ runner.temp }}/arm64
+          path: ${{ runner.temp }}/assets
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: desktop-macos-x64
-          path: ${{ runner.temp }}/x64
-
-      - name: Assemble the release files
-        shell: bash
+      - name: Verify release files
+        working-directory: ${{ runner.temp }}/assets
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/assets"
-          mkdir -p "$out"
-          node packages/desktop/scripts/merge-mac-manifest.mjs \
-            "$out/latest-mac.yml" "$RUNNER_TEMP/arm64/latest-mac.yml" "$RUNNER_TEMP/x64/latest-mac.yml"
-          for arch in arm64 x64; do
-            cp "$RUNNER_TEMP/$arch/"*.{dmg,zip,blockmap} "$out/"
-          done
-          cat "$RUNNER_TEMP"/{arm64,x64}/SHA256SUMS-desktop-macos-*.txt > "$out/SHA256SUMS-desktop-macos.txt"
-          (cd "$out" && sha256sum --check SHA256SUMS-desktop-macos.txt)
+          test -s latest-mac.yml
+          ls ./*-arm64.*.blockmap
+          sha256sum --check SHA256SUMS-desktop-macos.txt
 
       - name: Upload signed assets to draft GitHub Release
         if: env.IS_UNSIGNED_DRY_RUN != 'true'
