@@ -7,6 +7,7 @@ import type {
   PermissionDecision,
   PermissionRequest,
   WorkspaceRecord,
+  WorkspaceStatus,
 } from "@gomsoon/protocol";
 import { keepOlderMessages } from "./older-messages";
 
@@ -167,8 +168,17 @@ export interface UnifiedSidebarSession {
   isImported: boolean;
   status: ChatSessionStatus;
   pendingPermissionCount: number;
+  sidebarOutcome?: ChatSessionState["sidebarOutcome"];
   /** The chat whose agent started this one. */
   parentId?: string;
+}
+
+export function sidebarStatus(session: Pick<UnifiedSidebarSession, "status" | "sidebarOutcome" | "pendingPermissionCount">): WorkspaceStatus {
+  if (session.pendingPermissionCount || session.status === "waiting_permission") return "needs_input";
+  if (session.status === "waiting_for_quota") return "waiting";
+  if (session.status === "running") return "active";
+  if (session.status === "error") return "failed";
+  return session.sidebarOutcome ?? "idle";
 }
 
 export function applyChatWsEvent(
@@ -184,9 +194,32 @@ export function applyChatWsEvent(
   const sess = prev[targetSessionId];
   if (!sess) return prev;
 
-  // While messages are marked stale (after a WS hello summary), buffer all per-session WS events
-  // in a bounded sliding tail window without splicing onto stale messages or advancing sess.revision
-  // past helloRev. Every post-hello HTTP hydration (incomingRev >= helloRev) then replays them cleanly.
+  // Apply permission changes immediately even to an unopened chat. Keep
+  // its hello revision and queue the event for replay after hydration.
+  let visible = sess;
+  if (event.type === "chat_permission_requested" || event.type === "chat_permission_resolved") {
+    if (event.revision !== undefined && event.revision < sess.revision) return prev;
+    const pending = sess.pendingPermissions;
+    if (event.type === "chat_permission_requested") {
+      visible = {
+        ...sess,
+        status: "waiting_permission",
+        pendingPermissions: pending.some(p => p.id === event.permission.id)
+          ? pending : [...pending, event.permission],
+      };
+    } else {
+      const remaining = pending.filter(p => p.id !== event.permissionId);
+      visible = {
+        ...sess,
+        pendingPermissions: remaining,
+        status: !remaining.length && sess.status === "waiting_permission" ? "running" : sess.status,
+      };
+    }
+    if (!sess.messagesStale) {
+      return { ...prev, [targetSessionId]: { ...visible, revision: event.revision ?? sess.revision } };
+    }
+  }
+
   if (sess.messagesStale) {
     const queued = sess.pendingEvents ?? [];
     const nextQueued =
@@ -196,27 +229,8 @@ export function applyChatWsEvent(
     return {
       ...prev,
       [sess.sessionId]: {
-        ...sess,
+        ...visible,
         pendingEvents: nextQueued,
-      },
-    };
-  }
-
-  if (event.type === "chat_permission_requested") {
-    if (event.revision !== undefined && event.revision < (sess.revision ?? 0)) {
-      return prev;
-    }
-    const exists = sess.pendingPermissions.some((p) => p.id === event.permission.id);
-    const pendingPermissions = exists
-      ? sess.pendingPermissions
-      : [...sess.pendingPermissions, event.permission];
-    return {
-      ...prev,
-      [sess.sessionId]: {
-        ...sess,
-        revision: Math.max(sess.revision ?? 0, event.revision ?? (sess.revision ?? 0)),
-        status: "waiting_permission",
-        pendingPermissions,
       },
     };
   }
@@ -262,24 +276,6 @@ export function applyChatWsEvent(
     return {
       ...prev,
       [sess.sessionId]: { ...sess, revision: nextRevision, messages },
-    };
-  }
-
-  if (event.type === "chat_permission_resolved") {
-    const pendingPermissions = sess.pendingPermissions.filter(
-      (p) => p.id !== event.permissionId,
-    );
-    return {
-      ...prev,
-      [sess.sessionId]: {
-        ...sess,
-        revision: nextRevision,
-        pendingPermissions,
-        status:
-          pendingPermissions.length === 0 && sess.status === "waiting_permission"
-            ? "running"
-            : sess.status,
-      },
     };
   }
 
@@ -342,6 +338,7 @@ export function mergeSidebarSessions(
       updatedAt: live.updatedAt,
       isImported: existing?.isImported ?? false,
       status: live.status,
+      sidebarOutcome: live.sidebarOutcome,
       pendingPermissionCount: live.pendingPermissions.length,
       parentId: live.parentSessionId,
     });

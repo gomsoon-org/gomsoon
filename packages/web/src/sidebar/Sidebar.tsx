@@ -25,9 +25,17 @@ import {
   repositoryBlocks,
   type GitPlace,
 } from "./repoBlocks";
-import { formatRelativeAge } from "./sidebarActions";
 import type { SidebarSyncController } from "./useDaemonSidebarSync";
 import { UpdateCard } from "../components/UpdateCard";
+
+const SESSION_LABELS = {
+  active: "Running",
+  waiting: "Waiting",
+  needs_input: "Needs you",
+  done: "Done",
+  failed: "Failed",
+  idle: "Idle",
+} satisfies Record<WorkspaceSummary["status"], string>;
 
 const NO_PLACES: ReadonlyMap<string, GitPlace> = new Map();
 
@@ -248,7 +256,6 @@ export function Sidebar({
             onCloseMobile?.();
           }}
         >
-          <span className={`sb-status-dot sb-status-${ws.status}`} aria-hidden="true" />
           <span className="sb-row-text">
             <span className="sb-row-title">{ws.name}</span>
             {showMeta && <span className="sb-row-meta">{projectLabel(ws.projectId)}</span>}
@@ -260,10 +267,15 @@ export function Sidebar({
           {ws.archived && (
             <ArchiveIcon size={11} style={{ color: "var(--ink-muted)", flexShrink: 0 }} />
           )}
+          <span className={`sb-session-status is-${ws.status}`}>
+            <span aria-hidden="true">
+              {ws.status === "needs_input" ? "?" : ws.status === "failed" ? <b>!</b> : null}
+            </span>
+            {SESSION_LABELS[ws.status]}
+          </span>
         </button>
 
         <div className="sb-trailing">
-          <span className="sb-age">{formatRelativeAge(ws.updatedAt)}</span>
           <button
             type="button"
             className="sb-more-btn"

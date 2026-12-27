@@ -55,6 +55,19 @@ function session(messages: ChatMessage[]): ChatSessionState {
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 describe("remote view of a chat", () => {
+  it("preserves sidebar outcomes in phone summaries and updates", () => {
+    const chat = session([]);
+    chat.status = "idle";
+    chat.quotaWait = null;
+    for (const outcome of ["done", "needs_input", "waiting", "failed", undefined] as const) {
+      chat.sidebarOutcome = outcome;
+      expect(toRemoteChatSummaries([chat], [])[0]?.sidebarOutcome).toBe(outcome);
+      const event = toRemoteChatEvent({ type: "chat_session_updated", session: chat });
+      expect(event?.type).toBe("chat_session_updated");
+      if (event?.type === "chat_session_updated") expect(event.session.sidebarOutcome).toBe(outcome);
+    }
+  });
+
   it("leaves provider accounts out of sessions and events", () => {
     const full = session([message("m1", "hi")]);
     const view = toRemoteSession(full);

@@ -179,6 +179,27 @@ async function send(socket: WebSocket, frame: unknown): Promise<void> {
 }
 
 describe("notifications from a running daemon", () => {
+  it("clears an unread result on both clients when one opens the chat", async () => {
+    const h = await start();
+    const id = await h.chat();
+    const clients = await Promise.all([connect(h.daemon), connect(h.daemon)]);
+    const outcomes = clients.map(socket => {
+      const seen: string[] = [];
+      socket.on("message", raw => {
+        const event = JSON.parse(raw.toString());
+        if (event.type === "chat_session_updated" && event.session.sessionId === id &&
+            event.session.status === "idle") seen.push(event.session.sidebarOutcome ?? "idle");
+      });
+      return seen;
+    });
+    expect((await h.turn(id, "finish")).sidebarOutcome).toBe("done");
+    await waitFor(async () => outcomes.every(states => states.at(-1) === "done"), "unread sync");
+    await send(clients[0]!, { type: "client_presence", chatId: id });
+    await waitFor(async () => outcomes.every(states => states.at(-1) === "idle"), "read sync");
+    expect(outcomes).toEqual([["done", "idle"], ["done", "idle"]]);
+    expect((await h.turn(id, "another")).sidebarOutcome).toBeUndefined();
+  });
+
   it("delivers an agent's own message in every access mode, without asking", async () => {
     for (const mode of ["auto", "ask", "plan"]) {
       const h = await start();

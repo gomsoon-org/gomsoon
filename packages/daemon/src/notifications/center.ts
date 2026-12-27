@@ -138,7 +138,7 @@ export class NotificationCenter {
     void this.options.phones?.settle(seen, seenOn);
   }
 
-  private onScreen(chatId: string): boolean {
+  onScreen(chatId: string): boolean {
     // A chat stays open on a Mac that is locked.
     const atMac = this.options.userIsHere?.() ?? true;
     return [...this.presence.values()].some(

@@ -1912,6 +1912,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (frame.type === "pair_redeem" || frame.type === "device_auth") return;
       if (frame.type === "client_presence") {
         notifications.setPresence(channel, frame.chatId, authenticatedDeviceId);
+        if (frame.chatId) void chatRuntime.markResultSeen(frame.chatId);
         return;
       }
       if (frame.type !== "rpc_request") {
@@ -2178,6 +2179,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
   const chatRuntime = await ChatRuntimeManager.create({
     agentTools,
+    isOnScreen: id => notifications.onScreen(id),
     homeDir,
     getConfig: () => config,
     baseEnv: options.baseEnv,
@@ -3594,6 +3596,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
         if (parsed.data.type === "client_presence") {
           notifications.setPresence(socket, parsed.data.chatId);
+          if (parsed.data.chatId) void chatRuntime.markResultSeen(parsed.data.chatId);
           return;
         }
         terminals.handle(parsed.data);

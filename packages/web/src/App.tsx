@@ -99,6 +99,7 @@ import {
   applyChatWsEvent,
   mergeNewerSessionSnapshot,
   mergeSidebarSessions,
+  sidebarStatus,
   replaceSessionsForBootChange,
 } from "./workspace-state";
 import { FailedSends, withoutSentDraft } from "./failed-sends";
@@ -362,12 +363,7 @@ export function App() {
       projectId: session.projectId,
       name: session.title,
       parentId: session.parentId,
-      status:
-        session.pendingPermissionCount > 0
-          ? ("needs_input" as const)
-          : session.status === "running"
-            ? ("active" as const)
-            : ("idle" as const),
+      status: sidebarStatus(session),
       archived: false,
       createdAt: chatSessionsMap[session.id]?.createdAt ?? session.updatedAt,
       updatedAt: session.updatedAt,
@@ -380,7 +376,7 @@ export function App() {
         projectId: session.projectId ?? null,
         name: session.title,
         parentId: session.parentSessionId,
-        status: "done" as const,
+        status: sidebarStatus({ ...session, pendingPermissionCount: session.pendingPermissions.length }),
         archived: true,
         createdAt: session.createdAt ?? session.updatedAt,
         updatedAt: session.updatedAt,
@@ -392,7 +388,7 @@ export function App() {
         id: session.id,
         projectId: session.workspaceId,
         name: session.title,
-        status: "done" as const,
+        status: "idle" as const,
         archived: true,
         createdAt: session.importedAt,
         updatedAt: session.updatedAt,

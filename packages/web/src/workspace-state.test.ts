@@ -4,6 +4,7 @@ import {
   applyChatWsEvent,
   mergeNewerSessionSnapshot,
   mergeSidebarSessions,
+  sidebarStatus,
   replaceSessionsForBootChange,
 } from "./workspace-state";
 
@@ -465,4 +466,50 @@ it("distinguishes unassigned chats from legacy chats in the same execution direc
   const rows = mergeSidebarSessions([], [live, makeSession()]);
   expect(rows.find(r => r.id === "recent")?.projectId).toBeNull();
   expect(rows.find(r => r.id === "chat-1")?.projectId).toBe("ws-1");
+});
+
+it("prioritizes live activity over the last sidebar outcome", () => {
+  const status = (overrides: Partial<ChatSessionState>) =>
+    sidebarStatus(mergeSidebarSessions([], [makeSession({ sidebarOutcome: "done", ...overrides })])[0]!);
+  expect(status({ status: "idle" })).toBe("done");
+  expect(status({ status: "idle", sidebarOutcome: undefined })).toBe("idle");
+  expect(status({ status: "waiting_permission" })).toBe("needs_input");
+  expect(status({ status: "waiting_for_quota" })).toBe("waiting");
+  expect(status({ status: "running" })).toBe("active");
+  expect(status({ status: "error" })).toBe("failed");
+});
+
+it("shows permissions on an unopened chat without outrunning transcript hydration", () => {
+  let state = mergeNewerSessionSnapshot({}, makeSession({ messages: [] }), { isSummary: true });
+  state = applyChatWsEvent(state, {
+    type: "chat_permission_requested",
+    revision: 6,
+    permission: {
+      id: "perm-1",
+      sessionId: "chat-1",
+      turnId: "turn-1",
+      toolName: "Bash",
+      summary: "Run pnpm test",
+      command: "pnpm test",
+      createdAt: "2026-12-22T11:00:02.000Z",
+      status: "pending",
+    },
+  });
+  expect(state["chat-1"]?.status).toBe("waiting_permission");
+  expect(state["chat-1"]?.pendingPermissions).toHaveLength(1);
+
+  state = applyChatWsEvent(state, {
+    type: "chat_permission_resolved",
+    revision: 7,
+    sessionId: "chat-1",
+    permissionId: "perm-1",
+    decision: "allow_once",
+  });
+  expect(state["chat-1"]?.pendingPermissions).toHaveLength(0);
+  expect(state["chat-1"]?.status).toBe("running");
+
+  expect(state["chat-1"]?.revision).toBe(5);
+  state = mergeNewerSessionSnapshot(state, makeSession());
+  expect(state["chat-1"]?.revision).toBe(7);
+  expect(state["chat-1"]?.pendingPermissions).toHaveLength(0);
 });
