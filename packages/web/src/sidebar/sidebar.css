@@ -1115,3 +1115,26 @@ input:focus-visible {
   }
   .sb-row:hover:has(.sb-archive-btn) .sb-session-status { margin-right: 52px; }
 }
+
+.app-chat-title { display: none; }
+
+/* On a short touch viewport, leave one title row while typing in chat.
+   Android Back can shrink the keyboard without blurring the prompt. */
+@media (max-width: 860px) and (max-height: 540px) and (pointer: coarse) {
+  .app-shell:has(.va-chat-col:not(.va-desktop-only) .ws-composer-wrap:focus-within) {
+    .app-mobile-bar .sb-brand, .ws-root > .ws-header, .ws-root > .va-mobile-tabs {
+      display: none;
+    }
+    .app-chat-title {
+      display: block;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-weight: 600;
+    }
+    .ws-scroll { padding-block: 0; }
+    .ws-composer-wrap { padding-block: 4px 6px; }
+    .ws-composer-box { gap: 4px; padding-block: 6px; }
+  }
+}

@@ -265,15 +265,15 @@
 .att-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 29;
+  z-index: 31;
   border: 0;
   background: transparent;
 }
 .att-menu {
-  position: absolute;
-  bottom: 42px;
-  left: 0;
-  z-index: 30;
+  position: fixed;
+  max-width: calc(100vw - 16px);
+  overflow-y: auto;
+  z-index: 32;
   display: flex;
   flex-direction: column;
   padding: 4px;
@@ -282,6 +282,9 @@
   background: var(--gm-elevated);
 }
 .att-menu button {
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 0;
   background: transparent;
   color: var(--gm-ink);
