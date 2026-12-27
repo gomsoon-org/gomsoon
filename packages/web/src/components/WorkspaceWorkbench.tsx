@@ -45,6 +45,7 @@ export interface WorkspaceWorkbenchProps {
   workspace: WorkspaceRecord;
   isMobileViewport: boolean;
   session: ChatSessionState;
+  isDraft?: boolean;
   catalogs: readonly ProviderCatalogSnapshot[];
   draft: PromptDraft;
   onDraftChange: (value: PromptDraft) => void;
@@ -82,6 +83,7 @@ export function WorkspaceWorkbench({
   workspace,
   isMobileViewport,
   session,
+  isDraft = false,
   catalogs,
   draft,
   onDraftChange,
@@ -126,7 +128,8 @@ export function WorkspaceWorkbench({
     return () => { current = false; };
   }, [workspace.id, session.sessionId, session.newWorktreeOnSend]);
   const showDiffDesktop = !privateFolder && diffOpen;
-  const canUseTerminal = !privateFolder && !session.archivedAt;
+  // Interactive terminals attach to a persisted daemon chat sessionId.
+  const canUseTerminal = !privateFolder && !session.archivedAt && !isDraft;
   const showTermDesktop = canUseTerminal && termOpen;
   const mobileTab = privateFolder || (!canUseTerminal && tab === "terminal") ? "chat" : tab;
   // On a wide screen the tabs are not shown, so there is nothing to go back from.
@@ -363,7 +366,7 @@ export function WorkspaceWorkbench({
               </button>
             </>
           )}
-          {(isImported || session.projectId === null) && !session.archivedAt && onArchiveSession && (
+          {!isDraft && (isImported || session.projectId === null) && !session.archivedAt && onArchiveSession && (
             <button
               type="button"
               className="ws-btn"
@@ -443,6 +446,7 @@ export function WorkspaceWorkbench({
                     ).accountId;
                   }}
                   session={session}
+                  isDraft={isDraft}
                   worktreeBase={base?.id === session.sessionId ? base.branch : null}
                   mainFolderAvailable={workspace.git?.linked === false}
                   catalogs={catalogs}

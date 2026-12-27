@@ -1324,4 +1324,47 @@ rl.on("line", (line) => {
       ws.close();
     }
   });
+
+  it("serves draft slash and file suggestions by workspace without requiring a chat session", async () => {
+    tempHome = await mkdtemp(join(tmpdir(), "gomsoon-daemon-suggest-"));
+    const repo = join(tempHome, "project");
+    await mkdir(join(repo, ".claude/commands"), { recursive: true });
+    await writeFile(join(repo, ".claude/commands/review.md"), "review command");
+    await writeFile(join(repo, "hello.txt"), "hi");
+
+    daemon = await startDaemon({
+      homeDir: tempHome,
+      config: { host: "127.0.0.1", port: 0 },
+    });
+    const baseUrl = `http://${daemon.host}:${daemon.port}`;
+
+    const wsRes = await fetch(`${baseUrl}/api/workspaces`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cwd: repo }),
+    });
+    expect(wsRes.status).toBe(201);
+    const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+
+    const slashRes = await fetch(
+      `${baseUrl}/api/suggestions?workspaceId=${encodeURIComponent(workspace.id)}&provider=claude&kind=slash`,
+    );
+    expect(slashRes.status).toBe(200);
+    const slashBody = (await slashRes.json()) as { items: Array<{ name: string }> };
+    expect(slashBody.items.some((i) => i.name === "review")).toBe(true);
+
+    const fileRes = await fetch(
+      `${baseUrl}/api/suggestions?workspaceId=${encodeURIComponent(workspace.id)}&provider=claude&kind=file&q=hello`,
+    );
+    expect(fileRes.status).toBe(200);
+    const fileBody = (await fileRes.json()) as { items: Array<{ name: string }> };
+    expect(fileBody.items.map((i) => i.name)).toEqual(["hello.txt"]);
+
+    const recentsFileRes = await fetch(`${baseUrl}/api/suggestions?provider=claude&kind=file&q=hello`);
+    expect(recentsFileRes.status).toBe(200);
+    expect(((await recentsFileRes.json()) as { items: unknown[] }).items).toEqual([]);
+
+    const missingRes = await fetch(`${baseUrl}/api/suggestions?workspaceId=missing&provider=claude&kind=file`);
+    expect(missingRes.status).toBe(404);
+  });
 });

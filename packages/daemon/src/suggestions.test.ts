@@ -22,6 +22,7 @@ it("lists linked personal skills even at home and never reads a linked project s
     await symlink(skillDir, join(repo, "external"));
     expect((await commands(home, "claude", roots)).map(i => i.name)).toEqual(["personal"]);
     expect((await commands(repo, "claude", roots)).map(i => i.name)).toEqual(["commit", "personal"]);
+    expect((await commands(null, "claude", roots)).map(i => i.name)).toEqual(["personal"]);
     expect(await files(repo, "SKILL")).toEqual([]);
   } finally {
     await rm(home, { recursive: true, force: true });

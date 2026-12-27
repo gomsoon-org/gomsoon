@@ -1,11 +1,12 @@
 import { composerKey, type SendKey } from "../lib/follow-ups";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChatSessionProvider, PromptSuggestion } from "@gomsoon/protocol";
-import { promptSuggestions } from "../api";
+import { promptSuggestions, type SuggestionTarget } from "../api";
 import { activeToken, chooseItem, draftText, editDraft, type PromptDraft } from "./prompt-choices";
 
 interface Props {
   sessionId: string;
+  suggestionTarget?: SuggestionTarget;
   provider: ChatSessionProvider;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   draft: PromptDraft;
@@ -17,7 +18,7 @@ interface Props {
   shortcutHint: string;
 }
 
-export function PromptInput({ sessionId, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder, shortcutHint }: Props) {
+export function PromptInput({ sessionId, suggestionTarget, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder, shortcutHint }: Props) {
   const text = draftText(draft);
   const [caret, setCaret] = useState<number | null>(null);
   const [index, setIndex] = useState(0);
@@ -37,17 +38,20 @@ export function PromptInput({ sessionId, provider, textareaRef, draft, onChange,
     .slice(0, 50);
   const selected = index < items.length ? index : 0;
 
+  const target = suggestionTarget ?? sessionId;
+  const targetKey = typeof target === "string" ? target : `ws:${target.workspaceId ?? "recents"}`;
+
   useEffect(() => {
     if (!kind) return;
     let ignore = false;
     const timer = setTimeout(() => {
-      promptSuggestions(sessionId, provider, kind, search).then(
+      promptSuggestions(target, provider, kind, search).then(
         items => { if (!ignore) setResult({ key, items }); },
         () => { if (!ignore) setResult({ key, items: [], error: true }); },
       );
     }, kind === "file" ? 130 : 0);
     return () => { ignore = true; clearTimeout(timer); };
-  }, [sessionId, key, provider, kind, search]);
+  }, [targetKey, key, provider, kind, search]);
 
   useLayoutEffect(() => {
     const el = textareaRef.current!;
