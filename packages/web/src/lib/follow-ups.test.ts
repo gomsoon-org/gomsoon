@@ -13,6 +13,12 @@ const press = (held: Partial<ComposerKeyPress> = {}): ComposerKeyPress => ({
 });
 
 describe("composerKey", () => {
+  it("keeps Enter in the mobile draft regardless of desktop send shortcuts", () => {
+    expect(composerKey(press(), "enter", true)).toBe("newline");
+    expect(composerKey(press({ ctrlKey: true }), "modEnter", true)).toBe("newline");
+    expect(composerKey(press({ isComposing: true }), "enter", true)).toBeNull();
+  });
+
   it("sends with Enter and breaks the line with Shift or Alt", () => {
     expect(composerKey(press(), "enter")).toBe("default");
     expect(composerKey(press({ metaKey: true }), "enter")).toBe("opposite");

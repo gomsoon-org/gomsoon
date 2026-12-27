@@ -41,8 +41,10 @@ export interface ComposerKeyPress {
 export function composerKey(
   press: ComposerKeyPress,
   sendKey: SendKey,
+  mobile = false,
 ): "default" | "opposite" | "newline" | null {
   if (press.key !== "Enter" || press.isComposing || press.keyCode === 229) return null;
+  if (mobile) return "newline";
   const mod = press.metaKey || press.ctrlKey;
   if (sendKey === "enter") {
     if (press.shiftKey || press.altKey) return "newline";

@@ -1,7 +1,7 @@
 import { composerKey, type SendKey } from "../lib/follow-ups";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChatSessionProvider, PromptSuggestion } from "@gomsoon/protocol";
-import { promptSuggestions, type SuggestionTarget } from "../api";
+import { isNativeMobileRuntime, promptSuggestions, type SuggestionTarget } from "../api";
 import { activeToken, chooseItem, draftText, editDraft, type PromptDraft } from "./prompt-choices";
 
 interface Props {
@@ -19,6 +19,8 @@ interface Props {
 }
 
 export function PromptInput({ sessionId, suggestionTarget, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder, shortcutHint }: Props) {
+  const mobile = isNativeMobileRuntime() ||
+    (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches);
   const text = draftText(draft);
   const [caret, setCaret] = useState<number | null>(null);
   const [index, setIndex] = useState(0);
@@ -106,7 +108,7 @@ export function PromptInput({ sessionId, suggestionTarget, provider, textareaRef
     <textarea ref={textareaRef} className="ws-textarea" aria-label="Prompt input"
       aria-autocomplete="list" aria-controls={token ? id : undefined}
       aria-activedescendant={token && items.length ? id + selected : undefined}
-      rows={1} value={text} placeholder={placeholder} title={shortcutHint}
+      rows={1} value={text} placeholder={placeholder} title={mobile ? undefined : shortcutHint}
       onChange={e => {
         setCaret(e.target.selectionStart);
         setIndex(0);
@@ -128,12 +130,12 @@ export function PromptInput({ sessionId, suggestionTarget, provider, textareaRef
           setIndex((selected + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
           return;
         }
-        if (token && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "Enter" || e.key === "Tab") && (items.length || !loaded)) {
+        if (token && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && ((e.key === "Enter" && !mobile) || e.key === "Tab") && (items.length || !loaded)) {
           e.preventDefault();
           if (items[selected]) pick(items[selected]);
           return;
         }
-        const action = composerKey(e.nativeEvent, sendKey);
+        const action = composerKey(e.nativeEvent, sendKey, mobile);
         if (action === "newline" && (e.altKey || e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           const box = e.currentTarget;
