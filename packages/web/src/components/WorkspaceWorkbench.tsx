@@ -30,7 +30,7 @@ import { BranchIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
 import { Divider, useChatPanels } from "./ChatPanels";
-import { ChatTimeline } from "./ChatTimeline";
+import { ChatTimeline, type ChatTimelineProps } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { PtyTerminal } from "./PtyTerminal";
 import { useBackHandler } from "../lib/back-stack";
@@ -58,6 +58,7 @@ export interface WorkspaceWorkbenchProps {
   /** The paired Mac sent something for this chat that the app cannot show. */
   unreadable: boolean;
   onReloadChat: ReloadChat;
+  onRewind: ChatTimelineProps["onRewind"];
   onLoadOlder: () => Promise<void>;
   terminals: TerminalSessionSummary[];
   subscribeTerminalEvents: (listener: (event: TerminalWsEvent) => void) => () => void;
@@ -92,6 +93,7 @@ export function WorkspaceWorkbench({
   connectionReady,
   unreadable,
   onReloadChat,
+  onRewind,
   onLoadOlder,
   terminals,
   subscribeTerminalEvents,
@@ -449,6 +451,7 @@ export function WorkspaceWorkbench({
                         )
                       : retryAccount(accountsStore, provider, id)
                   }
+                  onRewind={onRewind}
                   onLoadOlder={onLoadOlder}
                 />
               </ChatErrorBoundary>
