@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.37",
+    date: "2026-12-27",
+    summary: "Use Enter for a new line on your phone.",
+    changes: [
+      "Press Enter to add a line even when suggestions are open. Tap Send to submit your message. Desktop shortcuts stay the same.",
+      "Keep the send and attachment controls in reach when the keyboard opens on a small screen.",
+      "See permissions from least to most access. Answered questions and questions from earlier turns no longer appear as pending.",
+    ],
+  },
+  {
     version: "0.1.32",
     date: "2026-12-27",
     summary: "Choose local projects with the macOS folder picker.",
