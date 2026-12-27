@@ -11,7 +11,7 @@
  * so no later step matters and removing it is only tidying.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
+import { constants, statSync } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, unlink, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -101,7 +101,8 @@ export interface TeamRun {
   attachments?: string[];
   /** Chosen for this run alone. */
   mode: PermissionMode;
-  /** Host-only fingerprints at the time of use and after a successful publication. */
+  /** The durable prefix of this run's private reads. Older records kept them inline. */
+  readIndex?: ReadIndex;
   used?: [path: string, version: string, command?: string][];
   applied?: [string, string][];
   /** The question its author has not answered yet. */
@@ -334,6 +335,67 @@ async function syncFolder(path: string) {
     await folder.sync();
   } finally {
     await folder.close();
+  }
+}
+
+export type ReadGroup = [call: string, files: [path: string, version: string][]];
+interface ReadIndex { bytes: number; digest: string }
+
+// One writer per run. A crash can leave a tail beyond the journal's committed
+// prefix, but cannot invalidate a prefix a concurrent reader is still using.
+const maxReadBytes = 128 * 1024 * 1024;
+function readsFile(share: string, run: string) {
+  if (!journal) throw new TeamError("unavailable");
+  const id = createHash("sha256").update(JSON.stringify([share, run])).digest("hex");
+  return join(journal.folder, id + ".reads");
+}
+
+export function readRecorder(share: string, run: string) {
+  const hash = createHash("sha256");
+  let bytes = 0;
+  return async (groups: ReadGroup[]): Promise<ReadIndex> => {
+    const path = readsFile(share, run);
+    const data = Buffer.from(JSON.stringify(groups) + "\n");
+    if (bytes + data.length > maxReadBytes) throw new TeamError("unsupported");
+    const flags = constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_APPEND | constants.O_NONBLOCK;
+    const file = await open(path, bytes ? flags : flags | constants.O_CREAT | constants.O_EXCL, 0o600);
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.nlink !== 1 || info.size !== bytes) throw new TeamError("failed");
+      await file.writeFile(data);
+      await file.sync();
+      if (!bytes) await syncFolder(dirname(path));
+      bytes += data.length;
+      return { bytes, digest: hash.update(data).copy().digest("hex") };
+    } finally {
+      await file.close();
+    }
+  };
+}
+
+/** Read only the referenced prefix. Never treat damaged state as an empty list. */
+export async function readGroups(share: string, run: string, index: ReadIndex): Promise<ReadGroup[]> {
+  try {
+    if (!Number.isSafeInteger(index.bytes) || index.bytes <= 0 || index.bytes > maxReadBytes) {
+      throw new TeamError("failed");
+    }
+    const file = await open(readsFile(share, run), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.nlink !== 1 || info.size < index.bytes) throw new TeamError("failed");
+      const data = Buffer.alloc(index.bytes);
+      for (let offset = 0; offset < data.length;) {
+        const { bytesRead } = await file.read(data, offset, data.length - offset, offset);
+        if (!bytesRead) throw new TeamError("failed");
+        offset += bytesRead;
+      }
+      if (createHash("sha256").update(data).digest("hex") !== index.digest) throw new TeamError("failed");
+      return data.toString("utf8").trimEnd().split("\n").flatMap(line => JSON.parse(line) as ReadGroup[]);
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    throw new TeamError("failed", { cause: error });
   }
 }
 

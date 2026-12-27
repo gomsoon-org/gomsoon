@@ -23,7 +23,7 @@ import { openGuest, type Guest } from "./guest.js";
 import { allHistory, teamFile, type Entry } from "./history.js";
 import { listAllowed } from "./ignore.js";
 import {
-  answer, answered, committed, owe, TeamError, transact, type HeldReason, type RunState, type TeamErrorCode, type TeamRun,
+  answer, answered, committed, owe, readGroups, readRecorder, type ReadGroup, TeamError, transact, type HeldReason, type RunState, type TeamErrorCode, type TeamRun,
   type TeamState,
 } from "./journal.js";
 import { ProviderRunError, runProvider, type ProviderRunFailure, type RunSharing, type ToolStep } from "./provider.js";
@@ -237,31 +237,45 @@ export async function chatContext(actor: Actor, tree?: string, chat?: string, ev
   if (!tree || !chat) throw new TeamError("invalid");
   events ??= await allHistory(actor);
   openChat(events, tree, chat);
-  const runs = new Map(committed(actor.share)?.runs?.filter(r => r.tree === tree && r.chat === chat).map(r => [r.id, r]));
-  const before = new Map<string, string>();
-  const commands = new Map<string, [string, string][]>();
-  for (const run of runs.values()) {
-    for (const [path, version, call] of run.used ?? []) {
-      if (!call) continue;
-      if (!commands.has(call)) commands.set(call, []);
-      commands.get(call)!.push([path, version]);
+  // Read one matching run at a time. Only the newest observation per path
+  // survives, including publications interleaved with other runs' reads.
+  const calls = new Map<string, number>();
+  const direct = new Map<string, Map<string, number>>();
+  const applied = new Map<string, number>();
+  for (const event of events) {
+    const body = event.body;
+    if (event.type === "chat" && event.body.of === "tool" && event.body.run &&
+        event.body.tree === tree && event.body.chat === chat && event.body.status === "done") {
+      const { call, run, detail, name } = event.body;
+      calls.set(call, event.seq);
+      if (detail && (name === "Read" || name === "Write")) {
+        if (!direct.has(run)) direct.set(run, new Map());
+        direct.get(run)!.set(detail, event.seq);
+      }
+    }
+    if ("of" in body && body.of === "change" && body.tree === tree && body.state === "applied") {
+      applied.set(body.run, event.seq);
     }
   }
-  for (const event of events) {
-    if (event.type === "chat" && event.body.of === "tool" && event.body.name === "Command" &&
-        event.body.status === "done" && event.body.tree === tree && event.body.chat === chat) {
-      for (const [path, version] of commands.get(event.body.call) ?? []) before.set(path, version);
+  const before = new Map<string, string>();
+  const latest = new Map<string, number>();
+  const observe = (path: string, version: string, seq: number | undefined) => {
+    if (seq && seq > (latest.get(path) ?? 0)) {
+      latest.set(path, seq);
+      before.set(path, version);
     }
-    if (event.type === "chat" && event.body.of === "tool" && event.body.run && event.body.detail &&
-        event.body.tree === tree && event.body.chat === chat && event.body.status === "done" &&
-        (event.body.name === "Read" || event.body.name === "Write")) {
-      const path = event.body.detail;
-      const version = runs.get(event.body.run)?.used?.find(([name]) => name === path)?.[1];
-      if (version) before.set(path, version);
+  };
+  for (const run of committed(actor.share)?.runs ?? []) {
+    if (run.tree !== tree || run.chat !== chat) continue;
+    const seen = direct.get(run.id);
+    if (run.readIndex !== undefined) {
+      const groups = await readGroups(actor.share, run.id, run.readIndex);
+      for (const [call, files] of groups) {
+        for (const [path, version] of files) observe(path, version, Math.max(calls.get(call) ?? 0, seen?.get(path) ?? 0));
+      }
     }
-    if (event.type === "file" && event.body.of === "change" && event.body.state === "applied") {
-      for (const [path, version] of runs.get(event.body.run)?.applied ?? []) before.set(path, version);
-    }
+    for (const [path, version, call] of run.used ?? []) observe(path, version, call ? calls.get(call) : seen?.get(path));
+    for (const [path, version] of run.applied ?? []) observe(path, version, applied.get(run.id));
   }
   const paths: string[] = [];
   const version = before.size ? await relatedVersion(actor, tree, [...before.keys()], { before, changed: paths }) : null;
@@ -418,10 +432,11 @@ interface Writer {
   written(): Promise<boolean>;
 }
 
-type Used = Map<string, NonNullable<TeamRun["used"]>[number]>;
+type Reads = Map<string, ReadGroup[1]>;
 
 /** Puts one run's reply and tool calls into the history, in the order they happen. */
-function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live, used: Used): Writer {
+function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live, reads: Reads): Writer {
+  const append = readRecorder(actor.share, run.id);
   const queue: Entry[] = [];
   let writing: Promise<void> | undefined;
   let message: string | undefined;
@@ -431,9 +446,20 @@ function historyWriter(host: TurnsHost, actor: Actor, run: TeamRun, live: Live, 
     while (queue.length) {
       // Nothing a member without access has asked for is added to what others read.
       const batch = queue.splice(0);
-      const saveUsed = used.size && batch.some(e => e.type === "chat" && e.body.of === "tool" &&
-        e.body.status === "done" && (e.body.name === "Command" || (e.body.detail && used.has(e.body.detail))))
-        ? update(actor.share, run.id, record => void (record.used = [...used.values()])) : Promise.resolve();
+      if (broken) continue;
+      const groups: ReadGroup[] = [];
+      for (const event of batch) {
+        if (event.type !== "chat" || event.body.of !== "tool" || event.body.status !== "done") continue;
+        const { call } = event.body;
+        const files = reads.get(call);
+        if (files) {
+          groups.push([call, files]);
+          reads.delete(call);
+        }
+      }
+      const saveUsed = groups.length
+        ? append(groups).then(index => update(actor.share, run.id, record => void (record.readIndex = index)))
+        : Promise.resolve();
       await saveUsed.then(() => host.append(actor.share, run.request, batch, () => authorized(actor)))
         .catch((error: unknown) => {
           // A reply that cannot be kept is not paid for any further.
@@ -733,8 +759,9 @@ export function createTurns(host: TurnsHost) {
   }
 
   async function execute(actor: Actor, run: TeamRun, prompt: string, live: Live) {
-    const used: Used = new Map();
-    const writer = historyWriter(host, actor, run, live, used);
+    const reads: Reads = new Map();
+    const used = new Set<string>();
+    const writer = historyWriter(host, actor, run, live, reads);
     const who = { share: actor.share, member: actor.member, provider: run.provider };
     const bound: (() => void)[] = [];
     let untrack = () => {};
@@ -772,16 +799,16 @@ export function createTurns(host: TurnsHost) {
           progress: (step) => {
             const entry = toolEntry(run, shared, step);
             if (entry) {
-              const { name, status, detail } = entry.body;
-              if (status === "done" && detail && (name === "Read" || name === "Write") && base.has(detail)) {
-                used.set(detail, [detail, base.get(detail)!]);
-              }
-              if (name === "Command" && status === "done") {
-                for (const path of step.reads ?? []) {
-                  if (shared.has(path) && base.has(path) && !used.has(path)) {
-                    used.set(path, [path, base.get(path)!, entry.body.call]);
-                  }
+              const { name, status, detail, call } = entry.body;
+              if (status === "done") {
+                const paths = name === "Command" ? step.reads ?? [] : detail ? [detail] : [];
+                const files: ReadGroup[1] = [];
+                for (const path of paths) {
+                  if (!shared.has(path) || !base.has(path) || used.has(path)) continue;
+                  used.add(path);
+                  files.push([path, base.get(path)!]);
                 }
+                if (files.length) reads.set(call, files);
               }
               writer.say(entry);
             }

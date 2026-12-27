@@ -4,7 +4,7 @@
  * Only the Linux VM and the provider CLI inside it are stand-ins: no VM, account,
  * network or provider is used.
  */
-import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -20,7 +20,7 @@ import { resultWriter, sourceFrames } from "./guest-files.js";
 import type { CliEvents, CommandIo } from "./guest.js";
 import { attachmentRef, follow, history } from "./history.js";
 import { closeTeam, actorFor, leave, memberLogin, removeMember } from "./roster.js";
-import { openTeam, transact } from "./journal.js";
+import { openTeam, transact, readRecorder, readGroups } from "./journal.js";
 import { createSharing, type Sharing, type SharingHost } from "./share.js";
 import { replay, watch } from "./timeline.js";
 import { accept, archive, chatContext, canStop, collected, createTurns, restore, type TurnsHost } from "./turns.js";
@@ -330,6 +330,74 @@ const connect = (actor: Actor) => {
 const waits = async (actor: Actor) => eventTypes(await history(actor, 0), "permission")
   .map((event) => (event.body as { state: string }).state);
 
+it("keeps repeated wide searches out of the membership journal and groups paths by command", async () => {
+  const h = await shared();
+  const files: [string, string][] = Array.from({ length: 5000 }, (_, i) =>
+    ["src/example-" + i + ".ts", "0:" + "a".repeat(64)]);
+  const folder = join(h.home, "team");
+  for (let i = 0; i < 4; i++) {
+    const id = await accept(h.member, send(h.member, "Check"));
+    (await turn(i)).finish();
+    await ended(h.share, id);
+    const call = "c-" + id + "-1";
+    const append = readRecorder(h.share, id);
+    const first = await append([[call, files]]);
+    const next = await append([["c-" + id + "-2", [["more.txt", "0:" + "b".repeat(64)]]]]);
+    await transact(h.share, state => { state.runs!.find(run => run.id === id)!.readIndex = next; });
+    expect(await readGroups(h.share, id, first)).toEqual([[call, files]]);
+    expect((await readGroups(h.share, id, next))[1]![1][0]![0]).toBe("more.txt");
+    const kept = await readFile(join(folder, h.share + ".json"), "utf8");
+    expect(kept).not.toContain("example-");
+    expect(kept.length).toBeLessThan(32_768);
+  }
+  const names = (await readdir(folder)).filter(name => name.endsWith(".reads"));
+  expect(names).toHaveLength(4);
+  for (const name of names) {
+    const file = join(folder, name);
+    expect((await stat(file)).mode & 0o077).toBe(0);
+    const contents = await readFile(file, "utf8");
+    expect(contents.match(/c-run-/g)).toHaveLength(2);
+  }
+}, 30_000);
+
+it("does not publish successful file access when the private record cannot be committed", async () => {
+  const h = await shared();
+  const run = await accept(h.member, send(h.member, "Read it"));
+  const only = await turn(0);
+  // An existing file must never be replaced by a new writer for this run.
+  const index = await readRecorder(h.share, run)([["previous", [["previous.txt", "unchanged"]]]]);
+  await only.tool("read_file", { path: "src/app.ts" });
+  only.finish();
+  expect(await ended(h.share, run)).toMatchObject({ state: "failed" });
+  const events = await history(h.owner, 0);
+  expect(events.some(e => e.type === "chat" && e.body.of === "tool" && e.body.status === "done")).toBe(false);
+  expect(await readGroups(h.share, run, index)).toEqual([["previous", [["previous.txt", "unchanged"]]]]);
+});
+
+it("fails closed on missing or damaged read metadata only in its own chat", async () => {
+  const h = await shared({ unrelated: {} });
+  const id = await accept(h.member, send(h.member, "Read it"));
+  const only = await turn(0);
+  await only.tool("read_file", { path: "src/app.ts" });
+  only.finish();
+  await ended(h.share, id);
+  const run = await runOf(h.share, id);
+  const folder = join(h.home, "team");
+  const file = (await readdir(folder)).find(name => name.endsWith(".reads"));
+  expect(file).toBeTruthy();
+  const path = join(folder, file!);
+  const data = await readFile(path, "utf8");
+  expect(data).toContain("src/app.ts");
+  const context = () => chatContext(h.owner, "ws-1", run.chat);
+  await writeFile(path, data.replace("app.ts", "bad.ts"));
+  await expect(context()).rejects.toMatchObject({ code: "failed" });
+  await expect(chatContext(h.member, "ws-1", "unrelated")).resolves.toMatchObject({ version: null });
+  await rm(path);
+  await expect(context()).rejects.toMatchObject({ code: "failed" });
+  await expect(accept(h.member, send(h.member, "Continue", { chat: run.chat }))).rejects.toMatchObject({ code: "failed" });
+  expect(turns).toHaveLength(1);
+});
+
 it("keeps command reads private and scoped to actual staged files rather than argument text", async () => {
   const h = await shared();
   await writeFile(join(h.repo, "unrelated"), "not read");
@@ -344,7 +412,10 @@ it("keeps command reads private and scoped to actual staged files rather than ar
   expect((await chatContext(h.member, "ws-1", chat)).paths).toEqual([]);
   await writeFile(join(h.repo, "src/app.ts"), "changed");
   expect((await chatContext(h.member, "ws-1", chat)).paths).toEqual(["src/app.ts"]);
-  expect((await runOf(h.share, run)).used?.map(([name]) => name)).toEqual(["src/app.ts"]);
+  const recorded = await runOf(h.share, run);
+  expect(recorded.used).toBeUndefined();
+  const groups = await readGroups(h.share, run, recorded.readIndex!);
+  expect(groups.flatMap(([, files]) => files.map(([name]) => name))).toEqual(["src/app.ts"]);
   await writeFile(join(h.repo, ".gomsoonignore"), "src/app.ts\n");
   expect((await chatContext(h.member, "ws-1", chat)).paths).toEqual([]);
 });
