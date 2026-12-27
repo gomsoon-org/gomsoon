@@ -4,6 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { DaemonConfigSchema } from "@gomsoon/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  AntigravityProviderAdapter,
   ClaudeProviderAdapter,
   CodexProviderAdapter,
   GeminiProviderAdapter,
@@ -391,6 +392,37 @@ describe("account isolation, allowlist config sharing, and env hygiene", () => {
     ]) {
       expect(geminiSpec.env[key]).toBeUndefined();
     }
+
+    const antigravityOverride = buildAccountLaunchOverride({
+      accountId: "antigravity-2",
+      provider: "antigravity",
+      kind: "isolated",
+      isolatedDir: "/abs/gomsoon/accounts/antigravity/antigravity-2",
+    });
+    const antigravitySpec = new AntigravityProviderAdapter().buildLaunchSpec({
+      config,
+      account: antigravityOverride,
+      baseEnv: {
+        PATH: "/usr/bin",
+        HOME: "/Users/host",
+        GEMINI_API_KEY: "g1",
+        GOOGLE_API_KEY: "g2",
+      },
+    });
+    expect(antigravitySpec.accountId).toBe("antigravity-2");
+    expect(antigravitySpec.env["HOME"]).toBe("/abs/gomsoon/accounts/antigravity/antigravity-2");
+    expect(antigravitySpec.env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]).toBe("1");
+    expect(antigravitySpec.env["GEMINI_API_KEY"]).toBeUndefined();
+    expect(antigravitySpec.env["GOOGLE_API_KEY"]).toBeUndefined();
+
+    const defaultAntigravityOverride = buildAccountLaunchOverride({
+      accountId: "default-antigravity",
+      provider: "antigravity",
+      kind: "default_cli",
+      customDefaultDir: "/Users/host",
+    });
+    expect(defaultAntigravityOverride.env["HOME"]).toBe("/Users/host");
+    expect(defaultAntigravityOverride.env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]).toBeUndefined();
   });
 
   it("formats isolated sign-in commands safely and sanitizes helper edge cases", () => {

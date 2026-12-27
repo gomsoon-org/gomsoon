@@ -125,6 +125,10 @@ export function buildAccountLaunchOverride(
       env["CLAUDE_CONFIG_DIR"] = input.isolatedDir;
     } else if (input.provider === "codex") {
       env["CODEX_HOME"] = input.isolatedDir;
+    } else if (input.provider === "antigravity") {
+      // Isolated HOME has no macOS Library/Keychains; force file storage so agy never triggers
+      // the macOS "Keychain Not Found / Reset To Defaults" dialog on login, refresh, or logout.
+      env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1";
     } else if (input.provider === "gemini") {
       env["GEMINI_CLI_HOME"] = input.isolatedDir;
       env["GEMINI_FORCE_FILE_STORAGE"] = "true";
