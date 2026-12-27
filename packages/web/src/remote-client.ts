@@ -16,8 +16,11 @@ import {
   type Transport,
   type TransportMessage,
 } from "@gomsoon/relay/e2ee";
+import { clearRemoteSnapshot } from "./remote-cache";
 
 export const REMOTE_HOST_STORAGE_KEY = "gomsoon.remoteHost.v1";
+
+export type RemoteConnectionPhase = "offline" | "connecting" | "connected";
 
 const LOCAL_ONLY_PATH_PREFIXES = [
   "/api/accounts",
@@ -98,6 +101,7 @@ export interface StorageLike {
 
 export interface RemoteClientCallbacks {
   onStatusChange?: (connected: boolean) => void;
+  onPhaseChange?: (phase: RemoteConnectionPhase) => void;
   /** Session, chat, terminal, and sidebar messages from the paired Mac. */
   onDaemonMessage?: (message: Record<string, unknown>) => void;
   onHostChange?: (host: StoredRemoteHost | null) => void;
@@ -270,6 +274,7 @@ export class RemoteRelayClient {
   private storedHost: StoredRemoteHost | null = null;
   private channel: SecureChannel | null = null;
   private authenticated = false;
+  private phase: RemoteConnectionPhase = "offline";
   private connectPromise: Promise<void> | null = null;
   private connectPromiseEpoch = -1;
   private pairingInFlight = false;
@@ -289,6 +294,7 @@ export class RemoteRelayClient {
   >();
 
   private readonly listeners = new Set<RemoteClientCallbacks>();
+  private pendingDaemonMessages: Record<string, unknown>[] = [];
 
   constructor(options: RemoteRelayClientOptions = {}) {
     this.storage = options.storage !== undefined ? options.storage : defaultStorage();
@@ -297,6 +303,7 @@ export class RemoteRelayClient {
     this.storedHost = parseStoredRemoteHost(
       this.storage?.getItem(REMOTE_HOST_STORAGE_KEY) ?? null,
     );
+    this.phase = this.storedHost ? "connecting" : "offline";
     this.attachBrowserWakeListeners();
   }
 
@@ -355,10 +362,22 @@ export class RemoteRelayClient {
     return this.authenticated && this.channel !== null && this.channel.isOpen();
   }
 
+  getConnectionPhase(): RemoteConnectionPhase {
+    return this.phase;
+  }
+
   subscribe(callbacks: RemoteClientCallbacks): () => void {
     this.listeners.add(callbacks);
     callbacks.onHostChange?.(this.storedHost);
     callbacks.onStatusChange?.(this.isConnected());
+    callbacks.onPhaseChange?.(this.phase);
+    if (callbacks.onDaemonMessage && this.pendingDaemonMessages.length > 0) {
+      const queued = this.pendingDaemonMessages;
+      this.pendingDaemonMessages = [];
+      for (const msg of queued) {
+        callbacks.onDaemonMessage(msg);
+      }
+    }
     if (this.storedHost && !this.channel && !this.connectPromise) {
       void this.connectStoredHost();
     }
@@ -383,6 +402,14 @@ export class RemoteRelayClient {
       };
       this.listeners.add(callbacks);
     });
+  }
+
+  private setPhase(next: RemoteConnectionPhase): void {
+    if (this.phase === next) return;
+    this.phase = next;
+    for (const cb of this.listeners) {
+      cb.onPhaseChange?.(next);
+    }
   }
 
   private emitStatus(connected: boolean): void {
@@ -452,8 +479,15 @@ export class RemoteRelayClient {
         chars: msg["data"].length,
       });
     }
+    let delivered = false;
     for (const cb of this.listeners) {
-      cb.onDaemonMessage?.(msg);
+      if (cb.onDaemonMessage) {
+        cb.onDaemonMessage(msg);
+        delivered = true;
+      }
+    }
+    if (!delivered && this.pendingDaemonMessages.length < 64) {
+      this.pendingDaemonMessages.push(msg);
     }
   }
 
@@ -570,7 +604,9 @@ export class RemoteRelayClient {
             if (this.channel === chRef) {
               this.channel = null;
               this.authenticated = false;
+              this.pendingDaemonMessages = [];
               this.failPendingRpcs("Remote relay disconnected");
+              this.setPhase("offline");
               this.emitStatus(false);
               this.scheduleReconnect();
             }
@@ -646,6 +682,10 @@ export class RemoteRelayClient {
       const prevChannel = this.channel;
       this.channel = channel;
       this.authenticated = true;
+      this.pendingDaemonMessages = [];
+      if (this.storedHost?.deviceId !== host.deviceId) {
+        clearRemoteSnapshot(this.storage);
+      }
       this.storedHost = host;
       this.storage?.setItem(REMOTE_HOST_STORAGE_KEY, JSON.stringify(host));
       this.reconnectDelayMs = 1000;
@@ -657,6 +697,7 @@ export class RemoteRelayClient {
         // ignore
       }
       this.emitHost(host);
+      this.setPhase("connected");
       this.emitStatus(true);
       drainBufferedFrames();
       return host;
@@ -668,6 +709,9 @@ export class RemoteRelayClient {
         } catch {
           // ignore
         }
+      }
+      if (!committed) {
+        this.setPhase(this.isConnected() ? "connected" : "offline");
       }
     }
   }
@@ -681,6 +725,7 @@ export class RemoteRelayClient {
     if (!host) return;
     const attemptEpoch = this.sessionEpoch;
     const expectedFingerprint = computePublicKeyFingerprint(host.daemonPublicKey);
+    this.setPhase("connecting");
 
     const run = (async () => {
       let openedChannel: SecureChannel | null = null;
@@ -710,6 +755,7 @@ export class RemoteRelayClient {
         this.authenticated = true;
         this.reconnectDelayMs = 1000;
         committed = true;
+        this.setPhase("connected");
         this.emitStatus(true);
         drainBufferedFrames();
       } catch (err) {
@@ -724,6 +770,7 @@ export class RemoteRelayClient {
         if (code === "invalid_token" || code === "revoked") {
           this.disconnectAndForget();
         } else {
+          this.setPhase("offline");
           this.emitStatus(false);
           this.scheduleReconnect();
         }
@@ -756,12 +803,14 @@ export class RemoteRelayClient {
     const previous = this.channel;
     this.channel = null;
     this.authenticated = false;
+    this.pendingDaemonMessages = [];
     this.failPendingRpcs("Reconnecting to the paired Mac");
     try {
       previous?.close(1000, "restart");
     } catch {
       // Already closed.
     }
+    this.setPhase("connecting");
     this.emitStatus(false);
     this.clearReconnect();
     await this.connectStoredHost();
@@ -775,8 +824,10 @@ export class RemoteRelayClient {
     const prev = this.channel;
     this.channel = null;
     this.authenticated = false;
+    this.pendingDaemonMessages = [];
     this.storedHost = null;
     this.storage?.removeItem(REMOTE_HOST_STORAGE_KEY);
+    clearRemoteSnapshot(this.storage);
     this.failPendingRpcs("Disconnected from remote host");
     try {
       prev?.close(1000, "user_disconnect");
@@ -784,6 +835,7 @@ export class RemoteRelayClient {
       // ignore
     }
     this.emitHost(null);
+    this.setPhase("offline");
     this.emitStatus(false);
   }
 
@@ -863,6 +915,7 @@ export class RemoteRelayClient {
           } catch {
             // ignore
           }
+          this.setPhase("offline");
           this.emitStatus(false);
           this.scheduleReconnect();
         }
@@ -889,3 +942,7 @@ export class RemoteRelayClient {
 }
 
 export const sharedRemoteClient = new RemoteRelayClient();
+// Start the relay handshake as soon as the app loads instead of waiting for React effects.
+if (typeof window !== "undefined" && sharedRemoteClient.getStoredHost()) {
+  void sharedRemoteClient.connectStoredHost();
+}

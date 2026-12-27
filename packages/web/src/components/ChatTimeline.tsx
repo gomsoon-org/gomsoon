@@ -56,6 +56,7 @@ export interface ChatTimelineProps {
   usageAccount?: (provider: ChatSessionState["provider"]) => string | null | undefined;
   session: ChatSessionState;
   isDraft?: boolean;
+  wsConnected?: boolean;
   worktreeBase?: string | null;
   mainFolderAvailable?: boolean;
   /** What each provider's CLI reports. */
@@ -154,6 +155,7 @@ export function ChatTimeline({
   usageAccount,
   session,
   isDraft = false,
+  wsConnected = true,
   worktreeBase,
   mainFolderAvailable,
   catalogs,
@@ -813,6 +815,7 @@ export function ChatTimeline({
             key={session.sessionId}
             sessionId={session.sessionId}
             suggestionTarget={isDraft ? { workspaceId: session.projectId ?? null } : session.sessionId}
+            wsConnected={wsConnected}
             provider={provider}
             textareaRef={textareaRef}
             draft={draft}

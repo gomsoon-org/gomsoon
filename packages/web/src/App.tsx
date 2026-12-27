@@ -65,9 +65,11 @@ import {
   fetchTerminals,
   fetchWorkspaces,
   getActiveRemoteHost,
+  getRemoteConnectionPhase,
   importAllActiveSessions,
   isNativeMobileRuntime,
   pairWithRemoteOffer,
+  reconnectRemoteHost,
   refreshProviders,
   respondToPermission,
   sendChatTurn,
@@ -75,9 +77,11 @@ import {
   updateChatSettings,
   subscribeRemoteHost,
   type DaemonWsClient,
+  type RemoteConnectionPhase,
   type StoredRemoteHost,
   type TerminalWsEvent,
 } from "./api";
+import { clearRemoteSnapshot, loadRemoteSnapshot, saveRemoteSnapshot } from "./remote-cache";
 import { subscribePairingDeepLinks } from "./pairing-deeplink";
 import { useBackHandler } from "./lib/back-stack";
 import { useUpdateState } from "./components/UpdateCard";
@@ -184,6 +188,12 @@ export function filterSettings(
     }));
 }
 
+const CONNECTION_STATUS_VIEW: Record<RemoteConnectionPhase, { dotClass: string; label: string }> = {
+  connected: { dotClass: " connected", label: "Live" },
+  connecting: { dotClass: " connecting", label: "Connecting…" },
+  offline: { dotClass: "", label: "Offline" },
+};
+
 export function App() {
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveGroups, setArchiveGroups] = useState<ArchivedWorkspace[]>([]);
@@ -201,6 +211,9 @@ export function App() {
   const [livePairedDevices, setLivePairedDevices] = useState<PairedDevice[] | null>(null);
   const [activeRemoteHost, setActiveRemoteHost] = useState<StoredRemoteHost | null>(() =>
     getActiveRemoteHost(),
+  );
+  const [initialRemoteCache] = useState(() =>
+    loadRemoteSnapshot(getActiveRemoteHost()?.deviceId),
   );
   const nativeMobile = isNativeMobileRuntime();
   const hasUpdate = useUpdateState().status !== "none";
@@ -232,11 +245,21 @@ export function App() {
   );
 
   const [wsConnected, setWsConnected] = useState(false);
-  const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
+  const [connectionPhase, setConnectionPhase] = useState<RemoteConnectionPhase>(() =>
+    activeRemoteHost ? getRemoteConnectionPhase() : nativeMobile ? "offline" : "connecting",
+  );
+  const [hasInitialRemoteSync, setHasInitialRemoteSync] = useState(() => activeRemoteHost === null);
+  const hasInitialRemoteSyncRef = useRef(hasInitialRemoteSync);
+  hasInitialRemoteSyncRef.current = hasInitialRemoteSync;
+  const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>(() => initialRemoteCache?.workspaces ?? []);
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string; folder: string | null } | null>(null);
   const [deleted, setDeleted] = useState<ReadonlySet<string>>(() => new Set());
-  const [rawImportedSessions, setImportedSessions] = useState<ImportedSessionRecord[]>([]);
-  const [rawChatSessionsMap, setChatSessionsMap] = useState<Record<string, ClientChatSessionState>>({});
+  const [rawImportedSessions, setImportedSessions] = useState<ImportedSessionRecord[]>(
+    () => initialRemoteCache?.importedSessions ?? [],
+  );
+  const [rawChatSessionsMap, setChatSessionsMap] = useState<Record<string, ClientChatSessionState>>(
+    () => initialRemoteCache?.chatSessions ?? {},
+  );
   const [terminals, setTerminals] = useState<TerminalSessionSummary[]>([]);
   const [providerCatalogs, setProviderCatalogs] = useState<ProviderCatalogSnapshot[]>([]);
   // Older pages and pending HTTP responses may arrive after a deletion event.
@@ -622,6 +645,9 @@ export function App() {
       const nextHostKey = host?.deviceId ?? null;
       if (nextHostKey === activeHostKeyRef.current) return;
       activeHostKeyRef.current = nextHostKey;
+      clearRemoteSnapshot();
+      hasInitialRemoteSyncRef.current = nextHostKey === null;
+      setHasInitialRemoteSync(nextHostKey === null);
       switchPluginHost();
       hostGenerationRef.current += 1;
       setArchiveOpen(false);
@@ -659,6 +685,20 @@ export function App() {
   }, [loadStateFromHttp, sessionList]);
 
   const hostKey = activeRemoteHost?.deviceId ?? null;
+  useEffect(() => {
+    if (!hostKey || !hasInitialRemoteSync) return;
+    const timer = window.setTimeout(() => {
+      if (activeHostKeyRef.current !== hostKey) return;
+      saveRemoteSnapshot({
+        hostDeviceId: hostKey,
+        workspaces,
+        importedSessions,
+        chatSessions: chatSessionsMap,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [hostKey, hasInitialRemoteSync, workspaces, importedSessions, chatSessionsMap]);
+
   const agyCatalogKey = useSyncExternalStore(accountsStore.subscribe, accountsStore.getAgyCatalogKey);
   useEffect(() => {
     if (!connectionSettled) return;
@@ -690,6 +730,7 @@ export function App() {
         helloSeenRef.current = false;
         setSettledGeneration(null);
       },
+      onConnectionPhaseChange: setConnectionPhase,
       onSessionsSnapshot: (snapshot) => {
         setWorkspaces(snapshot.workspaces);
         const { importedSessions: list, nextSessions, changedSessions: changed } = snapshot;
@@ -713,19 +754,21 @@ export function App() {
         if (snapshot.daemonBootId) {
           daemonBootIdRef.current = snapshot.daemonBootId;
         }
-        if (snapshot.chatSessions) {
-          if (bootChanged) {
+        const replaceCached = Boolean(snapshot.isHello) && !hasInitialRemoteSyncRef.current;
+        if (snapshot.chatSessions || replaceCached) {
+          const incomingChats = snapshot.chatSessions ?? [];
+          if (bootChanged || replaceCached) {
             setChatSessionsMap((prev) =>
               replaceSessionsForBootChange(
-                snapshot.chatSessions!,
-                prev,
+                incomingChats,
+                replaceCached ? {} : prev,
                 selectedSessionIdRef.current,
               ),
             );
           } else {
             setChatSessionsMap((prev) => {
               let next = prev;
-              for (const s of snapshot.chatSessions!) {
+              for (const s of incomingChats) {
                 next = mergeNewerSessionSnapshot(next, s, { isSummary: snapshot.isHello });
               }
               return next;
@@ -734,6 +777,8 @@ export function App() {
         }
         if (snapshot.isHello) {
           helloSeenRef.current = true;
+          hasInitialRemoteSyncRef.current = true;
+          setHasInitialRemoteSync(true);
           // Always re-hydrate the active session after any WS hello (both same-boot reconnects
           // and post-restart reconnects) so missed streaming deltas are never left stale.
           setSyncGeneration((g) => g + 1);
@@ -971,6 +1016,10 @@ export function App() {
       if (helloSeenRef.current) setSettledGeneration(syncGeneration);
       return;
     }
+    if (activeRemoteHost && !hasInitialRemoteSync) {
+      setSessionLoading(true);
+      return;
+    }
     let cancelled = false;
     setSessionLoading(true);
     if (preserveErrorForRef.current === hydratableSessionId) {
@@ -997,7 +1046,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeView, hydratableSessionId, setUnreadable, syncGeneration]);
+  }, [activeRemoteHost, activeView, hasInitialRemoteSync, hydratableSessionId, setUnreadable, syncGeneration]);
 
   useEffect(() => {
     sessionList.allow(connectionSettled && wsConnected && !sessionLoading);
@@ -1763,8 +1812,8 @@ export function App() {
             <span className="sb-brand">Gomsoon</span>
             <span className="app-chat-title">{draftSession?.title || selectedLiveSession?.title || "Gomsoon"}</span>
             <span className="gm-status-pill gm-mono" style={{ marginLeft: "auto" }}>
-              <span className={`gm-status-dot${wsConnected ? " connected" : ""}`} />
-              {wsConnected ? "Live" : "Offline"}
+              <span className={`gm-status-dot${CONNECTION_STATUS_VIEW[connectionPhase].dotClass}`} />
+              {CONNECTION_STATUS_VIEW[connectionPhase].label}
             </span>
           </div>
 
@@ -1985,6 +2034,26 @@ export function App() {
                 >
                   Pair with Mac
                 </button>
+              </section>
+            ) : activeRemoteHost && !hasInitialRemoteSync ? (
+              <section className="gm-empty-stage" aria-live="polite">
+                <h1>Connecting to {activeRemoteHost.hostName}…</h1>
+                <p>
+                  {connectionPhase === "offline"
+                    ? "Waiting to reach your paired Mac over the encrypted relay. Make sure Gomsoon is open on your Mac."
+                    : "Restoring your workspaces and active chats over end-to-end encryption."}
+                </p>
+                {connectionPhase === "offline" && (
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="gm-primary-btn"
+                      onClick={() => reconnectRemoteHost()}
+                    >
+                      Retry now
+                    </button>
+                  </div>
+                )}
               </section>
             ) : activeCatalogWorkspace ? (
               <div className="app-catalog-stage">

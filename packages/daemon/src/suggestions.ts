@@ -102,7 +102,8 @@ const skip = new Set(["node_modules", "dist", "build", "coverage", "target", "ve
 
 /** Search names only, below the session directory. Never follow a link into another project. */
 export async function files(cwd: string, query: string): Promise<PromptSuggestion[]> {
-  const base = await realpath(cwd);
+  const base = await realpath(cwd).catch(() => null);
+  if (!base) return [];
   const queue = [base];
   const items: PromptSuggestion[] = [];
   const needle = query.toLowerCase();
