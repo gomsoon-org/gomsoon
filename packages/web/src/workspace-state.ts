@@ -49,6 +49,7 @@ export type ChatWsEvent =
 export type ClientChatSessionState = ChatSessionState & {
   messagesStale?: boolean;
   pendingEvents?: ChatWsEvent[];
+  promptAnchor?: { sessionId: string; id: string };
 };
 
 const MAX_PENDING_STALE_EVENTS = 200;
@@ -115,6 +116,12 @@ export function mergeNewerSessionSnapshot(
     ...prev,
     [incoming.sessionId]: {
       ...keepOlderMessages(existing, incoming),
+      // A steer is inserted before the same reply. Its ID alone cannot prove
+      // that the cached messages immediately before it are still current.
+      promptAnchor: incoming.hasOlderMessages && incoming.messages[0]?.role === "assistant"
+        && !incoming.messages.some(m => m.role === "user")
+        ? { sessionId: incoming.sessionId, id: incoming.messages[0].id }
+        : undefined,
       messagesStale: false,
       pendingEvents: undefined,
     },
