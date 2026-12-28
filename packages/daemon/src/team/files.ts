@@ -29,7 +29,7 @@ export interface TeamFilesHost {
    * The folder of one tree of a shared project, from the host's own records, and
    * which folder that has to be; nothing when the project has no such tree.
    */
-  treeRoot(project: string, tree: string): Promise<{ path: string; dev: string; ino: string } | undefined>;
+  treeRoot(project: string, tree: string): Promise<{ path: string; dev: string; ino: string; birth?: string } | undefined>;
   /** A folder of the host's own, outside every project, for copies of shared files. */
   storage: string;
 }
@@ -176,6 +176,7 @@ export async function treeView(actor: Actor, tree: string): Promise<TreeView> {
   const info = await lstat(root, { bigint: true });
   if (!info.isDirectory()) throw new TeamError("failed");
   // Another folder put there since the host looked is not the one it answered for.
+  if (named.birth !== undefined && String(info.birthtimeNs) !== named.birth) throw new TeamError("not_found");
   if (String(info.dev) !== named.dev || String(info.ino) !== named.ino) throw new TeamError("not_found");
   return {
     project: seen.project, tree, root, storage: await privateStorage(root), dev: String(info.dev), ino: String(info.ino),

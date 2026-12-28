@@ -680,6 +680,25 @@ describe("starting to share", () => {
     await expect(h.daemon.startShare(h.workspaceId, shown.preview)).rejects.toMatchObject({ code: "stale" });
   }, 30_000);
 
+  it("rejects a reused folder number after restart even when the path matches", async () => {
+    const h = await start();
+    const share = await h.share(h.otherId);
+    const list = join(h.home, "team-shares.json");
+    const scopes = JSON.parse(await readFile(list, "utf8"));
+    expect(scopes[0].trees[0].birth).toMatch(/^\d+$/);
+    // Simulate inode reuse without relying on the filesystem's allocator.
+    scopes[0].trees[0].birth = "1";
+    await writeFile(list, JSON.stringify(scopes));
+    await h.restart();
+    await expect(treeView(await owner(share), h.otherId)).rejects.toMatchObject({ code: "not_found" });
+
+    // A share saved before birth times were recorded still recognizes its original folder.
+    delete scopes[0].trees[0].birth;
+    await writeFile(list, JSON.stringify(scopes));
+    await h.restart();
+    expect((await treeView(await owner(share), h.otherId)).root).toBe(h.other);
+  });
+
   it("closes a tree whose folder or repository is no longer the one approved", async () => {
     const h = await start();
     const side = join(h.root, "side");
