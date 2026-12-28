@@ -6,7 +6,13 @@ export type MarkdownBlock =
   | { kind: "code"; language: string; code: string }
   | { kind: "table"; headers: string[]; rows: string[][] };
 
-export { parseInlineTokens, sanitizeMarkdownHref, type InlineToken } from "@gomsoon/protocol";
+export {
+  parseCodeSpanTokens,
+  parseInlineTokens,
+  sanitizeMarkdownHref,
+  type InlineToken,
+  type ParseInlineOptions,
+} from "@gomsoon/protocol";
 
 function isTableSeparator(line: string): boolean {
   return /^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line);
