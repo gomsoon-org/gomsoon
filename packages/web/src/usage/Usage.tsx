@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useRef, useCallback, type ReactNode } from "react";
 import type { UsageAccount, UsageWindow, ProviderId } from "@gomsoon/protocol";
 import { fetchUsage } from "../api";
-import { PROVIDER_LABELS } from "../lib/provider-labels";
+import { providerName } from "../lib/provider-labels";
 import { useBackHandler } from "../lib/back-stack";
 import { useNow } from "../lib/use-now";
 import {
@@ -237,7 +237,7 @@ export function UsageStrip() {
   const count = Math.max(1, Math.min(usage.limit, Math.floor((width - 18) / (multiple ? 94 : 66))));
   const label = items
     .map(({ a, w }) =>
-      [PROVIDER_LABELS[a.provider], a.label, w.label, amount(w.remaining, usage.used) + "%"].join(" "),
+      [providerName(a.provider), a.label, w.label, amount(w.remaining, usage.used) + "%"].join(" "),
     )
     .join(", ");
   return (
@@ -415,11 +415,11 @@ function Panel({
                     ⠿
                   </span>
                   <Icon provider={a.provider} />
-                  <b>{PROVIDER_LABELS[a.provider]}</b>
+                  <b>{providerName(a.provider)}</b>
                   <small>{a.label}</small>
                   <button
                     className="usage-refresh"
-                    aria-label={`Refresh ${PROVIDER_LABELS[a.provider]} · ${a.label}`}
+                    aria-label={`Refresh ${providerName(a.provider)} · ${a.label}`}
                     title={`Refresh ${a.label}`}
                     aria-busy={refreshing.has(accountKey(a))}
                     disabled={busy || refreshing.has(accountKey(a)) || a.status === "disconnected"}

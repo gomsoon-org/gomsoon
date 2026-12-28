@@ -12,6 +12,7 @@ import { scheduleTools } from "./tools.js";
 
 export interface SchedulesOptions {
   homeDir: string;
+  providerSource?: (id: string) => string | undefined;
   chat: ChatRuntimeManager;
   workspaces: SessionImportService;
   getConfig: () => DaemonConfig;
@@ -37,6 +38,7 @@ type ApiRequest = Parameters<typeof handleScheduleApi> extends [unknown, ...infe
 export function createSchedules(options: SchedulesOptions) {
   const { chat, workspaces, agentTools } = options;
   const runner = new ChatScheduleRunner({
+    providerSource: options.providerSource,
     chat,
     workspaces,
     getConfig: options.getConfig,
@@ -47,6 +49,7 @@ export function createSchedules(options: SchedulesOptions) {
     pollMs: options.timing?.pollMs,
   });
   const service = new ScheduleService({
+    providerSource: options.providerSource,
     store: createScheduleStore(join(options.homeDir, "schedules")),
     runner,
     now: options.timing?.now,

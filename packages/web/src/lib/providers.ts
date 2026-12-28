@@ -1,18 +1,36 @@
 import {
   CHAT_PROVIDER_IDS,
+  isBuiltinProvider,
   type ChatSessionProvider,
   type ModelDescriptor,
   type ProviderCatalogSnapshot,
 } from "@gomsoon/protocol";
 
+/** Keep the built-in order and discovery order for extensions. Preserve an offline chat's ID. */
+export function catalogProviders(
+  catalogs: readonly ProviderCatalogSnapshot[],
+  current?: ChatSessionProvider,
+): ChatSessionProvider[] {
+  const ids = new Set(catalogs.map((catalog) => catalog.provider));
+  if (!catalogs.length) CHAT_PROVIDER_IDS.forEach((id) => ids.add(id));
+  if (current) ids.add(current);
+  const builtins = CHAT_PROVIDER_IDS.filter((id) => ids.delete(id));
+  return [...builtins, ...ids];
+}
+
 /** The providers to offer for a new chat: all but those whose CLI is not installed. */
 export function installedProviders(
   catalogs: readonly ProviderCatalogSnapshot[],
+  selected?: ChatSessionProvider,
 ): readonly ChatSessionProvider[] {
-  const installed = CHAT_PROVIDER_IDS.filter(
+  const providers = catalogProviders(catalogs);
+  const installed = providers.filter(
     (id) => catalogs.find((c) => c.provider === id)?.error?.code !== "binary_not_found",
   );
-  return installed.length > 0 ? installed : CHAT_PROVIDER_IDS;
+  const choices = installed.length > 0 ? installed : providers;
+  // Keep a selected extension while reconnecting. The host blocks a missing registration.
+  if (selected && !isBuiltinProvider(selected) && !choices.includes(selected)) choices.push(selected);
+  return choices;
 }
 
 const EFFORT_NAMES: Record<string, string> = {

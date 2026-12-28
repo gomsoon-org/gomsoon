@@ -1,7 +1,6 @@
 /** What the schedule form holds, and the request it sends. */
 import {
   ACCESS_RANK,
-  CHAT_PROVIDER_IDS,
   defaultScheduleMode,
   type ChatSessionProvider,
   type CreateScheduleRequest,
@@ -10,9 +9,9 @@ import {
   type UpdateScheduleRequest,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
-import { PROVIDER_LABELS } from "../lib/provider-labels";
+import { providerName } from "../lib/provider-labels";
 import { modeChoices, switchMode, usedMode } from "../lib/chat-options";
-import { modelOptions } from "../lib/providers";
+import { catalogProviders, modelOptions } from "../lib/providers";
 
 export interface ScheduleFormState {
   name: string;
@@ -66,7 +65,7 @@ export function initialForm(
       archiveOnFinish: schedule.archiveOnFinish,
     };
   }
-  const usable = CHAT_PROVIDER_IDS.find((id) =>
+  const usable = catalogProviders(catalogs).find((id) =>
     catalogs.some((c) => c.provider === id && c.enabled && c.available),
   );
   const provider = usable ?? "claude";
@@ -181,11 +180,11 @@ export function modelChoices(
   current: { provider: ChatSessionProvider; model: string },
 ): Choice[] {
   const choices: Choice[] = [];
-  for (const provider of CHAT_PROVIDER_IDS) {
+  for (const provider of catalogProviders(catalogs, current.provider)) {
     const catalog = catalogs.find((c) => c.provider === provider);
     const usable = Boolean(catalog?.enabled && catalog.available);
     if (!usable && provider !== current.provider) continue;
-    const label = PROVIDER_LABELS[provider];
+    const label = providerName(provider);
     const usual = catalog?.models.find((m) => m.isDefault)?.label;
     choices.push({
       value: modelValue(provider, ""),
@@ -197,7 +196,7 @@ export function modelChoices(
   }
   const wanted = modelValue(current.provider, current.model);
   if (!choices.some((c) => c.value === wanted)) {
-    choices.push({ value: wanted, label: `${PROVIDER_LABELS[current.provider]} · ${current.model}` });
+    choices.push({ value: wanted, label: `${providerName(current.provider)} · ${current.model}` });
   }
   return choices;
 }

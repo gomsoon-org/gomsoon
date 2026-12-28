@@ -109,7 +109,7 @@ import {
   rememberProvider,
 } from "./lib/chat-preferences";
 import { installedProviders } from "./lib/providers";
-import { PROVIDER_LABELS } from "./lib/provider-labels";
+import { providerName } from "./lib/provider-labels";
 import { SettingsScreen, type SettingsJumpTarget } from "./settings/SettingsScreen";
 import {
   buildSettingsSearchItems,
@@ -304,7 +304,7 @@ export function App() {
   const [newWsPath, setNewWsPath] = useState("");
   const [newWsError, setNewWsError] = useState<string | null>(null);
   const [newChatProvider, setNewChatProvider] = useState<ChatSessionProvider>(() => rememberedProvider());
-  const providerChoices = installedProviders(providerCatalogs);
+  const providerChoices = installedProviders(providerCatalogs, newChatProvider);
   const catalogOf = useCallback(
     (provider: ChatSessionProvider) => providerCatalogs.find((p) => p.provider === provider),
     [providerCatalogs],
@@ -1610,7 +1610,7 @@ export function App() {
     >
       {providerChoices.map((id) => (
         <option key={id} value={id}>
-          {PROVIDER_LABELS[id]}
+          {providerName(id)}
         </option>
       ))}
     </select>

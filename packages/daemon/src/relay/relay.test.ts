@@ -1,3 +1,4 @@
+import { registeredFixture } from "../chat/registered-fixture.js";
 import { execFileSync } from "node:child_process";
 import { createDecipheriv, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
@@ -189,6 +190,88 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     for (const dir of tempDirs.splice(0)) {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("runs a discovered provider on a paired phone and reopens it after reconnect", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-dynamic-"));
+    tempDirs.push(root);
+    const script = join(root, "agent.mjs");
+    await writeFile(script, registeredFixture);
+    const provider = "phone-test";
+    relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    const relayUrl = `ws://${relay.host}:${relay.port}/relay`;
+    const start = async (installed: boolean) => {
+      daemon = await startDaemon({
+        homeDir: join(root, "home"),
+        config: { host: "127.0.0.1", port: 0, relayUrl },
+        autoDiscoverDefaultAccounts: false,
+        providerRegistrations: installed ? [{
+          source: "fixture",
+          adapter: {
+            id: provider,
+            async discoverModels() { return { binaryPath: process.execPath, models: [] }; },
+            buildLaunchSpec() {
+              return { provider, command: process.execPath, args: [script, "custom-acp"],
+                env: { TEST_PROVIDER: "yes" }, modeId: "confirm", model: "test-model",
+                supportsAppendSystemPrompt: false, systemPromptDelivery: "prepend_first_prompt" };
+            },
+          },
+        }] : [],
+      });
+      const offer = parsePairingUri(daemon.createPairingOffer().uri);
+      await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+      return offer;
+    };
+    const offer = await start(true);
+    let client = await connectEncryptedClient(offer);
+    const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+    await send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+    const { deviceToken } = await client.waitForMessage(m => m.type === "auth_ok");
+    let seq = 0;
+    const rpc = async (method: string, path: string, body?: unknown) => {
+      const id = String(++seq);
+      await send({ type: "rpc_request", id, method, path, body });
+      return client.waitForMessage(m => m.type === "rpc_response" && m.id === id);
+    };
+    const reconnect = async (installed: boolean) => {
+      client.channel.close();
+      await daemon!.close();
+      await start(installed);
+      client = await connectEncryptedClient(offer);
+      await send({ type: "device_auth", deviceToken });
+      await client.waitForMessage(m => m.type === "auth_ok");
+    };
+    const models = `/api/providers/${provider}/models`;
+    expect((await rpc("GET", models)).body).toMatchObject({ provider, available: true });
+    const work = await rpc("POST", "/api/workspaces", { cwd: root });
+    const workspaceId = (work.body as { workspace: { id: string } }).workspace.id;
+    const schedule = { prompt: "later", cwd: root, cron: "0 9 1 * *", timeZone: "UTC" };
+    expect((await rpc("POST", "/api/schedules", { ...schedule, provider: "missing" })).status).toBe(400);
+    expect((await rpc("POST", "/api/schedules", { ...schedule, provider })).status).toBe(201);
+    expect(await rpc("POST", "/api/chat/sessions", { workspaceId, provider, mode: "plan" }))
+      .toMatchObject({ status: 409, body: { error: "chat_settings_held" } });
+    const made = await rpc("POST", "/api/chat/sessions", { workspaceId, provider, model: "test-model" });
+    expect(made.status).toBe(201);
+    const sessionId = (made.body as { session: { sessionId: string } }).session.sessionId;
+    const path = "/api/chat/sessions/" + sessionId;
+    const turn = async (prompt: string) => {
+      const result = await rpc("POST", path + "/turns", { prompt });
+      expect(result.status).toBe(202);
+      const done = await client.waitForMessage(m => m.type === "chat_turn_finished" && m.sessionId === sessionId);
+      expect(done.status).toBe("completed");
+    };
+    await turn("first");
+    await reconnect(false);
+    expect((await rpc("GET", models)).status).toBe(404);
+    expect(JSON.stringify((await rpc("GET", path)).body)).toContain("new first");
+    expect(await rpc("POST", path + "/turns", { prompt: "blocked" })).toMatchObject({
+      status: 409, body: { error: "provider_unavailable" },
+    });
+    await reconnect(true);
+    await turn("again");
+    const desktop = await fetch(`http://127.0.0.1:${daemon!.port}${path}`);
+    expect(await desktop.text()).toContain("resumed again");
+    client.channel.close();
   });
 
   it("persists keypair, route secret, and hashed device tokens with 0600 permissions", async () => {

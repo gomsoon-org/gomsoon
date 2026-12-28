@@ -7,7 +7,7 @@
  */
 import { stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import type { DaemonConfig, Schedule } from "@gomsoon/protocol";
+import { isBuiltinProvider, type DaemonConfig, type Schedule } from "@gomsoon/protocol";
 import type { ChatRuntimeEvent, ChatRuntimeManager } from "../chat/chat-runtime.js";
 import type { SessionImportService } from "../sessions/session-importer.js";
 import { ScheduleError, type RunOutcome, type ScheduleRunner } from "./service.js";
@@ -15,6 +15,7 @@ import { ScheduleError, type RunOutcome, type ScheduleRunner } from "./service.j
 const MAX_TITLE_CHARS = 160;
 
 export interface ChatRunnerOptions {
+  providerSource?: (id: string) => string | undefined;
   chat: ChatRuntimeManager;
   workspaces: SessionImportService;
   getConfig: () => DaemonConfig;
@@ -52,14 +53,17 @@ export class ChatScheduleRunner implements ScheduleRunner {
     }
   }
 
-  async checkTarget(schedule: Pick<Schedule, "cwd" | "provider">): Promise<void> {
+  async checkTarget(schedule: Pick<Schedule, "cwd" | "provider" | "providerSource">): Promise<void> {
     if (!isAbsolute(schedule.cwd)) throw new ScheduleError("The folder path must be absolute");
     const folder = await stat(schedule.cwd).catch(() => null);
     if (!folder?.isDirectory()) throw new ScheduleError(`Folder not found: ${schedule.cwd}`);
     if (this.options.isShared?.(schedule.cwd)) {
       throw new ScheduleError("This folder is part of a shared project, where schedules cannot run yet");
     }
-    const { provider } = schedule;
+    const { provider, providerSource } = schedule;
+    if (!isBuiltinProvider(provider) && (!providerSource || this.options.providerSource?.(provider) !== providerSource)) {
+      throw new ScheduleError(`Provider '${provider}' is unavailable`);
+    }
     if (this.options.getConfig().providers?.[provider]?.enabled === false) {
       throw new ScheduleError(`${provider} is turned off in Gomsoon`);
     }

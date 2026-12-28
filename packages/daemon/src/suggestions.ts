@@ -73,6 +73,7 @@ export async function commands(cwd: string | null, provider: ChatSessionProvider
       directory: "commands", extension: ".toml", nested: "namespaced",
     },
   };
+  if (!Object.hasOwn(sources, provider)) return [];
   const source = sources[provider];
   const byName = new Map<string, PromptSuggestion>();
   const isDirectory = async (path: string) => (await lstat(path).catch(() => null))?.isDirectory();

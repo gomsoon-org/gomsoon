@@ -313,9 +313,11 @@ describe("built-in tools", () => {
     await create("codex", undefined, "full");
     // Claude's auto mode is already unrestricted, so it has no separate full access.
     await create("claude", undefined, "full");
+    await create("test-5", undefined, "full");
     expect(created).toEqual([
       { provider: "codex", mode: "full" },
       { provider: "claude", mode: "auto" },
+      { provider: "test-5", mode: "ask" },
     ]);
     await tools.call("send_agent_message", { agentId: "other", prompt: "hi" }, as("full"));
     targetMode = "auto";

@@ -18,11 +18,14 @@ export type ProviderId = z.infer<typeof ProviderIdSchema>;
 
 export const PROVIDER_IDS: readonly ProviderId[] = ProviderIdSchema.options;
 
-/** Every CLI that can run a chat, in picker order. */
-export const ChatSessionProviderSchema = ProviderIdSchema;
-export type ChatSessionProvider = z.infer<typeof ChatSessionProviderSchema>;
+import { ChatSessionProviderSchema } from "./provider-id.js";
+export * from "./provider-id.js";
 
-export const CHAT_PROVIDER_IDS: readonly ChatSessionProvider[] = ChatSessionProviderSchema.options;
+/** Built-in picker order. Additional providers come from host discovery. */
+export const CHAT_PROVIDER_IDS = PROVIDER_IDS;
+export function isBuiltinProvider(id: string): id is ProviderId {
+  return ProviderIdSchema.safeParse(id).success;
+}
 
 export const ModelDescriptorSchema = z.object({
   id: z.string().min(1),
@@ -129,7 +132,7 @@ export const ACCESS_RANK: Record<PermissionMode, number> = {
 
 type AccessProvider = z.infer<typeof ChatSessionProviderSchema>;
 
-const ACCEPTED_MODES: Record<AccessProvider, readonly PermissionMode[]> = {
+const ACCEPTED_MODES: Record<ProviderId, readonly PermissionMode[]> = {
   claude: ["auto", "review", "edits", "ask", "plan"],
   codex: ["full", "auto", "review", "edits", "ask", "plan"],
   antigravity: ["auto", "review", "edits", "ask", "plan"],
@@ -138,11 +141,11 @@ const ACCEPTED_MODES: Record<AccessProvider, readonly PermissionMode[]> = {
 
 /** The access modes a provider can run in, from the one that may do most. */
 export function accessModesFor(provider: AccessProvider): PermissionMode[] {
-  return [...ACCEPTED_MODES[provider]];
+  return isBuiltinProvider(provider) ? [...ACCEPTED_MODES[provider]] : ["ask"];
 }
 
 /** The modes the provider's own CLI offers, from least to most permissive. */
-const OFFERED_MODES: Record<AccessProvider, readonly PermissionMode[]> = {
+const OFFERED_MODES: Record<ProviderId, readonly PermissionMode[]> = {
   claude: ["plan", "ask", "edits", "review", "auto"],
   // Codex itself has no `ask` or `auto`: only chats that already use them keep them.
   codex: ["plan", "edits", "review", "full"],
@@ -151,7 +154,7 @@ const OFFERED_MODES: Record<AccessProvider, readonly PermissionMode[]> = {
 };
 
 export function offeredModes(provider: AccessProvider): PermissionMode[] {
-  return [...OFFERED_MODES[provider]];
+  return isBuiltinProvider(provider) ? [...OFFERED_MODES[provider]] : ["ask"];
 }
 
 /** The mode a new chat starts in, which is the one the CLI starts in at a terminal. */
@@ -161,12 +164,12 @@ export function defaultMode(provider: AccessProvider): PermissionMode {
 
 /** The mode a new schedule starts in: nobody may be there to answer, so the CLI's reviewer does. */
 export function defaultScheduleMode(provider: AccessProvider): PermissionMode {
-  return ACCEPTED_MODES[provider].includes("review") ? "review" : defaultMode(provider);
+  return accessModesFor(provider).includes("review") ? "review" : defaultMode(provider);
 }
 
 /** The mode itself, or the closest one the provider has that lets an agent do no more. */
 export function supportedMode(provider: AccessProvider, mode: PermissionMode): PermissionMode {
-  return ACCEPTED_MODES[provider].find((own) => ACCESS_RANK[own] <= ACCESS_RANK[mode]) ?? "plan";
+  return accessModesFor(provider).find((own) => ACCESS_RANK[own] <= ACCESS_RANK[mode]) ?? "plan";
 }
 
 /** Whether nothing holds the agent back: no questions, no reviewer and no sandbox. */
@@ -181,7 +184,7 @@ const MODE_NEVER_ASKS = "Runs everything without asking";
 
 /** Each CLI's own names for the modes. */
 const MODE_TEXT: Record<
-  AccessProvider,
+  ProviderId,
   Partial<Record<PermissionMode, { label: string; detail: string }>>
 > = {
   claude: {
@@ -218,6 +221,7 @@ export function modeText(
   provider: AccessProvider,
   mode: PermissionMode,
 ): { label: string; detail: string } {
+  if (!isBuiltinProvider(provider)) return { label: "Ask first", detail: MODE_BEFORE_CHANGES };
   return MODE_TEXT[provider][mode] ?? { label: mode, detail: "" };
 }
 
@@ -230,7 +234,7 @@ export interface PermissionModeDetail {
 
 /** The modes a provider offers for new chats, with each CLI's own label and risk flag. */
 export function offeredModeDetails(provider: AccessProvider): PermissionModeDetail[] {
-  return OFFERED_MODES[provider].map((id) => {
+  return offeredModes(provider).map((id) => {
     const { label, detail } = modeText(provider, id);
     return { id, name: label, detail, unrestricted: isUnrestricted(provider, id) };
   });
@@ -966,6 +970,8 @@ export const ChatSessionStateSchema = z.object({
   /** The chat moved to another provider, which has not finished a reply since. */
   pendingProviderHandoff: z.literal(true).optional(),
   provider: ChatSessionProviderSchema,
+  /** Host fingerprints for registered providers used by this chat or its queue. */
+  providerSources: z.record(ChatSessionProviderSchema, z.string().length(64)).optional(),
   nativeId: z.string().min(1).nullable().optional(),
   /** The account a turn's error is about. Like every account field, it stays on the Mac. */
   errorAccountLabel: z.string().optional(),

@@ -7,8 +7,7 @@ import path from "node:path";
 import { z } from "zod";
 import {
   accessModesFor,
-  CHAT_PROVIDER_IDS,
-  type ChatSessionProvider,
+  ChatSessionProviderSchema,
   defaultMode,
   offeredModeDetails,
   PermissionModeSchema,
@@ -65,7 +64,7 @@ const StartAgentArgs = z
     directory: z.string().min(1).optional(),
     prompt: z.string().trim().min(1, "prompt is empty"),
     title: z.string().trim().min(1).max(160).optional(),
-    provider: z.enum(CHAT_PROVIDER_IDS as [ChatSessionProvider, ...ChatSessionProvider[]]).default("claude"),
+    provider: z.string().refine(id => ChatSessionProviderSchema.safeParse(id).success, "Invalid provider ID").default("claude"),
     model: z.string().trim().min(1).optional(),
     effort: z.string().trim().min(1).optional(),
     mode: z.enum(PermissionModeSchema.options).optional(),

@@ -172,6 +172,7 @@ import {
   ChatSessionArchivedError,
   ChatSettingsHeldError,
   ChatSharedError,
+  ChatProviderUnavailableError,
   ChatRevisionConflictError,
   ChatTurnConflictError,
   ChatWorkspaceNotFoundError,
@@ -182,7 +183,7 @@ import {
   ProviderRegistry,
   type BuildProviderLaunchOptions,
   type DiscoverProviderOptions,
-  type ProviderAdapter,
+  type ProviderRegistryOptions,
   type ProviderLaunchSpec,
 } from "./providers/index.js";
 import {
@@ -262,7 +263,8 @@ const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
 export interface DaemonOptions {
   homeDir?: string;
   config?: Partial<DaemonConfig>;
-  providerAdapters?: Partial<Record<ChatSessionProvider, ProviderAdapter>>;
+  providerAdapters?: ProviderRegistryOptions["adapters"];
+  providerRegistrations?: ProviderRegistryOptions["registrations"];
   baseEnv?: NodeJS.ProcessEnv;
   scannerRoots?: ScannerRoots;
   accountRoots?: Partial<AccountRoots>;
@@ -520,6 +522,11 @@ function agentToolsUrl(address: AddressInfo | string | null): string | null {
         : null;
   return host ? `http://${host}:${address.port}/mcp` : null;
 }
+
+const providerError = (err: ChatProviderUnavailableError | ChatSettingsHeldError) => ({
+  error: err instanceof ChatSettingsHeldError ? "chat_settings_held" : "provider_unavailable",
+  message: err.message,
+});
 
 /** The answer to any request that would have run the host's own work in a shared project. */
 const sharedProject = (error: ChatSharedError) => ({ error: "shared_project", message: error.message });
@@ -931,6 +938,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     },
     adapters: options.providerAdapters,
+    registrations: options.providerRegistrations,
+    identityDirectory: join(homeDir, "provider-identities"),
     baseEnv: options.baseEnv,
   });
 
@@ -1765,7 +1774,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (method === "GET" && providerModelsMatch) {
       const decodedProvider = safeDecodePathParam(providerModelsMatch[1]!);
       const parsedId = ChatSessionProviderSchema.safeParse(decodedProvider);
-      if (!parsedId.success) {
+      if (!parsedId.success || !providerRegistry.has(parsedId.data)) {
         return { status: 404, body: { error: "provider_not_found" } };
       }
       const snapshot = await providerRegistry.discoverProvider(parsedId.data, {
@@ -2175,6 +2184,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           });
         })
         .catch((err: unknown) => {
+          if (err instanceof ChatProviderUnavailableError || err instanceof ChatSettingsHeldError) {
+            sendFrame({ type: "rpc_response", id: frame.id, status: 409, body: providerError(err) });
+            return;
+          }
           if (err instanceof ChatSharedError) {
             sendFrame({ type: "rpc_response", id: frame.id, status: 409, body: sharedProject(err) });
             return;
@@ -2456,6 +2469,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   });
 
   const chatRuntime = await ChatRuntimeManager.create({
+    providerRegistry,
     onUsage: (provider, id, info) => usage.observe(provider, id, info),
     agentTools,
     isOnScreen: id => notifications.onScreen(id),
@@ -2543,6 +2557,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   const sidebarArchive = new SidebarArchive(sessionImportService, chatRuntime, agentTools, worktrees, ptyManager, removing, refuseSharedChat);
   sidebarArchive.resume();
   schedules = createSchedules({
+    providerSource: id => providerRegistry.source(id),
     homeDir,
     chat: chatRuntime,
     workspaces: sessionImportService,
@@ -3198,7 +3213,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (method === "GET" && providerModelsMatch) {
       const decodedProvider = safeDecodePathParam(providerModelsMatch[1]!);
       const parsedId = ChatSessionProviderSchema.safeParse(decodedProvider);
-      if (!parsedId.success) {
+      if (!parsedId.success || !providerRegistry.has(parsedId.data)) {
         sendJson(req, res, 404, { error: "provider_not_found" });
         return;
       }
@@ -3769,6 +3784,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     void handleHttpRequest(req, res).catch((err: unknown) => {
       if (res.headersSent) {
         res.end();
+        return;
+      }
+      if (err instanceof ChatProviderUnavailableError || err instanceof ChatSettingsHeldError) {
+        sendJson(req, res, 409, providerError(err));
         return;
       }
       if (err instanceof ChatSharedError) {

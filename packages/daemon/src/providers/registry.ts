@@ -1,6 +1,12 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import {
   accessModesFor,
   CHAT_PROVIDER_IDS,
+  ChatSessionProviderSchema,
+  isBuiltinProvider,
+  type ProviderId,
   ProviderCatalogSnapshotSchema,
   type AgentProfile,
   type DaemonConfig,
@@ -25,7 +31,10 @@ import type {
 } from "./types.js";
 
 export interface ProviderRegistryOptions {
-  adapters?: Partial<Record<ChatSessionProvider, ProviderAdapter>>;
+  adapters?: Partial<Record<ProviderId, ProviderAdapter>>;
+  /** Trusted host registrations. Source is a stable host-assigned origin, never a client field. */
+  registrations?: readonly { source: string; adapter: ProviderAdapter }[];
+  identityDirectory?: string;
   agyCatalogFallback?: () => AsyncIterable<ProviderAccountLaunchOverride>;
   baseEnv?: NodeJS.ProcessEnv;
   now?: () => Date;
@@ -57,6 +66,7 @@ export class ProviderRegistry {
   private readonly inFlight = new Map<ChatSessionProvider, Promise<ProviderCatalogSnapshot>>();
   private readonly accountCache = new Map<string, { at: number; ids: string[] }>();
   private readonly activeControllers = new Set<AbortController>();
+  private readonly sources = new Map<string, string>();
   private disposed = false;
 
   constructor(
@@ -67,12 +77,72 @@ export class ProviderRegistry {
     this.agyCatalogFallback = options.agyCatalogFallback;
     this.baseEnv = options.baseEnv;
     this.now = options.now ?? (() => new Date());
+    for (const [id, adapter] of Object.entries(options.adapters ?? {})) {
+      if (!isBuiltinProvider(id) || adapter?.id !== id) {
+        throw new Error(`Invalid built-in adapter override: ${id}`);
+      }
+    }
     this.adapters = {
       claude: options.adapters?.claude ?? new ClaudeProviderAdapter(),
       codex: options.adapters?.codex ?? new CodexProviderAdapter(),
       gemini: options.adapters?.gemini ?? new GeminiProviderAdapter(),
       antigravity: options.adapters?.antigravity ?? new AntigravityProviderAdapter(),
     };
+    const registrations = options.registrations ?? [];
+    for (const { adapter, source } of registrations) {
+      const id = ChatSessionProviderSchema.parse(adapter.id);
+      if (this.has(id)) throw new Error(`Provider '${id}' is already registered`);
+      if (!source.trim()) throw new Error(`Missing source for provider '${id}'`);
+      this.adapters[id] = adapter;
+      this.sources.set(id, createHash("sha256").update(source).digest("hex"));
+    }
+    if (registrations.length) {
+      const directory = options.identityDirectory;
+      if (!directory) throw new Error("Provider registrations require an identity directory");
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      // The daemon holds the home lock. Validate the whole batch before publishing any claim.
+      const file = join(directory, "owners.json");
+      let owners: Record<string, string> = {};
+      try {
+        owners = JSON.parse(readFileSync(file, "utf8"));
+        if (!owners || typeof owners !== "object" || Array.isArray(owners)) {
+          throw new Error("Invalid provider ownership file");
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+      let changed = false;
+      for (const [id, fingerprint] of this.sources) {
+        if (Object.hasOwn(owners, id)) {
+          if (owners[id] !== fingerprint) throw new Error(`Provider '${id}' belongs to another source`);
+        } else {
+          owners[id] = fingerprint;
+          changed = true;
+        }
+      }
+      if (changed) {
+        const temp = file + "." + randomUUID();
+        try {
+          writeFileSync(temp, JSON.stringify(owners), { flag: "wx", mode: 0o600 });
+          renameSync(temp, file);
+        } finally {
+          rmSync(temp, { force: true });
+        }
+      }
+    }
+  }
+
+  source(provider: string): string | undefined {
+    return this.sources.get(provider);
+  }
+
+  has(provider: string): boolean {
+    return Object.hasOwn(this.adapters, provider);
+  }
+
+  private adapter(provider: string): ProviderAdapter {
+    if (!this.has(provider)) throw new Error(`Provider '${provider}' is not registered`);
+    return this.adapters[provider];
   }
 
   async discoverProvider(
@@ -116,6 +186,7 @@ export class ProviderRegistry {
     provider: ChatSessionProvider,
     options: DiscoverProviderOptions,
   ): Promise<ProviderCatalogSnapshot> {
+    const adapter = this.adapter(provider);
     const config = this.getConfig();
     const providerConfig = config.providers?.[provider];
     const discoveredAt = this.now().toISOString();
@@ -146,7 +217,6 @@ export class ProviderRegistry {
       ? AbortSignal.any([options.signal, controller.signal])
       : controller.signal;
 
-    const adapter = this.adapters[provider];
     try {
       const discovery = {
         config,
@@ -218,7 +288,7 @@ export class ProviderRegistry {
       if (this.disposed) controller.abort(new Error("Provider registry is disposed"));
       this.activeControllers.add(controller);
       try {
-        const result = await this.adapters[provider].discoverModels({
+        const result = await this.adapter(provider).discoverModels({
           config,
           baseEnv: this.baseEnv,
           timeoutMs: config.catalogRefreshTimeoutMs,
@@ -243,7 +313,7 @@ export class ProviderRegistry {
     options: DiscoverProviderOptions = {},
   ): Promise<ProviderCatalogSnapshot[]> {
     return Promise.all(
-      CHAT_PROVIDER_IDS.map((provider) => this.discoverProvider(provider, options)),
+      [...CHAT_PROVIDER_IDS, ...Object.keys(this.adapters).filter(id => !isBuiltinProvider(id))].map((provider) => this.discoverProvider(provider, options)),
     );
   }
 
@@ -251,11 +321,17 @@ export class ProviderRegistry {
     provider: ChatSessionProvider,
     options: Omit<BuildProviderLaunchOptions, "config"> = {},
   ): ProviderLaunchSpec {
-    return this.adapters[provider].buildLaunchSpec({
+    const adapter = this.adapter(provider);
+    if (this.getConfig().providers[provider]?.enabled === false) {
+      throw new Error(`Provider '${provider}' is disabled`);
+    }
+    const spec = adapter.buildLaunchSpec({
       ...options,
       config: this.getConfig(),
       baseEnv: options.baseEnv ?? this.baseEnv,
     });
+    if (spec.provider !== provider) throw new Error("Provider launch identity mismatch");
+    return spec;
   }
 
   resolveProfileLaunch(

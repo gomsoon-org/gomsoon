@@ -12,7 +12,8 @@ export type SdkVersion = "0.2.0";
  * `auto` never asks, and `full` is Codex without its sandbox.
  */
 export type AccessMode = "plan" | "ask" | "edits" | "review" | "auto" | "full";
-export type Provider = "claude" | "codex" | "gemini" | "antigravity";
+/** Stable ID from providers.list(), including host registrations. */
+export type Provider = string;
 export type AgentStatus =
   | "idle"
   | "running"

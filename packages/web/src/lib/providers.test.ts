@@ -16,6 +16,14 @@ const catalog = (
 });
 
 describe("installedProviders", () => {
+  it("offers registered providers from the catalog in addition to the built-ins", () => {
+    expect(installedProviders([catalog("custom-cli"), catalog("codex")])).toEqual(["codex", "custom-cli"]);
+  });
+
+  it("keeps the selected runtime ID instead of silently starting a different agent", () => {
+    expect(installedProviders([catalog("codex")], "test-5")).toEqual(["codex", "test-5"]);
+  });
+
   it("leaves out only the CLIs that are not installed", () => {
     expect(
       installedProviders([

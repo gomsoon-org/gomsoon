@@ -1,4 +1,4 @@
-import type { ChatSessionProvider } from "@gomsoon/protocol";
+import type { ProviderId } from "@gomsoon/protocol";
 import {
   SETTINGS_CATALOG,
   SETTINGS_SECTIONS,
@@ -36,7 +36,7 @@ export interface SettingsSearchItem {
   description: string;
   controlId: string | null;
   /** Provider tab that contains the control, when it belongs to one. */
-  providerId?: ChatSessionProvider;
+  providerId?: ProviderId;
   keywords: readonly string[];
 }
 

@@ -3,6 +3,7 @@ import {
   ACCESS_RANK,
   accessModesFor,
   defaultMode,
+  isBuiltinProvider,
   isUnrestricted,
   modeText,
   offeredModes,
@@ -132,7 +133,7 @@ export function modeChoices(
   // A daemon from before the modes had the CLI's names has only these.
   const offered: PermissionMode[] = known
     ? offeredModes(provider).filter((mode) => known.includes(mode))
-    : snapshot
+    : snapshot && isBuiltinProvider(provider)
       ? provider === "codex"
         ? ["plan", "ask", "auto", "full"]
         : ["plan", "ask", "auto"]

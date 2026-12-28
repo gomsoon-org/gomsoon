@@ -8,7 +8,7 @@ import type {
   WorkspaceRecord,
 } from "@gomsoon/protocol";
 import { modeText } from "../lib/chat-options";
-import { PROVIDER_LABELS } from "../lib/provider-labels";
+import { providerName } from "../lib/provider-labels";
 import { modelOptions } from "../lib/providers";
 import {
   describeCron,
@@ -41,7 +41,7 @@ function chips(
   const models = catalogs.find((c) => c.provider === schedule.provider)?.models ?? [];
   const listed = modelOptions(schedule.provider, models, schedule.model ?? undefined);
   const model = listed.find((m) => m.id === schedule.model)?.label ?? schedule.model;
-  const provider = PROVIDER_LABELS[schedule.provider];
+  const provider = providerName(schedule.provider);
   const mode = `Permissions: ${modeText(schedule.provider, schedule.mode).label}`;
   const limit = schedule.maxRuns;
   return [

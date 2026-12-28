@@ -6,7 +6,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
-  TeamRequestSchema, type Actor, type ChatSessionProvider, type TeamEvent, type TeamRequest, type TeamResponse,
+  TeamRequestSchema, type Actor, type ProviderId, type TeamEvent, type TeamRequest, type TeamResponse,
 } from "@gomsoon/protocol";
 import { endedChanges, discardEnded, heldChange, type HeldChange } from "./conflicts.js";
 import { openAttachment, openDownload, openEnded, openHeld, type Download } from "./download.js";
@@ -40,7 +40,7 @@ export interface Live {
   typing(tree: string, chat: string, active: boolean): void;
   /** Tells this connection again what still waits for its member. */
   pending(): void;
-  signIn(provider: ChatSessionProvider, request: string): void;
+  signIn(provider: ProviderId, request: string): void;
   transfer(id: string, request: string, file: Download): void;
 }
 
@@ -100,7 +100,7 @@ function once(who: unknown[], request: TeamRequest, work: () => Promise<TeamResp
 
 /** Which members have read that the host can reach their sign-in, and said to go on. */
 const trusted = new Set<string>();
-const trustKey = (actor: Actor, provider: ChatSessionProvider) =>
+const trustKey = (actor: Actor, provider: ProviderId) =>
   JSON.stringify([actor.share, actor.member, actor.epoch, provider]);
 
 /**

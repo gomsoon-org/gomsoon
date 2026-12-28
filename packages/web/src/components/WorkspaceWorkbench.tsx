@@ -2,6 +2,7 @@ import type { PromptDraft } from "./prompt-choices";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   accountOrderScopeId,
+  isBuiltinProvider,
   resolveProviderAccountOrder,
   type ChatSessionState,
   type GitDiffScope,
@@ -439,7 +440,7 @@ export function WorkspaceWorkbench({
                 <ChatTimeline
                   usageAccount={(provider) => {
                     const snapshot = accountsStore.getSnapshot();
-                    if (isRemoteHost || !snapshot.hydrated) return undefined;
+                    if (isRemoteHost || !snapshot.hydrated || !isBuiltinProvider(provider)) return undefined;
                     const pool = snapshot.accounts.providers[provider];
                     if (!pool) return undefined;
                     const { accounts } = resolveProviderAccountOrder(pool, accountOrderScopeId(workspace));

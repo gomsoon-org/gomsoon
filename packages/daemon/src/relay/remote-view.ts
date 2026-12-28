@@ -103,6 +103,7 @@ function newestMessages(messages: readonly ChatMessage[]): {
 
 export function toRemoteSession(session: ChatSessionState): ChatSessionState {
   const {
+    providerSources: _providerSources,
     activeAccountId: _activeAccountId,
     nativeAccountId: _nativeAccountId,
     accountSwitches: _accountSwitches,

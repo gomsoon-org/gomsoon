@@ -5,7 +5,7 @@
  * member's access right before it leaves.
  */
 import {
-  TeamIdSchema, type Actor, type ChatSessionProvider, type TeamEvent, type TeamResponse, type TeamTyping,
+  TeamIdSchema, type Actor, type ProviderId, type TeamEvent, type TeamResponse, type TeamTyping,
 } from "@gomsoon/protocol";
 import { codeOf, HOST_DEVICE, perform, response, teamRequest, type Sink } from "./commands.js";
 import { PART_BYTES, type Download } from "./download.js";
@@ -57,7 +57,7 @@ function session(actor: Actor, outlet: Outlet): { take(value: unknown): void; cl
   let waiting = 0;
   let transfers = 0;
   let closed = false;
-  const logins = new Map<ChatSessionProvider, () => void>();
+  const logins = new Map<ProviderId, () => void>();
   const close = () => {
     if (closed) return;
     closed = true;
@@ -73,7 +73,7 @@ function session(actor: Actor, outlet: Outlet): { take(value: unknown): void; cl
   };
   const answering = (request: string) => ({ share: actor.share, request });
 
-  function signIn(provider: ChatSessionProvider, request: string) {
+  function signIn(provider: ProviderId, request: string) {
     logins.get(provider)?.();
     let said = "";
     const say = (event: LoginEvent) => {

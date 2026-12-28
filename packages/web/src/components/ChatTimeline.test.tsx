@@ -314,6 +314,12 @@ describe("ChatTimeline chat settings", () => {
     expect(picked(render({ provider: "codex" }, [CODEX]))[0]).toBe("Codex, Current model");
   });
 
+  it("offers a registered provider and keeps a removed provider in the transcript", () => {
+    const extra = { ...CODEX, provider: "custom-cli", accessModes: ["ask"] };
+    expect(usableProviders([CLAUDE, extra], "old-cli")).toEqual(["claude", "custom-cli", "old-cli"]);
+    expect(picked(render({ provider: "old-cli", mode: "ask", model: "old-model" }))[0]).toBe("old-cli, old-model");
+  });
+
   it("offers only the AIs that can run and can take over a chat", () => {
     const gemini = report("gemini", [], { available: false });
     const old = report("antigravity", CODEX_MODELS, { accessModes: undefined });

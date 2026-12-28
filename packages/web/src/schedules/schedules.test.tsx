@@ -62,6 +62,14 @@ const catalogs = [
   catalog("codex", false),
 ];
 
+it("uses custom providers for schedules and preserves removed providers", () => {
+  const extra = [{ ...catalogs[0]!, provider: "custom-cli", accessModes: ["ask"] }];
+  expect(initialForm(null, workspaces, extra)).toMatchObject({ provider: "custom-cli", mode: "ask" });
+  const choices = modelChoices(extra, { provider: "old-cli", model: "retired" });
+  expect(choices).toContainEqual({ value: "custom-cli|haiku", label: "custom-cli · HAIKU" });
+  expect(choices).toContainEqual({ value: "old-cli|retired", label: "old-cli · retired" });
+});
+
 function schedule(over: Partial<Schedule> = {}): Schedule {
   return ScheduleSchema.parse({
     id: "sch-0123456789abcdef",

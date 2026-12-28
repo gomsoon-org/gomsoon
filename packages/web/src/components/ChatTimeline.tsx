@@ -20,7 +20,7 @@ import { attachmentDrafts, carriesFiles, useAttachmentDrafts } from "../attachme
 import { rememberPreview } from "../attachments/previews";
 import { announceAccountSwitch, groupSwitchesByMessage } from "../accounts/chat-account-view";
 import { formatMessageTimestamp } from "../lib/format-timestamp";
-import { PROVIDER_LABELS } from "../lib/provider-labels";
+import { providerName } from "../lib/provider-labels";
 import { AccountSwitchNotice } from "./AccountSwitchNotice";
 import { ChatSettings, ProviderMark } from "./ChatSettings";
 import { modeChoices, pickedModel, turnModel, usedMode } from "../lib/chat-options";
@@ -515,7 +515,7 @@ export function ChatTimeline({
     }
   };
 
-  const providerLabel = PROVIDER_LABELS[provider];
+  const providerLabel = providerName(provider);
   const moves = useMemo(() => providerSwitches(session.messages), [session.messages]);
   const quotaWait = session.quotaWait ?? null;
   const latestSwitch = session.accountSwitches?.at(-1);
@@ -637,8 +637,8 @@ export function ChatTimeline({
                 <Fragment key={msg.id}>
                   {moves.has(msg.id) && (
                     <p className="ws-moved">
-                      Switched from {PROVIDER_LABELS[moves.get(msg.id)!.from]} to{" "}
-                      {PROVIDER_LABELS[moves.get(msg.id)!.to]}
+                      Switched from {providerName(moves.get(msg.id)!.from)} to{" "}
+                      {providerName(moves.get(msg.id)!.to)}
                     </p>
                   )}
                   <article
@@ -648,7 +648,7 @@ export function ChatTimeline({
                     {msg.role !== "user" && (
                       <div className="ws-msg-head">
                         <strong className={`ws-msg-author ${msg.role}`}>
-                          {PROVIDER_LABELS[msg.provider ?? session.provider]}
+                          {providerName(msg.provider ?? session.provider)}
                         </strong>
                         <span className="gm-mono">
                           {isStreaming ? (
@@ -868,7 +868,7 @@ export function ChatTimeline({
             sendKey={followUps.sendKey}
             onSubmit={opposite => void handleSubmit(opposite ? otherBehavior(followUps.behavior) : followUps.behavior)}
             placeholder={busy
-              ? `Add a follow-up for ${PROVIDER_LABELS[session.provider]}…`
+              ? `Add a follow-up for ${providerName(session.provider)}…`
               : session.nativeId && !switching
                 ? `Continue this ${providerLabel} session…`
                 : `Message ${providerLabel}…`

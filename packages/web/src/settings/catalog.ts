@@ -1,4 +1,4 @@
-import type { ChatSessionProvider } from "@gomsoon/protocol";
+import type { ProviderId } from "@gomsoon/protocol";
 
 export type SettingsSectionId =
   | "sidebar"
@@ -121,7 +121,7 @@ export interface SettingsCatalogEntry {
   /** Unique DOM data-control-id for scroll-and-highlight jump. Null for a section page itself. */
   controlId: string | null;
   /** Provider tab to open before jumping to the control. */
-  providerId?: ChatSessionProvider;
+  providerId?: ProviderId;
   /** English-only hidden keywords (synonyms, option values, CLI names). Never contains secret env values. */
   keywords: readonly string[];
 }

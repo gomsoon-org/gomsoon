@@ -8,6 +8,7 @@ import {
   type ProviderCommandOverride,
   type ProviderConfigPatch,
   type ChatSessionProvider,
+  type ProviderId,
   type RedactedDaemonConfig,
 } from "@gomsoon/protocol";
 
@@ -235,10 +236,10 @@ export interface BuildConfigDiffPatchInput {
   agentToolsEnabled: boolean;
   catalogRefreshTimeoutMs: number;
   relayUrl: string;
-  providerEnabled: Record<ChatSessionProvider, boolean>;
-  providerCommand: Record<ChatSessionProvider, string>;
-  providerEnvChanges: Record<ChatSessionProvider, Record<string, string | null>>;
-  providerUnsetEnv: Record<ChatSessionProvider, string[]>;
+  providerEnabled: Record<ProviderId, boolean>;
+  providerCommand: Record<ProviderId, string>;
+  providerEnvChanges: Record<ProviderId, Record<string, string | null>>;
+  providerUnsetEnv: Record<ProviderId, string[]>;
   baseline: RedactedDaemonConfig;
 }
 
@@ -270,7 +271,7 @@ export function buildConfigDiffPatch(input: BuildConfigDiffPatchInput): DaemonCo
     patch.relayUrl = trimmedRelay ? trimmedRelay : null;
   }
 
-  const providersPatch: Partial<Record<ChatSessionProvider, ProviderConfigPatch>> = {};
+  const providersPatch: Partial<Record<ProviderId, ProviderConfigPatch>> = {};
   for (const pid of CHAT_PROVIDER_IDS) {
     const baseProv = input.baseline.providers[pid];
     const baseEnabled = baseProv?.enabled ?? true;
