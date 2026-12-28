@@ -4,7 +4,7 @@ import type { Command } from "@gomsoon/plugin-sdk/app";
 import { pluginRuntime } from "../plugins/app/instance.js";
 import { message, type LoadedPlugin } from "../plugins/app/runtime.js";
 import type { ScreenRef } from "../plugins/app/surfaces.js";
-import { createShortcuts, suggestedCombo, type Shortcut } from "./shortcuts.js";
+import { createShortcuts, isMacKeyboard, suggestedCombo, type Shortcut } from "./shortcuts.js";
 
 const memory = new Map<string, string>();
 export const shortcuts = createShortcuts(
@@ -21,7 +21,15 @@ const own = (id: string, title: string, combo: string, yieldsToTerminal = false)
   yieldsToTerminal,
 });
 
+export const macDesktop = "gomsoonDesktop" in globalThis && isMacKeyboard();
+
 export const APP_SHORTCUTS: readonly Shortcut[] = [
+  ...(macDesktop ? [
+    own("app.back", "Go back", "Mod+[", true),
+    own("app.forward", "Go forward", "Mod+]", true),
+    own("app.previousChat", "Previous sidebar chat", "Mod+Shift+[", true),
+    own("app.nextChat", "Next sidebar chat", "Mod+Shift+]", true),
+  ] : []),
   own("app.sidebar", "Show or hide the sidebar", "Mod+B", true),
   own("app.doubleShift", "Search everywhere (double Shift)", "Double Shift", true),
   own("app.find", "Find in chat", "Mod+F", true),

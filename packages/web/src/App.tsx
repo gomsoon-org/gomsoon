@@ -1,7 +1,8 @@
 import { FindInChat, type FindInChatProps } from "./command-center/FindInChat";
 import { SearchIcon } from "./settings/icons";
 import { watchDoubleShift } from "./shortcuts/double-shift";
-import { useShortcutOverrides } from "./shortcuts/app";
+import { createVisits, stepChat } from "./shortcuts/navigation";
+import { macDesktop, useShortcutOverrides } from "./shortcuts/app";
 import { comboLabel } from "./shortcuts/shortcuts";
 import { UsageProvider } from "./usage/Usage";
 import { useArchiveActions } from "./components/ArchiveActions";
@@ -905,6 +906,27 @@ export function App() {
     openSearch();
   }),[overrides]);
 
+  const lastChatRow = useRef<HTMLButtonElement | null>(null);
+  const visits = useMemo(createVisits, [hostKey]);
+  useEffect(() => {
+    if (!macDesktop) return;
+    switch (activeView) {
+      case "workspace":
+        if (selectedSessionId && !draftSession && !team.chat) {
+          visits.visit({ view: activeView, id: selectedSessionId });
+        }
+        break;
+      case "plugin":
+        if (pluginScreen) visits.visit({ view: activeView, screen: pluginScreen });
+        break;
+      case "settings":
+        visits.visit({ view: activeView, target: settingsJumpTarget });
+        break;
+      case "schedules":
+        visits.visit({ view: activeView });
+    }
+  }, [visits, activeView, selectedSessionId, draftSession, team.chat, pluginScreen, settingsJumpTarget]);
+
   // Global keyboard shortcuts: Cmd/Ctrl+K (Command Center), Cmd/Ctrl+, (Settings), Cmd+B (Sidebar), Esc (exit Settings)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -914,6 +936,28 @@ export function App() {
         activeView === "plugin" ? pluginScreen : null,
       );
       const hit = shortcuts.match<Shortcut>([...APP_SHORTCUTS, ...commands], event, inTerminal);
+      if (hit?.id === "app.back" || hit?.id === "app.forward" ||
+          hit?.id === "app.previousChat" || hit?.id === "app.nextChat") {
+        if (event.defaultPrevented || event.isComposing || commandCenterOpen ||
+            document.querySelector('dialog[open], [aria-modal="true"]')) return;
+        event.preventDefault();
+        if (hit.id === "app.previousChat" || hit.id === "app.nextChat") {
+          stepChat(selectedSessionId, hit.id === "app.previousChat" ? -1 : 1, lastChatRow.current);
+          return;
+        }
+        const page = visits.move(hit.id === "app.back" ? -1 : 1, deleted);
+        if (!page) return;
+        setFind(null);
+        if (page.view === "workspace") {
+          sidebarController.selectWorkspace(page.id);
+          handleSelectWorkspace();
+        } else {
+          if (page.view === "plugin") setPluginScreen(page.screen);
+          if (page.view === "settings") setSettingsJumpTarget(page.target);
+          setActiveView(page.view);
+        }
+        return;
+      }
       if (hit?.id === "app.sidebar") {
         event.preventDefault();
         if (window.innerWidth <= 860) {
@@ -968,7 +1012,8 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeView, commandCenterOpen, pluginScreen,find,selectedSessionId]);
+  }, [activeView, commandCenterOpen, pluginScreen, find, selectedSessionId,
+      visits, deleted, sidebarController.selectWorkspace, handleSelectWorkspace]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -1660,7 +1705,10 @@ export function App() {
         retry={() => setArchiveRevision(n => n + 1)} back={() => setArchiveOpen(false)}
         open={id => { handleOpenRunChat(id); setMobileOpen(false); }}
         restore={handleRestoreSession} /> : undefined}
-      onSelectWorkspace={handleSelectWorkspace}
+      onSelectWorkspace={(_, row) => {
+        lastChatRow.current = row;
+        handleSelectWorkspace();
+      }}
       onOpenSettings={handleOpenSettings}
       onOpenImport={openBulkImport}
       onAddWorkspace={() => setAddWsOpen(true)}
