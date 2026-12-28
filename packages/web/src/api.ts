@@ -971,6 +971,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
     if (
       type === "chat_session_updated" ||
       type === "chat_turn_delta" ||
+      type === "chat_context_updated" ||
       type === "chat_tool_call" ||
       type === "chat_permission_requested" ||
       type === "chat_permission_resolved" ||

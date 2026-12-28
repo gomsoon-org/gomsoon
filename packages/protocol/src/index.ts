@@ -751,9 +751,32 @@ export const SendTurnRequestSchema = sendTurnFields.refine(
 );
 export type SendTurnRequest = z.infer<typeof SendTurnRequestSchema>;
 
+const contextLimit = z.number().int().positive().safe();
+export const ContextUsageSchema = z.object({
+  id: z.string().min(1),
+  used: z.number().int().nonnegative().safe(),
+  window: contextLimit,
+  choices: z.array(contextLimit).max(12),
+  compact: z.boolean(),
+  categories: z.array(z.object({ name: z.string().max(64), tokens: contextLimit })).max(24).optional(),
+  // The reported window may differ from the next launch's saved setting.
+  applied: contextLimit.nullable().optional(),
+  autoWindow: contextLimit.optional(),
+  threshold: contextLimit.optional(),
+  sourceModel: z.string().min(1).max(256).optional(),
+});
+export type ContextUsage = z.infer<typeof ContextUsageSchema>;
+
 /** Changes a chat's settings without sending a message. The next turn uses them. */
 export const UpdateChatSettingsRequestSchema = sendTurnFields
   .pick({ mode: true, model: true, reasoningEffort: true })
+  .extend({
+    contextChange: z.object({
+      id: z.string().min(1),
+      value: z.union([contextLimit, z.literal("compact"), z.null()]),
+    }).optional(),
+  })
+  .refine((r) => !r.contextChange || Object.keys(r).length === 1, "Change context separately")
   .refine(
     (request) => Object.values(request).some((value) => value !== undefined),
     { message: "Nothing to change" },
@@ -954,6 +977,8 @@ export const OriginalChatFolderSchema = z.object({
 });
 
 export const ChatSessionStateSchema = z.object({
+  contextUsage: ContextUsageSchema.optional(),
+  contextLimit: contextLimit.nullable().optional(),
   followUpSettings: FollowUpSettingsSchema.optional(),
   queue: z.array(sendTurnFields.extend({ id: z.string() })).optional(),
   queuePaused: z.boolean().optional(),

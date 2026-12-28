@@ -43,14 +43,26 @@ if (args.includes("exec")) {
       log({ method: msg.method, params: msg.params });
       return say({ id: msg.id, result: {} });
     }
+    if (msg.method === "config/read") return say({ id: msg.id, result: { config: { model: "configured-model" } } });
     if (msg.method === "thread/start" || msg.method === "thread/resume") {
       log({ method: msg.method, params: msg.params });
       const model = msg.params.model ?? "configured-model";
       return say({ id: msg.id, result: { thread: { id: "codex-thread-1" }, model, reasoningEffort: "max", sandbox: ${JSON.stringify(sandbox)}, approvalsReviewer: ${JSON.stringify(reviewer)} } });
     }
+    if (msg.method === "thread/compact/start") {
+      if (process.argv.includes("--refuse-compact")) return say({ id: msg.id, error: { message: "refused" } });
+      log({ method: msg.method, params: msg.params });
+      say({ id: msg.id, result: {} });
+      say({ method: "item/completed", params: { threadId: msg.params.threadId, item: { type: "contextCompaction" } } });
+      return done();
+    }
     if (msg.method === "turn/start") {
       log({ method: msg.method, params: msg.params });
       say({ id: msg.id, result: { turn: { id: "turn-1" } } });
+      for (const threadId of [msg.params.threadId, "child"]) {
+        say({ method: "thread/tokenUsage/updated", params: { threadId, turnId: "turn-1",
+          tokenUsage: { modelContextWindow: 400000, last: { totalTokens: threadId === "child" ? 2 : 120100 } } } });
+      }
       return done();
     }
   });
@@ -67,6 +79,7 @@ async function setup(
   codexConfig = 'web_search = "live"\n',
   reportedSandbox: object | null = null,
   reportedReviewer: string | null = null,
+  refuseCompact = false,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "gomsoon-modes-"));
   dirs.push(dir);
@@ -84,7 +97,7 @@ async function setup(
       getConfig: () =>
         DaemonConfigSchema.parse({
           providers: {
-            codex: { command: command === "exec" ? [cli, "exec"] : cli },
+            codex: { command: refuseCompact ? [cli, "--refuse-compact"] : command === "exec" ? [cli, "exec"] : cli },
             claude: { command: cli },
           },
         }),
@@ -120,6 +133,54 @@ async function setup(
 const CLOSED = { network_access: false, writable_roots: [] };
 const sandboxOverride = (params: Record<string, unknown>) =>
   (params["config"] as Record<string, unknown> | undefined)?.["sandbox_workspace_write"];
+
+describe("Codex context controls", () => {
+  it("retains the reading when the native compaction request fails", async () => {
+    const { runtime, turn } = await setup("app-server", "", null, null, true);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex" });
+    await turn(runtime, sessionId);
+    const usage = (await runtime.getSession(sessionId))!.contextUsage!;
+    await runtime.updateSettings(sessionId, { contextChange: { id: usage.id, value: "compact" } });
+    await runtime.waitForIdle(sessionId);
+    expect(await runtime.getSession(sessionId)).toMatchObject({ status: "error", contextUsage: usage });
+  });
+
+  it("ignores malformed optional preferences on startup", async () => {
+    const { runtime, start, dir } = await setup();
+    await runtime.dispose();
+    await writeFile(join(dir, "home", "context-limits.json"), "{");
+    expect(await start()).toBeDefined();
+  });
+  it("saves by model, ignores child usage, and compacts the original thread without a prompt", async () => {
+    const { runtime, start, turn, dir } = await setup();
+    const request = { workspaceId: "ws-1", provider: "codex" as const, model: "configured-model" };
+    const { sessionId } = await runtime.createSession(request);
+    await turn(runtime, sessionId);
+    const usage = (await runtime.getSession(sessionId))!.contextUsage!;
+    expect(usage).toMatchObject({ used: 120100, window: 400000 });
+    const change = (value: number | "compact", id = usage.id) =>
+      runtime.updateSettings(sessionId, { contextChange: { id, value } });
+    await expect(change(100000)).rejects.toThrow();
+    await expect(change(300000, "stale")).rejects.toThrow();
+    await change(300000);
+    const next = await turn(runtime, sessionId);
+    expect(next.thread.params.config).toMatchObject({ model_auto_compact_token_limit: 300000 });
+    const current = (await runtime.getSession(sessionId))!;
+    await change("compact", current.contextUsage!.id);
+    await runtime.waitForIdle(sessionId);
+    expect(await readFile(join(dir, "requests.ndjson"), "utf8")).toContain("thread/compact/start");
+    expect((await runtime.getSession(sessionId))!.contextUsage).toBeUndefined();
+    await runtime.dispose();
+    const reopened = await start();
+    for (const model of [undefined, "configured-model", "different-model"]) {
+      const other = await reopened.createSession({ ...request, model });
+      const result = await turn(reopened, other.sessionId);
+      expect((result.thread.params.config as Record<string, unknown>).model_auto_compact_token_limit)
+        .toBe(!model || model === request.model ? 300000 : undefined);
+    }
+    expect(await readFile(join(dir, "config.toml"), "utf8")).not.toContain("compact");
+  });
+});
 
 describe("Codex access modes", () => {
   it("opens the network and the whole disk in full access only, and closes them on the next turn", async () => {
