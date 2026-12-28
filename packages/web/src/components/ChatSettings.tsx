@@ -202,7 +202,10 @@ export function ChatSettings({
               type="button"
               className={`ws-panel-item${isUnrestricted(provider, item) ? " full" : ""}`}
               aria-pressed={item === mode}
-              onClick={() => onPickMode(item)}
+              onClick={(event) => {
+                onPickMode(item);
+                event.currentTarget.closest("dialog")?.close();
+              }}
             >
               <span className="ws-panel-name">
                 {isUnrestricted(provider, item) && <Warning />}
