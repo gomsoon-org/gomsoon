@@ -196,12 +196,13 @@ it("replays owner pages and asks for pending once without opening a second conne
 
 import { createChatMemory } from "./state";
 const room = { share: "one", owner: false };
-const sampleDraft = { id: "unique", text: "Do not persist this note.txt", mode: "ask" } as const;
-it("remembers reviewed versions after remount and reload without persisting drafts", () => {
+const sampleDraft = { id: "unique", text: "Keep this unsent draft", mode: "ask", checked: "rev1" } as const;
+it("remembers reviewed versions and unsent drafts after remount and reload, isolated by room and member", () => {
   const disk = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => disk.get(key) ?? null,
     setItem: (key: string, value: string) => disk.set(key, value),
+    removeItem: (key: string) => disk.delete(key),
   });
   const app = createChatMemory();
   const opened = app.open(room, "sam");
@@ -212,15 +213,38 @@ it("remembers reviewed versions after remount and reload without persisting draf
   expect(reopened.last("main", "chat")).toBe("rev1");
   const reload = createChatMemory();
   const session = reload.open(room, "sam");
-  expect(session.draft("main", "chat")).toBeUndefined();
+  expect(session.draft("main", "chat")).toEqual({ id: "unique", text: "Keep this unsent draft", mode: "ask" });
+  expect(session.draft("main", "chat")?.checked).toBeUndefined();
   expect(shouldWarn(session.last("main", "chat"), "rev1")).toBe(false);
   expect(shouldWarn(session.last("main", "chat"), "rev2")).toBe(true);
   expect(session.last("else", "chat")).toBeNull();
   expect(session.last("main", "else")).toBeNull();
+  expect(session.draft("else", "chat")).toBeUndefined();
+  expect(session.draft("main", "else")).toBeUndefined();
   expect(reload.open({ ...room, share: "two" }, "sam").last("main", "chat")).toBeNull();
+  expect(reload.open({ ...room, share: "two" }, "sam").draft("main", "chat")).toBeUndefined();
   expect(reload.open(room, "kim").last("main", "chat")).toBeNull();
-  expect([...disk.values()]).toEqual(["rev1"]);
-  expect(JSON.stringify([...disk])).not.toContain("note.txt");
+  expect(reload.open(room, "kim").draft("main", "chat")).toBeUndefined();
+  // Switching member in-session preserves each member's own persisted draft.
+  reload.open(room, "kim").edit("main", "chat", { id: "kim-1", text: "Kim draft", mode: "ask" });
+  expect(reload.open(room, "sam").draft("main", "chat")).toEqual({
+    id: "unique",
+    text: "Keep this unsent draft",
+    mode: "ask",
+  });
+  expect(reload.open(room, "kim").draft("main", "chat")).toEqual({
+    id: "kim-1",
+    text: "Kim draft",
+    mode: "ask",
+  });
+  // Clearing text removes persisted draft; forgetting room clears all drafts for that room.
+  const reload2 = createChatMemory();
+  const s2 = reload2.open(room, "sam");
+  s2.edit("main", "chat", { id: "next", text: "", mode: "ask" });
+  expect(createChatMemory().open(room, "sam").draft("main", "chat")).toBeUndefined();
+  s2.edit("main", "chat", sampleDraft);
+  reload2.forget(room);
+  expect(createChatMemory().open(room, "sam").draft("main", "chat")).toBeUndefined();
 });
 it("keeps checks in memory when storage fails and rejects stale draft writes after a membership change", () => {
   const unavailable = () => {

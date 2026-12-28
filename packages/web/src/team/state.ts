@@ -1,5 +1,11 @@
-import type { TeamEvent, ChatSessionProvider } from "@gomsoon/protocol";
+import {
+  ChatSessionProviderSchema,
+  PermissionModeSchema,
+  type TeamEvent,
+  type ChatSessionProvider,
+} from "@gomsoon/protocol";
 import type { ChatChoice } from "../lib/chat-options";
+import { deviceStorage, writeCappedEnvelope } from "../lib/prompt-drafts";
 
 type State = Extract<TeamEvent, { type: "state" }>["body"];
 type Chat = Extract<TeamEvent, { type: "chat" }>["body"];
@@ -111,8 +117,91 @@ type Draft = ChatChoice & {
   checked?: string | null;
 };
 const roomId = ({ share, owner }: Room) => JSON.stringify([share, owner]);
+const TEAM_DRAFTS_KEY = "gomsoon.teamDrafts.v1";
 
-/** Owned by the workbench, not an individual mounted room. Only opaque version markers go to storage. */
+interface StoredTeamDraftRecord {
+  share: string;
+  owner: boolean;
+  member: string;
+  tree: string;
+  chat: string | null;
+  draft: Omit<Draft, "checked">;
+  updatedAt: number;
+}
+
+function teamDraftKey(room: Room, member: string, tree: string, chat: string | null): string {
+  return JSON.stringify([room.share, room.owner, member, tree, chat]);
+}
+
+function parseStoredTeamDraft(value: unknown): Omit<Draft, "checked"> | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.text !== "string" || candidate.text.length === 0) return null;
+  if (typeof candidate.id !== "string" || candidate.id.length === 0) return null;
+  const provider =
+    candidate.provider !== undefined
+      ? ChatSessionProviderSchema.safeParse(candidate.provider).data
+      : undefined;
+  const mode = PermissionModeSchema.safeParse(candidate.mode).data;
+  if (!mode) return null;
+  const model = typeof candidate.model === "string" && candidate.model ? candidate.model : undefined;
+  const effort = typeof candidate.effort === "string" && candidate.effort ? candidate.effort : undefined;
+  return {
+    id: candidate.id,
+    text: candidate.text,
+    mode,
+    ...(provider !== undefined ? { provider } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+  };
+}
+
+function readTeamDraftRecords(): Record<string, StoredTeamDraftRecord> {
+  try {
+    const raw = globalThis.localStorage?.getItem(TEAM_DRAFTS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    const entries = (parsed as { entries?: unknown }).entries;
+    if (!entries || typeof entries !== "object") return {};
+    const valid: Record<string, StoredTeamDraftRecord> = {};
+    for (const [k, v] of Object.entries(entries as Record<string, unknown>)) {
+      if (!v || typeof v !== "object") continue;
+      const rec = v as Record<string, unknown>;
+      if (
+        typeof rec.share !== "string" ||
+        typeof rec.owner !== "boolean" ||
+        typeof rec.member !== "string" ||
+        typeof rec.tree !== "string" ||
+        (rec.chat !== null && typeof rec.chat !== "string")
+      ) {
+        continue;
+      }
+      const draft = parseStoredTeamDraft(rec.draft);
+      if (!draft) continue;
+      const updatedAt =
+        typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
+      valid[k] = {
+        share: rec.share,
+        owner: rec.owner,
+        member: rec.member,
+        tree: rec.tree,
+        chat: rec.chat,
+        draft,
+        updatedAt,
+      };
+    }
+    return valid;
+  } catch {
+    return {};
+  }
+}
+
+function writeTeamDraftRecords(records: Record<string, StoredTeamDraftRecord>): void {
+  writeCappedEnvelope(TEAM_DRAFTS_KEY, Object.entries(records), deviceStorage());
+}
+
+/** Owned by the workbench, not an individual mounted room. Unsent drafts and version markers persist per room and member. */
 export function createChatMemory() {
   const rooms = new Map<string, { member: string; drafts: Map<string, Draft> }>();
   const versions = new Map<string, string | null>();
@@ -120,15 +209,33 @@ export function createChatMemory() {
     const id = roomId(room);
     rooms.get(id)?.drafts.clear();
     rooms.delete(id);
+    const records = readTeamDraftRecords();
+    let changed = false;
+    for (const [k, rec] of Object.entries(records)) {
+      if (rec.share === room.share && rec.owner === room.owner) {
+        delete records[k];
+        changed = true;
+      }
+    }
+    if (changed) writeTeamDraftRecords(records);
   }
   function open(room: Room, member: string) {
     const id = roomId(room);
-    if (rooms.get(id)?.member !== member) {
-      forget(room);
-      rooms.set(id, { member, drafts: new Map() });
+    const key = (tree: string, chat: string | null) => JSON.stringify([tree, chat]);
+    if (rooms.has(id) && rooms.get(id)!.member !== member) {
+      rooms.get(id)?.drafts.clear();
+      rooms.delete(id);
+    }
+    if (!rooms.has(id)) {
+      const drafts = new Map<string, Draft>();
+      for (const rec of Object.values(readTeamDraftRecords())) {
+        if (rec.share === room.share && rec.owner === room.owner && rec.member === member) {
+          drafts.set(key(rec.tree, rec.chat), rec.draft);
+        }
+      }
+      rooms.set(id, { member, drafts });
     }
     const entry = rooms.get(id)!;
-    const key = (tree: string, chat: string | null) => JSON.stringify([tree, chat]);
     const marker = (tree: string, chat: string) =>
       "team.checked.v1:" + JSON.stringify([room.share, member, tree, chat]);
     return {
@@ -138,6 +245,24 @@ export function createChatMemory() {
         if (rooms.get(id) !== entry) return;
         if (draft) entry.drafts.set(key(tree, chat), draft);
         else entry.drafts.delete(key(tree, chat));
+        const records = readTeamDraftRecords();
+        const storageKey = teamDraftKey(room, member, tree, chat);
+        if (draft && draft.text.length > 0) {
+          const { checked: _, ...persisted } = draft;
+          records[storageKey] = {
+            share: room.share,
+            owner: room.owner,
+            member,
+            tree,
+            chat,
+            draft: persisted,
+            updatedAt: Date.now(),
+          };
+          writeTeamDraftRecords(records);
+        } else if (storageKey in records) {
+          delete records[storageKey];
+          writeTeamDraftRecords(records);
+        }
       },
       last(tree: string, chat: string) {
         const at = marker(tree, chat);
