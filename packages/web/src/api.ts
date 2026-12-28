@@ -1,3 +1,4 @@
+import { ProviderCatalogSnapshotSchema } from "@gomsoon/protocol";
 import type {
   UsageAccount,
   FolderListing, PromptSuggestion,
@@ -68,6 +69,8 @@ import type { AccountsApi } from "./accounts/accounts-store";
 import { markPairingLinkUsed } from "./pairing-deeplink";
 import type { UploadApi } from "./attachments/upload";
 import type { ChatWsEvent } from "./workspace-state";
+import type { CustomAgent, CustomAgentInput } from "./lib/custom-agents";
+import { rememberProviderNames } from "./lib/provider-labels";
 import type { FollowUpAction, FollowUpSettings } from "./lib/follow-ups";
 
 export type { RemoteConnectionPhase, StoredRemoteHost } from "./remote-client";
@@ -173,14 +176,16 @@ async function sendRequest<T>(path: string, init?: RequestInit, timeoutMs?: numb
     },
   });
   if (!res.ok) {
+    let commandVersion: string | undefined;
     let message = `Request failed (${res.status})`;
     try {
-      const body = (await res.json()) as { message?: string; error?: string };
+      const body = (await res.json()) as { message?: string; error?: string; commandVersion?: string };
+      if (body.error === "command_changed") commandVersion = body.commandVersion;
       message = body.message ?? body.error ?? message;
     } catch {
       // ignore non-json error body
     }
-    throw Object.assign(new Error(message), { status: res.status });
+    throw Object.assign(new Error(message), { status: res.status, commandVersion });
   }
   return (await res.json()) as T;
 }
@@ -313,9 +318,34 @@ export async function unarchiveSession(sessionId: string): Promise<ImportedSessi
   return res.session;
 }
 
-export async function fetchProviderCatalogs(): Promise<ProviderCatalogSnapshot[]> {
-  const res = await requestJson<{ providers: ProviderCatalogSnapshot[] }>("/api/providers");
-  return res.providers;
+/** Every provider list goes through here, so that names are known before it is shown. */
+async function requestProviders(path: string, init?: RequestInit): Promise<ProviderCatalogSnapshot[]> {
+  const res = await requestJson<{ providers: ProviderCatalogSnapshot[] }>(path, init);
+  const providers = res.providers.flatMap(entry => {
+    const parsed = ProviderCatalogSnapshotSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+  rememberProviderNames(providers);
+  return providers;
+}
+
+export function fetchProviderCatalogs(): Promise<ProviderCatalogSnapshot[]> {
+  return requestProviders("/api/providers");
+}
+
+async function requestCustomAgents(init?: RequestInit): Promise<CustomAgent[]> {
+  const { agents } = await requestJson<{ agents: CustomAgent[] }>("/api/custom-agents", init);
+  rememberProviderNames(agents.map((agent) => ({ provider: agent.id, displayName: agent.name })));
+  return agents;
+}
+
+export function fetchCustomAgents(): Promise<CustomAgent[]> {
+  return requestCustomAgents();
+}
+
+/** Adds an agent without an ID, or replaces the one with it. */
+export function saveCustomAgent(agent: CustomAgentInput): Promise<CustomAgent[]> {
+  return requestCustomAgents({ method: "POST", body: JSON.stringify(agent) });
 }
 
 export async function fetchChatSessions(): Promise<ChatSessionState[]> {
@@ -420,10 +450,19 @@ export async function sendChatTurn(
     behavior?: SendTurnRequest["behavior"];
   },
 ): Promise<ChatSessionState> {
-  return requestChat(`/api/chat/sessions/${encodeURIComponent(sessionId)}/turns`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
+  const host = getActiveRemoteHost()?.deviceId;
+  const send = (confirmedCommand?: string) => requestChat(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/turns`,
+    { method: "POST", body: JSON.stringify({ ...input, confirmedCommand }) },
+  );
+  try {
+    return await send();
+  } catch (error) {
+    if (!(error instanceof Error) || !("commandVersion" in error) ||
+        typeof error.commandVersion !== "string" || host !== getActiveRemoteHost()?.deviceId ||
+        !window.confirm("The agent command changed. Continue and share this chat with the new command?")) throw error;
+    return send(error.commandVersion);
+  }
 }
 
 const followUpSettingsPath = "/api/chat/follow-up-settings";
@@ -553,19 +592,12 @@ export async function revealProviderEnv(
   return res.value;
 }
 
-export async function fetchProviders(refresh = false): Promise<ProviderCatalogSnapshot[]> {
-  const res = await requestJson<{ providers: ProviderCatalogSnapshot[] }>(
-    `/api/providers${refresh ? "?refresh=1" : ""}`,
-  );
-  return res.providers;
+export function fetchProviders(refresh = false): Promise<ProviderCatalogSnapshot[]> {
+  return requestProviders(`/api/providers${refresh ? "?refresh=1" : ""}`);
 }
 
-export async function refreshProviders(): Promise<ProviderCatalogSnapshot[]> {
-  const res = await requestJson<{ providers: ProviderCatalogSnapshot[] }>(
-    "/api/providers/refresh",
-    { method: "POST" },
-  );
-  return res.providers;
+export function refreshProviders(): Promise<ProviderCatalogSnapshot[]> {
+  return requestProviders("/api/providers/refresh", { method: "POST" });
 }
 
 export async function fetchAgentProfiles(): Promise<AgentProfile[]> {

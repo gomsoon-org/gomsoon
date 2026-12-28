@@ -110,6 +110,16 @@ Antigravity uses `agy acp --gemini-dir` for additional accounts, with a private 
 
 A turn on an additional account first checks that account's own model list, which is cached for five minutes. A model that the list of the default login does not name, such as an alias, is not checked.
 
+### Custom ACP agents
+
+On the Mac, open **Settings → Providers & Accounts → Custom → Add agent**. Enter a display name, an absolute executable path or a program on PATH, and one literal argument per line. For example, enter `opencode` and put `acp` on the next field's first line. No shell expands quotes or variables. Only register trusted programs. They run with your local account's access.
+
+Put credentials in the environment fields. Each program receives a small base environment and its own overrides. The daemon stores these settings in `custom-agents.json` under its data directory, readable and writable by its owner. The file is not encrypted. Saved values stay masked when editing. The local settings endpoint checks the current revision before replacing an entry. Paired devices receive the display name and available chat controls and cannot read or change the command.
+
+Discovery opens a temporary ACP session. An agent with no model list uses its default. Custom agents use Ask mode. If an agent lists modes, it must accept Ask before it receives a prompt. Agents can request permission during a turn. Approval for one operation never selects an agent's permanent grant.
+
+Disabling an agent stops its active turns and leaves previous messages readable. Re-enabling it preserves the same ID. A change to the executable, arguments or environment requires confirmation on the next send in each earlier chat. After confirmation the daemon starts a fresh native session with conversation context and clears earlier permission grants.
+
 ## Chat attachments
 
 Clients upload a file to the daemon in 96 KB chunks before the message is sent, then send the attachment ids with the turn, so an upload that breaks off resumes from the last stored byte. The daemon keeps each file under `~/.gomsoon/attachments/<chat>/<id>/` with owner-only permissions, drops uploads that were never sent after a day, and removes a chat's files after the chat is gone. Images go to each provider in its native image input (inline for Claude and ACP agents, up to a size limit; as a local path for Codex); every file is also named by its local path in the prompt.

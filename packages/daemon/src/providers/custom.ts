@@ -1,0 +1,245 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { isSensitiveEnvEntry } from "@gomsoon/protocol";
+import { z } from "zod";
+import { acpAcceptsDirectories } from "../attachments/prompt.js";
+import { ProviderAdapterError } from "./errors.js";
+import { parseGeminiAcpCatalog } from "./gemini.js";
+import { isRecord, resolveExecutablePath } from "./launch-config.js";
+import { createTimeoutSignal, NdjsonProcessClient } from "./ndjson-rpc.js";
+import type { ProviderAdapter, ProviderDiscoveryOptions, BuildProviderLaunchOptions } from "./types.js";
+import type { ProviderRegistry } from "./registry.js";
+
+const value = z
+  .string()
+  .max(32768)
+  .regex(/^[^\0]*$/);
+const key = z
+  .string()
+  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
+  .refine((k) => !Object.hasOwn(Object.prototype, k));
+const agentSchema = z.strictObject({
+  id: z.string().regex(/^acp-[a-f0-9-]{36}$/),
+  commandVersion: z.string().uuid(),
+  revision: z.number().int().positive(),
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .regex(/^[^\x00-\x1f]+$/),
+  executable: value
+    .trim()
+    .min(1)
+    .refine((s) => isAbsolute(s) || !/[\\/]/.test(s)),
+  args: z.array(value).max(256),
+  env: z.record(key, value),
+  enabled: z.boolean(),
+});
+const change = agentSchema
+  .omit({ commandVersion: true })
+  .partial({ id: true, revision: true })
+  .extend({
+    env: z.record(key, value.nullable()),
+  });
+type Agent = z.infer<typeof agentSchema>;
+
+export class CustomAgents {
+  private readonly file: string;
+  private agents: Agent[];
+
+  constructor(home: string) {
+    this.file = join(home, "custom-agents.json");
+    try {
+      this.agents = agentSchema.array().parse(JSON.parse(readFileSync(this.file, "utf8")));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Cannot read custom agents");
+      this.agents = [];
+    }
+  }
+
+  registrations() {
+    return this.agents.map((agent) => ({ source: agent.id, adapter: new CustomAdapter(agent) }));
+  }
+
+  list() {
+    return this.agents.map(({ commandVersion: _version, ...agent }) => ({
+      ...agent,
+      env: Object.fromEntries(Object.keys(agent.env).map((k) => [k, null])),
+    }));
+  }
+
+  // A single daemon owns the home. Do not yield between revision check and publication.
+  save(body: unknown, registry: ProviderRegistry) {
+    const parsed = change.safeParse(body);
+    if (!parsed.success)
+      return {
+        status: 400,
+        message: "Check the agent name, executable, arguments and environment.",
+      } as const;
+    const { id, revision, env, ...fields } = parsed.data;
+    const old = this.agents.find((a) => a.id === id);
+    if ((id && !old) || revision !== old?.revision)
+      return { status: 409, message: "Agent changed. Reload settings and try again." } as const;
+    const resolved = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v ?? old?.env[k]]));
+    // PATH and other launch variables can select a different program or account.
+    const changed =
+      old &&
+      (old.executable !== fields.executable ||
+        JSON.stringify(old.args) !== JSON.stringify(fields.args) ||
+        Object.keys(old.env).length !== Object.keys(resolved).length ||
+        Object.entries(resolved).some(([k, v]) => old.env[k] !== v));
+    const next = agentSchema.safeParse({
+      ...fields,
+      commandVersion: old && !changed ? old.commandVersion : randomUUID(),
+      id: id ?? "acp-" + randomUUID(),
+      revision: (revision ?? 0) + 1,
+      env: resolved,
+    });
+    if (!next.success) return { status: 400, message: "Enter values for new variables." } as const;
+    const agent = next.data;
+    const agents = old ? this.agents.map((a) => (a === old ? agent : a)) : [...this.agents, agent];
+    const registration = registry.prepareCustom(new CustomAdapter(agent), !!old);
+    const temp = this.file + "." + randomUUID();
+    try {
+      writeFileSync(temp, JSON.stringify(agents), { flag: "wx", mode: 0o600 });
+      renameSync(temp, this.file);
+    } catch (error) {
+      registration.rollback();
+      throw error;
+    } finally {
+      rmSync(temp, { force: true });
+    }
+    this.agents = agents;
+    registration.publish();
+    return { status: 200, agent } as const;
+  }
+}
+
+export class CustomAdapter implements ProviderAdapter {
+  readonly id: string;
+  readonly displayName: string;
+  readonly enabled: boolean;
+  readonly secrets: string[];
+  private readonly controller = new AbortController();
+
+  constructor(private readonly agent: Agent) {
+    this.id = agent.id;
+    this.displayName = agent.name;
+    this.enabled = agent.enabled;
+    this.secrets = Object.entries(agent.env)
+      .filter(([key, value]) => value && (value.length >= 4 || isSensitiveEnvEntry(key, value)))
+      .map(([, value]) => value)
+      .sort((a, b) => b.length - a.length);
+  }
+
+  get commandVersion() {
+    return this.agent.commandVersion;
+  }
+
+  async dispose() {
+    this.controller.abort();
+  }
+
+  private environment(base = process.env) {
+    const env: Record<string, string> = {};
+    for (const k of [
+      "HOME",
+      "PATH",
+      "USER",
+      "LANG",
+      "LC_ALL",
+      "TMPDIR",
+      "TEMP",
+      "TMP",
+      "SystemRoot",
+      "PATHEXT",
+    ]) {
+      if (base[k]) env[k] = base[k];
+    }
+    Object.assign(env, this.agent.env);
+    if (env.PATH)
+      env.PATH = env.PATH.split(process.platform === "win32" ? ";" : ":")
+        .filter(isAbsolute)
+        .join(process.platform === "win32" ? ";" : ":");
+    return env;
+  }
+
+  buildLaunchSpec(options: BuildProviderLaunchOptions) {
+    if (!this.enabled || (options.modeId && options.modeId !== "ask"))
+      throw new Error("Agent unavailable in this mode");
+    return {
+      provider: this.id,
+      command: this.agent.executable,
+      args: [...this.agent.args],
+      env: this.environment(options.baseEnv),
+      modeId: "ask",
+      model: options.model,
+      supportsAppendSystemPrompt: false,
+      systemPromptDelivery: "prepend_first_prompt" as const,
+    };
+  }
+
+  async discoverModels(options: ProviderDiscoveryOptions) {
+    const env = this.environment(options.baseEnv);
+    const command = await resolveExecutablePath(this.agent.executable, env);
+    if (!command)
+      throw new ProviderAdapterError({
+        provider: this.id,
+        code: "binary_not_found",
+        message: "Agent executable not found on the host.",
+      });
+    const cwd = await mkdtemp(join(tmpdir(), "gomsoon-acp-"));
+    const { signal, cleanup } = createTimeoutSignal(
+      options.timeoutMs ?? 10000,
+      AbortSignal.any([this.controller.signal, ...(options.signal ? [options.signal] : [])]),
+    );
+    let client: NdjsonProcessClient | undefined;
+    try {
+      signal.throwIfAborted();
+      client = new NdjsonProcessClient({
+        provider: this.id,
+        command,
+        args: this.agent.args,
+        cwd,
+        env: { ...env, NO_BROWSER: "true" },
+      });
+      const rpc = { signal, jsonrpc: "2.0" as const };
+      const init = await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} }, rpc);
+      if (!isRecord(init) || (init.protocolVersion !== undefined && init.protocolVersion !== 1))
+        throw new Error();
+      const session = await client.request("session/new", { cwd, mcpServers: [] }, rpc);
+      if (!isRecord(session) || !session.sessionId) throw new Error();
+      const caps = isRecord(init.agentCapabilities) ? init.agentCapabilities : {};
+      const attachmentSupport = acpAcceptsDirectories(caps)
+        ? ("files" as const)
+        : isRecord(caps.promptCapabilities) && caps.promptCapabilities.image === true
+          ? ("images" as const)
+          : ("none" as const);
+      const models = parseGeminiAcpCatalog(session).map(({ id, label, isDefault }) => ({
+        id,
+        label,
+        isDefault,
+        provider: this.id,
+        supportsReasoningEffort: false,
+        reasoningLevels: [],
+      }));
+      if (models.some((m) => this.secrets.some((s) => [m.id, m.label].some((v) => v.includes(s)))))
+        throw new Error();
+      return { binaryPath: command, models, attachmentSupport };
+    } catch {
+      throw new ProviderAdapterError({
+        provider: this.id,
+        code: signal.aborted ? "timeout" : "protocol_error",
+        message: "Could not start the ACP agent. Check its command and sign-in on the host.",
+      });
+    } finally {
+      cleanup();
+      await client?.close();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+}

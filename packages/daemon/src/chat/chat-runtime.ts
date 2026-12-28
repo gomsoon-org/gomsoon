@@ -231,6 +231,12 @@ export class ChatMovedError extends ChatAccessChangedError {
 }
 
 /** A reply that is not finished keeps what it started with, so that is not changed under it. */
+export class CommandChangedError extends Error {
+  constructor(readonly commandVersion: string) {
+    super("The agent command changed. Continue and share this chat with the new command?");
+  }
+}
+
 export class ChatSettingsHeldError extends Error {
   constructor(message: string) {
     super(message);
@@ -301,7 +307,7 @@ export interface ChatRuntimeOptions {
   getConfig: () => DaemonConfig;
   baseEnv?: NodeJS.ProcessEnv;
   accountManager?: AccountManager;
-  providerRegistry?: Pick<ProviderRegistry, "has" | "source" | "buildLaunchSpec" | "turnHandler">;
+  providerRegistry?: Pick<ProviderRegistry, "has" | "source" | "buildLaunchSpec" | "turnHandler" | "commandVersion" | "customSecrets">;
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   /** See `ProviderRegistry.modelsWithout`. Without it no account is checked. */
   modelsWithout?: ProviderRegistry["modelsWithout"];
@@ -1346,12 +1352,14 @@ export class ChatRuntimeManager {
   }
 
   private getSecretsForProvider(provider: ChatSessionProvider): string[] {
-    return collectProviderSecretValues(provider, this.options.getConfig(), this.options.baseEnv);
+    return collectProviderSecretValues(provider, this.options.getConfig(), this.options.baseEnv)
+      .concat(this.options.providerRegistry?.customSecrets(provider) ?? []);
   }
 
   /** For text that can come from a time when the chat ran on another provider. */
   private allSecrets(): string[] {
-    return collectAllSecretValues(this.options.getConfig(), this.options.baseEnv);
+    return collectAllSecretValues(this.options.getConfig(), this.options.baseEnv)
+      .concat(this.options.providerRegistry?.customSecrets() ?? []);
   }
 
   private sanitizeErrorText(provider: ChatSessionProvider, message: string): string {
@@ -2003,6 +2011,14 @@ export class ChatRuntimeManager {
     });
   }
 
+  private checkCommand(state: ChatSessionState, provider: string, confirmed?: string) {
+    const current = this.options.providerRegistry?.commandVersion(provider);
+    const previous = state.commandVersions?.[provider];
+    if (current && previous && current !== previous && confirmed !== current)
+      throw new CommandChangedError(current);
+    return current;
+  }
+
   /** Loading old transcripts never depends on the adapters installed today. */
   private requireProvider(provider: ChatSessionProvider, mode: PermissionMode, state?: ChatSessionState): void {
     if (isBuiltinProvider(provider)) return;
@@ -2180,6 +2196,7 @@ export class ChatRuntimeManager {
   handoffContext(source: ChatSessionState, prompt: string, review: boolean): string {
     const secretValues = this.allSecrets();
     return review ? buildProviderHandoff({
+      agentSecrets: this.options.providerRegistry?.customSecrets(),
       priorMessages: source.messages.slice(0, -2), currentUserPrompt: redactOnboardingText(prompt, secretValues), secretValues,
     }) : redactOnboardingText(prompt, secretValues);
   }
@@ -2206,6 +2223,7 @@ export class ChatRuntimeManager {
         throw new ChatMovedError(state.mode ?? "auto", request.mode ?? "auto");
       const settings = resolveSettings(state, request);
       this.requireProvider(request.provider ?? state.provider, settings.mode, state);
+      this.checkCommand(state, request.provider ?? state.provider, request.confirmedCommand);
       if (ACCESS_RANK[settings.mode] > ACCESS_RANK[state.mode ?? "auto"])
         throw new ChatAccessChangedError(state.mode ?? "auto", settings.mode);
       const id = request.clientRequestId ?? randomUUID();
@@ -2399,6 +2417,7 @@ export class ChatRuntimeManager {
       const current = chat.mode ?? "auto";
       const { mode } = resolveSettings(chat, request);
       this.requireProvider(request.provider ?? chat.provider, mode, chat);
+      this.checkCommand(chat, request.provider ?? chat.provider, request.confirmedCommand);
       const { seen } = request;
       const moves = Boolean(request.provider && request.provider !== chat.provider);
       if (seen && (seen.provider !== chat.provider || (moves && seen.mode !== current))) {
@@ -2534,6 +2553,16 @@ export class ChatRuntimeManager {
     const previousUndo = priorJournal?.undo;
     if (priorJournal) delete priorJournal.undo;
     const undoSwitch = this.switchProvider(state, request.provider);
+    const previousVersions = state.commandVersions;
+    const version = this.options.providerRegistry?.commandVersion(state.provider);
+    if (version) {
+      if (previousVersions?.[state.provider] && previousVersions[state.provider] !== version) {
+        this.allowedGrantsBySession.delete(sessionId);
+        state.nativeId = null;
+        state.pendingProviderHandoff = true;
+      }
+      state.commandVersions = { ...previousVersions, [state.provider]: version };
+    }
     refreshControls(state);
     const assistantMessage: ChatMessage = {
       id: `msg-${randomUUID()}`,
@@ -2597,6 +2626,7 @@ export class ChatRuntimeManager {
       state.activeTurnId = null;
       state.quotaWait = null;
       state.messages = state.messages.filter((m) => m !== userMessage && m !== assistantMessage);
+      state.commandVersions = previousVersions;
       undoSwitch?.();
       if (priorJournal && previousUndo) priorJournal.undo = previousUndo;
       refreshControls(state);
@@ -2804,6 +2834,13 @@ export class ChatRuntimeManager {
 
     entry.resolve(decision);
     return resolved;
+  }
+
+  async stopProvider(provider: string): Promise<void> {
+    const stops = [...this.sessions.values()]
+      .filter(s => s.provider === provider)
+      .map(s => this.cancelTurn(s.sessionId));
+    await Promise.all(stops);
   }
 
   async cancelTurn(
@@ -3064,6 +3101,7 @@ export class ChatRuntimeManager {
           prompt: buildProviderHandoff({
             priorMessages: this.priorTurnMessages(state, assistantMessage),
             currentUserPrompt: input.prompt,
+            agentSecrets: this.options.providerRegistry?.customSecrets(),
             secretValues: this.allSecrets(),
           }),
         };
@@ -3320,6 +3358,7 @@ export class ChatRuntimeManager {
             partialAssistantText: assistantMessage.text,
             currentTurnToolCalls: assistantMessage.toolCalls,
             reason: handoffReason,
+            agentSecrets: this.options.providerRegistry?.customSecrets(),
             secretValues: this.allSecrets(),
           });
         };
@@ -5154,6 +5193,7 @@ export class ChatRuntimeManager {
   ): Promise<void> {
     if (provider !== state.provider) throw new ChatProviderUnavailableError(provider);
     this.requireProvider(provider, input.mode, state);
+    this.checkCommand(state, provider);
     let binaryPath: string;
     let args: string[];
     let env: Record<string, string>;
@@ -5226,9 +5266,18 @@ export class ChatRuntimeManager {
     registerTrackedChildGroup(child);
     run.child = child;
 
+    const sensitive = this.options.providerRegistry?.customSecrets(provider) ?? [];
+    const clean = (text: string) => sensitive.reduce((out, secret) =>
+      out.replaceAll(secret, "[REDACTED]"), text);
+    const preview = (data: unknown): unknown => {
+      if (!sensitive.length || data == null) return data;
+      return JSON.parse(JSON.stringify(data, (_key, value) =>
+        typeof value === "string" ? clean(value) : value));
+    };
     let stderr = "";
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
+      if (!isBuiltinProvider(provider)) return;
       stderr = appendRollingTail(stderr, chunk, 16_384);
     });
     child.stdin.on("error", () => undefined);
@@ -5243,17 +5292,32 @@ export class ChatRuntimeManager {
       sawToolSinceLastText = false;
       this.appendDelta(state, assistantMessage, run.turnId, needsBreak ? `\n\n${text}` : text);
     };
+    // Hold only the suffix that could still complete a configured value in the next delta.
+    let heldText = "";
+    const streamText = (text: string) => {
+      const combined = clean(heldText + text);
+      let keep = 0;
+      for (const secret of sensitive) {
+        for (let n = Math.min(secret.length - 1, combined.length); n > keep; n--) {
+          if (combined.endsWith(secret.slice(0, n))) { keep = n; break; }
+        }
+      }
+      heldText = combined.slice(combined.length - keep);
+      if (combined.length > keep) appendText(combined.slice(0, combined.length - keep));
+    };
     let geminiStreamJsonError: string | undefined;
     const pendingRpc = new Map<
       number,
       { resolve: (v: unknown) => void; reject: (e: Error) => void }
     >();
     let acpSessionId: string | undefined;
+    let modelOption: string | undefined;
     // Without them, a server of the same name is the user's own.
     let hasAgentTools = false;
     let acpNativePersisted = false;
     const commitAcpNativeId = () => {
-      if (!run.cancelled && !acpNativePersisted && acpSessionId) {
+      if (!run.cancelled && !acpNativePersisted && acpSessionId && clean(acpSessionId) === acpSessionId) {
+        state.acpModelOption = modelOption && clean(modelOption) === modelOption ? modelOption : undefined;
         this.persistNativeId(state, acpSessionId, execOpts.accountId);
         acpNativePersisted = true;
       }
@@ -5301,7 +5365,7 @@ export class ChatRuntimeManager {
       opts?: { acpErrorCode?: number; acpErrorData?: unknown; exitCode?: number | null },
     ): Error => {
       if (provider !== "gemini") {
-        return new Error(message);
+        return Object.assign(new Error(message), { acpCode: opts?.acpErrorCode });
       }
       const stderrJson = parseGeminiStderrJson();
       const geminiDetails: GeminiFailureDetails = {};
@@ -5335,7 +5399,18 @@ export class ChatRuntimeManager {
       }
       const id = nextId++;
       return new Promise((resolve, reject) => {
-        pendingRpc.set(id, { resolve, reject });
+        if (!isBuiltinProvider(provider) && method === "initialize") {
+          const timer = setTimeout(() => {
+            pendingRpc.delete(id);
+            reject(new Error("The ACP agent did not initialize in time."));
+          }, this.options.getConfig().catalogRefreshTimeoutMs);
+          pendingRpc.set(id, {
+            resolve(value) { clearTimeout(timer); resolve(value); },
+            reject(error) { clearTimeout(timer); reject(error); },
+          });
+        } else {
+          pendingRpc.set(id, { resolve, reject });
+        }
         writeNdjson(child, { jsonrpc: "2.0", id, method, params });
       });
     };
@@ -5364,10 +5439,10 @@ export class ChatRuntimeManager {
                 ? errRec["message"]
                 : `${provider} ACP error`;
             slot.reject(
-              buildAcpFailure(errMsg, {
+              buildAcpFailure(clean(errMsg), {
                 acpErrorCode:
                   errRec && typeof errRec["code"] === "number" ? errRec["code"] : undefined,
-                acpErrorData: errRec?.["data"],
+                acpErrorData: sensitive.length ? undefined : errRec?.["data"],
               }),
             );
           } else {
@@ -5402,14 +5477,28 @@ export class ChatRuntimeManager {
 
         if (method === "session/request_permission" && msg["id"] !== undefined) {
           const toolCall = isRecord(params["toolCall"]) ? params["toolCall"] : {};
+          const respond = (outcome: Record<string, string>) =>
+            writeNdjson(child, { jsonrpc: "2.0", id: msg["id"], result: { outcome } });
+          // ACP wants `cancelled` for every request of a stopped turn, including late ones.
+          if (run.cancelled) {
+            respond({ outcome: "cancelled" });
+            return;
+          }
+          // Custom agents may send only the call ID and leave the details to `tool_call`.
+          const isCustom = !isBuiltinProvider(provider);
+          const detailsElsewhere = isCustom && toolCall["rawInput"] === undefined;
+          const known = detailsElsewhere
+            ? assistantMessage.toolCalls.find((t) => t.id === toolCall["toolCallId"])
+            : undefined;
           const toolName =
             typeof toolCall["title"] === "string"
               ? toolCall["title"]
               : typeof toolCall["kind"] === "string"
                 ? toolCall["kind"]
-                : "Tool";
+                : (known?.name ?? "Tool");
           const optionsList = Array.isArray(params["options"]) ? params["options"] : [];
-          const info = summarizeInput(toolCall["rawInput"] ?? toolCall);
+          const info = summarizeInput(preview(toolCall["rawInput"] ?? toolCall));
+          // Preserve the original arguments for the private grant key. Only the preview is masked.
           // The daemon applies the access mode to its own tools.
           const isOwnTool =
             hasAgentTools && (provider === "gemini" || provider === "antigravity") &&
@@ -5417,16 +5506,23 @@ export class ChatRuntimeManager {
           const answer: Promise<PermissionDecision> = isOwnTool
             ? Promise.resolve("allow_once")
             : this.requestPermissionFromUser(state, run.turnId, input.mode, {
-                toolName,
-                summary: info.summary || `Approve ${toolName}`,
-                command: info.command,
-                filePath: info.filePath,
-                cwd: info.cwd,
-                input: info.formatted,
-                rawInput: toolCall["rawInput"] ?? toolCall,
+                toolName: clean(toolName),
+                summary: clean(known?.summary || info.summary || `Approve ${toolName}`),
+                command: info.command && clean(info.command),
+                filePath: info.filePath && clean(info.filePath),
+                cwd: info.cwd && clean(info.cwd),
+                input: clean(known?.input ?? info.formatted ?? ""),
+                // Call IDs can repeat across turns, so without the input a grant covers one turn.
+                rawInput: detailsElsewhere
+                  ? { toolCall, input: known?.input, turnId: run.turnId }
+                  : sensitive.length ? toolCall : (toolCall["rawInput"] ?? toolCall),
               });
 
           void answer.then((decision) => {
+            if (run.cancelled) {
+              respond({ outcome: "cancelled" });
+              return;
+            }
             const pickOption = (preferredKinds: string[]): string | null => {
               for (const kind of preferredKinds) {
                 const found = optionsList.find(
@@ -5439,28 +5535,12 @@ export class ChatRuntimeManager {
               return null;
             };
 
-            if (decision === "deny") {
-              const rejectId = pickOption(["reject_once", "reject_always"]);
-              writeNdjson(child, {
-                jsonrpc: "2.0",
-                id: msg["id"],
-                result: rejectId
-                  ? { outcome: { outcome: "selected", optionId: rejectId } }
-                  : { outcome: { outcome: "cancelled" } },
-              });
-              return;
-            }
-
             // Always reply allow_once over ACP (never allow_always) so Gomsoon's exact SHA-256
             // grant table handles repeats instead of delegating to a broader/persistent CLI rule.
-            const allowId = pickOption(["allow_once"]);
-            writeNdjson(child, {
-              jsonrpc: "2.0",
-              id: msg["id"],
-              result: allowId
-                ? { outcome: { outcome: "selected", optionId: allowId } }
-                : { outcome: { outcome: "cancelled" } },
-            });
+            const optionId = pickOption(
+              decision === "deny" ? ["reject_once", "reject_always"] : ["allow_once"],
+            );
+            respond(optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" });
           });
           return;
         }
@@ -5481,7 +5561,7 @@ export class ChatRuntimeManager {
           const update = params["update"];
           const kind = update["sessionUpdate"];
           if (kind === "session_info_update" && acpSessionId && params["sessionId"] === acpSessionId) {
-            this.providerTitle(state, update["title"]);
+            this.providerTitle(state, typeof update.title === "string" ? clean(update.title) : undefined);
           }
           if (
             kind === "agent_message_chunk" &&
@@ -5491,7 +5571,7 @@ export class ChatRuntimeManager {
             commitAcpNativeId();
             execOpts.onFirstOutput?.();
             const text = update["content"]["text"];
-            for (const shown of execOpts.quotaGate?.push(text) ?? [text]) appendText(shown);
+            for (const shown of execOpts.quotaGate?.push(text) ?? [text]) streamText(shown);
           } else if (kind === "tool_call" || kind === "tool_call_update") {
             commitAcpNativeId();
             execOpts.onFirstOutput?.();
@@ -5521,28 +5601,29 @@ export class ChatRuntimeManager {
                   : rawStatus === "failed" || rawStatus === "cancelled"
                     ? "error"
                     : "running";
-            const hasRawInput = update["rawInput"] !== undefined && update["rawInput"] !== null;
-            const info = hasRawInput ? summarizeInput(update["rawInput"]) : undefined;
+            const display = preview(update) as Record<string, unknown>;
+            const hasRawInput = display["rawInput"] !== undefined && display["rawInput"] !== null;
+            const info = hasRawInput ? summarizeInput(display["rawInput"]) : undefined;
             const contentOutput =
-              update["rawOutput"] !== undefined && update["rawOutput"] !== null
+              display["rawOutput"] !== undefined && display["rawOutput"] !== null
                 ? truncateText(
-                    typeof update["rawOutput"] === "string"
-                      ? update["rawOutput"]
-                      : JSON.stringify(update["rawOutput"]),
+                    typeof display["rawOutput"] === "string"
+                      ? display["rawOutput"]
+                      : JSON.stringify(display["rawOutput"]),
                   )
-                : update["content"] !== undefined && update["content"] !== null
+                : display["content"] !== undefined && display["content"] !== null
                   ? (() => {
-                      const extracted = extractAcpContentText(update["content"]);
+                      const extracted = extractAcpContentText(display["content"]);
                       return extracted !== undefined ? truncateText(extracted) : undefined;
                     })()
                   : undefined;
 
             this.upsertToolCall(state, assistantMessage, run.turnId, {
-              id,
-              ...(rawName !== undefined ? { name: rawName } : isUpdate ? {} : { name: "Tool" }),
+              id: clean(id) === id ? id : createHash("sha256").update(id).digest("hex"),
+              ...(rawName !== undefined ? { name: clean(rawName) } : isUpdate ? {} : { name: "Tool" }),
               ...(mappedStatus !== undefined ? { status: mappedStatus } : {}),
-              ...(info !== undefined ? { summary: info.summary, input: info.formatted } : {}),
-              ...(contentOutput !== undefined ? { output: contentOutput } : {}),
+              ...(info !== undefined ? { summary: clean(info.summary), input: info.formatted && clean(info.formatted) } : {}),
+              ...(contentOutput !== undefined ? { output: clean(contentOutput) } : {}),
             });
           }
         }
@@ -5593,8 +5674,28 @@ export class ChatRuntimeManager {
         isRecord(initRes) && isRecord(initRes["agentCapabilities"])
           ? initRes["agentCapabilities"]
           : null;
+      const version = isRecord(initRes) ? initRes["protocolVersion"] : undefined;
+      if (!isBuiltinProvider(provider) && typeof version === "number" && version !== 1) {
+        throw new Error(`${label} uses ACP protocol version ${version}, which is not supported.`);
+      }
 
+      const currentFiles = state.messages.at(-2)?.attachments ?? [];
+      if (this.options.providerRegistry?.commandVersion(provider) && currentFiles.length && !acpAcceptsDirectories(caps)) {
+        const promptCaps = caps?.["promptCapabilities"];
+        if (!isRecord(promptCaps) || promptCaps["image"] !== true || run.attachments?.images.length !== currentFiles.length)
+          throw new Error("This agent cannot receive these attachments. Remove the files and try again.");
+      }
+      const readModelOption = (response: unknown) => {
+        if (isBuiltinProvider(provider) || !isRecord(response) || !Array.isArray(response.configOptions)) return;
+        const option = response.configOptions.find(o => isRecord(o) && (o.category === "model" || o.id === "model"));
+        if (option && typeof option.id === "string") modelOption = option.id;
+      };
       let supportsSetMode = false;
+      // A `session/load` answer may be null, which does not say whether the agent has modes.
+      let modesUnknown = false;
+      let offeredModes: unknown[] | undefined;
+      const listedModes = (modes: unknown): unknown[] | undefined =>
+        isRecord(modes) && Array.isArray(modes["availableModes"]) ? modes["availableModes"] : undefined;
       const mcpServers = acpMcpServers(run.agentTools, caps);
       hasAgentTools = mcpServers.length > 0;
       const extraDirectories =
@@ -5608,9 +5709,18 @@ export class ChatRuntimeManager {
         partialAssistantText: assistantMessage.text,
         currentTurnToolCalls: assistantMessage.toolCalls,
         reason: "session_unavailable",
+        agentSecrets: this.options.providerRegistry?.customSecrets(),
         secretValues: this.allSecrets(),
       });
-      if (state.nativeId && !caps?.["loadSession"] && !isBuiltinProvider(provider)) {
+      // A custom agent with no session to load gets the history in the prompt. Its ID may be
+      // unsaved (an unusual format, or a stopped first turn), so `nativeId` alone cannot decide.
+      // `input.request` is set when the prompt already carries a handoff.
+      if (
+        !isBuiltinProvider(provider) &&
+        !(state.nativeId && caps?.["loadSession"]) &&
+        (state.nativeId || input.request === undefined) &&
+        this.priorTurnMessages(state, assistantMessage).some((m) => !m.plugin)
+      ) {
         recoveredPrompt = recoverPrompt();
       }
       if (!execOpts.skipNativeResume && state.nativeId && caps?.["loadSession"]) {
@@ -5622,9 +5732,13 @@ export class ChatRuntimeManager {
             mcpServers,
             ...extraDirectories,
           });
+          if (!isBuiltinProvider(provider) && loadRes === null) modelOption = state.acpModelOption;
+          readModelOption(loadRes);
           acpSessionId = state.nativeId;
           initialPromptPrefix = undefined;
           supportsSetMode = isRecord(loadRes) ? isRecord(loadRes["modes"]) : true;
+          modesUnknown = !isRecord(loadRes);
+          if (isRecord(loadRes)) offeredModes = listedModes(loadRes["modes"]);
         } catch (loadErr) {
           if (
             run.cancelled ||
@@ -5654,8 +5768,10 @@ export class ChatRuntimeManager {
           ...extraDirectories,
         });
         if (isRecord(sessRes) && typeof sessRes["sessionId"] === "string") {
+          readModelOption(sessRes);
           acpSessionId = sessRes["sessionId"];
           supportsSetMode = isRecord(sessRes["modes"]);
+          offeredModes = listedModes(sessRes["modes"]);
         } else {
           throw new Error(`${provider} ACP did not return a sessionId`);
         }
@@ -5665,7 +5781,10 @@ export class ChatRuntimeManager {
         // In `auto` this client answers every request itself, and `ask` is how a session without
         // modes behaves. Anything else must be confirmed, or the chat would not run as it says.
         let confirmed = !supportsSetMode && (input.mode === "auto" || input.mode === "ask");
-        if (supportsSetMode) {
+        // A custom agent may accept any ID, so never ask it for a mode it does not list.
+        const unlisted = !isBuiltinProvider(provider) && offeredModes !== undefined &&
+          !offeredModes.some((m) => isRecord(m) && m["id"] === modeId);
+        if (supportsSetMode && !unlisted) {
           try {
             await sendRpc("session/set_mode", {
               sessionId: acpSessionId,
@@ -5676,6 +5795,9 @@ export class ChatRuntimeManager {
             if (run.cancelled || closedError) throw err;
             if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
             if (provider === "gemini" && classifyProviderFailureForFallback("gemini", err) !== "other") throw err;
+            // "Method not found" after a null load: this agent has no modes at all.
+            confirmed = !isBuiltinProvider(provider) && modesUnknown && input.mode === "ask" &&
+              (err as { acpCode?: number }).acpCode === -32601;
           }
         }
         if (!confirmed) {
@@ -5686,10 +5808,10 @@ export class ChatRuntimeManager {
       }
 
       if (model && !run.cancelled && !closedError) {
-        await sendRpc("session/set_model", {
-          sessionId: acpSessionId,
-          modelId: model,
-        }).catch((err) => {
+        const selection = modelOption
+          ? sendRpc("session/set_config_option", { sessionId: acpSessionId, configId: modelOption, value: model })
+          : sendRpc("session/set_model", { sessionId: acpSessionId, modelId: model });
+        await selection.catch((err) => {
           if (run.cancelled || closedError) throw err;
           if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
           if (provider === "gemini" && classifyProviderFailureForFallback("gemini", err) !== "other") throw err;
@@ -5730,6 +5852,7 @@ export class ChatRuntimeManager {
         await current;
         if (current === activePrompt) break;
       }
+      if (heldText) appendText(heldText);
       commitAcpNativeId();
       const refused = execOpts.quotaGate?.take();
       if (refused) throw new AgyQuotaError(refused);

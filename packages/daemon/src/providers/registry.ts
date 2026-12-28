@@ -15,6 +15,7 @@ import {
   type ChatSessionProvider,
 } from "@gomsoon/protocol";
 import { AntigravityProviderAdapter } from "./antigravity.js";
+import { CustomAdapter } from "./custom.js";
 import { ClaudeProviderAdapter } from "./claude.js";
 import { CodexProviderAdapter } from "./codex.js";
 import { toProviderStatusError } from "./errors.js";
@@ -154,7 +155,37 @@ export class ProviderRegistry {
     return this.adapter(provider).runTurn;
   }
 
+  prepareCustom(adapter: CustomAdapter, editing: boolean) {
+    const id = adapter.id;
+    if (!editing) {
+      const rollback = this.register([{source:id,adapter}]);
+      return { rollback, publish: () => {} };
+    }
+    const previous = this.adapters[id];
+    if (!(previous instanceof CustomAdapter)) throw new Error("Agent identity conflict");
+    return {
+      rollback: () => {},
+      publish: () => {
+        this.adapters[id] = adapter;
+        this.invalidateCache(id);
+        void previous.dispose();
+      },
+    };
+  }
+
+  commandVersion(provider: string) {
+    const adapter = this.adapters[provider];
+    return adapter instanceof CustomAdapter ? adapter.commandVersion : undefined;
+  }
+
+  customSecrets(provider?: string) {
+    return Object.values(this.adapters).flatMap(a =>
+      a instanceof CustomAdapter && (!provider || a.id === provider) ? a.secrets : []);
+  }
+
   source(provider: string): string | undefined {
+    const adapter = this.adapters[provider];
+    if (adapter instanceof CustomAdapter && !adapter.enabled) return undefined;
     return this.sources.get(provider);
   }
 
@@ -211,10 +242,12 @@ export class ProviderRegistry {
     const adapter = this.adapter(provider);
     const config = this.getConfig();
     const providerConfig = config.providers?.[provider];
+    const custom = adapter instanceof CustomAdapter ? adapter : undefined;
     const discoveredAt = this.now().toISOString();
 
-    if (providerConfig?.enabled === false) {
+    if (custom?.enabled === false || providerConfig?.enabled === false) {
       const disabledSnapshot = ProviderCatalogSnapshotSchema.parse({
+        displayName: custom?.displayName,
         provider,
         enabled: false,
         available: false,
@@ -261,10 +294,12 @@ export class ProviderRegistry {
 
       const models = applyConfiguredModels(provider, result.models, providerConfig);
       const snapshot = ProviderCatalogSnapshotSchema.parse({
+        displayName: custom?.displayName,
         provider,
         enabled: true,
         available: true,
-        binaryPath: result.binaryPath,
+        binaryPath: custom ? null : result.binaryPath,
+        attachmentSupport: result.attachmentSupport,
         models,
         discoveredAt,
         accessModes: accessModesFor(provider),
@@ -275,6 +310,7 @@ export class ProviderRegistry {
       // Do not cache transient/error snapshots so subsequent lookups recover automatically
       // and failed refreshes never overwrite a previously valid catalog.
       return ProviderCatalogSnapshotSchema.parse({
+        displayName: custom?.displayName,
         provider,
         enabled: true,
         available: false,

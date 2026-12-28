@@ -16,12 +16,22 @@ const catalog = (
 });
 
 describe("installedProviders", () => {
+  it("does not restore unavailable custom agents when none work", () => {
+    expect(installedProviders([catalog("acp-1", "disabled"), catalog("acp-2", "process_exit")])).toEqual([]);
+  });
   it("offers registered providers from the catalog in addition to the built-ins", () => {
     expect(installedProviders([catalog("custom-cli"), catalog("codex")])).toEqual(["codex", "custom-cli"]);
   });
 
   it("keeps the selected runtime ID instead of silently starting a different agent", () => {
     expect(installedProviders([catalog("codex")], "test-5")).toEqual(["codex", "test-5"]);
+  });
+
+  it("leaves out a disabled custom agent, unless it is the selected one", () => {
+    const catalogs = [catalog("codex"), catalog("acp-1", "disabled")];
+    expect(installedProviders(catalogs)).toEqual(["codex"]);
+    // The host refuses it; another agent must not be started in its place.
+    expect(installedProviders(catalogs, "acp-1")).toEqual(["codex", "acp-1"]);
   });
 
   it("leaves out only the CLIs that are not installed", () => {

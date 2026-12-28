@@ -45,8 +45,10 @@ export function usableProviders(
   return catalogProviders(catalogs, current).filter((id) => {
     if (id === current) return true;
     const catalog = catalogs.find((c) => c.provider === id);
+    // An agent of the user's own may list no models, and then runs its default.
     return Boolean(
-      catalog?.enabled && catalog.available && catalog.accessModes && catalog.models.length > 0,
+      catalog?.enabled && catalog.available && catalog.accessModes &&
+        (catalog.models.length > 0 || !isBuiltinProvider(id)),
     );
   });
 }
@@ -155,11 +157,21 @@ export function ChatSettings({
                 <span className="ws-panel-name">{model.label}</span>
               </button>
             ))}
-            {seenModels.length === 0 && (
-              <p className="ws-panel-note">
-                {snapshot(seen)?.error?.message ?? "The list of models is not here yet."}
-              </p>
-            )}
+            {seenModels.length === 0 &&
+              (!isBuiltinProvider(seen) && snapshot(seen)?.available ? (
+                <button
+                  type="button"
+                  className="ws-panel-item"
+                  aria-pressed={seen === provider}
+                  onClick={() => onPick(seen, { model: null, reasoningEffort: null })}
+                >
+                  <span className="ws-panel-name">Default model</span>
+                </button>
+              ) : (
+                <p className="ws-panel-note">
+                  {snapshot(seen)?.error?.message ?? "The list of models is not here yet."}
+                </p>
+              ))}
           </div>
         </div>
         {usage && <button type="button" className="usage-link" onClick={(event) => {
@@ -168,7 +180,9 @@ export function ChatSettings({
         }}>Usage &amp; history →</button>}
         <div className="ws-panel-effort">
           <h3>{seen === provider && picked.model ? `Effort for ${picked.label}` : "Effort"}</h3>
-          {seen !== provider || (!picked.model && picked.efforts.length === 0) ? (
+          {!isBuiltinProvider(seen) && seenModels.length === 0 ? (
+            <p>This agent has no effort setting</p>
+          ) : seen !== provider || (!picked.model && picked.efforts.length === 0) ? (
             <p>Choose a model first</p>
           ) : picked.efforts.length === 0 ? (
             <p>This model has no effort setting</p>
@@ -315,7 +329,7 @@ const MARKS: Record<ProviderId, string> = {
 export function ProviderMark({ provider }: { provider: ChatSessionProvider }) {
   return (
     <span className={`ws-mark ${provider}`} aria-hidden="true">
-      {isBuiltinProvider(provider) ? MARKS[provider] : provider.slice(0, 2).toUpperCase()}
+      {isBuiltinProvider(provider) ? MARKS[provider] : providerName(provider).slice(0, 2).toUpperCase()}
     </span>
   );
 }

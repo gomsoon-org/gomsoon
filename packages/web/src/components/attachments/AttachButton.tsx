@@ -11,10 +11,12 @@ import "./attachments.css";
  * clipboard, the camera and files, and anywhere once a plugin has something to attach.
  */
 export function AttachButton({
+  imagesOnly,
   onFiles,
   onNotice,
   pasteFromClipboard = readClipboardImage,
 }: {
+  imagesOnly?: boolean;
   onFiles: (files: File[]) => void;
   onNotice?: (message: string | null) => void;
   pasteFromClipboard?: () => Promise<ClipboardImageOutcome>;
@@ -153,7 +155,7 @@ export function AttachButton({
       )}
       <input ref={photos} type="file" accept="image/*" multiple hidden onChange={(e) => picked(e.target)} />
       <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={(e) => picked(e.target)} />
-      <input ref={files} type="file" multiple hidden onChange={(e) => picked(e.target)} />
+      <input ref={files} type="file" accept={imagesOnly ? "image/*" : undefined} multiple hidden onChange={(e) => picked(e.target)} />
     </span>
   );
 }

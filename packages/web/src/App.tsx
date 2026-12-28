@@ -1843,6 +1843,7 @@ export function App() {
           onBackToWorkspace={() => setActiveView("workspace")}
           onOpenCommandCenter={openSearch}
           onPairingLink={offerPairing}
+          onProvidersChanged={setProviderCatalogs}
           onSessionsImported={async () => {
             await loadStateFromHttp();
           }}

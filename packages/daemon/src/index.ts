@@ -1,4 +1,5 @@
 import { withMuse } from "./providers/muse.js";
+import { CustomAgents } from "./providers/custom.js";
 import { handoffCommand, handoffs, HandoffError } from "./chat/handoff.js";
 import { SearchRequestSchema } from "@gomsoon/protocol";
 import { UsageService } from "./usage/service.js";
@@ -172,6 +173,7 @@ import {
   ChatDirectoryError,
   ChatSessionArchivedError,
   ChatSettingsHeldError,
+  CommandChangedError,
   ChatSharedError,
   ChatProviderUnavailableError,
   ChatRevisionConflictError,
@@ -922,6 +924,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     broadcastRemote(message);
   };
 
+  const customAgents = new CustomAgents(homeDir);
   const providerRegistry = new ProviderRegistry(() => config, {
     async *agyCatalogFallback() {
       const pool = accountManager.getState().providers.antigravity;
@@ -939,7 +942,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     },
     adapters: options.providerAdapters,
-    registrations: withMuse(options.providerRegistrations),
+    registrations: [...withMuse(options.providerRegistrations), ...customAgents.registrations()],
     identityDirectory: join(homeDir, "provider-identities"),
     baseEnv: options.baseEnv,
   });
@@ -1507,6 +1510,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           body: { session: viewSession(result.session), turnId: result.turnId },
         };
       } catch (err) {
+        if (err instanceof CommandChangedError) return {
+          status: 409, body: {error:"command_changed", message:err.message, commandVersion:err.commandVersion},
+        };
         if (err instanceof HandoffError) return { status: 409, body: { error: "handoff_failed", message: err.message } };
         if (err instanceof ChatSessionNotFoundError) {
           return { status: 404, body: { error: "chat_session_not_found", message: err.message } };
@@ -1702,6 +1708,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
     // Config, secrets, agent profiles, provider accounts, and relay/pairing admin stay on the Mac.
     if (
+      pathname === "/api/custom-agents" ||
       pathname === "/api/config" ||
       pathname.startsWith("/api/config/") ||
       pathname === "/api/profiles" ||
@@ -3024,6 +3031,27 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
       const updated = await upsertWorkspace(parsed.data);
       sendJson(req, res, 200, updated);
+      return;
+    }
+
+    if (pathname === "/api/custom-agents" && (method === "GET" || method === "POST")) {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, { error: "local_only" });
+        return;
+      }
+      if (method === "POST") {
+        if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
+          sendJson(req, res, 415, { error: "expected_json" });
+          return;
+        }
+        const result = customAgents.save(await readJsonBody(req), providerRegistry);
+        if (result.status !== 200) {
+          sendJson(req, res, result.status, { error: "invalid_agent", message: result.message });
+          return;
+        }
+        if (!result.agent.enabled) await chatRuntime.stopProvider(result.agent.id);
+      }
+      sendJson(req, res, 200, { agents: customAgents.list() });
       return;
     }
 

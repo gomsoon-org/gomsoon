@@ -352,6 +352,58 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     client.channel.close();
   });
 
+  it("allows paired chat but keeps custom commands and credentials on the host", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-dynamic-"));
+    tempDirs.push(root);
+    const script = join(root, "agent.mjs");
+    await writeFile(script, registeredFixture.replace('"confirm"', '"ask"')
+      .replace('send({ method: "session/update"', 'for (const part of [text, "fixture-", "secret"]) send({ method: "session/update"')
+      .replace('type: "text", text }','type: "text", text: part }'));
+    relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    daemon = await startDaemon({
+      homeDir: join(root, "home"),
+      config: { host: "127.0.0.1", port: 0, relayUrl: `ws://${relay.host}:${relay.port}/relay` },
+      autoDiscoverDefaultAccounts: false,
+    });
+    const offer = parsePairingUri(daemon.createPairingOffer().uri);
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+    const client = await connectEncryptedClient(offer);
+    const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+    await send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+    await client.waitForMessage(m => m.type === "auth_ok");
+    let seq = 0;
+    const rpc = async (method: string, path: string, body?: unknown) => {
+      const id = String(++seq);
+      await send({ type: "rpc_request", id, method, path, body });
+      return client.waitForMessage(m => m.type === "rpc_response" && m.id === id);
+    };
+    const config = "/api/custom-agents";
+    expect((await rpc("GET", config)).status).toBe(403);
+    expect((await rpc("POST", config, { executable: "test" })).status).toBe(403);
+    const created = await fetch(`http://127.0.0.1:${daemon.port}${config}`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name:"Mobile agent", executable:process.execPath, args:[script,"custom-acp"],
+        env:{TEST_PROVIDER:"yes",API_KEY:"fixture-secret"}, enabled:true }),
+    });
+    const {agents:[{id:provider}]} = await created.json();
+    const snapshot = await rpc("GET", `/api/providers/${provider}/models`);
+    expect(snapshot.body).toMatchObject({provider,displayName:"Mobile agent",available:true,binaryPath:null});
+    expect(JSON.stringify(snapshot)).not.toContain(script);
+    const made = await rpc("POST","/api/chat/sessions",{workspaceId:null,provider});
+    const sessionId = (made.body as { session:{sessionId:string} }).session.sessionId;
+    const path = "/api/chat/sessions/" + sessionId;
+    expect((await rpc("POST",path+"/turns",{prompt:"first"})).status).toBe(202);
+    await client.waitForMessage(m => m.type === "chat_turn_finished" && m.sessionId === sessionId);
+    const result = JSON.stringify((await rpc("GET",path)).body);
+    expect(result).toContain("new first");
+    expect(result).not.toContain("fixture-secret");
+    const text = client.messages.map(m => JSON.parse(m)).filter(event => event.type === "chat_turn_delta")
+      .map(event => event.delta).join("");
+    expect(text).toContain("new first");
+    expect(text).not.toContain("fixture-secret");
+    client.channel.close();
+  });
+
   it("runs a discovered provider on a paired phone and reopens it after reconnect", async () => {
     const root = await mkdtemp(join(tmpdir(), "gomsoon-dynamic-"));
     tempDirs.push(root);
