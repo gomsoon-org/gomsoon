@@ -377,6 +377,7 @@ export function previewFiles(owner: Actor, tree: string): Promise<{
 export function surveyFolder(project: string, tree: string, folder: string, storage: string): Promise<{
   dev: string;
   ino: string;
+  birth: string;
   files: { path: string; excluded: Exclusion | null }[];
   omitted: number;
 }> {
@@ -387,6 +388,6 @@ export function surveyFolder(project: string, tree: string, folder: string, stor
     const apart = await privateStorage(root, storage);
     const found = await reading(root, () =>
       survey({ project, tree, root, storage: apart, dev, ino, grants: new Set(), policy: 0 }));
-    return { dev, ino, files: listing(found), omitted: found.omitted };
+    return { dev, ino, birth: String(info.birthtimeNs), files: listing(found), omitted: found.omitted };
   });
 }

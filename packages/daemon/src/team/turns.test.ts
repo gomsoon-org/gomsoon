@@ -13,6 +13,9 @@ import {
 } from "@gomsoon/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AttachmentStore } from "../attachments/store.js";
+import { identityKey } from "./identity.js";
+import { providerSession, revokeLogin } from "./login.js";
+import { ProviderRunError, runProvider } from "./provider.js";
 import { handoff } from "./context.js";
 import { ownerDesk, teamRequest, type OwnerHost } from "./commands.js";
 import { publicationQueue } from "./conflicts.js";
@@ -230,7 +233,10 @@ afterEach(async () => {
 const NOW = "2026-01-01T00:00:00.000Z";
 
 /** A shared project with its owner and one member, both signed in to their own accounts. */
-async function shared(imported: Record<string, Partial<ChatSessionState>> = {}) {
+async function shared(
+  imported: Record<string, Partial<ChatSessionState>> = {},
+  runtime: SharingHost["runtime"] = {},
+) {
   works = await folder();
   const home = await folder();
   const repo = await folder();
@@ -250,6 +256,7 @@ async function shared(imported: Record<string, Partial<ChatSessionState>> = {}) 
     transcriptTruncated: false, error: null, updatedAt: NOW, revision: 1, ...state,
   } as ChatSessionState]));
   const sharingHost: SharingHost = {
+    runtime,
     homeDir: home,
     workspaces: {
       allWorkspaces: () => [{ id: "ws-1", name: "repo", cwd: repo, createdAt: NOW, updatedAt: NOW }],
@@ -744,9 +751,76 @@ describe("a request in a shared chat", () => {
     await ended(h.share, three);
   });
 
+  it("hands the same chat from Codex to Antigravity and back under each sender's identity", async () => {
+    const accounts = new Set<string>();
+    const calls: { member: string; share: string; provider: string; prompt: string }[] = [];
+    const h = await shared({}, {
+      providers: {
+        codex: runProvider,
+        antigravity: async function* (_guest, who, prompt) {
+          if (!accounts.has(identityKey(who))) throw new ProviderRunError("signed_out");
+          calls.push({ ...who, prompt });
+          yield "The fix is in the parser.";
+        },
+      },
+    });
+    const one = await accept(h.owner, send(h.owner, "Find the cause"));
+    const first = await turn(0);
+    first.say("The input has a leading space.");
+    first.finish();
+    await ended(h.share, one);
+    const chat = await chatOf(h.owner, one);
+    const account = identityKey({ share: h.share, member: h.member.member, provider: "antigravity" });
+    accounts.add(account);
+    const follow = send(h.member, "Fix it", { chat, provider: "antigravity" });
+    const two = await accept(h.member, follow);
+    await ended(h.share, two);
+    expect(await accept(h.member, follow)).toBe(two);
+    expect(calls).toEqual([{
+      share: h.share, member: h.member.member, provider: "antigravity",
+      prompt: expect.stringContaining("The input has a leading space."),
+    }]);
+    expect(calls[0]!.prompt).toContain("Find the cause");
+    expect(calls[0]!.prompt.endsWith("Fix it")).toBe(true);
+    const denied = await accept(h.owner, send(h.owner, "Check", { chat, provider: "antigravity" }));
+    expect(await ended(h.share, denied)).toMatchObject({ state: "failed", failure: "sign_in_required" });
+    accounts.delete(account);
+    const signedOut = await accept(h.member, send(h.member, "Review", { chat, provider: "antigravity" }));
+    expect(await ended(h.share, signedOut)).toMatchObject({ state: "failed", failure: "sign_in_required" });
+    expect(turns).toHaveLength(1);
+    const three = await accept(h.owner, send(h.owner, "Verify", { chat }));
+    const last = await turn(1);
+    expect(last.member).toBe(h.owner.member);
+    expect(last.prompt).toContain("The fix is in the parser.");
+    expect(last.prompt).toContain("The input has a leading space.");
+    expect(last.prompt.endsWith("Verify")).toBe(true);
+    last.finish();
+    await ended(h.share, three);
+    await removeMember(h.owner, h.member.member);
+    await expect(accept(h.member, send(h.member, "Again", { chat, provider: "antigravity" })))
+      .rejects.toMatchObject({ code: "not_allowed" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("stops an active request on logout without using the owner's login on retry", async () => {
+    const h = await shared();
+    const who = { share: h.share, member: h.member.member, provider: "codex" };
+    const run = await accept(h.member, send(h.member, "Start"));
+    const pending = await turn(0);
+    await revokeLogin(who);
+    expect(providerSession(who)).toBeUndefined();
+    expect(await ended(h.share, run)).toMatchObject({ state: "failed", failure: "sign_in_required" });
+    pending.say("late answer");
+    const next = await accept(h.member, retry(h.member, run));
+    expect(await ended(h.share, next)).toMatchObject({ state: "failed", failure: "sign_in_required" });
+    expect(turns).toHaveLength(1);
+    expect(texts(await history(h.owner, 0), run)).not.toContain("late answer");
+    expect(providerSession({ ...who, member: h.owner.member })).toBeDefined();
+  });
+
   it("starts nothing for a provider or model that was not proven here", async () => {
     const h = await shared();
-    for (const body of [{ provider: "claude" as const }, { model: "some-model" }, { reasoningEffort: "high" }]) {
+    for (const body of [{ provider: "claude" as const }, { provider: "antigravity" as const }, { model: "some-model" }, { reasoningEffort: "high" }]) {
       await expect(accept(h.member, send(h.member, "No", body))).rejects.toMatchObject({ code: "unsupported" });
     }
     await expect(accept(h.member, send(h.member, "No", { tree: "elsewhere" })))
