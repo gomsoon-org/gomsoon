@@ -24,6 +24,7 @@ import {
   useContext,
   useMemo,
   useRef,
+  type ComponentPropsWithoutRef,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -31,7 +32,7 @@ import { GripIcon } from "./SidebarIcons";
 
 interface SortableHandleBinding {
   attributes: Record<string, unknown>;
-  listeners: Record<string, unknown> | undefined;
+  listeners: React.DOMAttributes<HTMLButtonElement> | undefined;
   setActivatorNodeRef: (node: HTMLElement | null) => void;
   isDragging: boolean;
 }
@@ -44,6 +45,23 @@ const restrictToVerticalAxis: Modifier = ({ transform }) => ({
 });
 
 const MODIFIERS: Modifier[] = [restrictToVerticalAxis];
+
+// Keep click and keyboard activation on the chat button. Only pointer
+// gestures are shared with the grip, which owns keyboard reordering.
+export function SortableRowButton({
+  draggableRow,
+  ...props
+}: ComponentPropsWithoutRef<"button"> & { draggableRow: boolean }) {
+  const binding = useContext(HandleContext);
+  const listeners = draggableRow ? binding?.listeners : undefined;
+  return (
+    <button
+      {...props}
+      onMouseDown={listeners?.onMouseDown}
+      onTouchStart={listeners?.onTouchStart}
+    />
+  );
+}
 
 export function SortableDragHandle({
   ariaLabel,
@@ -115,13 +133,14 @@ function SortableItemWrapper({
     transition: stationary ? "none" : transition,
     position: "relative",
     zIndex: isDragging ? 20 : undefined,
+    pointerEvents: isDragging && stationary ? "none" : undefined,
     opacity: isDragging ? 0.55 : undefined,
   };
 
   const handleBinding = useMemo<SortableHandleBinding>(
     () => ({
       attributes: attributes as unknown as Record<string, unknown>,
-      listeners: listeners as unknown as Record<string, unknown> | undefined,
+      listeners,
       setActivatorNodeRef,
       isDragging,
     }),
