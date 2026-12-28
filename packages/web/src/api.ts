@@ -1,4 +1,5 @@
 import type {
+  UsageAccount,
   FolderListing, PromptSuggestion,
   NotificationDelivery,
   AccountOnboardingSession,
@@ -108,7 +109,11 @@ export function disconnectRemoteHost(): void {
   sharedRemoteClient.disconnectAndForget();
 }
 
-export async function fetchUsage(refresh = false) {
+export async function fetchUsage(refresh: boolean | UsageAccount = false) {
+  if (typeof refresh !== "boolean") {
+    const query = new URLSearchParams({ provider: refresh.provider, accountId: refresh.accountId });
+    return UsageSnapshotSchema.parse(await requestJson<unknown>(`/api/usage/account?${query}`));
+  }
   return UsageSnapshotSchema.parse(await requestJson<unknown>(
     `/api/usage${refresh ? "?refresh=1" : ""}`,
   ));

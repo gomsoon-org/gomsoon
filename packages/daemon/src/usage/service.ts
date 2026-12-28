@@ -183,12 +183,20 @@ export class UsageService {
     return work;
   }
 
-  async snapshot(manual = false, anonymous = false, summary = false): Promise<UsageSnapshot> {
+  async snapshot(
+    refresh: boolean | { provider: string; accountId: string } = false,
+    anonymous = false,
+    summary = false,
+  ): Promise<UsageSnapshot> {
+    const manual = refresh !== false;
+    const publicId = (a: ProviderAccount) => anonymous ? key(a).slice(0, 16) : a.id;
     const enabled = (a: ProviderAccount) => a.enabled && (a.status === "ready" || a.status === "cooldown");
     const probeable = (a: ProviderAccount) =>
       enabled(a) || (manual && a.enabled && a.status === "reauth_required" && a.provider === "antigravity");
     const jobs = this.accounts()
       .filter(probeable)
+      .filter((a) => typeof refresh === "boolean" ||
+        (a.provider === refresh.provider && publicId(a) === refresh.accountId))
       .map((a) => this.refresh(a, manual));
     await Promise.all(jobs);
     const now = Date.now();
@@ -197,7 +205,7 @@ export class UsageService {
       if (a.enabled && a.status === "reauth_required") {
         return {
           provider: a.provider,
-          accountId: anonymous ? id.slice(0, 16) : a.id,
+          accountId: publicId(a),
           label: anonymous ? "Account " + (i + 1) : a.label,
           status: "reauth_required",
           ...(anonymous ? {} : { error: sanitizeUsageError(a.lastError) }),
@@ -210,7 +218,7 @@ export class UsageService {
         rows.some((w) => now - w.observedAt > 20 * minute || (w.resetsAt !== null && w.resetsAt <= now));
       return {
         provider: a.provider,
-        accountId: anonymous ? id.slice(0, 16) : a.id,
+        accountId: publicId(a),
         label: anonymous ? "Account " + (i + 1) : a.label,
         status: !enabled(a) ? "disconnected" : !rows.length ? "unavailable" : stale ? "stale" : "ready",
         windows: rows.map((w) => ({

@@ -729,6 +729,14 @@ function upsertById<T extends { id: string }>(items: readonly T[], nextItem: T):
     : [...items, nextItem];
 }
 
+function usageRefresh(url: URL) {
+  if (url.pathname === "/api/usage") return parseRefreshParam(url);
+  const provider = url.searchParams.get("provider");
+  const accountId = url.searchParams.get("accountId");
+  if (!provider || !accountId) throw new HttpRequestError(400, "Missing usage account");
+  return { provider, accountId };
+}
+
 function parseRefreshParam(url: URL): boolean {
   const raw = url.searchParams.get("refresh");
   return raw === "1" || raw === "true";
@@ -1720,8 +1728,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return { status: 200, body: updated };
     }
 
-    if (method === "GET" && pathname === "/api/usage") {
-      return { status: 200, body: await usage.snapshot(parseRefreshParam(url), true) };
+    if (method === "GET" && (pathname === "/api/usage" || pathname === "/api/usage/account")) {
+      return { status: 200, body: await usage.snapshot(usageRefresh(url), true) };
     }
 
     if (method === "GET" && pathname === "/api/providers") {
@@ -3145,8 +3153,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return;
     }
 
-    if (method === "GET" && pathname === "/api/usage") {
-      sendJson(req, res, 200, await usage.snapshot(parseRefreshParam(url)));
+    if (method === "GET" && (pathname === "/api/usage" || pathname === "/api/usage/account")) {
+      sendJson(req, res, 200, await usage.snapshot(usageRefresh(url)));
       return;
     }
 
