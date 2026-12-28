@@ -1,3 +1,4 @@
+import { legacyHandoff, nextChatTitle, transferPrefix } from "./handoff.js";
 import { applyRewind, journal, prepareRewind, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
 import { asksForReply } from "./reply-status.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -1154,6 +1155,37 @@ export class ChatRuntimeManager {
       }
       if (state.queue?.length && !state.restartRecovery) state.queuePaused = true;
     }
+    // Only inspect archived transcripts for plausible legacy receivers.
+    for (const state of runtime.sessions.values()) {
+      if (!state.parentSessionId) continue;
+      const parent = runtime.sessions.get(state.parentSessionId);
+      if (!parent?.archivedAt || parent.workspaceId !== state.workspaceId || parent.cwd !== state.cwd ||
+          options.sharing?.blocks(state.cwd)) continue;
+      const title = nextChatTitle(parent.title);
+      if (!transferPrefix.test(state.title) && state.title !== title) continue;
+      const messages = await runtime.readSearchMessages(parent.sessionId).catch(() => null);
+      const replies = state.archivedAt
+        ? await runtime.readSearchMessages(state.sessionId).catch(() => null) : state.messages;
+      if (!messages || !replies || !legacyHandoff(messages, { sessionId: state.sessionId, messages: replies })) continue;
+      // Startup normalizes interrupted turns and rewind controls in memory. Change only
+      // the three transfer fields in the original file so recovery can still read it.
+      const file = runtime.sessionFilePath(state.sessionId);
+      if (!file) continue;
+      try {
+        const stored = JSON.parse(await readFile(file, "utf8"));
+        if (stored.sessionId !== state.sessionId || stored.parentSessionId !== parent.sessionId ||
+            stored.revision !== state.revision) continue;
+        delete stored.parentSessionId;
+        stored.title = title;
+        stored.revision = state.revision + 1;
+        await writeJsonAtomic0600(file, stored);
+        delete state.parentSessionId;
+        state.title = title;
+        runtime.bumpRevision(state);
+      } catch {
+        console.warn("Could not detach a legacy handoff. Will retry at next startup.");
+      }
+    }
     for (const [id, folder] of retained) runtime.retained.set(id, folder);
     // Persist manual offers before exposing the daemon, including after a crash.
     for (const original of loaded) {
@@ -2115,8 +2147,15 @@ export class ChatRuntimeManager {
     });
   }
 
+  handoffContext(source: ChatSessionState, prompt: string, review: boolean): string {
+    const secretValues = this.allSecrets();
+    return review ? buildProviderHandoff({
+      priorMessages: source.messages.slice(0, -2), currentUserPrompt: redactOnboardingText(prompt, secretValues), secretValues,
+    }) : redactOnboardingText(prompt, secretValues);
+  }
+
   sendTurn(sessionId: string, request: SendTurnRequest,
-    options: { noWiderAccess?: boolean; recovery?: boolean } = {},
+    options: { noWiderAccess?: boolean; recovery?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void> } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     const state = this.sessions.get(sessionId);
     if (!state || options.recovery || (!request.behavior && !(options.noWiderAccess && state.queue?.length))) {
@@ -2291,7 +2330,7 @@ export class ChatRuntimeManager {
     sessionId: string,
     request: SendTurnRequest,
     /** Set for a message that must not widen the chat's access; only a settings change does that. */
-    options: { noWiderAccess?: boolean; recovery?: boolean; claimed?: boolean } = {},
+    options: { noWiderAccess?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void>; recovery?: boolean; claimed?: boolean } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -2633,8 +2672,11 @@ export class ChatRuntimeManager {
       state!.activeTurnId = null;
       state!.updatedAt = new Date().toISOString();
       this.bumpRevision(state!);
+      const revision = state!.revision;
+      let savedReply = false;
       try {
         await this.persistSession(state!);
+        savedReply = true;
       } catch {
         // Avoid unhandled rejection if disk write fails during cleanup.
       }
@@ -2643,6 +2685,10 @@ export class ChatRuntimeManager {
         this.activeTurns.delete(sessionId);
       }
       resolveRunDeferred();
+      if (savedReply && !run.cancelled && !this.disposed && state!.status === "idle" && !assistantMessage.hostError) {
+        void options.onSavedReply?.(assistantMessage.text, revision)
+          .catch(() => console.warn("Could not complete chat transfer"));
+      }
       if (!run.cancelled && state!.status === "idle" && state!.queue?.length) {
         void this.serial(sessionId, () => this.dispatchQueue(state!, false))
           .catch(() => console.warn("Chat queue paused after delivery failed"));
