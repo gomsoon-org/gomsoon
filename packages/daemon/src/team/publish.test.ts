@@ -8,6 +8,7 @@
  * A death is a copy of the disk taken at one step of the file system and put
  * back before the daemon is opened again. Nothing is done to any process.
  */
+import { setRunAccess } from "./ai-fixture.test-support.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -188,7 +189,7 @@ async function admit(device: string, name: string) {
   const link = await createInvite(owner);
   await enroll(share, link.invite, device, name, link.secret);
   await approveInvite(owner, link.invite, device);
-  return (await actorFor(share, device))!;
+  return setRunAccess(owner, (await actorFor(share, device))!);
 }
 
 async function close() {

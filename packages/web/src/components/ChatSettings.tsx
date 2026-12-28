@@ -25,6 +25,8 @@ import { providerName } from "../lib/provider-labels";
 import { useBackHandler } from "../lib/back-stack";
 
 export interface ChatSettingsProps {
+  /** Shared workspaces use the host's catalog, never this device's accounts or preferences. */
+  shared?: boolean;
   usageAccount?: (provider: ChatSessionProvider) => string | null | undefined;
   provider: ChatSessionProvider;
   /** What each provider's CLI reports, empty until the daemon has asked them. */
@@ -55,6 +57,7 @@ export function usableProviders(
 
 /** Two buttons under the message box: one for the AI, its model and effort, one for permissions. */
 export function ChatSettings({
+  shared = false,
   usageAccount,
   provider,
   catalogs,
@@ -65,7 +68,8 @@ export function ChatSettings({
   onPickMode,
 }: ChatSettingsProps) {
   const [open, setOpen] = useState<"model" | "mode" | null>(null);
-  const usage = useUsage();
+  const personalUsage = useUsage();
+  const usage = shared ? null : personalUsage;
   const [seen, setSeen] = useState(provider);
   const snapshot = (id: ChatSessionProvider) => catalogs.find((c) => c.provider === id);
   const models = snapshot(provider)?.models ?? [];
@@ -78,7 +82,7 @@ export function ChatSettings({
   const pickModel = (model: ModelDescriptor) =>
     onPick(
       seen,
-      changeModel(seen, model, seen === provider ? picked.effort : rememberedEffort(seen, snapshot(seen))),
+      changeModel(seen, model, seen === provider ? picked.effort : shared ? undefined : rememberedEffort(seen, snapshot(seen))),
     );
   const pickEffort = (level: string) => {
     if (picked.model) onPick(provider, pickRequest(provider, picked.model, level));

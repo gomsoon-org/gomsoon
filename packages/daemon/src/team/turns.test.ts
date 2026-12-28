@@ -4,6 +4,7 @@
  * Only the Linux VM and the provider CLI inside it are stand-ins: no VM, account,
  * network or provider is used.
  */
+import { setRunAccess } from "./ai-fixture.test-support.js";
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -292,7 +293,7 @@ async function shared(
   const link = await createInvite(owner);
   await enroll(share, link.invite, "device-b", "Sam", link.secret);
   await approveInvite(owner, link.invite, "device-b");
-  const member = (await actorFor(share, "device-b"))!;
+  const member = await setRunAccess(owner, (await actorFor(share, "device-b"))!);
   for (const actor of [owner, member]) {
     expect(await memberLogin(actor, "codex")).toBe("ready");
     vms.at(-1)!.member = actor.member;
@@ -1991,4 +1992,110 @@ describe("reading a long chat from a run", () => {
     reader.finish();
     await ended(h.share, second);
   });
+});
+
+it("refuses a team run before the host grants AI access", async () => {
+  const h = await shared();
+  const link = await createInvite(h.owner);
+  await enroll(h.share, link.invite, "reader", "Reader", link.secret);
+  await approveInvite(h.owner, link.invite, "reader");
+  const reader = (await actorFor(h.share, "reader"))!;
+  await expect(accept(reader, send(reader, "Run"))).rejects.toMatchObject({ code: "not_allowed" });
+  expect((await record(h.share)).runs ?? []).toHaveLength(0);
+});
+
+it("stops host usage on AI withdrawal while keeping chat access", async () => {
+  const h = await shared();
+  const id = await accept(h.member, send(h.member, "Start"));
+  await turn(0);
+  await setRunAccess(h.owner, h.member, false);
+  expect(await ended(h.share, id)).toMatchObject({ state: "cancelled" });
+  await expect(accept(h.member, retry(h.member, id))).rejects.toMatchObject({code: "not_allowed"});
+  expect((await history(h.member, 0)).length).toBeGreaterThan(0);
+});
+
+it("uses the approved model and effort again on retry", async () => {
+  const choices: unknown[] = [];
+  const h = await shared({}, {
+    catalogs: async () => [{ provider: "codex", enabled: true, available: true, binaryPath: null,
+      discoveredAt: NOW, accessModes: ["auto"], models: [{ id: "small", provider: "codex", label: "Small",
+        supportsReasoningEffort: true, isDefault: true, reasoningLevels: ["low"] }] }],
+    providers: { codex: async function* (_guest, _who, _prompt, _signal, options) {
+      choices.push([options?.model, options?.reasoningEffort]);
+      if (choices.length === 1) throw new ProviderRunError("usage_limit");
+      yield "Done";
+    } },
+  });
+  const run = await accept(h.member, send(h.member, "First", {model: "small", reasoningEffort: "low"}));
+  await ended(h.share, run);
+  await ended(h.share, await accept(h.member, retry(h.member, run)));
+  expect(choices).toEqual([["small", "low"], ["small", "low"]]);
+});
+
+it.each(["limit", "disconnect"])("uses the host CLI and only retries definite refusals: %s", async (scenario) => {
+  const {hostRuntime} = await import("./host-ai.js");
+  const picked: string[] = [];
+  const fake = `
+    const send = value => console.log(JSON.stringify(value));
+    require("node:readline").createInterface({input:process.stdin}).on("line", line=>{
+      const {id,method,params} = JSON.parse(line);
+      const reply = result => send({id,result});
+      if (!id) return;
+      if (method === "account/read") return reply({account:{type:"chatgpt"}});
+      if (method === "thread/start") return reply({thread:{id:"t"},isolatedDynamicTools:params.isolatedDynamicTools,
+        instructionSources:params.model==="selected"?[]:["bad"]});
+      if (method === "turn/start") {
+        reply({turn:{id:"r"}});
+        const emit = (method,rest) => send({method,params:{threadId:"t",...rest}});
+        if(process.env.SCENARIO==="disconnect") process.exit(0);
+        if(process.env.SLOT==="first") return emit("turn/completed",{turn:{status:"failed",error:{codexErrorInfo:"usageLimitExceeded"}}});
+        emit("item/agentMessage/delta",{delta:"effort:"+params.effort});
+        return emit("turn/completed",{turn:{status:"completed"}});
+      }
+      if(method.startsWith("account/login")) process.exit(1);
+      reply({});
+    });
+  `;
+  const runtime = hostRuntime({
+    pool: () => ({
+      accounts: ["second", "first"].map(id => ({ id, provider: "codex", label: id, kind: "isolated",
+        enabled: true, status: "ready", cooldownUntil: null, lastError: null, accountHint: null, createdAt: NOW, updatedAt: NOW })),
+      policy: {autoFallbackEnabled: true, waitOnAllExhaustedEnabled: true}, workspaceOrders: {project:["first","second"]},
+    }),
+    discover: async () => ({provider:"codex", enabled:true,available:true,binaryPath:null, discoveredAt: NOW,
+      accessModes:["auto"], models:[{provider:"codex",id:"selected",label:"Selected",isDefault:true,
+        supportsReasoningEffort:true,reasoningLevels:["high"]}]}),
+    launch: async id => {
+      picked.push(id);
+      return {provider:"codex", accountId:id, command:process.execPath,args:["-e",fake,"--"],
+        env:{SLOT:id, SCENARIO:scenario},supportsAppendSystemPrompt:true,systemPromptDelivery:"developer_instructions"};
+    },
+  }, () => "project");
+  const h = await shared({}, runtime);
+  await revokeLogin({share:h.share,member:h.member.member,provider:"codex"});
+  const run = await accept(h.member, send(h.member, "Try", {model:"selected", reasoningEffort:"high"}));
+  if (scenario === "disconnect") {
+    expect(await ended(h.share,run)).toMatchObject({state:"failed"});
+    expect(picked).toEqual(["first"]);
+    return;
+  }
+  expect(await ended(h.share,run)).toMatchObject({state:"completed"});
+  expect(picked).toEqual(["first","second"]);
+  expect(texts(await history(h.member,0),run)).toContain("effort:high");
+});
+
+it("interrupts a stalled provider even when the host cannot save the withdrawal", async () => {
+  const h = await shared();
+  const id = await accept(h.member, send(h.member, "Run"));
+  const pending = await turn(0);
+  const directory = join(h.home, "team");
+  await chmod(directory, 0o500);
+  try {
+    await expect(setRunAccess(h.owner, h.member, false)).rejects.toMatchObject({code:"failed"});
+    expect(pending.interrupted).toBe(true);
+  } finally {
+    await chmod(directory, 0o700);
+    pending.finish();
+  }
+  expect(await ended(h.share, id)).toMatchObject({state:"cancelled"});
 });

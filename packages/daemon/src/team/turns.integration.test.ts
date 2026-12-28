@@ -3,6 +3,7 @@
  * GOMSOON_TEST_GUEST=1 after a desktop build. The provider is a stand-in: no
  * account or provider is used. The VM image is downloaded from its publishers.
  */
+import { setRunAccess } from "./ai-fixture.test-support.js";
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,7 +86,7 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("removing a member whose 
     const link = await createInvite(owner);
     await enroll(share, link.invite, "device-b", "Sam", link.secret);
     await approveInvite(owner, link.invite, "device-b");
-    const member = (await actorFor(share, "device-b"))!;
+    const member = await setRunAccess(owner, (await actorFor(share, "device-b"))!);
 
     const run = await accept(member, {
       version: 1, share, request: "req-1", action: "send",

@@ -848,6 +848,34 @@ describe("a member's computer", () => {
       expect(await readdir(join(dir, "Sam"))).toEqual(["shares.sealed"]);
     }, 30_000);
 
+  it("asks the host again for AI access and never replays a previous answer", async () => {
+    let allowed = true;
+    standIn = (_actor, channel) => {
+      const pipe = teamPipe(channel, {
+        message: async (value) => {
+          const { request, action } = value as Json;
+          const envelope = { version: 1, share, request };
+          await pipe.send(action === "aiAccess"
+            ? { ...envelope, type: "aiAccess", body: { member: "sam", allowed, catalogs: [] } }
+            : { ...envelope, type: "accepted", body: { seq: 0, run: null } });
+        },
+      });
+      return () => {};
+    };
+    const sam = computer("Sam");
+    const member = sam.make();
+    await sam.join(member);
+    const read = () => member.request(share, "aiAccess", {}, "same-read");
+    expect(await read()).toMatchObject({ type: "aiAccess", body: { allowed: true } });
+    allowed = false;
+    expect(await read()).toMatchObject({ type: "aiAccess", body: { allowed: false } });
+    sam.updates.length = 0;
+    await member.replay(share);
+    expect(sam.updates).not.toContainEqual(expect.objectContaining({
+      type: "message", message: expect.objectContaining({ type: "aiAccess" }),
+    }));
+  }, 30_000);
+
   it("tells a page loaded again what still waits for this member, and not what has ended", async () => {
     const sam = computer("Sam");
     const member = sam.make();

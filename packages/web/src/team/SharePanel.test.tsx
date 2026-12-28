@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { canInvite, SharePanel, startSharing } from "./SharePanel";
-import { Account, Connection, JoinPanel, signInAction } from "./JoinPanel";
-import { Claim, Destination, roster } from "./MemberPanel";
+import { Connection, JoinPanel } from "./JoinPanel";
+import { Claim, Destination, MemberAccess, roster } from "./MemberPanel";
 import { covers, ownerIssue, issue, sendTeam, teamStatus, type Preview } from "./client";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -156,46 +156,15 @@ it.each(["connections", "rate", "capacity"])("explains a setup limit (%s)", (cod
   expect(issue(code)).toMatch(/try again/i);
 });
 
-it.each([true, false])("warns about trust before sign-in (owner %s)", (owner) => {
-  const html = render(<Account owner={owner} share="s" />);
-  expect(html).toContain("1 GiB");
-  expect(html).toContain("administrator");
-  expect(html).not.toContain("Allow file");
-});
-it.each([true, false])("routes sign-in to the right live connection (owner %s)", async (owner) => {
-  const sent: unknown[] = [];
-  vi.stubGlobal("gomsoonDesktop", {
-    team: {
-      call: async (input: unknown) => {
-        sent.push(input);
-        return { ok: true, value: null };
-      },
-    },
-  });
-  await signInAction(owner, {
-    version: 1,
-    share: "s",
-    request: "r",
-    action: "login",
-    body: { provider: "codex" },
-  });
-  expect(sent).toEqual([
-    owner
-      ? {
-          op: "owner.send",
-          share: "s",
-          message: { version: 1, share: "s", request: "r", action: "login", body: { provider: "codex" } },
-        }
-      : { op: "request", share: "s", request: "r", action: "login", body: { provider: "codex" } },
-  ]);
-});
-
-it("shows a private wait without mixing in credentials", () => {
-  const html = render(
-    <Account owner={false} share="s" limits={[{ provider: "codex", run: "r", resumeAt: null }]} />
-  );
-  expect(html).toMatch(/limit/i);
-  expect(html).toMatch(/unknown/i);
+it("keeps AI access off until checked and explains the full scope before saving", () => {
+  const html = render(<MemberAccess share="s" project="Demo" person={{ name: "Sam", member: "sam" }} back={noop} />);
+  expect(html).toContain("Usage counts against your plans");
+  expect(html).toContain("all supported providers");
+  expect(html).toContain("automatic switching");
+  expect(html).toContain("Member · sam");
+  expect(html).not.toContain("checked");
+  expect(html).toMatch(/disabled=""[^>]*>Save access/);
+  expect(html).not.toMatch(/Sign in|Your account|Allow file/);
 });
 
 it("labels temporary access and keeps leave available", () => {

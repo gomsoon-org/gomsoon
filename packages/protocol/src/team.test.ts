@@ -10,6 +10,7 @@ import {
   transition,
   type Invite,
   type TeamRequest,
+  type ProviderCatalogSnapshot,
 } from "./index.js";
 
 const DAY = 86_400_000;
@@ -103,6 +104,15 @@ const send = {
 };
 const at = "2026-01-02T03:04:05.000Z";
 
+const model = {
+  provider: "codex", id: "model-1.1", label: "Model 1.1", isDefault: true,
+  supportsReasoningEffort: true, reasoningLevels: ["low", "high"], defaultReasoningLevel: "high",
+};
+const catalog = {
+  provider: "codex", enabled: true, available: true, binaryPath: null,
+  discoveredAt: at, models: [model], accessModes: ["plan", "edits"],
+};
+
 const requests: [action: string, body: Json][] = [
   ["share", { op: "preview", project: "project-1" }],
   ["share", { op: "start", project: "project-1", preview: "preview-1" }],
@@ -114,6 +124,10 @@ const requests: [action: string, body: Json][] = [
   ["revoke", { member: "member-1" }],
   ["leave", {}],
   ["end", {}],
+  ["aiAccess", {}],
+  ["aiAccess", { member: "member-1" }],
+  ["aiAccess", { member: "member-1", allowed: true }],
+  ["aiAccess", { member: "member-1", allowed: false }],
   ["login", { provider: "codex" }],
   ["logout", { provider: "antigravity" }],
   ["history", { of: "events", after: 0, limit: 200 }],
@@ -173,6 +187,8 @@ const events: [type: string, body: Json][] = [
 
 const responses: [type: string, body: Json][] = [
   ["accepted", { seq: 7, run: "run-1" }],
+  ["aiAccess", { member: "member-1", allowed: true, catalogs: [catalog] }],
+  ["aiAccess", { member: "member-1", allowed: false, catalogs: [] }],
   ["error", { code: "stale" }],
   ["context", { member: "member-1", paths: [], version: "lost-1", unreadable: true }],
   ["preview", {
@@ -285,12 +301,35 @@ describe("team messages", () => {
 
   it("has every action, and no other", () => {
     const actions = [
-      "share", "invite", "claim", "approve", "revoke", "leave", "end", "login", "logout", "history", "send",
+      "share", "invite", "claim", "approve", "revoke", "leave", "end", "aiAccess", "login", "logout", "history", "send",
       "typing", "cancel", "consent", "archive", "restore", "download", "attachment", "createTree", "resolve", "grantFile",
       "grantOrigin", "retry", "files", "held", "heldFile",
     ];
     expect(new Set(requests.map(([action]) => action))).toEqual(new Set(actions));
     expect(TeamRequestSchema.options.map((option) => option.shape.action.value).sort()).toEqual(actions.sort());
+  });
+
+  it("requires a target member to change AI access", () => {
+    for (const body of [{ allowed: true }, { member: "../me" }, { member: "me", allowed: 1 }, { role: "owner" }]) {
+      expect(request("aiAccess", body)).toBe(false);
+    }
+  });
+
+  it("carries only the host's public built-in model choices in private AI access replies", () => {
+    const body = { member: "member-1", allowed: true, catalogs: [catalog] };
+    const reply = TeamResponseSchema.parse({ ...envelope, type: "aiAccess", body });
+    if (reply.type !== "aiAccess") throw new Error("Wrong response");
+    const choices: ProviderCatalogSnapshot[] = reply.body.catalogs;
+    expect(choices).toEqual([catalog]);
+    expect(event("aiAccess", body)).toBe(false);
+    for (const bad of [
+      { binaryPath: "/usr/bin/cli" }, { provider: "custom" }, { enabled: false }, { available: false },
+      { error: { message: "private" } }, { accessModes: ["root"] },
+      { models: [{ ...model, provider: "claude" }] }, { models: [{ ...model, id: "/Users/dev/model" }] },
+      { models: [{ ...model, description: "private" }] },
+    ]) {
+      expect(response("aiAccess", { ...body, catalogs: [{ ...catalog, ...bad }] })).toBe(false);
+    }
   });
 
   it("does not let a client say who it is", () => {

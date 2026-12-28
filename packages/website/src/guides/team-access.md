@@ -18,4 +18,4 @@ After [setting up sharing](/docs/shared-projects/), send the single-use link pri
 
 Open **Team** and manage members to remove a person or end sharing for the project. Removing a member stops their tasks. Ending sharing cancels invitations and retains history. A member can save allowed files locally. Those copies are independent, do not stay synchronized and cannot be recalled when access ends.
 
-Only sign in on a host you trust. Its administrator can access the sign-in.
+To revoke AI access without removing a member, open **AI access** beside their name, clear the checkbox and save. This stops their running tasks. They keep access to shared history and permitted files.

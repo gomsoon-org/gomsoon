@@ -1,4 +1,6 @@
-import type { TeamEvent } from "@gomsoon/protocol";
+import type { TeamEvent, ChatSessionProvider } from "@gomsoon/protocol";
+import type { ChatChoice } from "../lib/chat-options";
+
 type State = Extract<TeamEvent, { type: "state" }>["body"];
 type Chat = Extract<TeamEvent, { type: "chat" }>["body"];
 export type Change = Extract<Extract<TeamEvent, { type: "file" }>["body"], { of: "change" }>;
@@ -102,7 +104,12 @@ export function taskTitles(view: TeamView, tree: string, chat: string | null) {
 }
 
 type Room = { share: string; owner: boolean };
-type Draft = { text: string; id: string; mode: string; checked?: string | null };
+type Draft = ChatChoice & {
+  text: string;
+  id: string;
+  provider?: ChatSessionProvider;
+  checked?: string | null;
+};
 const roomId = ({ share, owner }: Room) => JSON.stringify([share, owner]);
 
 /** Owned by the workbench, not an individual mounted room. Only opaque version markers go to storage. */

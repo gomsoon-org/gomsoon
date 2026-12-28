@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import type { Actor, TeamRequest, TeamResponse } from "@gomsoon/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startDaemon, type RunningDaemon } from "../index.js";
+import { canRunAI } from "./roster.js";
 import { forgetTeamRequests, ownerDesk, perform, teamRequest } from "./commands.js";
 import { allowDestination } from "./egress.js";
 import { enroll } from "./enrollment.js";
@@ -93,7 +94,7 @@ async function as(actor: Actor, action: string, body: Json, request?: string): P
   const sink = {
     event: () => {},
     answer: (answer: TeamResponse) => void answers.push(answer as Json),
-    live: { typing: () => {}, pending: () => {}, signIn: () => {}, transfer: () => {} },
+    live: { typing: () => {}, pending: () => {}, transfer: () => {} },
   };
   await perform(actor, teamRequest(actor, message(actor.share, action, body, request)), sink);
   return answers;
@@ -148,9 +149,10 @@ describe("one-shot requests", () => {
     const sam = await admit(share, "Sam", "approve-1");
     expect(await owner(share, "revoke", { member: sam.actor.member }, "revoke-1")).toMatchObject({ type: "accepted" });
     const kim = await admit(share, "Kim");
-    const trust = { to: "host_trust", provider: "codex", notice: 1 };
-    expect(await as(kim.actor, "consent", trust, "trust-1")).toMatchObject([{ type: "accepted" }]);
-    expect((await as(kim.actor, "login", { provider: "codex" }))).toEqual([]);
+    const ai = { member: kim.actor.member, allowed: true };
+    expect(await owner(share, "aiAccess", ai, "ai-1")).toMatchObject({ type: "aiAccess", body: { allowed: true } });
+    expect(await owner(share, "aiAccess", { ...ai, allowed: false }, "ai-2"))
+      .toMatchObject({ type: "aiAccess", body: { allowed: false } });
 
     await restart();
     vi.mocked(allowDestination).mockClear();
@@ -171,9 +173,10 @@ describe("one-shot requests", () => {
     expect(await actorFor(share, sam.device)).toBeUndefined();
 
     const back = (await actorFor(share, kim.device))!;
-    expect(await as(back, "consent", trust, "trust-1")).toMatchObject([{ type: "accepted" }]);
-    // What was agreed to for the daemon that stopped does not hold for this one.
-    expect(await as(back, "login", { provider: "codex" })).toMatchObject([{ body: { state: "consent_required" } }]);
+    // A grant that was since withdrawn is not given again, and its repeat says what holds now.
+    expect(await owner(share, "aiAccess", ai, "ai-1"))
+      .toMatchObject({ type: "aiAccess", body: { allowed: false, catalogs: [] } });
+    expect(canRunAI(back)).toBe(false);
     expect(await owner(share, "grantFile", { op: "grant", tree, path: "app.ts", policy: 0 }, "file-1"))
       .toMatchObject({ type: "error", body: { code: "invalid" } });
   });
@@ -198,9 +201,30 @@ describe("one-shot requests", () => {
     expect(await owner(share, "grantFile", { ...grant, op: "withdraw", policy: 1 }, "cut-withdraw"))
       .toMatchObject({ type: "accepted" });
     expect(granted(share)).toEqual([]);
+    const ai = { member: kim.actor.member, allowed: true };
+    await cutShort(host, "aiAccess", ai, "cut-ai");
+    expect(await owner(share, "aiAccess", ai, "cut-ai")).toMatchObject({ type: "error", body: { code: "interrupted" } });
+    expect(canRunAI(kim.actor)).toBe(false);
+    expect(await owner(share, "aiAccess", ai)).toMatchObject({ body: { allowed: true } });
+    await cutShort(host, "aiAccess", { ...ai, allowed: false }, "cut-ai-off");
+    expect(await owner(share, "aiAccess", { ...ai, allowed: false }, "cut-ai-off"))
+      .toMatchObject({ body: { allowed: false } });
+    expect(canRunAI(kim.actor)).toBe(false);
     await cutShort(kim.actor, "leave", {}, "cut-leave");
     expect(await as(kim.actor, "leave", {}, "cut-leave")).toMatchObject([{ type: "accepted" }]);
     expect(await actorFor(share, kim.device)).toBeUndefined();
+  });
+
+  it("include no sign-in of a member's own, nor consent for one", async () => {
+    const { share } = await shareProject();
+    const kim = await admit(share, "Kim");
+    for (const [action, body] of [
+      ["login", { provider: "codex" }], ["logout", { provider: "codex" }],
+      ["consent", { to: "host_trust", provider: "codex", notice: 1 }],
+    ] as const) {
+      await expect(as(kim.actor, action, body)).rejects.toMatchObject({ code: "unsupported" });
+      expect(await owner(share, action, body)).toMatchObject({ type: "error", body: { code: "unsupported" } });
+    }
   });
 
   it("do not start a share again when the first try was cut short", async () => {

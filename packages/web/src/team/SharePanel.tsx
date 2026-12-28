@@ -4,8 +4,8 @@ import { TeamChat } from "./TeamChat";
 import { Changes } from "./Changes";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { WorkspaceRecord } from "@gomsoon/protocol";
-import { Account, Connection, JoinPanel } from "./JoinPanel";
-import { MemberPanel } from "./MemberPanel";
+import { Connection, JoinPanel } from "./JoinPanel";
+import { MemberAccess, MemberPanel } from "./MemberPanel";
 import {
   call,
   covers,
@@ -255,7 +255,7 @@ type View =
   | { kind: "menu" }
   | { kind: "review"; project: Project }
   | { kind: "join"; link: string | null }
-  | { kind: "owner" | "member" | "ended"; share: string; account?: boolean };
+  | { kind: "owner" | "member" | "ended"; share: string; person?: { member: string; name: string } };
 
 export function useTeam(projects: Project[], selected: Project | null, enabled: boolean) {
   const [statusError, setStatusError] = useState(false);
@@ -266,7 +266,6 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   const [origins, setOrigins] = useState<Record<string, Body<"origin">[]>>({});
   const [invites, setInvites] = useState<Record<string, Invite[]>>({});
   const [previews, setPreviews] = useState<Record<string, Preview>>({});
-  const [limits, setLimits] = useState<Record<string, Body<"limit">[]>>({});
   const [reasons, setReasons] = useState<Record<string, string | undefined>>({});
   const [names, setNames] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
@@ -280,7 +279,6 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   const shown = useRef<string | null>(null);
   const workspaceIds = JSON.stringify(projects.map((p) => p.id));
   const [memory] = useState(createChatMemory);
-  const [accountRevision, changeAccount] = useState(0);
   const [room, setRoom] = useState<{ share: string; owner: boolean }>();
   const leaveRoom = useCallback(() => {
     setRoom(undefined);
@@ -317,20 +315,10 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
         }));
       } else if ((u.type === "owner" || u.type === "message") && u.share === u.message.share) {
         const message = u.message;
-        const key = u.type + ":" + u.share;
         if (message.type === "state" && message.body.of === "share" && message.body.state === "ended") {
           memory.forget({ share: u.share, owner: u.type === "owner" });
         }
-        if (message.type === "limit") {
-          if ("seq" in message && message.body.state !== "cleared") return;
-          setLimits((prev) => ({
-            ...prev,
-            [key]: [
-              ...(prev[key] ?? []).filter((item) => item.run !== message.body.run),
-              ...("seq" in message ? [] : [message.body]),
-            ],
-          }));
-        } else if (
+        if (
           u.type === "message" &&
           message.type === "state" &&
           message.body.of === "share" &&
@@ -342,13 +330,11 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       } else if (u.type === "status" && u.share) {
         if (u.state === "leaving" || u.state === "left" || u.state === "refused")
           memory.forget({ share: u.share, owner: false });
-        if (u.state !== "connected") setLimits((prev) => ({ ...prev, ["message:" + u.share]: [] }));
         if (u.state === "left" || u.state === "refused")
           setRoom((r) => (!r?.owner && r?.share === u.share ? undefined : r));
         setReasons((prev) => ({ ...prev, [u.share!]: u.reason }));
         if (u.state === "left" || u.state === "refused") {
           setNames((prev) => ({ ...prev, [u.share!]: "" }));
-          setLimits((prev) => ({ ...prev, ["message:" + u.share]: [] }));
           setNotice(u.reason ? issue(u.reason) : "You left the project.");
           setView((v) => (v?.kind === "member" && v.share === u.share ? { kind: "menu" } : v));
         }
@@ -491,7 +477,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   );
   const chat = room && (
     <TeamChat
-      key={room.owner + ":" + room.share + ":" + accountRevision}
+      key={room.owner + ":" + room.share}
       memory={memory}
       session={room}
       pending={room.owner && !!(claims[room.share]?.length || origins[room.share]?.length)}
@@ -509,7 +495,6 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
         setRoom(undefined);
         setView({ kind: room.owner ? "owner" : "member", share: room.share });
       }}
-      account={() => setView({ kind: room.owner ? "owner" : "member", share: room.share, account: true })}
       refresh={refresh}
     />
   );
@@ -626,29 +611,20 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
     const { share, kind } = view;
     const entry = status.shares.find((e) => e.share === share);
     const project = status.owned.find((o) => o.share === share);
-    const back = () => setView(room ? undefined : { kind, share });
-    const account = () => setView({ kind, share, account: true });
+    const back = () => setView({ kind, share });
     if (kind === "ended") {
       title = "Held changes";
       body = <Ended key={share} share={share} />;
-    } else if (view.account && (kind === "owner" ? opened === share : entry?.connected && !entry.leaving)) {
-      title = "Your account";
+    } else if (kind === "owner" && project && !project.ended && view.person) {
+      title = "AI access for " + view.person.name;
       body = (
-        <>
-          <button className="team-link" onClick={back}>
-            Back to project
-          </button>
-          <Account
-            key={kind + share}
-            share={share}
-            owner={kind === "owner"}
-            onSignOut={() => {
-              memory.forget({ share, owner: kind === "owner" });
-              changeAccount((v) => v + 1);
-            }}
-            limits={limits[(kind === "owner" ? "owner" : "message") + ":" + share]}
-          />
-        </>
+        <MemberAccess
+          key={share + ":" + view.person.member}
+          share={share}
+          project={name(project.project)}
+          person={view.person}
+          back={back}
+        />
       );
     } else if (kind === "owner" && project && !project.ended) {
       title = "Manage members";
@@ -667,7 +643,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
             invites={invites[share] ?? []}
             setInvites={(items) => setInvites((prev) => ({ ...prev, [share]: items }))}
             refresh={refresh}
-            account={account}
+            manageAccess={(person) => setView({ kind, share, person })}
             ended={() => {
               setLateNotice("");
               refresh();
@@ -694,11 +670,6 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
           {entry.connected && !entry.leaving && (
             <button className="ws-btn primary" onClick={() => enter(share, false)}>
               Open team chat
-            </button>
-          )}
-          {entry.connected && !entry.leaving && (
-            <button className="team-link" onClick={account}>
-              Your account
             </button>
           )}
           <footer>
