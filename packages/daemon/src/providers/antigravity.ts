@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { ModelDescriptorSchema, type ModelDescriptor } from "@gomsoon/protocol";
+import { ACCOUNT_DIR_ENV_KEY } from "../accounts/env-hygiene.js";
 import { ProviderAdapterError } from "./errors.js";
 import {
   composeAgentSystemPrompt,
@@ -142,7 +143,24 @@ export function parseAgyQuotaNotice(chunk: string): AgyQuotaNotice | null {
   return notice && notice.resetsInMs !== null ? notice : null;
 }
 
-/** Keep the shell's HOME during a turn. Never attach a managed account to the shared CLI server. */
+/**
+ * Tools of a turn inherit its HOME, so an additional account gets the user's own one, like the default
+ * login. agy still signs in from the account folder, which agyAcpArgs names.
+ */
+export function agyTurnEnv(
+  env: Record<string, string>,
+  account: ProviderAccountLaunchOverride | undefined,
+  hostHome: string | undefined,
+): Record<string, string> {
+  if (account?.kind !== "isolated" || !account.agyHome) return env;
+  return {
+    ...env,
+    HOME: account.customUserHome ?? hostHome ?? homedir(),
+    [ACCOUNT_DIR_ENV_KEY]: account.agyHome,
+  };
+}
+
+/** Never attach a managed account to the shared CLI server. */
 export function agyAcpArgs(account?: ProviderAccountLaunchOverride, login = false): string[] {
   if (account?.kind === "isolated" && !account.agyHome) {
     throw new Error("Missing isolated Antigravity home");

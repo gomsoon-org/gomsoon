@@ -51,6 +51,35 @@ describe("sanitizeHostStartupEnv", () => {
     expect(env.GOMSOON_SESSION_ID).toBeUndefined();
   });
 
+  it("removes isolation vars when launched from an isolated turn that runs in the user's HOME", () => {
+    const env: NodeJS.ProcessEnv = {
+      HOME: "/tmp/test-user",
+      GOMSOON_ACCOUNT_DIR: "/tmp/test-user/.gomsoon/accounts/antigravity/antigravity-1234abcd",
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+    };
+
+    const result = sanitizeHostStartupEnv(env, { realHomeDir: "/tmp/test-user" });
+
+    expect(result.restoredHome).toBe(false);
+    expect(env.HOME).toBe("/tmp/test-user");
+    expect(env.GOMSOON_ACCOUNT_DIR).toBeUndefined();
+    expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
+  });
+
+  it("removes isolation vars of a turn whose daemon used another GOMSOON_HOME", () => {
+    const env: NodeJS.ProcessEnv = {
+      HOME: "/tmp/test-user",
+      GOMSOON_HOME: "/tmp/dev-gomsoon",
+      GOMSOON_ACCOUNT_DIR: "/private/tmp/other-gomsoon/accounts/antigravity/antigravity-1234abcd",
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+    };
+
+    sanitizeHostStartupEnv(env, { realHomeDir: "/tmp/test-user" });
+
+    expect(env.GOMSOON_ACCOUNT_DIR).toBeUndefined();
+    expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
+  });
+
   it("infers gomsoonHome from realHomeDir when GOMSOON_HOME is unset", () => {
     const env: NodeJS.ProcessEnv = {
       HOME: "/tmp/test-user/.gomsoon/accounts/antigravity/antigravity-abcd",

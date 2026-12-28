@@ -95,6 +95,7 @@ export interface BuildAccountLaunchOverrideInput {
   kind: AccountKind;
   isolatedDir?: string;
   customDefaultDir?: string;
+  customUserHome?: string;
 }
 
 export function buildAccountLaunchOverride(
@@ -162,10 +163,12 @@ export function buildAccountLaunchOverride(
   }
 
   const agyHome = input.kind === "isolated" ? input.isolatedDir : input.customDefaultDir;
-  // agy still consults HOME for OAuth even when ACP has an explicit --gemini-dir.
+  // agy commands without a --gemini-dir flag, such as `usage`, find the account through HOME.
+  // Chat turns pass the flag and put the user's HOME back (see agyTurnEnv).
   if (input.provider === "antigravity" && agyHome) env["HOME"] = agyHome;
   return {
     ...(input.provider === "antigravity" && agyHome ? { agyHome } : {}),
+    ...(input.customUserHome ? { customUserHome: input.customUserHome } : {}),
     accountId: input.accountId,
     kind: input.kind,
     env,
@@ -179,6 +182,9 @@ const CHILD_SESSION_ENV_KEYS = [
   "GOMSOON_WORKSPACE_ID",
   "GOMSOON_MCP_TOKEN",
 ] as const;
+
+/** Marks a turn on an additional account that runs in the user's own HOME. */
+export const ACCOUNT_DIR_ENV_KEY = "GOMSOON_ACCOUNT_DIR";
 
 const ISOLATED_ONLY_ENV_KEYS = [
   "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
@@ -215,7 +221,8 @@ function isWithinAnyDir(candidate: string | undefined, parentDirs: readonly stri
 /**
  * Clean isolated-account and child-session environment variables if Gomsoon Desktop or Daemon
  * was launched from inside one of its own isolated agent sessions (for example, an Antigravity
- * session whose HOME points at `<gomsoonHome>/accounts/antigravity/<id>`).
+ * session whose GOMSOON_ACCOUNT_DIR, or HOME in older versions, points at
+ * `<gomsoonHome>/accounts/antigravity/<id>`).
  */
 export function sanitizeHostStartupEnv(
   env: NodeJS.ProcessEnv = process.env,
@@ -246,7 +253,9 @@ export function sanitizeHostStartupEnv(
   ];
 
   let restoredHome = false;
-  let launchedFromIsolatedAccount = false;
+  // Only a turn sets this key, so it counts whichever GOMSOON_HOME that daemon used.
+  let launchedFromIsolatedAccount = ACCOUNT_DIR_ENV_KEY in env;
+  removeKey(ACCOUNT_DIR_ENV_KEY);
 
   if (isWithinAnyDir(env["HOME"], accountsRoots)) {
     launchedFromIsolatedAccount = true;

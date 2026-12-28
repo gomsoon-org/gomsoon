@@ -25,7 +25,7 @@ const LOG = ${JSON.stringify(logFile)};
 const args = process.argv.slice(2);
 const root = args.includes("--gemini-dir") ? args[args.indexOf("--gemini-dir")+1] : process.env.HOME + "/.gemini";
 const signedOut = Boolean(process.env.FAKE_SIGNED_OUT) || (process.env.EXPIRE_MAIN && !root.includes("/accounts/"));
-const log = (entry) => appendFileSync(LOG, JSON.stringify({ home: process.env.HOME, args: process.argv.slice(2), mark: process.env.AGY_MARK, limit: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, ...entry }) + "\\n");
+const log = (entry) => appendFileSync(LOG, JSON.stringify({ home: process.env.HOME, args: process.argv.slice(2), mark: process.env.AGY_MARK, accountDir: process.env.GOMSOON_ACCOUNT_DIR, limit: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, ...entry }) + "\\n");
 if (args.includes("--status")) {
   if (!existsSync(root + "/antigravity-cli/example")) process.exit(1);
   console.log("Signed in as " + readFileSync(root + "/antigravity-cli/example", "utf8") + " (Google OAuth).");
@@ -41,6 +41,11 @@ if (args.includes("--login")) {
     process.exit(0);
   });
   await new Promise(() => {});
+}
+if (args.includes("--disable-slash-commands")) {
+  if (!args.includes("--no-server")) process.exit(4);
+  log({method:"naming"});
+  process.exit(0);
 }
 if (args.includes("models")) {
   log({method:"models", params:{root}});
@@ -117,7 +122,7 @@ interface Harness {
   daemon: RunningDaemon;
   dir: string;
   homeDir: string;
-  calls: (method: string) => Promise<Array<{ params: any; home: string; mark?: string; limit?: string; args: string[] }>>;
+  calls: (method: string) => Promise<Array<{ params: any; home: string; mark?: string; accountDir?: string; limit?: string; args: string[] }>>;
 }
 
 async function start(options: { env?: Record<string, string>; importId?: string; managed?: boolean } = {}): Promise<Harness> {
@@ -160,6 +165,8 @@ async function start(options: { env?: Record<string, string>; importId?: string;
     await writeFile(join(host, ".gemini/antigravity-cli/example"), "main@example.com");
     await mkdir(join(host, ".gemini/config/skills"), { recursive: true });
     await writeFile(join(host, ".gemini/config/GEMINI.md"), "global rules");
+    await mkdir(join(host, ".gemini/config/rules"));
+    await writeFile(join(host, ".gemini/config/rules/more.md"), "more rules");
     await writeFile(join(host, ".gemini/config/mcp_config.json"), JSON.stringify({
       mcpServers: { safe: {command: "tool", env: {API_KEY: "private-example", LANG: "en"}} },
     }));
@@ -271,7 +278,7 @@ describe("Antigravity chat turns", () => {
     expect((await waitFor(h, session, finished)).contextUsage?.window).toBe(400000);
     expect((await h.calls("session/prompt")).at(-1)?.limit).toBe("400000");
   });
-  it("uses the same private HOME for agy login, status, models, chat and logout", async () => {
+  it("keeps the account HOME for agy commands but runs chat tools in the user's HOME", async () => {
     const h = await start({ managed: true });
     const id = await addBackup(h);
     const home = await realpath(join(h.homeDir, "accounts", "antigravity", id));
@@ -283,7 +290,14 @@ describe("Antigravity chat turns", () => {
     await send(h, session, { prompt: "hi", model: "gemini-4-neon-low" });
     expect((await waitFor(h, session, finished)).nativeAccountId).toBe(id);
     expect((await h.calls("models")).some((call) => call.home === home)).toBe(true);
-    expect((await h.calls("session/prompt"))[0]?.home).toBe(home);
+    // Tools inherit this HOME, so files such as ~/.config and ~/Documents are the user's own.
+    const [turn] = await h.calls("session/prompt");
+    expect(turn?.home).toBe(join(h.dir, "host"));
+    expect(turn?.accountDir).toBe(home);
+    // The sign-in still comes from the account's own folder.
+    expect(turn?.args).toEqual(expect.arrayContaining(["--no-server", "--gemini-dir", join(home, ".gemini")]));
+    // Naming has no --gemini-dir, so HOME keeps it on the same account.
+    await vi.waitFor(async () => expect((await h.calls("naming"))[0]?.home).toBe(home));
     await h.daemon.removeProviderAccount("antigravity", id);
     expect((await h.calls("logout"))[0]?.home).toBe(home);
   }, 15000);
@@ -315,6 +329,7 @@ describe("Antigravity chat turns", () => {
     if (reason === "quota") expect(JSON.stringify(prompt.params)).toContain("Half done.");
     expect(await h.calls("session/load")).toHaveLength(0);
     expect(await readFile(join(dir, "config/GEMINI.md"), "utf8")).toBe("global rules");
+    expect(await readFile(join(dir, "config/rules/more.md"), "utf8")).toBe("more rules");
     const shared = await readFile(join(dir, "config/mcp_config.json"), "utf8");
     expect(shared).toContain("tool");
     expect(shared).not.toContain("private-example");

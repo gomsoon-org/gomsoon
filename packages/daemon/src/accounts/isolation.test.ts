@@ -1,5 +1,5 @@
 import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { DaemonConfigSchema } from "@gomsoon/protocol";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import {
   CodexProviderAdapter,
   GeminiProviderAdapter,
 } from "../providers/index.js";
+import { agyTurnEnv } from "../providers/antigravity.js";
 import { buildAccountLaunchOverride } from "./env-hygiene.js";
 import { redactOnboardingText } from "./discovery.js";
 import {
@@ -414,6 +415,13 @@ describe("account isolation, allowlist config sharing, and env hygiene", () => {
     expect(antigravitySpec.env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]).toBe("1");
     expect(antigravitySpec.env["GEMINI_API_KEY"]).toBeUndefined();
     expect(antigravitySpec.env["GOOGLE_API_KEY"]).toBeUndefined();
+
+    // On a normal install there is no customUserHome, so a turn takes the HOME the daemon runs with.
+    const turnEnv = agyTurnEnv(antigravitySpec.env, antigravityOverride, "/Users/host");
+    expect(turnEnv["HOME"]).toBe("/Users/host");
+    expect(turnEnv["GOMSOON_ACCOUNT_DIR"]).toBe("/abs/gomsoon/accounts/antigravity/antigravity-2");
+    expect(turnEnv["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]).toBe("1");
+    expect(agyTurnEnv(antigravitySpec.env, antigravityOverride, undefined)["HOME"]).toBe(homedir());
 
     const defaultAntigravityOverride = buildAccountLaunchOverride({
       accountId: "default-antigravity",

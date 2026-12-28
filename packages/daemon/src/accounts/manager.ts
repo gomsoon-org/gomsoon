@@ -1102,6 +1102,9 @@ export class AccountManager {
           provider,
           kind: "isolated",
           isolatedDir,
+          customUserHome: provider === "antigravity"
+            ? customDefaultDirForProvider(this.roots, provider)
+            : undefined,
         });
       }
 
