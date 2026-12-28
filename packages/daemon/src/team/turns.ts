@@ -41,7 +41,7 @@ type Attached = ReturnType<typeof teamFile> & { text: string };
 export interface TurnRuntime {
   openGuest: typeof openGuest;
   bindGuest: typeof bindGuest;
-  runProvider: typeof runProvider;
+  providers: Readonly<Partial<Record<TeamRun["provider"], typeof runProvider>>>;
 }
 
 /** What the coordinator needs of the daemon that holds the team folder. */
@@ -558,7 +558,7 @@ function reason(error: unknown, asked: boolean): TeamErrorCode | "usage_limit" {
 }
 
 export function createTurns(host: TurnsHost) {
-  const runtime: TurnRuntime = { openGuest, bindGuest, runProvider, ...host.runtime };
+  const runtime: TurnRuntime = { openGuest, bindGuest, providers: { codex: runProvider }, ...host.runtime };
   const running = new Map<string, Live>();
   const stranded = new Map<string, Stranded>();
   const gates = new Map<string, Promise<unknown>>();
@@ -841,8 +841,10 @@ export function createTurns(host: TurnsHost) {
             : {}),
         };
         if (await writer.written() && !stopped()) {
+          const provide = runtime.providers[run.provider];
+          if (!provide) throw new TeamError("unsupported");
           asked = true;
-          for await (const text of runtime.runProvider(guest, who, prompt, live.abort.signal, sharing)) {
+          for await (const text of provide(guest, who, prompt, live.abort.signal, sharing)) {
             if (!authorized(actor)) break;
             writer.reply(text);
           }
@@ -979,8 +981,8 @@ export function createTurns(host: TurnsHost) {
     const prior = await previous(actor, request);
     if (prior) return prior;
     const { tree, chat: named, provider, text, mode, model, reasoningEffort, attachments = [] } = request.body;
-    // Only what has been shown to stay inside the VM can be chosen: one provider, its defaults.
-    if (provider !== "codex" || model !== undefined || reasoningEffort !== undefined) {
+    // Only host-installed runners can be selected, with their own defaults.
+    if (!runtime.providers[provider] || model !== undefined || reasoningEffort !== undefined) {
       throw new TeamError("unsupported");
     }
     await tell(actor.share);
@@ -1005,6 +1007,7 @@ export function createTurns(host: TurnsHost) {
     if (prior) return prior;
     const old = await transact(actor.share, (state) => structuredClone(found(state, request.body.run)));
     if (!canStop(actor, old.member)) throw new TeamError("not_allowed");
+    if (!runtime.providers[old.provider]) throw new TeamError("unsupported");
     if (old.retriedAs || unfinished(old) || old.state === "completed") throw new TeamError("stale");
     // What it says about ending comes before what is said about asking again.
     await running.get(old.id)?.done;

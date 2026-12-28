@@ -162,9 +162,11 @@ async function boot() {
     runtime: {
       openGuest,
       bindGuest: async () => () => {},
-      runProvider: async function* (guest, _who, prompt) {
-        await scripts.get(prompt)!((guest as unknown as { work: string }).work);
-        yield "done";
+      providers: {
+        codex: async function* (guest, _who, prompt) {
+          await scripts.get(prompt)!((guest as unknown as { work: string }).work);
+          yield "done";
+        },
       },
     },
   });
