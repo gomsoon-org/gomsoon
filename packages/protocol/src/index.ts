@@ -90,6 +90,7 @@ export type AgentProfile = z.infer<typeof AgentProfileSchema>;
 
 export const ProviderErrorCodeSchema = z.enum([
   "binary_not_found",
+  "auth_required",
   "disabled",
   "timeout",
   "process_exit",
@@ -142,6 +143,7 @@ const ACCEPTED_MODES: Record<ProviderId, readonly PermissionMode[]> = {
 
 /** The access modes a provider can run in, from the one that may do most. */
 export function accessModesFor(provider: AccessProvider): PermissionMode[] {
+  if (provider === "copilot") return ["auto", "ask", "plan"];
   return isBuiltinProvider(provider) ? [...ACCEPTED_MODES[provider]] : ["ask"];
 }
 
@@ -155,6 +157,7 @@ const OFFERED_MODES: Record<ProviderId, readonly PermissionMode[]> = {
 };
 
 export function offeredModes(provider: AccessProvider): PermissionMode[] {
+  if (provider === "copilot") return ["plan", "ask", "auto"];
   return isBuiltinProvider(provider) ? [...OFFERED_MODES[provider]] : ["ask"];
 }
 
@@ -222,6 +225,14 @@ export function modeText(
   provider: AccessProvider,
   mode: PermissionMode,
 ): { label: string; detail: string } {
+  if (provider === "copilot") {
+    const copilotModes: Partial<Record<PermissionMode, { label: string; detail: string }>> = {
+      plan: MODE_PLAN,
+      ask: { label: "Agent", detail: MODE_BEFORE_CHANGES },
+      auto: { label: "Allow all", detail: MODE_NEVER_ASKS },
+    };
+    return copilotModes[mode] ?? { label: mode, detail: "" };
+  }
   if (!isBuiltinProvider(provider)) return { label: "Ask first", detail: MODE_BEFORE_CHANGES };
   return MODE_TEXT[provider][mode] ?? { label: mode, detail: "" };
 }

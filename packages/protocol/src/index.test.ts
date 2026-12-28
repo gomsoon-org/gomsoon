@@ -1121,3 +1121,17 @@ it("round trips a runtime provider without granting managed account access", asy
   expect(offeredModes("test-5")).toEqual(["ask"]);
   expect(supportedMode("test-5", "full")).toBe("ask");
 });
+
+it("exposes supported modes and auth_required error code for GitHub Copilot without managed accounts", async () => {
+  const { ProviderErrorCodeSchema, ProviderIdSchema, modeText } = await import("./index.js");
+  expect(ProviderIdSchema.safeParse("copilot").success).toBe(false);
+  expect(ProviderErrorCodeSchema.parse("auth_required")).toBe("auth_required");
+  expect(accessModesFor("copilot")).toEqual(["auto", "ask", "plan"]);
+  expect(offeredModes("copilot")).toEqual(["plan", "ask", "auto"]);
+  expect(defaultMode("copilot")).toBe("ask");
+  expect(supportedMode("copilot", "full")).toBe("auto");
+  expect(supportedMode("copilot", "edits")).toBe("ask");
+  expect(modeText("copilot", "ask").label).toBe("Agent");
+  expect(modeText("copilot", "plan").label).toBe("Plan");
+  expect(modeText("copilot", "auto").label).toBe("Allow all");
+});

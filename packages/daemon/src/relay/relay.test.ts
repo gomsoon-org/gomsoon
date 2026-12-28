@@ -1,6 +1,7 @@
 import { type CatalogStatus, ProviderConfigSchema } from "@gomsoon/protocol";
 import { museFixture } from "../chat/muse-fixture.js";
 import { mistralVibeFixture } from "../chat/mistral-vibe-fixture.js";
+import { copilotFixture } from "../chat/copilot-fixture.js";
 import { cursorFixture, registeredFixture } from "../chat/registered-fixture.js";
 import { execFileSync } from "node:child_process";
 import { createDecipheriv, randomBytes } from "node:crypto";
@@ -427,6 +428,133 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     const history = await desktop.text();
     for (const text of ["new first", "resumed again", "decision no", "decision yes"]) {
       expect(history).toContain(text);
+    }
+    client.channel.close();
+  }, 20000);
+
+  it("runs GitHub Copilot over ACP on paired mobile and desktop and preserves history after reconnect", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-copilot-relay-"));
+    tempDirs.push(root);
+    const script = join(root, "copilot.mjs");
+    await writeFile(script, copilotFixture);
+    relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    const relayUrl = `ws://${relay.host}:${relay.port}/relay`;
+    const start = async () => {
+      daemon = await startDaemon({
+        homeDir: join(root, "home"),
+        config: {
+          host: "127.0.0.1",
+          port: 0,
+          relayUrl,
+          providers: { copilot: ProviderConfigSchema.parse({ command: [process.execPath, script] }) },
+        },
+        autoDiscoverDefaultAccounts: false,
+      });
+      const offer = parsePairingUri(daemon.createPairingOffer().uri);
+      await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+      return offer;
+    };
+    const offer = await start();
+    let client = await connectEncryptedClient(offer);
+    const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+    await send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+    const { deviceToken } = await client.waitForMessage((m) => m.type === "auth_ok");
+    let seq = 0;
+    const rpc = async (method: string, path: string, body?: unknown) => {
+      const id = String(++seq);
+      await send({ type: "rpc_request", id, method, path, body });
+      return client.waitForMessage((m) => m.type === "rpc_response" && m.id === id);
+    };
+
+    expect((await rpc("GET", "/api/providers/copilot/models")).body).toMatchObject({
+      available: true,
+      displayName: "GitHub Copilot",
+      accessModes: ["auto", "ask", "plan"],
+      models: expect.arrayContaining([expect.objectContaining({ id: "gpt-5" })]),
+    });
+
+    const work = await rpc("POST", "/api/workspaces", { cwd: root });
+    const workspaceId = (work.body as { workspace: { id: string } }).workspace.id;
+    const made = await rpc("POST", "/api/chat/sessions", {
+      workspaceId,
+      provider: "copilot",
+      model: "gpt-5",
+      mode: "ask",
+    });
+    const sessionId = (made.body as { session: { sessionId: string } }).session.sessionId;
+    const path = "/api/chat/sessions/" + sessionId;
+
+    const mobileTurn = async (prompt: string, decision?: "allow_once" | "deny") => {
+      const sent = await rpc("POST", path + "/turns", { prompt });
+      const { turnId } = sent.body as { turnId: string };
+      if (decision) {
+        const msg = await client.waitForMessage(
+          (m) =>
+            m.type === "chat_permission_requested" &&
+            (m.permission as { turnId: string }).turnId === turnId,
+        );
+        const permId = (msg.permission as { id: string }).id;
+        await rpc("POST", `${path}/permissions/${permId}`, { decision });
+      }
+      if (prompt === "hang") {
+        await client.waitForMessage((m) => m.type === "chat_turn_delta" && m.turnId === turnId);
+        expect((await rpc("POST", path + "/cancel", { turnId })).body).toEqual({ cancelled: true });
+      }
+      const done = await client.waitForMessage(
+        (m) => m.type === "chat_turn_finished" && m.turnId === turnId,
+      );
+      expect(done.status).toBe(prompt === "hang" ? "cancelled" : "completed");
+    };
+
+    await mobileTurn("first");
+    client.channel.close();
+    await daemon!.close();
+    await start();
+    client = await connectEncryptedClient(offer);
+    await send({ type: "device_auth", deviceToken });
+    await client.waitForMessage((m) => m.type === "auth_ok");
+
+    await mobileTurn("follow-up");
+    await mobileTurn("use-tool", "deny");
+    await mobileTurn("use-tool", "allow_once");
+    await mobileTurn("hang");
+
+    const local = async (route: string, body: unknown) => {
+      const response = await fetch(`http://127.0.0.1:${daemon!.port}/api/chat/sessions${route}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(response.ok).toBe(true);
+      return response.json();
+    };
+    const created = await local("", {
+      workspaceId,
+      provider: "copilot",
+      model: "gpt-5",
+      mode: "ask",
+    });
+    const localPath = "/" + created.session.sessionId;
+    for (const prompt of ["desktop", "follow-up", "hang"]) {
+      const { turnId } = await local(localPath + "/turns", { prompt });
+      await client.waitForMessage((m) => m.type === "chat_turn_delta" && m.turnId === turnId);
+      if (prompt === "hang") {
+        expect(await local(localPath + "/cancel", { turnId })).toEqual({ cancelled: true });
+      }
+      const done = await client.waitForMessage(
+        (m) => m.type === "chat_turn_finished" && m.turnId === turnId,
+      );
+      expect(done.status).toBe(prompt === "hang" ? "cancelled" : "completed");
+    }
+
+    const desktopHistory = await (await fetch(`http://127.0.0.1:${daemon!.port}${path}`)).text();
+    for (const text of [
+      "copilot[gpt-5|off]:first",
+      "copilot[gpt-5|off]:follow-up",
+      "tool:reject_once-id",
+      "tool:allow_once-id",
+    ]) {
+      expect(desktopHistory).toContain(text);
     }
     client.channel.close();
   }, 20000);

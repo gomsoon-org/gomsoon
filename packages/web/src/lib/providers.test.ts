@@ -4,7 +4,7 @@ import { installedProviders, modelOptions } from "./providers";
 
 const catalog = (
   provider: ProviderCatalogSnapshot["provider"],
-  code?: "binary_not_found" | "disabled" | "process_exit",
+  code?: "binary_not_found" | "auth_required" | "disabled" | "process_exit",
 ): ProviderCatalogSnapshot => ({
   provider,
   enabled: code !== "disabled",
@@ -43,6 +43,15 @@ describe("installedProviders", () => {
         catalog("antigravity"),
       ]),
     ).toEqual(["claude", "codex", "antigravity"]);
+  });
+
+  it("keeps an installed but signed-out Copilot CLI visible while hiding a missing binary", () => {
+    expect(
+      installedProviders([catalog("claude"), catalog("copilot", "auth_required")]),
+    ).toEqual(["claude", "copilot"]);
+    expect(
+      installedProviders([catalog("claude"), catalog("copilot", "binary_not_found")]),
+    ).toEqual(["claude"]);
   });
 
   it("offers every provider before the catalogs arrive or when none is installed", () => {
