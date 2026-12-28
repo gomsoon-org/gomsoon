@@ -61,13 +61,13 @@ export function refreshControls(state: ChatSessionState) {
 export function recordAnchor(state: ChatSessionState, anchor: Anchor) {
   if (!state.nativeId || (state.provider !== "codex" && state.provider !== "claude")) return;
   const prior = journal(state);
-  const anchors = prior?.anchors ?? [];
+  const anchors = prior ? [...prior.anchors] : [];
   const index = state.messages.findIndex(m => m.id === anchor.messageId);
   const previous = state.messages.slice(0, index).findLast(m => m.role === "user");
-  // A cut after a provider/account switch or an imported transcript requires a proven boundary.
+  // A cut after a gap (interrupted turn, provider/account switch, or imported transcript)
+  // requires a proven boundary, while earlier anchors in the same journal remain valid.
   if (previous && anchors.at(-1)?.messageId !== previous.id && anchors.at(-1)?.messageId !== "boundary:" + previous.id) {
     // Keep the new end marker for the next prompt, but don't offer this uncertain cut.
-    anchors.length = 0;
     anchors.push({ ...anchor, messageId: "boundary:" + anchor.messageId });
   } else {
     anchors.push(anchor);
