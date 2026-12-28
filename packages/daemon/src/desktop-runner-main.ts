@@ -16,9 +16,9 @@ import {
 } from "./desktop-bridge.js";
 import { resolveGomsoonHome, startDaemon } from "./index.js";
 import { configureGuestRuntime } from "./team/guest.js";
-import { startShared } from "./team/wiring.js";
-import { teamVault } from "./team/vault.js";
-import type { Vault } from "./team/invite.js";
+import { startShared } from "./shared-projects/wiring.js";
+import { teamVault } from "./shared-projects/vault.js";
+import type { Vault } from "./shared-projects/invite.js";
 
 async function readVault(): Promise<Vault> {
   const key = Buffer.alloc(32);
@@ -115,7 +115,7 @@ const daemon = await startDaemon({
 });
 
 // Even with no setup server the owner can inspect and discard local changes.
-let engine: Promise<ReturnType<typeof import("./team/rtc.js").createPeerEngine>> | undefined;
+let engine: Promise<ReturnType<typeof import("./shared-projects/rtc.js").createPeerEngine>> | undefined;
 const shared = startShared({
   env: vault ? process.env : {},
   folder: join(teamFolder || homeDir, "v2"),
@@ -124,7 +124,7 @@ const shared = startShared({
     encryptString() { throw new Error("Locked"); },
     decryptString() { throw new Error("Locked"); },
   },
-  engine: () => engine ??= import("./team/rtc.js").then(({ createPeerEngine }) => createPeerEngine()),
+  engine: () => engine ??= import("./shared-projects/rtc.js").then(({ createPeerEngine }) => createPeerEngine()),
   daemon: daemon.team,
   tell: (update) => host.sharedUpdate(update),
   notify: (title, body) => host.sharedNotify(title, body),

@@ -14,7 +14,7 @@ import type { OwnerDesk } from "./team/commands.js";
 import type { Download } from "./team/download.js";
 import { TeamError } from "./team/journal.js";
 import type { Frames } from "./team/wire.js";
-import type { Shared, SharedReply, SharedUpdate } from "./team/wiring.js";
+import type { Shared, SharedReply, SharedUpdate } from "./shared-projects/wiring.js";
 
 const MAX_SOCKET_PATH = 103;
 const RPC_TIMEOUT_MS = 10_000;

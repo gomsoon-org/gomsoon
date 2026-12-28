@@ -13,7 +13,7 @@ import {
   type DesktopBridgeClient,
   type DesktopBridgeClientHandlers,
 } from "@gomsoon/daemon";
-import type { Vault } from "@gomsoon/daemon/dist/team/invite.js";
+import type { Vault } from "@gomsoon/daemon/dist/shared-projects/invite.js";
 import { unlockTeam } from "./team/unlock.js";
 
 const STARTUP_TIMEOUT_MS = 15_000;

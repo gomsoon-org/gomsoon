@@ -8,9 +8,9 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDaemon, type RunningDaemon } from "../index.js";
-import { actorFor } from "./roster.js";
-import { ask as question } from "./timeline.js";
-import { teamPipe } from "./wire.js";
+import { actorFor } from "../team/roster.js";
+import { ask as question } from "../team/timeline.js";
+import { teamPipe } from "../team/wire.js";
 import { generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
 import { TeamResponseSchema } from "@gomsoon/protocol";

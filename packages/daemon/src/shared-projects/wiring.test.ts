@@ -8,8 +8,8 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDaemon, type RunningDaemon } from "../index.js";
-import { actorFor } from "./roster.js";
-import { ask } from "./timeline.js";
+import { actorFor } from "../team/roster.js";
+import { ask } from "../team/timeline.js";
 import { deriveRelayRouteId, generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import { formatTeamLink } from "./invite.js";
 import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
@@ -19,8 +19,8 @@ import type { Vault } from "./invite.js";
 import { startShared, type Shared, type SharedOptions, type SharedUpdate } from "./wiring.js";
 
 const guest = vi.hoisted(() => vi.fn());
-vi.mock("./guest.js", async (original) => ({
-  ...await original<typeof import("./guest.js")>(), openGuest: guest,
+vi.mock("../team/guest.js", async (original) => ({
+  ...await original<typeof import("../team/guest.js")>(), openGuest: guest,
 }));
 
 const refused = vi.hoisted(() => [] as string[]);

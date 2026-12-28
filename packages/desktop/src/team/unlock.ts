@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Vault } from "@gomsoon/daemon/dist/team/invite.js";
-import { teamVault } from "@gomsoon/daemon/dist/team/vault.js";
+import type { Vault } from "@gomsoon/daemon/dist/shared-projects/invite.js";
+import { teamVault } from "@gomsoon/daemon/dist/shared-projects/vault.js";
 
 const prefix = "gomsoon-team-v2:";
 const master = "master.key";

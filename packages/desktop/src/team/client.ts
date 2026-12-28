@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import type { DesktopBridgeClient } from "@gomsoon/daemon";
-import type { SharedReply } from "@gomsoon/daemon/dist/team/wiring.js";
+import type { SharedReply } from "@gomsoon/daemon/dist/shared-projects/wiring.js";
 
 /** Only the system dialog can supply a local path, separate from the page's request. */
 export async function callShared(

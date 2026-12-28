@@ -8,8 +8,8 @@ import {
   type DesktopBridgeClient,
   type NotificationTarget,
 } from "@gomsoon/daemon";
-import { linkKind } from "@gomsoon/daemon/dist/team/invite.js";
-import type { SharedUpdate } from "@gomsoon/daemon/dist/team/wiring.js";
+import { linkKind } from "@gomsoon/daemon/dist/shared-projects/invite.js";
+import type { SharedUpdate } from "@gomsoon/daemon/dist/shared-projects/wiring.js";
 import { APP_DISPLAY_NAME, buildMacMenuTemplate } from "./app-menu.js";
 import { ensureDesktopDaemon, stopDaemonGracefully } from "./daemon-manager.js";
 import { desktopSettings, serveDesktopSettings, type DesktopSettingsStore } from "./desktop-settings.js";

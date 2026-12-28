@@ -6,8 +6,8 @@
  */
 import { join } from "node:path";
 import type { RunningDaemon } from "../index.js";
-import { openGuest } from "./guest.js";
-import { committed, TeamError } from "./journal.js";
+import { openGuest } from "../team/guest.js";
+import { committed, TeamError } from "../team/journal.js";
 import { TeamRequestSchema, type TeamEvent, type TeamResponse, type TeamTyping } from "@gomsoon/protocol";
 import { teamMember, writeWhole, type FileAction, type MemberUpdate } from "./member.js";
 import { startTeam, type TeamApp, type TeamAppOptions } from "./peer.js";

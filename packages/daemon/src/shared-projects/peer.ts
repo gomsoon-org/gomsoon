@@ -11,10 +11,10 @@
  */
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { claimStatus, enroll } from "./enrollment.js";
-import { refreshHistory } from "./history.js";
-import { TeamSaveError, transact } from "./journal.js";
-import { actorFor, authorized, leave, track } from "./roster.js";
+import { claimStatus, enroll } from "../team/enrollment.js";
+import { refreshHistory } from "../team/history.js";
+import { TeamSaveError, transact } from "../team/journal.js";
+import { actorFor, authorized, leave, track } from "../team/roster.js";
 import { TeamRequestSchema, transition, type Actor } from "@gomsoon/protocol";
 import { deriveRelayRouteId, generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import type { SignalingClientMessage, SignalingServerMessage, SignalingSignal } from "@gomsoon/relay/signaling";

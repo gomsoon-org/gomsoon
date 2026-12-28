@@ -13,7 +13,7 @@ import {
   type DaemonRuntimeInfo,
 } from "./desktop-bridge.js";
 import { TeamError } from "./team/journal.js";
-import type { Shared } from "./team/wiring.js";
+import type { Shared } from "./shared-projects/wiring.js";
 
 const tempDirs: string[] = [];
 

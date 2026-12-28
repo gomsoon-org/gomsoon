@@ -2,8 +2,8 @@ import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadIdentity } from "@gomsoon/daemon/dist/team/invite.js";
-import { teamVault } from "@gomsoon/daemon/dist/team/vault.js";
+import { loadIdentity } from "@gomsoon/daemon/dist/shared-projects/invite.js";
+import { teamVault } from "@gomsoon/daemon/dist/shared-projects/vault.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { unlockTeam } from "./unlock.js";
 

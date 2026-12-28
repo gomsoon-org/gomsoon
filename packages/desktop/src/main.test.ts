@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MenuItemConstructorOptions } from "electron";
-import { formatTeamLink } from "@gomsoon/daemon/dist/team/invite.js";
+import { formatTeamLink } from "@gomsoon/daemon/dist/shared-projects/invite.js";
 
 const userData = "/Users/dev/app-data";
 const teamLink = formatTeamLink({
