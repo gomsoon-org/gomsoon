@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { valid } from "semver";
 import type { DaemonConfig } from "@gomsoon/protocol";
 import type { Agent, Installation } from "./cli-updates.js";
+import { HOPLITE_ID } from "./hoplite.js";
 import { createProviderEnv, resolveExecutablePath, resolveProviderCommand } from "./launch-config.js";
 import { MISTRAL_VIBE_ID, withLocalBin } from "./mistral-vibe.js";
 
@@ -52,7 +53,7 @@ export async function inspectCli(
   if (prefixArgs.length) return "This command uses a custom launcher.";
   const rawEnv = catalog ? baseEnv : createProviderEnv(agent.provider, config, { baseEnv });
   const env =
-    agent.provider === MISTRAL_VIBE_ID
+    agent.provider === MISTRAL_VIBE_ID || catalog === HOPLITE_ID
       ? withLocalBin(
           Object.fromEntries(
             Object.entries(rawEnv).filter((entry): entry is [string, string] => typeof entry[1] === "string"),

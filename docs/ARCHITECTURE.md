@@ -120,6 +120,20 @@ Discovery opens a temporary ACP session. An agent with no model list uses its de
 
 Disabling an agent stops its active turns and leaves previous messages readable. Re-enabling it preserves the same ID. A change to the executable, arguments or environment requires confirmation on the next send in each earlier chat. After confirmation the daemon starts a fresh native session with conversation context and clears earlier permission grants.
 
+#### Hoplite
+
+Hoplite is added from the agent catalog and runs `hoplite acp`. Its agent works in a cloud sandbox on the repository's GitHub copy. It does not read or change the local folder, so push local commits first. The chat's repository must be linked to a Hoplite project. Otherwise set `HOPLITE_PROJECT_ID` for the daemon, or add a custom agent with `--project`. The model list appears only when a project is pinned that way. Other chats use the project's own model.
+
+Sign in on the host with `hoplite login`. The daemon never opens the sign-in page by itself, because a message can come from a phone. Accounts follow that sign-in and are not switched.
+
+A run continues in the cloud when the connection or the daemon stops. The daemon saves the thread's ID before it sends a message and never sends one again. The next message reopens the same thread and joins a run that is still working. A new thread starts only when Hoplite says that the old one does not exist, and never to resume a turn whose message may have been sent.
+
+After a daemon restart, an interrupted turn looks at the thread first. If the run is still working, the chat follows it. If it finished, the chat shows its answer. Only a run that was stopped, as the daemon does when it closes, gets a message to continue. In every other case the turn ends with an error and a link, and nothing is sent.
+
+Stopping a turn waits up to five seconds for Hoplite to confirm, and the chat says so if it does not.
+
+Hoplite sends an agent's question as a permission request with one option per answer. The chat shows the question with a link and leaves it open, so the answer is given in Hoplite. A permission that someone decides in Hoplite first disappears from the chat.
+
 ## Chat attachments
 
 Clients upload a file to the daemon in 96 KB chunks before the message is sent, then send the attachment ids with the turn, so an upload that breaks off resumes from the last stored byte. The daemon keeps each file under `~/.gomsoon/attachments/<chat>/<id>/` with owner-only permissions, drops uploads that were never sent after a day, and removes a chat's files after the chat is gone. Images go to each provider in its native image input (inline for Claude and ACP agents, up to a size limit; as a local path for Codex); every file is also named by its local path in the prompt.

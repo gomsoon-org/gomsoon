@@ -2,6 +2,7 @@ import { type CatalogStatus, ProviderConfigSchema } from "@gomsoon/protocol";
 import { museFixture } from "../chat/muse-fixture.js";
 import { mistralVibeFixture } from "../chat/mistral-vibe-fixture.js";
 import { copilotFixture } from "../chat/copilot-fixture.js";
+import { installHoplite } from "../chat/hoplite-fixture.js";
 import { cursorFixture, registeredFixture } from "../chat/registered-fixture.js";
 import { execFileSync } from "node:child_process";
 import { createDecipheriv, randomBytes } from "node:crypto";
@@ -743,6 +744,100 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
       vi.unstubAllEnvs();
     }
   }, 20000);
+
+  it("runs Hoplite from the catalog on paired mobile and desktop and keeps its history after a reconnect", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-hoplite-relay-"));
+    tempDirs.push(root);
+    const cli = await installHoplite(root);
+    vi.stubEnv("HOME", cli.env.HOME);
+    vi.stubEnv("PATH", cli.env.PATH);
+    try {
+      relay = await startRelay({ host: "127.0.0.1", port: 0 });
+      const relayUrl = `ws://${relay.host}:${relay.port}/relay`;
+      const start = async () => {
+        daemon = await startDaemon({
+          homeDir: join(root, "home"),
+          config: { host: "127.0.0.1", port: 0, relayUrl },
+          autoDiscoverDefaultAccounts: false,
+        });
+        const offer = parsePairingUri(daemon.createPairingOffer().uri);
+        await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+        return offer;
+      };
+      const offer = await start();
+      let client = await connectEncryptedClient(offer);
+      const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+      await send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+      const { deviceToken } = await client.waitForMessage((m) => m.type === "auth_ok");
+      let seq = 0;
+      const phone = async (method: string, path: string, body?: unknown) => {
+        const id = String(++seq);
+        await send({ type: "rpc_request", id, method, path, body });
+        return (await client.waitForMessage((m) => m.type === "rpc_response" && m.id === id)).body;
+      };
+      const desktop = async (method: string, path: string, body?: unknown) =>
+        (await fetch(`http://127.0.0.1:${daemon!.port}${path}`, {
+          method,
+          headers: { "content-type": "application/json" },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        })).json();
+
+      const { agents } = (await phone("POST", "/api/agent-catalog", { id: "hoplite" })) as { agents: CatalogStatus[] };
+      const added = agents.find((agent) => agent.id === "hoplite")!;
+      // Found in ~/.local/bin, which is not on PATH.
+      expect(added).toMatchObject({ available: true, enabled: true });
+      const { provider } = added;
+      expect(await phone("GET", `/api/providers/${provider}/models`)).toMatchObject({
+        available: true, displayName: "Hoplite", accessModes: ["ask"],
+      });
+
+      const work = (await phone("POST", "/api/workspaces", { cwd: root })) as { workspace: { id: string } };
+
+      type Call = (method: string, path: string, body?: unknown) => Promise<unknown>;
+      const open = async (call: Call) => {
+        const made = await call("POST", "/api/chat/sessions", { workspaceId: work.workspace.id, provider });
+        return "/api/chat/sessions/" + (made as { session: { sessionId: string } }).session.sessionId;
+      };
+      const turn = async (call: Call, chat: string, prompt: string, decision?: string) => {
+        const { turnId } = (await call("POST", chat + "/turns", { prompt })) as { turnId: string };
+        if (decision) {
+          const asked = await client.waitForMessage(
+            (m) => m.type === "chat_permission_requested" && (m.permission as { turnId: string }).turnId === turnId,
+          );
+          await call("POST", `${chat}/permissions/${(asked.permission as { id: string }).id}`, { decision });
+        }
+        if (prompt === "wait") {
+          await client.waitForMessage((m) => m.type === "chat_turn_delta" && m.turnId === turnId);
+          expect(await call("POST", chat + "/cancel", { turnId })).toEqual({ cancelled: true });
+        }
+        return (await client.waitForMessage((m) => m.type === "chat_turn_finished" && m.turnId === turnId)).status;
+      };
+
+      const fromPhone = await open(phone);
+      expect(await turn(phone, fromPhone, "first")).toBe("completed");
+      client.channel.close();
+      await daemon!.close();
+      await start();
+      client = await connectEncryptedClient(offer);
+      await send({ type: "device_auth", deviceToken });
+      await client.waitForMessage((m) => m.type === "auth_ok");
+
+      const fromDesktop = await open(desktop);
+      for (const [call, chat] of [[phone, fromPhone], [desktop, fromDesktop]] as const) {
+        expect(await turn(call, chat, "again")).toBe("completed");
+        expect(await turn(call, chat, "run a command", "deny")).toBe("completed");
+        expect(await turn(call, chat, "run a command", "allow_once")).toBe("completed");
+        expect(await turn(call, chat, "lose connection")).toBe("error");
+        expect(await turn(call, chat, "no credits")).toBe("error");
+        expect(await turn(call, chat, "wait")).toBe("cancelled");
+      }
+      const history = JSON.stringify(await desktop("GET", fromPhone));
+      for (const text of ["new first", "resumed again", "rejected", "approved"]) expect(history).toContain(text);
+      client.channel.close();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 30000);
 
   it("allows paired chat but keeps custom commands and credentials on the host", async () => {
     const root = await mkdtemp(join(tmpdir(), "gomsoon-dynamic-"));
