@@ -1852,6 +1852,13 @@ export function App() {
   );
 
   const drawerOpen = isMobileViewport && mobileOpen;
+  const phoneNav = {
+    onOpenSidebar: () => setMobileOpen(true),
+    onSearch: openSearch,
+    hasUpdate: Boolean(hasUpdate),
+    connected: connectionPhase === "connected",
+    connectionLabel: CONNECTION_STATUS_VIEW[connectionPhase].label,
+  };
   const archiveNotice = drawerOpen ? null : archives.notice;
   const showPlugin = activeView === "plugin" && !!pluginScreen;
   const showDraft = !!draftWorkspace && !!draftSession;
@@ -1940,7 +1947,6 @@ export function App() {
               {hasUpdate && <span className="sb-update-dot" />}
             </button>
             <span className="sb-brand">Gomsoon</span>
-            <span className="app-chat-title">{draftSession?.title || selectedLiveSession?.title || "Gomsoon"}</span>
             <span className="gm-status-pill gm-mono" style={{ marginLeft: "auto" }}>
               <span className={`gm-status-dot${CONNECTION_STATUS_VIEW[connectionPhase].dotClass}`} />
               {CONNECTION_STATUS_VIEW[connectionPhase].label}
@@ -2040,10 +2046,12 @@ export function App() {
                 key={JSON.stringify([hostKey, draftSession.sessionId])}
                 hostKey={hostKey}
                 teamAction={team.trigger}
+                phoneTeam={team}
                 archiveNotice={archiveNotice}
                 workspace={draftWorkspace}
                 privateFolder={pendingDraft?.workspaceId === null}
                 isMobileViewport={isMobileViewport}
+                phoneNav={phoneNav}
                 session={draftSession}
                 isDraft
                 catalogs={providerCatalogs}
@@ -2088,10 +2096,12 @@ export function App() {
                 key={JSON.stringify([hostKey, selectedLiveSession.sessionId])}
                 hostKey={hostKey}
                 teamAction={team.trigger}
+                phoneTeam={team}
                 archiveNotice={archiveNotice}
                 workspace={selectedWorkspace}
                 privateFolder={!workspaces.some(w => w.id === selectedWorkspace.id)}
                 isMobileViewport={isMobileViewport}
+                phoneNav={phoneNav}
                 session={selectedLiveSession}
                 catalogs={providerCatalogs}
                 draft={draftsBySession[selectedLiveSession.sessionId] ?? ""}

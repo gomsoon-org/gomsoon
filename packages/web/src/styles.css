@@ -594,16 +594,6 @@ dialog.gm-dialog[open] {
   color: var(--gm-ink);
 }
 
-.va-mobile-tabs {
-  display: none;
-}
-
-.ws-mobile-segmented {
-  width: 100%;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-}
-
 .va-body {
   flex: 1 1 0;
   min-height: 0;
@@ -1414,6 +1404,12 @@ dialog.gm-dialog[open] {
   flex: none;
   vertical-align: -2px;
   margin-right: 2px;
+}
+
+/* Only a phone shows it, see phone-chat.css. */
+.ws-mode-icon {
+  flex: none;
+  display: none;
 }
 
 .ws-mark {
@@ -2472,13 +2468,6 @@ dialog.gm-dialog[open] {
   .gm-main-workbench {
     flex: 1 1 0;
     min-height: 0;
-  }
-
-  .va-mobile-tabs {
-    display: flex;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--gm-border);
-    background: var(--gm-surface);
   }
 
   .va-upper {

@@ -103,8 +103,8 @@ export function ChatSettings({
       >
         <ProviderMark provider={provider} />
         <span className="ws-pick-text">{picked.label}</span>
-        {effort && <span className="ws-pick-rest">· {effort}</span>}
-        <span aria-hidden="true">▾</span>
+        {effort && <span className="ws-pick-rest"><span className="ws-pick-dot">· </span>{effort}</span>}
+        <span className="ws-pick-caret" aria-hidden="true">▾</span>
       </button>
       <button
         type="button"
@@ -114,9 +114,9 @@ export function ChatSettings({
         disabled={modeDisabled}
         onClick={() => setOpen("mode")}
       >
-        {unrestricted && <Warning />}
+        {unrestricted ? <Warning /> : <Shield />}
         <span className="ws-pick-text">{modeText(provider, mode).label}</span>
-        <span aria-hidden="true">▾</span>
+        <span className="ws-pick-caret" aria-hidden="true">▾</span>
       </button>
 
       <Panel
@@ -241,7 +241,7 @@ export function ChatSettings({
 }
 
 /** Over the composer on a wide screen, from the bottom edge on a phone. */
-function Panel({
+export function Panel({
   open,
   className,
   title,
@@ -340,6 +340,16 @@ export function ProviderMark({ provider }: { provider: ChatSessionProvider }) {
     <span className={`ws-mark ${provider}`} aria-hidden="true">
       {isBuiltinProvider(provider) ? MARKS[provider] : providerName(provider).slice(0, 2).toUpperCase()}
     </span>
+  );
+}
+
+/** Stands for the permission where a phone has no room for its name. */
+function Shield() {
+  return (
+    <svg className="ws-mode-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 1.8 13.2 3.7v3.9c0 3.1-2.1 5.4-5.2 6.6-3.1-1.2-5.2-3.5-5.2-6.6V3.7L8 1.8Z" />
+    </svg>
   );
 }
 

@@ -1,0 +1,111 @@
+import { useId, useRef, useState, type ReactNode } from "react";
+import { useBackHandler } from "../lib/back-stack";
+import { ArrowLeftIcon, SearchIcon } from "../settings/icons";
+import { MenuIcon, MoreIcon } from "../sidebar/SidebarIcons";
+import "./phone-chat.css";
+
+export type PhoneView = "chat" | "diff" | "terminal";
+
+/** What the app itself offers from the one header row of a phone. */
+export interface PhoneNav {
+  onOpenSidebar: () => void;
+  onSearch: () => void;
+  hasUpdate: boolean;
+  connected: boolean;
+  connectionLabel: string;
+}
+
+export interface PhoneHeaderProps {
+  nav: PhoneNav;
+  title: string;
+  place: string;
+  /** The model and permission, while their buttons under the message box have no room for names. */
+  hiddenNames: string | null;
+  view: PhoneView;
+  onView: (view: PhoneView) => void;
+  /** Null when the chat has no folder to compare. */
+  diffCount: number | null;
+  canUseTerminal: boolean;
+  pendingCount: number;
+  account: ReactNode;
+  /** Something in the menu waits for an answer. */
+  menuAlert?: string | null;
+  children?: ReactNode;
+}
+
+export function PhoneHeader({
+  nav, title, place, hiddenNames, view, onView, diffCount, canUseTerminal, pendingCount, account, menuAlert, children,
+}: PhoneHeaderProps) {
+  const menu = useRef<HTMLDivElement>(null);
+  const menuId = `phone-menu-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+  const [open, setOpen] = useState(false);
+  const close = () => menu.current?.hidePopover?.();
+  useBackHandler(open, close);
+  const run = (action: () => void) => () => {
+    close();
+    action();
+  };
+  const files = `${diffCount} ${diffCount === 1 ? "file" : "files"}`;
+  const inChat = view === "chat";
+  const heading = inChat ? title : view === "diff" ? `Diff (${diffCount ?? 0})` : "Terminal";
+  const waiting = !inChat && pendingCount > 0;
+  const about = inChat ? [hiddenNames, place] : [title];
+  const detail = (!nav.connected ? [nav.connectionLabel, ...about]
+    : waiting ? [`Needs approval (${pendingCount})`] : about).filter(Boolean).join(" · ");
+
+  return (
+    <header className="phone-header">
+      {inChat ? (
+        <button type="button" className="phone-icon"
+          aria-label={nav.hasUpdate ? "Open sidebar (update available)" : "Open sidebar"} onClick={nav.onOpenSidebar}>
+          <MenuIcon size={19} />
+          {nav.hasUpdate && <span className="sb-update-dot" />}
+        </button>
+      ) : (
+        <button type="button" className="phone-icon" aria-label="Back to chat" onClick={() => onView("chat")}>
+          <ArrowLeftIcon size={20} />
+        </button>
+      )}
+      <div className="phone-names">
+        <h1 title={heading}>{heading}</h1>
+        <p title={detail} role={nav.connected && !waiting ? undefined : "status"}>
+          <span className={`phone-dot${waiting ? " wait" : nav.connected ? "" : " off"}`} aria-hidden="true" />
+          {nav.connected && !waiting && <span className="sr-only">Live, </span>}
+          {detail}
+        </p>
+      </div>
+      {inChat && diffCount !== null && !hiddenNames && (
+        <button type="button" className="phone-icon phone-diff" aria-label={`Diff, ${files}`} onClick={() => onView("diff")}>
+          <DiffIcon /><b aria-hidden="true">{diffCount > 99 ? "99+" : diffCount}</b>
+        </button>
+      )}
+      <button type="button" className="phone-icon" aria-label={menuAlert ? `More (${menuAlert})` : "More"} popoverTarget={menuId}>
+        <MoreIcon size={22} />
+        {menuAlert && <span className="sb-update-dot" />}
+      </button>
+      <div ref={menu} id={menuId} popover="auto" className="phone-menu" role="group" aria-label="Chat options"
+        onToggle={event => { if (event.target === event.currentTarget) setOpen(event.newState === "open"); }}>
+        {diffCount !== null && <>
+          <button type="button" aria-current={view === "diff" || undefined} onClick={run(() => onView("diff"))}>
+            <DiffIcon /><span>Diff</span><small>{files}</small>
+          </button>
+          <button type="button" aria-current={view === "terminal" || undefined} disabled={!canUseTerminal}
+            onClick={run(() => onView("terminal"))}>
+            <TerminalIcon /><span>Terminal</span>
+          </button>
+        </>}
+        <button type="button" onClick={run(nav.onSearch)}><SearchIcon size={20} /><span>Search everywhere</span></button>
+        <div className="phone-menu-row"><AccountIcon />{account}</div>
+        {children && <div className="phone-menu-more" onClick={close}>{children}</div>}
+      </div>
+    </header>
+  );
+}
+
+const stroke = {
+  width: 20, height: 20, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor",
+  strokeWidth: 1.4, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true,
+} as const;
+const DiffIcon = () => <svg {...stroke}><path d="M8 3v6M5 6h6M5 12.5h6" /></svg>;
+const AccountIcon = () => <svg {...stroke}><circle cx="8" cy="5.3" r="2.8" /><path d="M2.8 13.5c.6-2.6 2.6-4 5.2-4s4.6 1.4 5.2 4" /></svg>;
+const TerminalIcon = () => <svg {...stroke}><path d="M2.5 4.5 6 8l-3.5 3.5M8 11.5h5.5" /></svg>;
