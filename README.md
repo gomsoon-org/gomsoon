@@ -46,6 +46,8 @@ Both Macs need a configured signaling server and a direct connection. Keep the h
 
 ## Make the most of every account
 
+Open **Settings → Providers & Accounts** on your Mac or paired Android phone to update agent CLIs on the Mac. Gomsoon checks for new versions at startup and hourly. Choose **Update** to start immediately, even during a chat. Gomsoon does not restart running agents. Expand **View all CLI versions** to see missing tools and installations that need a manual update. Supported installations include native Claude Code, recognized Homebrew installations and global npm installations of Claude Code, Codex and Gemini CLI.
+
 For private chats, set the order for each provider in **Settings → Providers & Accounts**. Override it for a repository or workspace. If one account reaches its limit, Gomsoon tries the next. When all usable accounts run out, it waits for the earliest reset and resumes. You can turn switching and waiting off separately.
 
 Open **Usage** to pin limits and compare history. If recent readings suggest you’ll run out before reset, Gomsoon estimates how long you have left. Changing the display order here leaves routing unchanged.

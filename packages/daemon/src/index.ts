@@ -1,3 +1,5 @@
+import { CliUpdates } from "./providers/cli-updates.js";
+import { inspectCli } from "./providers/cli-installation.js";
 import { withMuse } from "./providers/muse.js";
 import { CustomAgents } from "./providers/custom.js";
 import { handoffCommand, handoffs, HandoffError } from "./chat/handoff.js";
@@ -264,6 +266,7 @@ const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
 };
 
 export interface DaemonOptions {
+  checkCliUpdates?: boolean;
   homeDir?: string;
   config?: Partial<DaemonConfig>;
   providerAdapters?: ProviderRegistryOptions["adapters"];
@@ -1708,6 +1711,12 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     return { status: 405, body: { error: "method_not_allowed" } };
   };
 
+  const cliUpdates = new CliUpdates(
+    () => providerRegistry.cliAgents(),
+    agent => inspectCli(agent, config, options.baseEnv),
+    id => providerRegistry.invalidateCache(id),
+  );
+
   const agentCatalog = async (method: string, body: unknown) => {
     if (method === "POST") {
       const result = customAgents.changeCatalog(body, providerRegistry);
@@ -1728,6 +1737,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   ): Promise<{ status: number; body: unknown }> => {
     const url = new URL(rawPath, "http://127.0.0.1");
     const pathname = url.pathname;
+
+    if (pathname === "/api/cli-updates" || pathname.startsWith("/api/cli-updates/")) {
+      if (!pairingStore.hasDevice(deviceId)) return { status: 403, body: { error: "forbidden" } };
+      return cliUpdates.request(method, url, body);
+    }
 
     if (pathname === "/api/agent-catalog") {
       if (!pairingStore.hasDevice(deviceId)) return { status: 403, body: { error: "forbidden" } };
@@ -3062,6 +3076,16 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return;
     }
 
+    if (pathname === "/api/cli-updates" || pathname.startsWith("/api/cli-updates/")) {
+      if (method === "POST" && !isExactJsonContentType(req.headers["content-type"])) {
+        sendJson(req, res, 415, { error: "expected_json" });
+        return;
+      }
+      const result = await cliUpdates.request(method, url, method === "POST" ? await readJsonBody(req) : undefined);
+      sendJson(req, res, result.status, result.body);
+      return;
+    }
+
     if (pathname === "/api/agent-catalog") {
       if (method === "POST" && !isExactJsonContentType(req.headers["content-type"])) {
         sendJson(req, res, 415, { error: "expected_json" });
@@ -3904,6 +3928,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     }
   }, WS_HEARTBEAT_INTERVAL_MS);
   heartbeatTimer.unref();
+  if (options.checkCliUpdates) cliUpdates.start();
 
   const sendWs = (
     socket: WebSocket,
@@ -4123,6 +4148,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (closePromise) return closePromise;
       closing = true;
       closePromise = (async () => {
+        cliUpdates.dispose();
         clearInterval(heartbeatTimer);
         // Before the turns are stopped, so that a share still waiting for them is not started.
         sharing.abandon();
