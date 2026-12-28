@@ -348,6 +348,8 @@ interface TurnInput {
 }
 
 interface ActiveTurnRun {
+  /** Provider's final answer, separate from progress retained in the visible transcript. */
+  finalReply?: string;
   steer?: (prompt: string) => Promise<"accepted" | "unsupported" | "unknown">;
   input?: TurnInput;
   anchor?: Anchor;
@@ -2754,7 +2756,7 @@ export class ChatRuntimeManager {
       }
       resolveRunDeferred();
       if (savedReply && !run.cancelled && !this.disposed && state!.status === "idle" && !assistantMessage.hostError) {
-        void options.onSavedReply?.(assistantMessage.text, revision)
+        void options.onSavedReply?.(run.finalReply ?? assistantMessage.text, revision)
           .catch(() => console.warn("Could not complete chat transfer"));
       }
       if (!run.cancelled && state!.status === "idle" && state!.queue?.length) {
@@ -3832,6 +3834,7 @@ export class ChatRuntimeManager {
     input: TurnInput,
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
+    run.finalReply = undefined;
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
       "claude",
       execOpts.accountOverride,
@@ -4253,6 +4256,7 @@ export class ChatRuntimeManager {
 
           if (type === "result") {
             sawResult = true;
+            run.finalReply = typeof msg["result"] === "string" ? msg["result"] : undefined;
             if (typeof msg["session_id"] === "string" && msg["session_id"]) {
               pendingNativeSid = msg["session_id"];
             }
@@ -4390,6 +4394,7 @@ export class ChatRuntimeManager {
     input: TurnInput,
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
+    run.finalReply = undefined;
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
       "codex",
       execOpts.accountOverride,
@@ -4697,6 +4702,10 @@ export class ChatRuntimeManager {
         if (method === "item/started" || method === "item/completed") {
           const item = isRecord(params["item"]) ? params["item"] : null;
           if (!item || typeof item["type"] !== "string") return;
+          if (item["type"] === "agentMessage") {
+            run.finalReply = method === "item/completed" && item["phase"] === "final_answer" &&
+              typeof item["text"] === "string" ? item["text"] : undefined;
+          }
           // The answer to a steered message starts a paragraph of its own.
           if (steered && item["type"] === "userMessage") sawToolSinceLastText = true;
           if (!CODEX_TOOL_ITEM_TYPES.has(item["type"])) return;
