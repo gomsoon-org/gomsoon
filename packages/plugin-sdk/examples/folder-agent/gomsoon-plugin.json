@@ -1,0 +1,7 @@
+{
+  "id": "folder-agent",
+  "name": "Folder agent",
+  "description": "Lists matching workspace entries after approval.",
+  "version": "1.0.0",
+  "requirements": { "gomsoon": ">=0.1.63" }
+}

@@ -691,7 +691,7 @@ export function App() {
     return () => {
       current = false;
     };
-  }, [hostKey, connectionSettled, agyCatalogKey]);
+  }, [hostKey, connectionSettled, agyCatalogKey, pluginsRevision]);
 
   const syncedPluginsRef = useRef(0);
   useEffect(() => {

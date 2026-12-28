@@ -50,6 +50,37 @@ packages have to be in the folder, for example in `node_modules` after a `build`
 
 Full examples are in [`examples/`](examples).
 
+## Coding agents without ACP
+
+Install [folder-agent](examples/folder-agent) as a folder on the host, turn it on, then choose
+`folder-agent` in a new desktop or paired phone chat. Send `list`, approve the directory read,
+then try `find ts` in the same chat. The example runs locally and needs no API key.
+
+In your entry, call `gomsoon.providers.add` once per provider. Contract version 1 requires
+`version: 1`, an `id` of 1–64 lowercase letters, digits or hyphens starting with a letter or
+digit, and `capabilities: { stream: true, permission: true, cancel: true }`. Optionally list
+`models` as objects with an `id` and `label`. An invalid contract or duplicate ID fails startup.
+Use a unique ID. The host reserves it for the plugin ID and original folder path or GitHub
+repository even after removal, so another source cannot take over the chat.
+
+Implement `async run(turn)`. Each invocation gets the current text prompt, working directory
+(`directory`), optional model ID, and stable `sessionId`. Use that ID to resume your own agent's
+conversation. Gomsoon retains the visible transcript. Plugin storage survives restart but is
+deleted on removal. Concurrent chats can share one plugin process.
+
+- Call `turn.write(text)` for each reply fragment. Return when done or throw a safe error.
+- Version 1 uses ask mode. Before a change, await `turn.requestPermission(tool, input)` with
+  a short tool name (1–128 characters) and a JSON object describing the action. Proceed only
+  on true. The plugin must enforce the answer.
+- On `turn.signal` abort, stop your work, including any subprocess, and return. If cleanup
+  exceeds the two-second stop window, the host stops the whole plugin, including other turns. Disabling,
+  reloading, removing or losing the plugin ends its active turns. Re-enable or reinstall
+  from the same source to send another message.
+
+The host sends no managed account credentials or other providers' configuration in a turn.
+Build commands and plugin code inherit the daemon environment, including any secrets already
+exported there. Install trusted code only.
+
 ## What `gomsoon` offers
 
 | | |
@@ -234,7 +265,7 @@ prints, so do not print secrets.
 
 ## Versions
 
-The SDK's version is the version of the contract in `src/index.ts` and `src/app.ts`; this is 0.2.0. A new method or
+The SDK's version is the version of the contract in `src/index.ts` and `src/app.ts`; this is 0.3.0. A new method or
 event raises it, and so does a release that changes one. Set `requirements.gomsoon` to the first
 Gomsoon version that has what the plugin uses.
 
