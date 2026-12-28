@@ -257,7 +257,18 @@ type View =
   | { kind: "join"; link: string | null }
   | { kind: "owner" | "member" | "ended"; share: string; person?: { member: string; name: string } };
 
-export function useTeam(projects: Project[], selected: Project | null, enabled: boolean) {
+interface TeamParts {
+  trigger?: ReactNode;
+  /** The two halves of the trigger, for a phone. */
+  notice?: ReactNode;
+  buttons?: ReactNode;
+  pending?: boolean;
+  chat?: ReactNode;
+  leaveRoom?: () => void;
+  panel?: ReactNode;
+}
+
+export function useTeam(projects: Project[], selected: Project | null, enabled: boolean): TeamParts {
   const [statusError, setStatusError] = useState(false);
   const [lateNotice, setLateNotice] = useState("");
   const [status, setStatus] = useState<TeamStatus | null>(null);
@@ -439,16 +450,20 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
         </button>
       </div>
     ) : null;
-  if (!status) return { trigger: warning };
+  if (!status) return { trigger: warning, notice: warning };
   const name = (id: string) => projects.find((p) => p.id === id)?.name ?? id;
   const current = status.owned.find((o) => covers(o, selected?.id));
   const other =
     status.ordinary !== undefined || status.owned.length + status.shares.length > 0 || !!status.invitation;
   const pending = status.owned.some((o) => !o.ended && (claims[o.share]?.length || origins[o.share]?.length));
-  const trigger = (
-    <div className="team-actions">
-      {!view && warning}
-      {!view && lateNotice && <span role="status">{lateNotice}</span>}
+  const attention = !view && (warning || lateNotice) ? (
+    <>
+      {warning}
+      {lateNotice && <span role="status">{lateNotice}</span>}
+    </>
+  ) : null;
+  const buttons = (
+    <>
       {selected && !current && !statusError && (
         <button className="ws-btn" onClick={() => setView({ kind: "review", project: selected })}>
           Share…
@@ -473,8 +488,10 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
           {pending ? "Team · Needs approval" : "Team"}
         </button>
       )}
-    </div>
+    </>
   );
+  const trigger = <div className="team-actions">{attention}{buttons}</div>;
+  const parts = { trigger, notice: attention, buttons, pending };
   const chat = room && (
     <TeamChat
       key={room.owner + ":" + room.share}
@@ -498,7 +515,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       refresh={refresh}
     />
   );
-  if (!view) return { trigger, chat, leaveRoom };
+  if (!view) return { ...parts, chat, leaveRoom };
 
   const menu = () => {
     refresh();
@@ -690,7 +707,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       );
   }
   return {
-    trigger,
+    ...parts,
     chat,
     leaveRoom,
     panel: (

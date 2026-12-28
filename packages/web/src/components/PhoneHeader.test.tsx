@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PhoneHeader, type PhoneHeaderProps } from "./PhoneHeader";
+
+let host: HTMLDivElement;
+let root: Root;
+const onView = vi.fn();
+const nav = { onOpenSidebar: vi.fn(), onSearch: vi.fn(), hasUpdate: false, connected: true, connectionLabel: "Offline" };
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.clearAllMocks();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+function render(props: Partial<PhoneHeaderProps> = {}) {
+  act(() => root.render(
+    <PhoneHeader nav={nav} title="Fix login" place="demo · main" hiddenNames={null} view="chat"
+      onView={onView} diffCount={2} canUseTerminal pendingCount={0} account={<span>Work</span>} {...props} />,
+  ));
+}
+const detail = () => host.querySelector(".phone-names p")!.textContent;
+const button = (name: string) => [...host.querySelectorAll("button")]
+  .find(b => (b.getAttribute("aria-label") ?? b.querySelector("span")?.textContent) === name);
+
+it("names the chat and its place, and opens the diff", () => {
+  render();
+  expect(host.querySelector("h1")!.textContent).toBe("Fix login");
+  expect(detail()).toBe("Live, demo · main");
+  act(() => button("Diff, 2 files")!.click());
+  expect(onView).toHaveBeenCalledWith("diff");
+});
+
+it("names the model instead of showing the diff button while a follow-up is written", () => {
+  render({ hiddenNames: "Opus Medium" });
+  expect(detail()).toBe("Live, Opus Medium · demo · main");
+  expect(button("Diff, 2 files")).toBeUndefined();
+  expect(button("Diff")).toBeDefined();
+});
+
+it("puts a lost connection before everything else", () => {
+  render({ nav: { ...nav, connected: false }, hiddenNames: "Opus Medium", view: "diff", pendingCount: 1 });
+  expect(detail()).toBe("Offline · Fix login");
+  expect(host.querySelector(".phone-names p")!.getAttribute("role")).toBe("status");
+});
+
+it("leads back to the chat and says when it waits for approval", () => {
+  render({ view: "terminal", pendingCount: 1 });
+  expect(host.querySelector("h1")!.textContent).toBe("Terminal");
+  expect(detail()).toBe("Needs approval (1)");
+  act(() => button("Back to chat")!.click());
+  expect(onView).toHaveBeenCalledWith("chat");
+});
+
+it("keeps every other destination in the menu", () => {
+  render();
+  act(() => button("Terminal")!.click());
+  expect(onView).toHaveBeenCalledWith("terminal");
+  act(() => button("Search everywhere")!.click());
+  expect(nav.onSearch).toHaveBeenCalledOnce();
+  expect(host.querySelector(".phone-menu")!.textContent).toContain("Work");
+});
+
+it("offers no diff or terminal without a folder", () => {
+  render({ diffCount: null });
+  expect(button("Diff")).toBeUndefined();
+  expect(button("Terminal")).toBeUndefined();
+  expect(button("Search everywhere")).toBeDefined();
+});
+
+it("marks the menu when something in it needs an answer", () => {
+  render({ menuAlert: "team needs approval" });
+  expect(button("More (team needs approval)")!.querySelector(".sb-update-dot")).not.toBeNull();
+});

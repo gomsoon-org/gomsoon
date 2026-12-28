@@ -34,6 +34,7 @@ import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
 import { Divider, useChatPanels } from "./ChatPanels";
 import { ChatTimeline, type ChatTimelineProps } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
+import { PhoneHeader, type PhoneNav, type PhoneView } from "./PhoneHeader";
 import { PtyTerminal } from "./PtyTerminal";
 import { useBackHandler } from "../lib/back-stack";
 import { TerminalTabs } from "./worktrees/TerminalTabs";
@@ -44,8 +45,11 @@ export interface WorkspaceWorkbenchProps {
   hostKey?: string | null;
   archiveNotice?: React.ReactNode;
   teamAction?: React.ReactNode;
+  /** The same for a phone, where the buttons are in a menu and the notice stays in view. */
+  phoneTeam?: { buttons?: React.ReactNode; notice?: React.ReactNode; pending?: boolean };
   workspace: WorkspaceRecord;
   isMobileViewport: boolean;
+  phoneNav: PhoneNav;
   session: ChatSessionState;
   isDraft?: boolean;
   catalogs: readonly ProviderCatalogSnapshot[];
@@ -83,8 +87,10 @@ export function WorkspaceWorkbench({
   hostKey = null,
   archiveNotice,
   teamAction,
+  phoneTeam,
   workspace,
   isMobileViewport,
+  phoneNav,
   session,
   isDraft = false,
   catalogs,
@@ -117,7 +123,8 @@ export function WorkspaceWorkbench({
 }: WorkspaceWorkbenchProps) {
   const { layout, change } = useChatPanels(hostKey, session.sessionId);
   const { diff: diffOpen, terminal: termOpen, selected: selectedTerminalId } = layout;
-  const [tab, setTab] = useState<"chat" | "diff" | "terminal">("chat");
+  const [tab, setTab] = useState<PhoneView>("chat");
+  const [hiddenNames, setHiddenNames] = useState<string | null>(null);
   // A draft has no execution folder yet. Never start a shell in the source checkout.
   const privateFolder = isPrivate || !!session.newWorktreeOnSend;
   const [base, setBase] = useState<{ id: string; branch: string | null }>();
@@ -286,10 +293,34 @@ export function WorkspaceWorkbench({
 
   const pendingCount = session.pendingPermissions.length;
   const diffCount = diff?.files.length ?? 0;
+  const phone = isMobileViewport ? phoneNav : undefined;
+  const branch = session.newWorktreeOnSend ? null : diff?.branch ?? workspace.git?.branch;
+  const place = [workspace.git?.repository ?? workspace.name, branch].filter(Boolean).join(" · ");
+  const account = (
+    <ChatAccountStatus
+      store={accountsStore}
+      session={session}
+      workspaceKey={accountOrderScopeId(workspace)}
+      isRemoteHost={isRemoteHost}
+      onOpenSettings={onOpenAccountSettings}
+    />
+  );
 
   return (
     <div className="ws-root">
-      <header className="ws-header">
+      {phone ? <PhoneHeader
+        nav={phone}
+        title={session.title}
+        place={place}
+        hiddenNames={mobileTab === "chat" ? hiddenNames : null}
+        view={mobileTab}
+        onView={setTab}
+        diffCount={privateFolder ? null : diffCount}
+        canUseTerminal={canUseTerminal}
+        pendingCount={pendingCount}
+        account={account}
+        menuAlert={phoneTeam?.pending ? "team needs approval" : null}
+      >{phoneTeam?.buttons}</PhoneHeader> : <header className="ws-header">
         <div className="ws-header-left">
           {onToggleSidebar && (
             <button
@@ -334,13 +365,7 @@ export function WorkspaceWorkbench({
               {diff?.branch ?? workspace.name}
             </span>
           )}
-          <ChatAccountStatus
-            store={accountsStore}
-            session={session}
-            workspaceKey={accountOrderScopeId(workspace)}
-            isRemoteHost={isRemoteHost}
-            onOpenSettings={onOpenAccountSettings}
-          />
+          {account}
           {pendingCount > 0 && (
             <span className="ws-badge amber">Needs approval ({pendingCount})</span>
           )}
@@ -379,44 +404,9 @@ export function WorkspaceWorkbench({
             </button>
           )}
         </div>
-      </header>
+      </header>}
+      {phone && phoneTeam?.notice && <div className="phone-notice">{phoneTeam.notice}</div>}
       {archiveNotice}
-
-      {!privateFolder && (
-        <div className="va-mobile-tabs" role="tablist" aria-label="Mobile workspace view">
-          <div className="ws-segmented ws-mobile-segmented">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mobileTab === "chat"}
-              className={`ws-seg-tab${mobileTab === "chat" ? " active" : ""}`}
-              onClick={() => setTab("chat")}
-            >
-              Chat
-              {pendingCount > 0 && <span className="ws-dot running" aria-hidden="true" />}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mobileTab === "diff"}
-              className={`ws-seg-tab${mobileTab === "diff" ? " active" : ""}`}
-              onClick={() => setTab("diff")}
-            >
-              Diff ({diffCount})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              disabled={!canUseTerminal}
-              aria-selected={mobileTab === "terminal"}
-              className={`ws-seg-tab${mobileTab === "terminal" ? " active" : ""}`}
-              onClick={() => setTab("terminal")}
-            >
-              Terminal
-            </button>
-          </div>
-        </div>
-      )}
 
       <div className="va-body">
         <div className={`va-upper${toolsOpen ? " with-tools" : ""}`}
@@ -451,6 +441,8 @@ export function WorkspaceWorkbench({
                   }}
                   session={session}
                   isDraft={isDraft}
+                  phone={isMobileViewport}
+                  onHiddenNames={setHiddenNames}
                   wsConnected={wsConnected}
                   worktreeBase={base?.id === session.sessionId ? base.branch : null}
                   mainFolderAvailable={workspace.git?.linked === false}

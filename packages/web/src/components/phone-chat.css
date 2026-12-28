@@ -1,0 +1,187 @@
+/* The chat screen on a phone: one header row, and a message box with one row of controls. */
+.app-shell:has(.phone-header) > .app-mobile-bar { display: none; }
+
+.phone-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 48px;
+  padding: 0 4px;
+  background: var(--gm-panel);
+}
+.phone-icon {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--gm-ink-soft);
+  cursor: pointer;
+}
+.phone-names { flex: 1; min-width: 0; padding: 0 4px; }
+.phone-names :is(h1, p) { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.phone-names h1 { color: var(--gm-ink); font-size: 14.5px; font-weight: 650; line-height: 19px; }
+.phone-names p { color: var(--gm-muted); font-size: 11.5px; line-height: 15px; }
+.phone-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--gm-success);
+}
+.phone-dot.off { background: var(--gm-muted); }
+.phone-dot.wait { background: var(--gm-amber); }
+.phone-diff b { position: absolute; top: 6px; left: 31px; font-size: 10.5px; color: var(--gm-muted); }
+
+.phone-menu {
+  inset: calc(48px + env(safe-area-inset-top, 0px)) 8px auto auto;
+  width: min(270px, calc(100vw - 16px));
+  margin: 0;
+  padding: 5px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 14px;
+  background: var(--gm-elevated);
+  color: var(--gm-ink-soft);
+  box-shadow: 0 12px 28px rgb(0 0 0 / 0.5);
+}
+.phone-menu > button, .phone-menu-row {
+  width: 100%;
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+}
+.phone-menu > button { cursor: pointer; }
+.phone-menu > button:disabled { opacity: 0.48; cursor: default; }
+.phone-menu > button:is(:hover:enabled, [aria-current]) { background: #333336; }
+.phone-menu > button > span { flex: 1; }
+.phone-menu svg { flex: none; }
+.phone-menu small { flex: none; margin-left: auto; color: var(--gm-muted); font-size: 12px; }
+.phone-menu-row > :is(.ws-account-pill, .ca-pill) {
+  flex: 1; min-width: 0; max-width: none; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit;
+}
+.phone-menu-row .ca-pill-provider { display: none; }
+.phone-menu-row > .ca-pill > .ca-name { flex: 1; text-align: left; }
+.phone-icon > .sb-update-dot { position: absolute; top: 8px; right: 8px; }
+.phone-menu-more { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 11px; }
+.phone-menu-more .ws-btn { min-height: 44px; }
+.phone-notice { flex: none; padding: 6px 12px; border-bottom: 1px solid var(--gm-border); font-size: 13px; }
+.phone-notice .ws-btn { min-height: 44px; }
+
+/* Message box */
+.ws-composer-wrap.phone { padding: 4px 8px calc(6px + env(safe-area-inset-bottom, 0px)); border-top: 0; }
+.ws-composer-wrap.phone > .ws-composer-box { gap: 0; padding: 9px 5px 1px; border-radius: 20px; }
+.ws-composer-wrap.phone > .ws-composer-box > :not(.ws-composer-bar) { margin-inline: 9px; width: auto; }
+.ws-composer-wrap.phone .ws-textarea { min-height: 24px; }
+.ws-composer-wrap.phone .ws-composer-bar { flex-wrap: nowrap; gap: 0; }
+.ws-composer-wrap.phone .ws-composer-bar .ws-composer-pills { flex: 1 1 0; gap: 0; flex-wrap: nowrap; }
+.ws-composer-wrap.phone .pl-controls { display: flex; align-items: center; gap: 6px; overflow-x: auto; }
+.ws-composer-wrap.phone .pl-controls:empty { display: none; }
+.ws-composer-wrap.phone .pl-controls > * { flex: none; }
+.ws-composer-wrap.phone > .gm-ghost-btn { min-height: 44px; }
+.ws-composer-wrap.phone .ws-composer-bar .ws-composer-actions {
+  flex: none; width: auto; max-width: none; margin: 0; align-items: center; gap: 0;
+}
+.ws-composer-wrap.phone .att-add { width: 38px; height: 44px; border: 0; background: none; font-size: 24px; font-weight: 300; }
+.ws-composer-wrap.phone .ws-select-pill.ws-pick {
+  min-height: 44px; padding: 0 4px; gap: 5px; border-color: transparent; background: none; font-size: 13px;
+}
+.ws-composer-wrap.phone .ws-pick > .ws-mark { width: 20px; height: 20px; font-size: 9.5px; }
+.ws-composer-wrap.phone .ws-pick :is(.ws-pick-caret, .ws-pick-dot) { display: none; }
+.ws-composer-wrap.phone .ws-pick-rest { color: var(--gm-muted); }
+.ws-composer-wrap.phone .ws-pick-mode { flex: none; }
+.ws-composer-wrap.phone .ws-pick-mode svg { width: 20px; height: 20px; margin: 0; }
+.ws-composer-wrap.phone .ws-mode-icon { display: block; }
+.ws-composer-wrap.phone .ws-pick.ws-pick-mode.full { padding-inline: 8px; border-color: transparent; background: none; color: var(--gm-amber); }
+.ws-composer-wrap.phone .ws-pick-mode.full .ws-pick-text { display: none; }
+/* The effort drops to a second line, out of sight, before the model's name is cut. */
+.ws-composer-wrap.phone .ws-select-pill.ws-pick-model.ws-pick { flex-wrap: wrap; align-content: flex-start; height: 44px; padding-top: 11px; row-gap: 44px; overflow: hidden; }
+.ws-composer-wrap.phone .ws-pick-model > * { line-height: 20px; }
+.ws-composer-wrap.phone .ws-pick-model > .ws-pick-text { max-width: calc(100% - 25px); }
+/* The permission's name matters more than the number the ring already draws. */
+.ws-composer-pills:has(.ws-pick-mode:not(.full)) ~ .context-ring span { display: none; }
+/* A reply runs and a message is written: the names give their room to Queue and Steer. */
+.ws-composer-wrap.phone.composing .ws-composer-pills .ws-pick > :is(.ws-pick-text, .ws-pick-rest) { display: none; }
+.ws-composer-wrap.phone.composing .ws-pick { padding-inline: 7px; }
+
+@media (max-width: 340px) {
+  .ws-composer-wrap.phone .ws-pick-rest,
+  .ws-composer-wrap.phone.composing .context-ring { display: none; }
+}
+
+.context-ring {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 44px;
+  padding: 0 6px 0 4px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--gm-ink-soft);
+  font: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.composing .context-ring span { display: none; }
+.ws-context-panel .context-meter { width: 100%; }
+.ws-context-panel .context-details { max-height: 65dvh; margin: 0; border: 0; background: none; padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+
+.ws-composer-wrap.phone .ws-composer-bar .ws-composer-actions .phone-disc {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.context-ring:disabled { cursor: default; }
+.phone-disc > span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
+.phone-disc.stop > span { background: #51282b; }
+.phone-disc.stop i { width: 11px; height: 11px; border-radius: 2px; background: #fecaca; }
+.phone-disc.send > span { background: var(--gm-accent); color: #052119; }
+.phone-disc.send:disabled > span { background: var(--gm-border-strong); color: var(--gm-muted); }
+.phone-disc.stop:disabled { opacity: 0.48; }
+.ws-composer-wrap.phone .ws-composer-bar .ws-composer-actions .phone-follow-up {
+  height: 44px;
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: var(--gm-ink-soft);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.phone-follow-up.primary > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 12px 0 9px;
+  border-radius: 99px;
+  background: var(--gm-accent);
+  color: #052119;
+}
+.ws-composer-wrap.phone .ws-composer-bar .ws-composer-actions .phone-follow-up.primary { padding: 0 3px; }
+.phone-follow-up:disabled { opacity: 0.48; }
+:is(.phone-header, .phone) button:focus-visible { outline: 2px solid var(--gm-accent); outline-offset: -2px; }

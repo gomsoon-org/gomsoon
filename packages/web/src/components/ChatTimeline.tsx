@@ -1,7 +1,7 @@
 import { draftText, type PromptDraft, renderPrompt } from "./prompt-choices";
 import { MessageCopy } from "./MessageCopy";
 import { ToolActivity } from "./ToolActivity";
-import { ContextMeter } from "./ContextMeter";
+import { ContextMeter, ContextRing } from "./ContextMeter";
 import { PromptInput } from "./PromptInput";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
@@ -22,9 +22,10 @@ import { rememberPreview } from "../attachments/previews";
 import { announceAccountSwitch, groupSwitchesByMessage } from "../accounts/chat-account-view";
 import { formatMessageTimestamp } from "../lib/format-timestamp";
 import { providerName } from "../lib/provider-labels";
+import { effortLabel } from "../lib/providers";
 import { AccountSwitchNotice } from "./AccountSwitchNotice";
 import { ChatSettings, ProviderMark } from "./ChatSettings";
-import { modeChoices, pickedModel, turnModel, usedMode } from "../lib/chat-options";
+import { isUnrestricted, modeChoices, modeText, pickedModel, turnModel, usedMode } from "../lib/chat-options";
 import { modeAfterSwitch } from "../lib/chat-preferences";
 import { heldAfterSend, heldChoices, isOutdated, providerSwitches, type HeldChoice, type OutgoingTurn } from "../lib/provider-switch";
 import { BranchIcon } from "../sidebar/SidebarIcons";
@@ -61,6 +62,10 @@ export interface ChatTimelineProps {
   usageAccount?: (provider: ChatSessionState["provider"]) => string | null | undefined;
   session: ChatSessionState;
   isDraft?: boolean;
+  /** One row of controls under the message, with short labels. */
+  phone?: boolean;
+  /** The model and permission while the phone layout has no room for their names, else null. */
+  onHiddenNames?: (name: string | null) => void;
   wsConnected?: boolean;
   worktreeBase?: string | null;
   mainFolderAvailable?: boolean;
@@ -156,10 +161,21 @@ function PermissionCard({
   );
 }
 
+function SendIcon({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 13V3M3.8 7.2 8 3l4.2 4.2" />
+    </svg>
+  );
+}
+
 export function ChatTimeline({
   usageAccount,
   session,
   isDraft = false,
+  phone = false,
+  onHiddenNames,
   wsConnected = true,
   worktreeBase,
   mainFolderAvailable,
@@ -454,6 +470,35 @@ export function ChatTimeline({
   }, [held, outdated, session.provider, isRunning, waitingForQuota, setHeld, handleChangeSettings]);
 
   const outgoingPrompt = renderPrompt(draft, provider);
+  const picked = pickedModel(provider, models, choice);
+  const hasMessage = outgoingPrompt.trim() !== "" || attachments.length > 0;
+  const writingFollowUp = phone && busy && hasMessage;
+  const hiddenNames = writingFollowUp
+    ? [
+      [picked.label, picked.effort && effortLabel(picked.effort)].filter(Boolean).join(" "),
+      !isUnrestricted(provider, mode) && modeText(provider, mode).label,
+    ].filter(Boolean).join(" · ") : null;
+  useEffect(() => {
+    onHiddenNames?.(hiddenNames);
+    return () => onHiddenNames?.(null);
+  }, [hiddenNames, onHiddenNames]);
+  const showContext = !switching && !listOpen && !session.pendingPermissions.length;
+  const waitingForContext = isRunning && (provider === "claude" || provider === "codex");
+  const contextMeter = session.contextUsage && (
+    <ContextMeter
+      key={`context:${session.sessionId}`}
+      usage={session.contextUsage}
+      limit={session.contextLimit}
+      model={picked.label}
+      busy={isRunning || !!queue.length}
+      disabled={loading || waitingForQuota || rewinding || !!held || pending.model !== undefined}
+      change={onChangeSettings}
+      compact={phone}
+    />
+  );
+  const stopResume = session.restartRecovery === "queued" && (
+    <button type="button" className="gm-ghost-btn" onClick={onCancelTurn}>Stop resume</button>
+  );
   const handleSubmit = async (behavior: FollowUpBehavior = followUps.behavior) => {
     if (rewinding || session.archivedAt || !readyToSend(outgoingPrompt, attachments) || submitting) return;
     const sending = attachments;
@@ -759,7 +804,7 @@ export function ChatTimeline({
         <p role="status">{heldText}</p>
       </div>
 
-      {!session.archivedAt && <div className={`ws-composer-wrap${listOpen ? " att-open" : ""}`}>
+      {!session.archivedAt && <div className={`ws-composer-wrap${listOpen ? " att-open" : ""}${phone ? " phone" : ""}${writingFollowUp ? " composing" : ""}`}>
         {!loading && unanswered.size > 0 && (
           <QuestionJump key={`question-jump:${session.sessionId}:${pendingKey}`} scroll={scrollRef} />
         )}
@@ -853,20 +898,12 @@ export function ChatTimeline({
             {!useMain && worktreeBase && <span title={worktreeBase}>from {worktreeBase}</span>}
           </div>
         )}
-        {!switching && !listOpen && !session.pendingPermissions.length && (
+        {!phone && showContext && (
           !wsConnected && session.contextUsage ? <div className="context-meter">Context unavailable while offline</div>
-          : !session.contextUsage ? isRunning && (provider === "claude" || provider === "codex") &&
-            <div className="context-meter">Waiting for context usage…</div>
-          : <ContextMeter
-            key={`context:${session.sessionId}`}
-            usage={session.contextUsage}
-            limit={session.contextLimit}
-            model={pickedModel(provider, models, choice).label}
-            busy={isRunning || !!queue.length}
-            disabled={loading || waitingForQuota || rewinding || !!held || pending.model !== undefined}
-            change={onChangeSettings}
-          />
+          : contextMeter ?? (waitingForContext &&
+            <div className="context-meter">Waiting for context usage…</div>)
         )}
+        {phone && stopResume}
         <div className={`ws-composer-box${mode === "full" ? " full-access" : ""}`}>
           <ComposerAttachments
             key={`attachments:${session.sessionId}`}
@@ -902,6 +939,7 @@ export function ChatTimeline({
             }
             shortcutHint={`${shortcutKeys.default} to send, ${shortcutKeys.newline} for newline`}
           />
+          {phone && <PluginControls agentId={session.sessionId} />}
           <div className={`ws-composer-bar${busy ? " busy" : ""}`}>
             <div className="ws-composer-pills">
               {support !== "none" && <AttachButton
@@ -923,47 +961,55 @@ export function ChatTimeline({
                   else pick(session.provider, { mode: next });
                 }}
               />
-              <PluginControls agentId={session.sessionId} />
+              {!phone && <PluginControls agentId={session.sessionId} />}
             </div>
 
+            {phone && showContext && (
+              !wsConnected && session.contextUsage ? <ContextRing label="Context unavailable while offline" />
+              : contextMeter ?? (waitingForContext && <ContextRing label="Waiting for context usage" />)
+            )}
             <div className="ws-composer-actions">
-              {session.restartRecovery === "queued" && (
-                <button type="button" className="gm-ghost-btn" onClick={onCancelTurn}>Stop resume</button>
-              )}
+              {!phone && stopResume}
               {isRunning && (
                 <button
                   type="button"
-                  className="ws-btn danger"
+                  className={phone ? "phone-disc stop" : "ws-btn danger"}
+                  aria-label={phone ? cancelling ? "Stopping…" : "Stop" : undefined}
                   disabled={cancelling}
                   onClick={() => void handleCancel()}
                 >
-                  {cancelling ? "Stopping…" : "■ Stop"}
+                  {phone ? <span><i /></span> : cancelling ? "Stopping…" : "■ Stop"}
                 </button>
               )}
               {busy ? (
                 // The default is last, where Send is, and the only one highlighted.
-                [otherBehavior(followUps.behavior), followUps.behavior].map((behavior) => (
+                (!phone || hasMessage) && [otherBehavior(followUps.behavior), followUps.behavior].map((behavior) => (
                   <button
                     key={behavior}
                     type="button"
-                    className={`ws-btn${behavior === followUps.behavior ? " primary" : ""}`}
+                    className={`${phone ? "phone-follow-up" : "ws-btn"}${behavior === followUps.behavior ? " primary" : ""}`}
                     disabled={submitting || !readyToSend(outgoingPrompt, attachments)}
                     onClick={() => void handleSubmit(behavior)}
                   >
-                    {BEHAVIOR_LABELS[behavior]}{" "}
-                    <kbd>
-                      {behavior === followUps.behavior ? shortcutKeys.default : shortcutKeys.opposite}
-                    </kbd>
+                    {phone ? (
+                      <span>{behavior === followUps.behavior && <SendIcon size={15} />}{BEHAVIOR_LABELS[behavior]}</span>
+                    ) : <>
+                      {BEHAVIOR_LABELS[behavior]}{" "}
+                      <kbd>
+                        {behavior === followUps.behavior ? shortcutKeys.default : shortcutKeys.opposite}
+                      </kbd>
+                    </>}
                   </button>
                 ))
               ) : isRunning ? null : (
                 <button
                   type="button"
-                  className="ws-btn primary"
+                  className={phone ? "phone-disc send" : "ws-btn primary"}
+                  aria-label={phone ? "Send" : undefined}
                   disabled={rewinding || !readyToSend(outgoingPrompt, attachments)}
                   onClick={() => void handleSubmit()}
                 >
-                  Send <kbd>{shortcutKeys.default}</kbd>
+                  {phone ? <span><SendIcon size={18} /></span> : <>Send <kbd>{shortcutKeys.default}</kbd></>}
                 </button>
               )}
             </div>
