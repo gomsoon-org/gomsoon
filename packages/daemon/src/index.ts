@@ -1404,12 +1404,25 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     }
 
-    const chatArchiveMatch = /^\/api\/chat\/sessions\/([^/]+)\/archive$/.exec(pathname);
+    const chatArchiveMatch = /^\/api\/chat\/sessions\/([^/]+)\/(archive|archive-if-idle)$/.exec(pathname);
     if (method === "POST" && chatArchiveMatch) {
       const id = safeDecodePathParam(chatArchiveMatch[1]!);
       const session = chatRuntime.peekSession(id);
       if (!session) return { status: 404, body: { error: "chat_session_not_found" } };
-      if (!session.archivedAt) await agentTools.archiveChat(id);
+      if (chatArchiveMatch[2] === "archive-if-idle") {
+        const raw = url.searchParams.get("revision");
+        if (!raw || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+          return { status: 400, body: { error: "invalid_revision" } };
+        }
+        try {
+          if (!session.archivedAt) await agentTools.archiveChat(id, Number(raw));
+        } catch (error) {
+          if (error instanceof ChatRevisionConflictError || error instanceof ChatTurnConflictError) {
+            return { status: 409, body: { error: "chat_changed" } };
+          }
+          throw error;
+        }
+      } else if (!session.archivedAt) await agentTools.archiveChat(id);
       return { status: 200, body: { session: viewSession(chatRuntime.peekSession(id)!) } };
     }
 
