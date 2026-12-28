@@ -1,5 +1,8 @@
+import { sanitizeHostStartupEnv } from "./accounts/env-hygiene.js";
 import { killAllTrackedChatChildGroups } from "./chat/chat-runtime.js";
 import { startDaemon } from "./index.js";
+
+sanitizeHostStartupEnv(process.env);
 
 const portEnv = process.env["GOMSOON_PORT"];
 const port = portEnv ? Number(portEnv) : undefined;

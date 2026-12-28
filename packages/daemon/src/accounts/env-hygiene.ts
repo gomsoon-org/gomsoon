@@ -1,3 +1,5 @@
+import { userInfo } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { PROVIDER_IDS, type AccountKind, type ProviderId } from "@gomsoon/protocol";
 import type { ProviderAccountLaunchOverride } from "../providers/types.js";
 
@@ -170,4 +172,103 @@ export function buildAccountLaunchOverride(
     unsetEnv: [...unsetSet],
     unsetEnvPrefixes: [...prefixSet],
   };
+}
+
+const CHILD_SESSION_ENV_KEYS = [
+  "GOMSOON_SESSION_ID",
+  "GOMSOON_WORKSPACE_ID",
+  "GOMSOON_MCP_TOKEN",
+] as const;
+
+const ISOLATED_ONLY_ENV_KEYS = [
+  "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+  "GEMINI_FORCE_FILE_STORAGE",
+] as const;
+
+export interface SanitizeHostStartupEnvOptions {
+  realHomeDir?: string;
+}
+
+export interface SanitizeHostStartupEnvResult {
+  restoredHome: boolean;
+  removedKeys: string[];
+}
+
+function defaultRealHomeDir(): string | undefined {
+  try {
+    const dir = userInfo().homedir;
+    return dir && dir.trim().length > 0 ? dir : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isWithinAnyDir(candidate: string | undefined, parentDirs: readonly string[]): boolean {
+  if (!candidate) return false;
+  const resolvedCandidate = resolve(candidate);
+  return parentDirs.some((parentDir) => {
+    const rel = relative(parentDir, resolvedCandidate);
+    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  });
+}
+
+/**
+ * Clean isolated-account and child-session environment variables if Gomsoon Desktop or Daemon
+ * was launched from inside one of its own isolated agent sessions (for example, an Antigravity
+ * session whose HOME points at `<gomsoonHome>/accounts/antigravity/<id>`).
+ */
+export function sanitizeHostStartupEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  options: SanitizeHostStartupEnvOptions = {},
+): SanitizeHostStartupEnvResult {
+  const removedKeys: string[] = [];
+  const removeKey = (key: string) => {
+    if (key in env) {
+      delete env[key];
+      removedKeys.push(key);
+    }
+  };
+
+  for (const key of CHILD_SESSION_ENV_KEYS) {
+    removeKey(key);
+  }
+
+  const realHome = options.realHomeDir ?? defaultRealHomeDir();
+  const accountsRoots = [
+    ...new Set(
+      [
+        env["GOMSOON_HOME"]?.trim(),
+        realHome ? join(realHome, ".gomsoon") : undefined,
+      ]
+        .filter((dir): dir is string => Boolean(dir))
+        .map((dir) => resolve(dir, "accounts")),
+    ),
+  ];
+
+  let restoredHome = false;
+  let launchedFromIsolatedAccount = false;
+
+  if (isWithinAnyDir(env["HOME"], accountsRoots)) {
+    launchedFromIsolatedAccount = true;
+    if (realHome && !isWithinAnyDir(realHome, accountsRoots)) {
+      env["HOME"] = realHome;
+      restoredHome = true;
+    }
+  }
+
+  for (const key of Object.values(PROVIDER_HOME_ENV_KEYS)) {
+    if (!key) continue;
+    if (isWithinAnyDir(env[key], accountsRoots)) {
+      launchedFromIsolatedAccount = true;
+      removeKey(key);
+    }
+  }
+
+  if (launchedFromIsolatedAccount) {
+    for (const key of ISOLATED_ONLY_ENV_KEYS) {
+      removeKey(key);
+    }
+  }
+
+  return { restoredHome, removedKeys };
 }
