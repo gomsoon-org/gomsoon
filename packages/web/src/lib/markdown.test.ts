@@ -114,3 +114,86 @@ it("parses local file:// links as local tokens while rejecting unsafe file:// UR
     expect(parseInlineTokens(`[link](${bad})`), bad).toEqual([{ kind: "text", value: "link" }]);
   }
 });
+
+it("recognizes bare URLs, bare local paths, home paths, sandbox links, and particle boundaries", () => {
+  expect(parseInlineTokens("See https://example.com/a_(b).")).toEqual([
+    { kind: "text", value: "See " },
+    { kind: "link", label: "https://example.com/a_(b)", href: "https://example.com/a_(b)" },
+    { kind: "text", value: "." },
+  ]);
+
+  // Bare URLs strip unbalanced closing brackets and attached particles without corrupting host/path.
+  expect(parseInlineTokens("[https://example.com/a] and https://example.com\uC5D0\uC11C")).toEqual([
+    { kind: "text", value: "[" },
+    { kind: "link", label: "https://example.com/a", href: "https://example.com/a" },
+    { kind: "text", value: "] and " },
+    { kind: "link", label: "https://example.com", href: "https://example.com/" },
+    { kind: "text", value: "\uC5D0\uC11C" },
+  ]);
+
+  expect(parseInlineTokens("HTML: /Users/dev/Desktop/projects/hq/briefings/2026-12-28.html")).toEqual([
+    { kind: "text", value: "HTML: " },
+    {
+      kind: "local",
+      label: "/Users/dev/Desktop/projects/hq/briefings/2026-12-28.html",
+      path: "/Users/dev/Desktop/projects/hq/briefings/2026-12-28.html",
+    },
+  ]);
+
+  expect(parseInlineTokens("/Users/dev/notes/note.md\uC5D0\uC11C /Users/dev/repo\uC5D0\uC11C")).toEqual([
+    { kind: "local", label: "/Users/dev/notes/note.md", path: "/Users/dev/notes/note.md" },
+    { kind: "text", value: "\uC5D0\uC11C " },
+    { kind: "local", label: "/Users/dev/repo", path: "/Users/dev/repo" },
+    { kind: "text", value: "\uC5D0\uC11C" },
+  ]);
+
+  expect(parseInlineTokens("Open ~/Desktop/report.html:42\uC785\uB2C8\uB2E4")).toEqual([
+    { kind: "text", value: "Open " },
+    { kind: "local", label: "~/Desktop/report.html:42", path: "~/Desktop/report.html:42" },
+    { kind: "text", value: "\uC785\uB2C8\uB2E4" },
+  ]);
+
+  expect(parseInlineTokens("[briefing](sandbox:/Users/dev/Desktop/briefing.html)")).toEqual([
+    { kind: "local", label: "briefing", path: "/Users/dev/Desktop/briefing.html" },
+  ]);
+
+  expect(parseInlineTokens("[home](<~/My Docs/a.html>) [sb](<sandbox:/Users/dev/My Docs/b.html>)")).toEqual([
+    { kind: "local", label: "home", path: "~/My Docs/a.html" },
+    { kind: "text", value: " " },
+    { kind: "local", label: "sb", path: "/Users/dev/My Docs/b.html" },
+  ]);
+
+  expect(parseInlineTokens("file:///tmp/demo.html and sandbox:/tmp/out.pdf")).toEqual([
+    { kind: "local", label: "file:///tmp/demo.html", path: "/tmp/demo.html" },
+    { kind: "text", value: " and " },
+    { kind: "local", label: "sandbox:/tmp/out.pdf", path: "/tmp/out.pdf" },
+  ]);
+
+  expect(parseInlineTokens("Check packages/web/src/App.tsx:12", { cwd: "/Users/dev/repo" })).toEqual([
+    { kind: "text", value: "Check " },
+    {
+      kind: "local",
+      label: "packages/web/src/App.tsx:12",
+      path: "/Users/dev/repo/packages/web/src/App.tsx:12",
+    },
+  ]);
+
+  // Avoid false positives on ratios, versions, host:port, and block parent/encoded traversal even with cwd.
+  expect(
+    parseInlineTokens("ratio 2/3, 2/3:10, 16:9, localhost:3000, yes/no, and/or:3, v0.1.50", {
+      cwd: "/Users/dev/repo",
+    }),
+  ).toEqual([
+    { kind: "text", value: "ratio 2/3, 2/3:10, 16:9, localhost:3000, yes/no, and/or:3, v0.1.50" },
+  ]);
+  expect(parseInlineTokens("(/Users/dev/a.html) [/Users/dev/b.html]")).toEqual([
+    { kind: "text", value: "(" },
+    { kind: "local", label: "/Users/dev/a.html", path: "/Users/dev/a.html" },
+    { kind: "text", value: ") [" },
+    { kind: "local", label: "/Users/dev/b.html", path: "/Users/dev/b.html" },
+    { kind: "text", value: "]" },
+  ]);
+  expect(parseInlineTokens("[escape](../secret.txt) [enc](%2e%2e/secret.txt)", { cwd: "/Users/dev/repo" })).toEqual([
+    { kind: "text", value: "escape enc" },
+  ]);
+});

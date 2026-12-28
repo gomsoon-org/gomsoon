@@ -22,9 +22,18 @@ it("opens documents and folders, revealing apps and scripts even behind symlinks
     await openLocalLink(join(dir, "alias.pdf"), shell);
     expect(shell.openPath).toHaveBeenCalledTimes(5);
     expect(shell.showItemInFolder).toHaveBeenCalledTimes(2);
-    for (const bad of [null, "//host/file", "file:///tmp/x", "relative", join(dir, "missing")]) {
+    for (const bad of [null, "//host/file", "file:///tmp/x", "relative", "~", "~other/file", join(dir, "missing")]) {
       await expect(openLocalLink(bad, shell)).rejects.toThrow();
     }
+    // Line suffixes (:42, :42:10, #L10-L20) and percent-escapes open the underlying file.
+    const report = join(dir, "my report.html");
+    await writeFile(report, "<h1>ok</h1>");
+    await openLocalLink(`${report}:42`, shell);
+    expect(shell.openPath).toHaveBeenLastCalledWith(expect.stringContaining("my report.html"));
+    await openLocalLink(`${report}#L10-L20`, shell);
+    expect(shell.openPath).toHaveBeenLastCalledWith(expect.stringContaining("my report.html"));
+    await openLocalLink(join(dir, "my%20report.html"), shell);
+    expect(shell.openPath).toHaveBeenLastCalledWith(expect.stringContaining("my report.html"));
     shell.openPath.mockResolvedValueOnce("No handler");
     await expect(openLocalLink(dir, shell)).rejects.toThrow("No handler");
   } finally {

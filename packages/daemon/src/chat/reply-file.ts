@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, normalize, relative, sep } from "node:path";
-import { ATTACHMENT_CHUNK_BYTES, MAX_ATTACHMENT_BYTES, parseInlineTokens } from "@gomsoon/protocol";
+import { ATTACHMENT_CHUNK_BYTES, expandHomeLocalPath, LOCAL_LINE_SUFFIX_RE, MAX_ATTACHMENT_BYTES, parseCodeSpanTokens, parseInlineTokens } from "@gomsoon/protocol";
 import { z } from "zod";
 
 const request = z.object({
@@ -18,10 +18,12 @@ const types = new Map(Object.entries({
 }));
 const text = new Set("txt md markdown csv tsv json jsonl xml yaml yml toml log css js jsx ts tsx mjs cjs py rb rs go java kt swift sh sql vue svelte c h cpp hpp cs php dart lua r scala diff patch ini tex rst".split(" "));
 
-function linked(source: string, path: string): boolean {
-  return parseInlineTokens(source).some(token =>
+function linked(source: string, path: string, cwd?: string): boolean {
+  const options = cwd ? { cwd } : undefined;
+  return parseInlineTokens(source, options).some(token =>
     token.kind === "local" ? token.path === path :
-    (token.kind === "bold" || token.kind === "italic") && linked(token.value, path));
+    token.kind === "code" ? parseCodeSpanTokens(token.value, options).some(part => part.kind === "local" && part.path === path) :
+    (token.kind === "bold" || token.kind === "italic") && linked(token.value, path, cwd));
 }
 
 type ReplySession = { cwd: string; messages: readonly {id: string; role: string; text: string}[] };
@@ -31,17 +33,18 @@ export async function readReplyFile(session: ReplySession, input: unknown) {
   if (!parsed.success) return null;
   const { messageId, path: href, offset } = parsed.data;
   const message = session.messages.find(m => m.id === messageId);
-  if (message?.role !== "assistant" || !linked(message.text, href)) return null;
-  let path = href;
+  if (message?.role !== "assistant" || !linked(message.text, href, session.cwd)) return null;
+  let path = expandHomeLocalPath(href, homedir());
+  if (!path) return null;
   try {
     // A literal filename wins over a line reference or URL escape.
-    if (/(:\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$|%[\da-f]{2}/i.test(href)) {
-      const literal = await lstat(href).catch((error: NodeJS.ErrnoException) => {
+    if (LOCAL_LINE_SUFFIX_RE.test(path) || /%[\da-f]{2}/i.test(path)) {
+      const literal = await lstat(path).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
         return null;
       });
       if (!literal) {
-        path = href.replace(/(:\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, "");
+        path = path.replace(LOCAL_LINE_SUFFIX_RE, "");
         if (!/%(2f|5c)/i.test(path)) path = decodeURIComponent(path);
       }
     }

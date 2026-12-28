@@ -18,11 +18,12 @@ function ToolDetails({ call }: { call: ChatToolCall }) {
   </details>;
 }
 
-export function ToolActivity({ calls, streaming, work, notes }: {
+export function ToolActivity({ calls, streaming, work, notes, cwd }: {
   calls: ChatToolCall[];
   streaming: boolean;
   work: { text: string; failed: number };
   notes: string[];
+  cwd?: string;
 }) {
   const working = streaming || calls.some(c => c.status === "pending" || c.status === "running");
   const status = working ? "Working" : work.failed ? "Finished with errors" : "Completed";
@@ -32,7 +33,7 @@ export function ToolActivity({ calls, streaming, work, notes }: {
       <span>{summary} · {work.text}</span>
       {work.failed > 0 && <strong>{work.failed} failed</strong>}
     </summary>
-    {notes.map((text, i) => <MarkdownContent key={i} text={text} />)}
+    {notes.map((text, i) => <MarkdownContent key={i} text={text} cwd={cwd} />)}
     {calls.map(c => <ToolDetails key={c.id} call={c} />)}
   </details>;
 }

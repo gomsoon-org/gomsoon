@@ -624,14 +624,14 @@ export function ChatTimeline({
               }
               const content = (<>
                 {work.text && <ToolActivity calls={msg.toolCalls} streaming={isStreaming}
-                  work={work} notes={reply?.notes ?? []} />}
+                  work={work} notes={reply?.notes ?? []} cwd={session.cwd} />}
                 {reply ? reply.visible.map(part => part.question ? (
                   <section key={part.id} className="ws-question" data-pending-question={unanswered.has(part.id) ? "" : undefined} tabIndex={-1}>
-                    <MarkdownContent text={part.text} />
+                    <MarkdownContent text={part.text} cwd={session.cwd} />
                   </section>
-                ) : <MarkdownContent key={part.id} text={part.text} />) :
+                ) : <MarkdownContent key={part.id} text={part.text} cwd={session.cwd} />) :
                   msg.role === "user" ? <div className="ws-user-text">{msg.text}</div> :
-                  <MarkdownContent text={msg.text} />}
+                  <MarkdownContent text={msg.text} cwd={session.cwd} />}
               </>);
               return (
                 <Fragment key={msg.id}>

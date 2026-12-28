@@ -52,6 +52,11 @@ it("opens encoded filenames, line references and common extensionless sources", 
     await writeFile(fileUrlPath, "<h1>hi</h1>");
     const fileUrlMessages = [{id:"m", role:"assistant", text:`[round-1.html](file://${fileUrlPath}#L1)`}];
     expect((await readReplyFile({cwd, messages: fileUrlMessages}, {messageId:"m", path: fileUrlPath, offset: 0}))?.mime).toBe("text/html");
+    // Bare paths and inline-code paths are also linked for paired devices.
+    const bareMessages = [{id:"m", role:"assistant", text:`\`HTML: ${fileUrlPath}\``}];
+    expect((await readReplyFile({cwd, messages: bareMessages}, {messageId:"m", path: fileUrlPath, offset: 0}))?.mime).toBe("text/html");
+    const relMessages = [{id:"m", role:"assistant", text:"See `round-1.html`"}];
+    expect((await readReplyFile({cwd, messages: relMessages}, {messageId:"m", path: fileUrlPath, offset: 0}))?.mime).toBe("text/html");
   } finally {
     await rm(cwd, {recursive:true,force:true});
   }
