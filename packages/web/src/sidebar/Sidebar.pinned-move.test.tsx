@@ -228,7 +228,6 @@ describe("Pinned chat display and move destinations", () => {
       ({
         chat,
         panel: { current: null },
-        pinDrop: { current: null },
         cancel() {},
         open() {},
         choose() {},
@@ -289,4 +288,19 @@ it("offers the desktop archive shortcut for project and recent chats and leaves 
   expect(desktop).toContain('aria-label="Archive Fix OAuth refresh"');
   expect(desktop).toContain('aria-label="Archive Draft launch email"');
   expect(renderToStaticMarkup(<Sidebar {...props} mobileOpen />)).not.toContain("sb-archive-btn");
+});
+
+it("offers existing headings as drop targets without inserting a move panel", () => {
+  const html = renderToStaticMarkup(<Sidebar controller={makeController(["w-proj"])} onMoveChat={() => {}} />);
+  expect(html).toContain('data-chat-project="p-site"');
+  expect(html).toContain('data-chat-project=""');
+  expect(html).toContain('data-chat-pin="true"');
+  expect(html).not.toContain("Drop here to pin");
+  expect(html).not.toContain('aria-label="Move chat"');
+});
+
+it("targets the main checkout once for a grouped repository", () => {
+  const html = renderToStaticMarkup(<Sidebar {...repositoryFixture()} onMoveChat={() => {}} />);
+  expect(html).toContain('data-chat-project="p-gomsoon"');
+  expect(html).not.toContain('data-chat-project="p-site"');
 });

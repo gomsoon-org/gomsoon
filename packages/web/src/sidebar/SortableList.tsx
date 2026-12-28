@@ -92,10 +92,12 @@ export function SortableDragHandle({
 function SortableItemWrapper({
   id,
   disabled,
+  stationary,
   children,
 }: {
   id: string;
   disabled: boolean;
+  stationary: boolean;
   children: (isDragging: boolean) => ReactNode;
 }) {
   const {
@@ -109,8 +111,8 @@ function SortableItemWrapper({
   } = useSortable({ id, disabled });
 
   const style: CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
+    transform: stationary ? undefined : CSS.Transform.toString(transform),
+    transition: stationary ? "none" : transition,
     position: "relative",
     zIndex: isDragging ? 20 : undefined,
     opacity: isDragging ? 0.55 : undefined,
@@ -229,7 +231,7 @@ export function SortableList<T>({
           {items.map((item, index) => {
             const key = getKey(item);
             return (
-              <SortableItemWrapper key={key} id={key} disabled={false}>
+              <SortableItemWrapper key={key} id={key} disabled={false} stationary={!!destinations?.open}>
                 {(isDragging) => renderItem(item, index, isDragging)}
               </SortableItemWrapper>
             );
