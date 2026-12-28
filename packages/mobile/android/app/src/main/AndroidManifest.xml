@@ -29,6 +29,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="gomsoon" android:host="pair" />
+                <data android:scheme="gomsoon" android:host="plugin" />
             </intent-filter>
 
         </activity>

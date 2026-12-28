@@ -2,7 +2,14 @@
   // Publish from packages/website: pnpm build && npx wrangler deploy
   "name": "gomsoon-website",
   "compatibility_date": "2026-12-01",
+  "main": "worker/index.js",
+  "durable_objects": {
+    "bindings": [{ "name": "MARKET_STATS", "class_name": "MarketStats" }]
+  },
+  "migrations": [{ "tag": "market-stats-v1", "new_sqlite_classes": ["MarketStats"] }],
   "assets": {
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/marketplace"],
     "directory": "./dist",
     "html_handling": "force-trailing-slash",
     "not_found_handling": "404-page"

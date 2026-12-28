@@ -120,10 +120,10 @@ export const FEATURES: Feature[] = [
   {
     id: "plugins",
     title: "Plugins",
-    text: "A plugin adds agent tools, screens, cards, commands and controls. Install one from a folder or a GitHub repository, or write your own in TypeScript.",
+    text: "Find agent tools, screens, cards and commands in the plugin marketplace. You can also install a plugin from a folder or GitHub, or write your own in TypeScript.",
     points: [
       "Plugins are off until you install one in the app or turn them on.",
-      "A GitHub plugin stays at the commit you installed until you update it.",
+      "Marketplace plugins stay at the version you install unless you update them or turn on automatic updates.",
       "A plugin runs with your access and is not in a sandbox. Its setup commands run when you install it, so install only ones you trust.",
     ],
   },

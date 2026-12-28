@@ -230,6 +230,11 @@ dd {
   gap: 0.4rem 1.5rem;
 }
 
+@media (min-width: 821px) and (max-width: 900px) {
+  .site nav {
+    gap: 1rem;
+  }
+}
 @media (max-width: 820px) {
   .site nav {
     gap: clamp(.55rem, 2.5vw, 1.1rem);

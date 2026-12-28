@@ -1,4 +1,4 @@
-import { CatalogStatusSchema, ProviderCatalogSnapshotSchema } from "@gomsoon/protocol";
+import { CatalogStatusSchema, MarketCatalogSchema, ProviderCatalogSnapshotSchema } from "@gomsoon/protocol";
 import type {
   CatalogStatus,
   UsageAccount,
@@ -1140,6 +1140,48 @@ const sending = (method: string, body?: unknown): RequestInit => ({
 
 export function fetchPlugins(): Promise<PluginList> {
   return requestJson<PluginList>("/api/plugins");
+}
+
+const marketplacePath = "/api/plugins/marketplace";
+
+export async function fetchMarketplace() {
+  let response = await requestJson<unknown>(marketplacePath);
+  let text = "";
+  while (response && typeof response === "object" && "chunk" in response) {
+    const { chunk, next } = response as { chunk: unknown; next: unknown };
+    if (typeof chunk !== "string" || !chunk.length) throw new Error("Invalid marketplace page.");
+    text += chunk;
+    if (next === null) {
+      response = JSON.parse(text);
+      break;
+    }
+    if (typeof next !== "string" || !/^[a-f0-9]{64}\/\d{1,10}$/.test(next) ||
+        Number(next.split("/")[1]) !== text.length) throw new Error("Invalid marketplace cursor.");
+    response = await requestJson<unknown>(marketplacePath + "/page/" + next);
+  }
+  const catalog = MarketCatalogSchema.safeParse(response);
+  if (!catalog.success) throw new Error("The marketplace returned an invalid catalog.");
+  const { entries, blocked } = catalog.data;
+  return entries.filter(entry => !blocked.some(b => b.id === entry.id && b.commit === entry.commit));
+}
+
+/** Use the exact revision and setup commands that the person reviewed. */
+export async function installMarketplacePlugin(id: string, commit: string, autoUpdate: boolean) {
+  const { plugin } = await requestJson<{ plugin: PluginSummary }>(
+    marketplacePath + "/install",
+    sending("POST", { id, commit, turnOn: true, autoUpdate }),
+    PLUGIN_INSTALL_TIMEOUT_MS,
+  );
+  return plugin;
+}
+
+export async function setPluginAutoUpdate(id: string, autoUpdate: boolean) {
+  const { plugin } = await requestJson<{ plugin: PluginSummary }>(
+    marketplacePath + "/auto-update",
+    sending("PUT", { id, autoUpdate }),
+    PLUGIN_CHANGE_TIMEOUT_MS,
+  );
+  return plugin;
 }
 
 /** Installs a plugin and turns plugins on: the person has just confirmed running it. */

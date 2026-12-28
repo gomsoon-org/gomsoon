@@ -6,9 +6,12 @@ import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
+import semver from "semver";
 import {
   PLUGIN_APP_API,
   PLUGIN_APP_SLICE,
+  type MarketCatalog,
+  type MarketEntry,
   type PluginList,
   type PluginLogEntry,
   type PluginSummary,
@@ -24,11 +27,13 @@ import type { CallingAgent } from "./host/messages.js";
 import { InstallStore, type InstalledPlugin } from "./install-store.js";
 import { PluginLog } from "./logs.js";
 import { findAppEntry, findEntry, readManifest, type PluginManifest } from "./manifest.js";
+import { Marketplace, takeSubfolder } from "./marketplace.js";
 import { PluginProcess, signalGroup, type PluginTiming } from "./process.js";
 import { checkRequirement } from "./requirement.js";
 import { fetchCommit, latestCommit, parseSource, type PluginSource } from "./source.js";
 
 const BUILD_CEILING_MS = 10 * 60_000;
+const MARKET_POLL_MS = 30 * 60_000;
 
 export interface PluginManagerOptions {
   /** `<home>/plugins`. */
@@ -50,6 +55,7 @@ export interface PluginManagerOptions {
   agentToolsEnabled?: () => boolean;
   /** Tests point GitHub repositories at local ones. */
   githubUrl?: (repository: string) => string;
+  marketplaceFetch?: typeof fetch;
   beginTool?: (folder: string) => () => void;
   timing?: Partial<PluginTiming>;
 }
@@ -90,17 +96,26 @@ export class PluginManager {
   private asked = 0;
   /** Aborted when the daemon closes. */
   private readonly closing = new AbortController();
+  private readonly market: Marketplace;
+  private marketTimer?: NodeJS.Timeout;
+  private readonly autoUpdating = new Set<string>();
+  /** A candidate can be loading before the store has switched to the new commit. */
+  private readonly candidates = new Map<string, MarketEntry>();
 
   constructor(private readonly options: PluginManagerOptions) {
     this.store = new InstallStore(path.join(options.dir, "installed.json"));
+    this.market = new Marketplace(this.store, this.closing.signal, () => this.stopBlocked(), options.marketplaceFetch);
   }
 
   /** Call after the built-in tools are registered, so that no plugin can take one of their names. */
   async start(): Promise<void> {
     await this.store.load();
+    this.market.restore();
     await rm(this.staging(), { recursive: true, force: true }).catch((error: unknown) =>
       console.warn("[gomsoon] old plugin downloads could not be deleted:", error),
     );
+    // Check before any installed marketplace code starts. Offline, use the last known blocks.
+    const catalog = await this.pollMarket();
     const starting: Promise<void>[] = [];
     for (const plugin of this.store.list()) {
       // Read for the list's names; a broken manifest shows when the plugin starts.
@@ -110,10 +125,17 @@ export class PluginManager {
     this.options.onChange();
     // Restore provider identities before the daemon resumes interrupted chats.
     await Promise.all(starting);
+    if (this.closing.signal.aborted) return;
+    if (catalog) this.autoUpdate(catalog);
+    this.marketTimer = setInterval(() => {
+      void this.pollMarket().then(fresh => { if (fresh) this.autoUpdate(fresh); });
+    }, MARKET_POLL_MS);
+    this.marketTimer.unref();
   }
 
   async close(): Promise<void> {
     this.closing.abort();
+    clearInterval(this.marketTimer);
     for (const id of this.runtimes.keys()) this.cancelLoad(id);
     await Promise.allSettled(this.store.list().map((plugin) => this.queue(plugin.id, () => this.halt(plugin.id))));
   }
@@ -147,11 +169,100 @@ export class PluginManager {
     const wasOn = this.store.enabled;
     const plugin =
       source.kind === "folder" ? await this.addFolder(source.path) : await this.download(source.repository);
+    return this.finishInstall(plugin, turnOn, wasOn);
+  }
+
+  marketplace(): Promise<MarketCatalog> {
+    return this.market.read();
+  }
+
+  async installMarketplace(id: string, commit: string, turnOn = false, autoUpdate = false): Promise<PluginSummary> {
+    const wasOn = this.store.enabled;
+    await this.market.read({ id, commit });
+    const entry = this.market.approved(id, commit);
+    const plugin = await this.download(entry.repository, entry, autoUpdate);
+    return this.finishInstall(plugin, turnOn, wasOn);
+  }
+
+  private async finishInstall(plugin: InstalledPlugin, turnOn: boolean, wasOn: boolean): Promise<PluginSummary> {
     // Off when asked: turn them on. Turned off while the install ran: leave them off.
     if (turnOn && !wasOn && !this.store.enabled) await this.setEnabled(true);
     else await this.queue(plugin.id, () => this.sync(plugin.id));
     this.options.onChange();
     return this.get(plugin.id);
+  }
+
+  setAutoUpdate(id: string, autoUpdate: boolean): Promise<PluginSummary> {
+    return this.queue(id, async () => {
+      const plugin = this.installed(id);
+      if (!plugin.marketplace) throw new PluginError("Only marketplace plugins can update automatically.", 409);
+      await this.store.put({ ...plugin, marketplace: { ...plugin.marketplace, autoUpdate } });
+      this.options.onChange();
+      return this.get(id);
+    });
+  }
+
+  private async pollMarket(): Promise<MarketCatalog | undefined> {
+    if (!this.store.list().some(plugin => plugin.marketplace)) return;
+    try {
+      return await this.market.read();
+    } catch (error) {
+      if (!this.closing.signal.aborted) console.warn("[gomsoon] marketplace check:", (error as Error).message);
+    }
+  }
+
+  private newerRelease(plugin: InstalledPlugin, entry: MarketEntry): boolean {
+    // Older records only have the version in the installed manifest. Never infer it from a catalog.
+    const installed = semver.valid(plugin.marketplaceVersion ?? this.runtimes.get(plugin.id)?.manifest?.version);
+    const offered = semver.valid(entry.version);
+    return installed !== null && offered !== null && semver.gt(offered, installed);
+  }
+
+  private autoUpdate(catalog: MarketCatalog): void {
+    if (!this.on || this.closing.signal.aborted) return;
+    for (const entry of catalog.entries) {
+      const plugin = this.store.get(entry.id);
+      if (!plugin?.enabled || !plugin.marketplace?.autoUpdate || this.autoUpdating.has(entry.id) ||
+          plugin.revision?.commit === entry.commit || plugin.source.kind !== "github" ||
+          plugin.source.repository !== entry.repository || plugin.marketplace.path !== entry.path ||
+          !this.newerRelease(plugin, entry)) continue;
+      this.autoUpdating.add(entry.id);
+      void this.update(plugin, entry.commit, entry, true).catch(error => {
+        this.runtimes.get(entry.id)?.log.system(`Automatic update failed: ${(error as Error).message}`);
+      }).finally(() => this.autoUpdating.delete(entry.id));
+    }
+  }
+
+  private blockReason(plugin: InstalledPlugin): string | undefined {
+    if (plugin.marketplace && plugin.revision) return this.market.blocked(plugin.id, plugin.revision.commit);
+  }
+
+  private async stopBlocked(): Promise<void> {
+    await Promise.all(this.store.list().map(async plugin => {
+      const { id } = plugin;
+      const candidate = this.candidates.get(id);
+      const candidateBlocked = candidate && this.market.blocked(id, candidate.commit);
+      const installedBlocked = this.blockReason(plugin);
+      if (!candidateBlocked && !installedBlocked) return;
+      if (!candidate || candidateBlocked) this.cancelLoad(id);
+      await this.queue(id, async () => {
+        const current = this.store.get(id);
+        if (!current || current.installId !== plugin.installId) return;
+        const reason = this.blockReason(current);
+        if (!reason) {
+          // An interrupted candidate may have stopped a previous, still safe, release.
+          if (candidateBlocked && this.runtime(id).status === "stopped") await this.sync(id);
+          return;
+        }
+        const runtime = this.runtime(id);
+        if (runtime.status === "failed" && runtime.error === reason && !runtime.process) return;
+        await this.halt(id);
+        runtime.status = "failed";
+        runtime.error = reason;
+        runtime.log.system(reason);
+        this.options.onChange();
+      });
+    }));
   }
 
   setEnabled(enabled: boolean): Promise<PluginList> {
@@ -208,6 +319,8 @@ export class PluginManager {
     if (!enabled) this.cancelLoad(id);
     return this.queue(id, async () => {
       const plugin = this.installed(id);
+      const reason = this.blockReason(plugin);
+      if (enabled && reason) throw new PluginError(reason, 409);
       // As for the switch over all of them: stopping does not wait for the disk.
       if (!enabled) await this.halt(id);
       try {
@@ -226,6 +339,8 @@ export class PluginManager {
   async reload(id: string): Promise<PluginSummary> {
     return this.queue(id, async () => {
       const plugin = this.installed(id);
+      const reason = this.blockReason(plugin);
+      if (reason) throw new PluginError(reason, 409);
       if (!plugin.enabled) throw new PluginError("The plugin is turned off", 409);
       if (!this.on) throw new PluginError("Plugins are turned off", 409);
       await this.launch(id);
@@ -263,11 +378,16 @@ export class PluginManager {
     if (plugin.source.kind !== "github" || !plugin.revision) {
       throw new PluginError("Only a plugin from GitHub has updates", 409);
     }
-    const commit = await this.latest(plugin.source.url);
+    if (plugin.marketplace) await this.market.read();
+    const entry = plugin.marketplace ? this.market.approved(id, undefined, plugin) : undefined;
+    if (entry && !this.newerRelease(plugin, entry)) return { current: plugin.revision, latest: null };
+    const url = entry ? this.githubUrl(entry.repository) : plugin.source.url;
+    const commit = entry?.commit ?? await this.latest(url);
     if (commit === plugin.revision.commit) return { current: plugin.revision, latest: null };
     const dest = path.join(this.staging(), randomUUID());
     try {
-      const latest = await this.fetch(plugin.source.url, commit, dest);
+      const latest = await this.fetch(url, commit, dest);
+      if (this.store.get(id)?.installId !== plugin.installId) throw new PluginError("The plugin changed.", 409);
       this.shown.set(id, latest.commit);
       return { current: plugin.revision, latest };
     } finally {
@@ -279,13 +399,45 @@ export class PluginManager {
   async applyUpdate(id: string, commit: string): Promise<PluginSummary> {
     const plugin = this.installed(id);
     if (plugin.source.kind !== "github") throw new PluginError("Only a plugin from GitHub has updates", 409);
-    const url = plugin.source.url;
     if (this.shown.get(id) !== commit) {
       throw new PluginError("Check for updates first, then apply the commit it shows", 409);
     }
-    const prepared = await this.prepare(url, commit, id);
+    if (plugin.marketplace) await this.market.read();
+    const entry = plugin.marketplace ? this.market.approved(id, commit, plugin) : undefined;
+    return this.update(plugin, commit, entry);
+  }
+
+  private async update(plugin: InstalledPlugin, commit: string, entry?: MarketEntry, automatic = false): Promise<PluginSummary> {
+    const { id } = plugin;
+    if (plugin.source.kind !== "github") throw new PluginError("Only a plugin from GitHub has updates", 409);
+    if (entry && !this.newerRelease(plugin, entry)) {
+      throw new PluginError("The marketplace release must be newer than the installed version.", 409);
+    }
+    const url = entry ? this.githubUrl(entry.repository) : plugin.source.url;
+    const check = () => {
+      const current = this.store.get(id);
+      if (!current || current.installId !== plugin.installId || current.directory !== plugin.directory ||
+          current.revision?.commit !== plugin.revision?.commit || JSON.stringify(current.source) !== JSON.stringify(plugin.source)) {
+        throw new PluginError(`${id} changed while the update was downloading`, 409);
+      }
+      if (automatic && (!this.on || !current.enabled || !current.marketplace?.autoUpdate)) {
+        throw new PluginError("Automatic updates were turned off.", 409);
+      }
+      if (this.closing.signal.aborted) throw new PluginError("Gomsoon is closing");
+      return current;
+    };
+    const prepared = await this.prepare(url, commit, id, entry, check);
     try {
-      await this.queue(id, () => this.swap(plugin, prepared));
+      await this.queue(id, async () => {
+        const current = check();
+        if (entry) this.candidates.set(id, entry);
+        try {
+          await this.swap(current, prepared);
+          this.shown.delete(id);
+        } finally {
+          this.candidates.delete(id);
+        }
+      });
     } finally {
       // Gone already when the update went in.
       await rm(prepared.directory, { recursive: true, force: true });
@@ -295,20 +447,19 @@ export class PluginManager {
   }
 
   /**
-   * Puts the downloaded commit in place of the one `before` had. Nothing is saved until the new
+   * Puts the downloaded commit in place of the current one. Nothing is saved until the new
    * version has started, so a failure, a switch turned off or a quit meanwhile keeps the old one.
    */
-  private async swap(before: InstalledPlugin, prepared: Awaited<ReturnType<PluginManager["prepare"]>>): Promise<void> {
-    const { id } = before;
-    const current = this.installed(id);
-    // Removed and added again meanwhile: the update was for something else.
-    if (current.directory !== before.directory || JSON.stringify(current.source) !== JSON.stringify(before.source)) {
-      throw new PluginError(`${id} changed while the update was downloading`, 409);
-    }
+  private async swap(current: InstalledPlugin, prepared: Awaited<ReturnType<PluginManager["prepare"]>>): Promise<void> {
+    const { id } = current;
     const { commit } = prepared.revision;
     if (current.revision?.commit === commit) return;
+    if (prepared.entry) this.market.assertApproved(prepared.entry, prepared.manifest);
     const dest = path.join(this.installedDir(id), commit);
-    const next: InstalledPlugin = { ...current, directory: dest, revision: prepared.revision };
+    const next: InstalledPlugin = {
+      ...current, directory: dest, revision: prepared.revision,
+      ...(prepared.entry && { marketplaceVersion: prepared.entry.version }),
+    };
     const runtime = this.runtime(id);
     // Set before stopping the old copy, so that turning it off meanwhile is heard.
     const loading = new AbortController();
@@ -330,6 +481,7 @@ export class PluginManager {
           throw new PluginError(`The new version did not start, so the old one is kept: ${runtime.error}`);
         }
       }
+      if (prepared.entry) this.market.assertApproved(prepared.entry, prepared.manifest);
       await this.store.put(next);
       runtime.manifest = prepared.manifest;
       kept = true;
@@ -389,41 +541,54 @@ export class PluginManager {
     });
   }
 
-  private async download(repository: string): Promise<InstalledPlugin> {
-    const url = this.options.githubUrl?.(repository) ?? `https://github.com/${repository}.git`;
-    const commit = await this.latest(url);
-    const prepared = await this.prepare(url, commit, null);
+  private githubUrl(repository: string): string {
+    return this.options.githubUrl?.(repository) ?? `https://github.com/${repository}.git`;
+  }
+
+  private async download(repository: string, entry?: MarketEntry, autoUpdate = false): Promise<InstalledPlugin> {
+    // Never stage a replacement over an existing installation whose record could not be read.
+    if (this.store.problem) throw new PluginError(this.store.problem.message, 409);
+    const url = this.githubUrl(repository);
+    const commit = entry?.commit ?? await this.latest(url);
+    const prepared = await this.prepare(url, commit, null, entry);
     const id = prepared.manifest.id;
     return this.queue(id, async () => {
-      if (this.store.get(id)) {
-        await rm(prepared.directory, { recursive: true, force: true });
-        throw new PluginError(`A plugin named ${id} is installed already`, 409);
-      }
+      if (this.store.get(id)) throw new PluginError(`A plugin named ${id} is installed already`, 409);
       const dest = path.join(this.installedDir(id), commit);
       await mkdir(this.installedDir(id), { recursive: true, mode: 0o700 });
+      if (entry) this.market.assertApproved(entry, prepared.manifest);
       await rm(dest, { recursive: true, force: true });
       await rename(prepared.directory, dest);
       const plugin: InstalledPlugin = {
         id,
         source: { kind: "github", repository, url },
+        ...(entry && { marketplace: { autoUpdate, path: entry.path }, marketplaceVersion: entry.version }),
         directory: dest,
         revision: prepared.revision,
         enabled: true,
         installId: randomUUID(),
       };
-      await this.store.put(plugin);
+      try {
+        await this.store.put(plugin);
+      } catch (error) {
+        await rm(dest, { recursive: true, force: true });
+        throw error;
+      }
       this.runtime(id).manifest = prepared.manifest;
       return plugin;
-    });
+    }).finally(() => rm(prepared.directory, { recursive: true, force: true }));
   }
 
   /** Downloads `commit` to the staging folder, checks it and runs its build commands. */
-  private async prepare(url: string, commit: string, expectedId: string | null) {
+  private async prepare(url: string, commit: string, expectedId: string | null, entry?: MarketEntry, check?: () => void) {
     const directory = path.join(this.staging(), randomUUID());
+    const checkout = entry?.path ? directory + "-checkout" : directory;
     let built: string | null = null;
     try {
-      const revision = await this.fetch(url, commit, directory);
+      const revision = await this.fetch(url, commit, checkout);
+      if (entry?.path) await takeSubfolder(checkout, entry.path, directory);
       const manifest = await readManifest(directory);
+      if (entry) this.market.assertApproved(entry, manifest);
       if (expectedId && manifest.id !== expectedId) {
         throw new PluginError(`The new version is the plugin ${manifest.id}, not ${expectedId}`);
       }
@@ -434,15 +599,26 @@ export class PluginManager {
       this.checkVersion(manifest);
       await findEntry(directory);
       built = manifest.id;
-      for (const command of manifest.build) await this.build(manifest.id, command, directory);
+      const setup = async (signal: AbortSignal) => {
+        for (const command of manifest.build) {
+          check?.();
+          if (entry) this.market.assertApproved(entry, manifest);
+          await this.build(manifest.id, command, directory, signal);
+        }
+      };
+      if (entry) await this.market.build(entry, setup);
+      else await setup(this.closing.signal);
+      if (entry && manifest.build.length) this.market.assertApproved(entry, await readManifest(directory));
       // An update that cannot compile must not replace a version that runs.
       if (expectedId) await this.compiles(directory);
-      return { directory, manifest, revision };
+      return { directory, manifest, revision, entry };
     } catch (error) {
       await rm(directory, { recursive: true, force: true });
       // The log of a plugin that never got installed cannot be opened.
       if (built && !this.store.get(built)) this.runtimes.delete(built);
       throw error;
+    } finally {
+      if (checkout !== directory) await rm(checkout, { recursive: true, force: true });
     }
   }
 
@@ -458,11 +634,11 @@ export class PluginManager {
   }
 
   /** Runs one build command in its own process group, so that it can be stopped with what it starts. */
-  private build(id: string, [program, ...args]: string[], cwd: string): Promise<void> {
+  private build(id: string, [program, ...args]: string[], cwd: string, closing: AbortSignal): Promise<void> {
     const log = this.runtime(id).log;
     log.system(`Running ${[program, ...args].join(" ")}`);
-    const closing = this.closing.signal;
-    if (closing.aborted) return Promise.reject(new PluginError("Gomsoon is closing"));
+    const why = () => this.closing.signal.aborted ? "Gomsoon is closing" : "The marketplace withdrew this release";
+    if (closing.aborted) return Promise.reject(new PluginError(why()));
     return new Promise((resolve, reject) => {
       const child = spawn(program!, args, { cwd, env: this.options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
       const pid = child.pid ?? 0;
@@ -488,7 +664,7 @@ export class PluginManager {
         child.stderr.destroy();
       };
       const timer = setTimeout(() => stop("it took longer than 10 minutes"), BUILD_CEILING_MS);
-      const close = () => stop("Gomsoon is closing");
+      const close = () => stop(why());
       closing.addEventListener("abort", close, { once: true });
       trackChildGroup(pid);
       const done = (failure: string | null) => {
@@ -558,6 +734,8 @@ export class PluginManager {
     runtime.error = null;
     this.options.onChange();
     try {
+      const reason = this.blockReason(plugin);
+      if (reason) throw new PluginError(reason, 409);
       const manifest = await readManifest(plugin.directory);
       if (manifest.id !== id) throw new PluginError(`The plugin folder now holds ${manifest.id}, not ${id}`);
       runtime.manifest = manifest;
@@ -567,6 +745,8 @@ export class PluginManager {
       await compilePlugin(entry, plugin.directory, bundle);
       const appEntry = await findAppEntry(plugin.directory);
       runtime.app = appEntry ? appPart(await compileApp(appEntry, plugin.directory)) : null;
+      const release = candidate && this.candidates.get(id);
+      if (release) this.market.assertApproved(release, manifest);
       runtime.log.system("Starting");
       let started: Awaited<ReturnType<typeof PluginProcess.start>> | null = null;
       started = await PluginProcess.start({
@@ -712,6 +892,7 @@ export class PluginManager {
           ? { kind: "folder", path: plugin.source.path }
           : { kind: "github", repository: plugin.source.repository },
       revision: plugin.revision,
+      ...(plugin.marketplace && { marketplace: { ...plugin.marketplace } }),
       requirement: runtime.manifest?.requirement ?? null,
       enabled: plugin.enabled,
       status,

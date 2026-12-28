@@ -1,5 +1,6 @@
 /** One plugin: where it came from, its tools, updating, removing and what it printed. */
 import { useCallback, useEffect, useState } from "react";
+import { MARKET_REPORT } from "@gomsoon/protocol";
 import type { PluginLogEntry, PluginSummary, PluginUpdateCheck } from "@gomsoon/protocol";
 import {
   actOnPlugin,
@@ -7,6 +8,7 @@ import {
   checkPluginUpdate,
   fetchPluginLogs,
   removePlugin,
+  setPluginAutoUpdate,
 } from "../api";
 import { ToggleSwitch } from "../settings/ToggleSwitch";
 import { Dialog } from "./Dialog";
@@ -200,6 +202,28 @@ export function PluginDetail(props: {
         </div>
       )}
       <PluginFacts plugin={plugin} agentToolsOn={props.agentToolsOn} />
+      {plugin.marketplace && (
+        <div className="gm-setting-row">
+          <div>
+            <div className="gm-setting-label">Auto-update this plugin</div>
+            <div className="gm-setting-desc">
+              Install new marketplace versions and run their setup commands automatically on your Mac.
+            </div>
+          </div>
+          <ToggleSwitch
+            label="Auto-update this plugin"
+            checked={plugin.marketplace.autoUpdate}
+            disabled={pending}
+            onChange={next => props.onRun(() => setPluginAutoUpdate(plugin.id, next))}
+          />
+        </div>
+      )}
+      {plugin.marketplace && plugin.revision && (
+        <a className="market-link" target="_blank" rel="noopener noreferrer"
+          href={MARKET_REPORT + "&" + new URLSearchParams({ plugin: plugin.id, commit: plugin.revision.commit })}>
+          Report installed version ↗
+        </a>
+      )}
       <OnThisDevice plugin={plugin} />
       <div className="plg-actions">
         {props.onSettings && (

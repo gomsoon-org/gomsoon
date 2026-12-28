@@ -45,12 +45,20 @@ export const PluginAppPartSchema = z.object({
 });
 export type PluginAppPart = z.infer<typeof PluginAppPartSchema>;
 
+export const PluginMarketplaceSchema = z.object({
+  /** Relative to the repository root, empty at the root. */
+  path: z.string(),
+  autoUpdate: z.boolean(),
+});
+
 export const PluginSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string().nullable(),
   version: z.string().nullable(),
   source: PluginSourceSchema,
+  /** Only marketplace installs follow the reviewed releases of a GitHub repository. */
+  marketplace: PluginMarketplaceSchema.optional(),
   /** The installed commit of a GitHub plugin. */
   revision: PluginCommitSchema.nullable(),
   /** The Gomsoon versions the plugin says it works with. */
@@ -83,6 +91,19 @@ export const InstallPluginRequestSchema = z.object({
   turnOn: z.boolean().default(false),
 });
 export type InstallPluginRequest = z.input<typeof InstallPluginRequestSchema>;
+
+const marketplaceId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+export const InstallMarketplacePluginRequestSchema = z.object({
+  id: marketplaceId,
+  commit: z.string().regex(/^[0-9a-f]{40}$/),
+  turnOn: z.boolean().default(false),
+  autoUpdate: z.boolean().default(false),
+}).strict();
+
+export const SetPluginAutoUpdateRequestSchema = z.object({
+  id: marketplaceId,
+  autoUpdate: z.boolean(),
+}).strict();
 
 export const SetPluginsEnabledRequestSchema = z.object({ enabled: z.boolean() });
 

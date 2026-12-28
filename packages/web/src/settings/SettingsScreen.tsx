@@ -171,6 +171,8 @@ export function SettingsScreen({
   const [mobilePane, setMobilePane] = useState<"list" | "detail">(
     jumpTarget || (nativeMobile && !getActiveRemoteHost()) ? "detail" : "list",
   );
+  // Both settings search and Command Center can jump to the Installed tab.
+  const [pluginJump, setPluginJump] = useState(jumpTarget?.section === "plugins" ? jumpTarget : null);
   const [activeProvider, setActiveProvider] = useState<ProviderId>("claude");
   const [agentTab, setAgentTab] = useState<"custom" | "catalog" | null>(
     getActiveRemoteHost() ? "catalog" : null,
@@ -515,6 +517,11 @@ export function SettingsScreen({
     }) => {
       setSection(target.section);
       setMobilePane("detail");
+      if (target.section === "plugins") {
+        setPluginJump(previous => ({
+          section: "plugins", controlId: target.controlId, nonce: (previous?.nonce ?? 0) + 1,
+        }));
+      }
       if (target.providerId) setActiveProvider(target.providerId);
       // Search results and jumps all point at controls outside the Custom and Catalog tabs.
       if (target.providerId || target.controlId) setAgentTab(null);
@@ -1315,22 +1322,25 @@ export function SettingsScreen({
       </nav>
 
       <main
-        className={`gm-settings-detail${section === "providers" ? " wide" : ""}`}
+        className={`gm-settings-detail${section === "providers" || section === "plugins" ? " wide" : ""}`}
         ref={detailRef}
       >
-        <button
-          type="button"
-          className="gm-ghost-btn gm-settings-mobile-back"
-          onClick={() => setMobilePane("list")}
-        >
-          <ArrowLeftIcon size={14} />
-          <span>Settings</span>
-        </button>
-
-        <header className="gm-settings-head">
-          <h1 className="gm-settings-title">{title}</h1>
-          <p className="gm-settings-sub">{description}</p>
-        </header>
+        {(section !== "plugins" || loading) && (
+          <>
+            <button
+              type="button"
+              className="gm-ghost-btn gm-settings-mobile-back"
+              onClick={() => setMobilePane("list")}
+            >
+              <ArrowLeftIcon size={14} />
+              <span>Settings</span>
+            </button>
+            <header className="gm-settings-head">
+              <h1 className="gm-settings-title">{title}</h1>
+              <p className="gm-settings-sub">{description}</p>
+            </header>
+          </>
+        )}
 
         {loadError && (
           <div className="gm-banner error" role="alert">
@@ -1988,7 +1998,13 @@ export function SettingsScreen({
             {section === "shortcuts" && <ShortcutsSettings />}
 
             {section === "plugins" && (
-              <PluginsSettings revision={pluginsRevision} rowClass={rowClass} jumpTarget={jumpTarget} />
+              <PluginsSettings
+                key={remoteHost?.deviceId ?? "local"}
+                revision={pluginsRevision}
+                rowClass={rowClass}
+                jumpTarget={pluginJump}
+                onMobileBack={() => setMobilePane("list")}
+              />
             )}
 
             {section === "notifications" &&

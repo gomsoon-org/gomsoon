@@ -59,6 +59,8 @@ function resolveWebDistDir(): string | undefined {
 }
 
 function forwardDeepLinkToWindow(window: BrowserWindow, rawUrl: string): void {
+  const plugin = /^gomsoon:\/\/plugin\/([a-z0-9][a-z0-9-]{0,63})$/.exec(rawUrl);
+  if (plugin) return setWindowFragment(window, "#plugin=" + plugin[1]);
   const hashIdx = rawUrl.indexOf("#offer=");
   if (hashIdx < 0) return;
   const fragment = rawUrl.slice(hashIdx);

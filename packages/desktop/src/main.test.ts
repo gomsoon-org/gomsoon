@@ -510,3 +510,11 @@ it("opens a single directory picker for the main app frame only", async () => {
   app.open.mockResolvedValueOnce({ canceled: false, filePaths: ["/some project"] });
   expect(await app.pick(frame)).toBe("/some project");
 });
+
+it("only forwards the marketplace id on a cold launch", async () => {
+  const app = await launch();
+  app.openUrl("gomsoon://plugin/task-bell");
+  await app.ready();
+  app.openUrl("gomsoon://plugin/task-bell?install=true");
+  expect(app.windows[0]!.scripts).toEqual(['window.location.hash = "#plugin=task-bell";']);
+});

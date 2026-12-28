@@ -1,0 +1,82 @@
+name: Marketplace review
+on:
+  issues:
+    types: [opened]
+  schedule:
+    - cron: "27 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Submission or report number. Leave empty to check release tags."
+        type: string
+        required: false
+
+permissions: {}
+
+jobs:
+  review:
+    if: >-
+      github.repository == 'gomsoon-org/gomsoon' && github.ref == 'refs/heads/main' &&
+      vars.MARKET_ENABLED == 'true' &&
+      (github.event_name != 'issues' ||
+       startsWith(github.event.issue.title, '[Plugin submission]') ||
+       startsWith(github.event.issue.title, '[Plugin report]'))
+    permissions:
+      contents: read
+      issues: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      decisions: ${{ steps.review.outputs.decisions }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: marketplace
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - id: review
+        run: node marketplace/review.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MARKET_ISSUE: ${{ github.event.issue.number || inputs.issue }}
+          MARKET_APP_ID: ${{ vars.MARKET_APP_ID }}
+          MARKET_REVIEW_URL: ${{ vars.MARKET_REVIEW_URL }}
+          MARKET_REVIEW_MODEL: ${{ vars.MARKET_REVIEW_MODEL }}
+          MARKET_REVIEW_KEY: ${{ secrets.MARKET_REVIEW_KEY }}
+
+  publish:
+    needs: review
+    if: needs.review.outputs.decisions != ''
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: marketplace-publisher
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: marketplace
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        id: app
+        with:
+          app-id: ${{ vars.MARKET_APP_ID }}
+          private-key: ${{ secrets.MARKET_APP_PRIVATE_KEY }}
+          permission-checks: read
+          permission-statuses: read
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+      - run: node marketplace/publish.mjs
+        env:
+          MARKET_PUBLISH_TOKEN: ${{ steps.app.outputs.token }}
+          MARKET_DECISIONS: ${{ needs.review.outputs.decisions }}

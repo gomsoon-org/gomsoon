@@ -1,0 +1,101 @@
+---
+import { MARKET_REPORT, MARKET_SUBMIT } from "@gomsoon/protocol/marketplace";
+import Bear from "../components/Bear.astro";
+import Base from "../layouts/Base.astro";
+import "../styles/marketplace.css";
+---
+
+<Base
+  title="Plugin marketplace | Gomsoon"
+  description="Browse Gomsoon plugins, preview screens and tools, check the source on GitHub and open a plugin in Gomsoon on Mac or Android."
+>
+  <nav slot="detail-nav" class="wrap" id="plugin-nav" aria-label="Plugin" hidden>
+    <a href="/">Gomsoon</a> / <a href="/plugins/">Plugins</a>
+    <button id="share" type="button" aria-live="polite">Share ↗</button>
+  </nav>
+  <div class="market" id="market">
+    <header class="market-title">
+      <span id="icon" hidden></span>
+      <div>
+        <h1>Plugin marketplace</h1>
+        <p id="byline" hidden></p>
+      </div>
+      <a id="submit" href={MARKET_SUBMIT}>Submit a plugin ↗</a>
+      <a class="button dark" id="open-app" hidden>Open in Gomsoon</a>
+    </header>
+    <input id="share-url" aria-label="Copy plugin link" type="text" readonly hidden />
+    <p role="status" id="notice"></p>
+    <button type="button" id="retry" hidden>Try again</button>
+    <noscript>Turn on JavaScript to load plugins.</noscript>
+    <section id="empty" hidden>
+      <Bear />
+      <h2>No plugins have been published yet.</h2>
+      <p>You can still install a plugin from a local folder or GitHub. If you’re building your own, start with a simple word counter.</p>
+      <a href="/docs/plugin-quickstart/">Build your first plugin →</a>
+    </section>
+    <div id="catalog" hidden>
+      <div class="filters" role="search">
+        <input type="search" aria-label="Search plugins" placeholder="Search plugins" id="query" maxlength="200" />
+        <select id="category" aria-label="Category"><option value="">All categories</option></select>
+      </div>
+      <div id="browse">
+        <section>
+          <header>
+            <h2>Today’s picks</h2>
+            <button type="button" id="more-picks" aria-controls="picks" aria-expanded="false" hidden></button>
+          </header>
+          <ul id="picks"></ul>
+        </section>
+        <section>
+          <header>
+            <h2>Popular</h2>
+            <select id="period" aria-label="Popular plugins by period">
+              <option value="week">7 days</option>
+              <option value="month">30 days</option>
+              <option value="all">All time</option>
+            </select>
+            <small>Install requests</small>
+          </header>
+          <ol id="popular" aria-live="polite"></ol>
+        </section>
+        <div class="recent">
+          <section><header><h2>New</h2></header><ul id="new"></ul></section>
+          <section><header><h2>Recently updated</h2></header><ul id="updated"></ul></section>
+        </div>
+      </div>
+      <section id="filtered" hidden>
+        <header><h2>Results</h2><button type="button" id="clear">Clear filters</button></header>
+        <ul id="results" aria-live="polite"></ul>
+      </section>
+    </div>
+    <article id="detail" hidden>
+      <p id="description"></p>
+      <div id="previews"></div>
+      <div class="facts">
+        <dl>
+          <div><dt>Version</dt><dd id="version"></dd></div>
+          <div><dt>Category</dt><dd id="kind"></dd></div>
+          <div><dt>Install requests</dt><dd id="requests"></dd></div>
+        </dl>
+        <a id="github">GitHub ↗</a>
+      </div>
+      <section id="about">
+        <h2>How it works</h2>
+        <p id="overview"></p>
+      </section>
+      <footer>
+        <a id="source">View source ↗</a>
+        <a id="report" href={MARKET_REPORT}>Report plugin</a>
+      </footer>
+    </article>
+    <aside>
+      <a href="/docs/plugins/">How to install plugins</a>
+      <a href="/download/">Download Gomsoon</a>
+    </aside>
+  </div>
+</Base>
+
+<script>
+  import { loadMarketplace } from "../marketplace";
+  void loadMarketplace();
+</script>

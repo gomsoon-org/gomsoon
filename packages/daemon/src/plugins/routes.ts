@@ -1,8 +1,11 @@
 /** `/api/plugins`, for the app on this computer and for paired devices. */
+import { createHash } from "node:crypto";
 import {
   ApplyPluginUpdateRequestSchema,
+  InstallMarketplacePluginRequestSchema,
   InstallPluginRequestSchema,
   PluginRequestSchema,
+  SetPluginAutoUpdateRequestSchema,
   SetPluginsEnabledRequestSchema,
   type PluginLogEntry,
 } from "@gomsoon/protocol";
@@ -36,6 +39,15 @@ function newest(entries: PluginLogEntry[]): PluginLogEntry[] {
   return entries.slice(from);
 }
 
+// Keep one immutable snapshot per daemon for large catalogs. A newer snapshot
+// invalidates older cursors rather than mixing releases across relay frames.
+const snapshots = new WeakMap<PluginManager, { hash: string; text: string }>();
+const PAGE_SIZE = 128 * 1024;
+function page({ hash, text }: { hash: string; text: string }, offset: number) {
+  const end = offset + PAGE_SIZE;
+  return { chunk: text.slice(offset, end), next: end < text.length ? hash + "/" + end : null };
+}
+
 export async function handlePluginApi(
   plugins: PluginManager,
   method: string,
@@ -57,6 +69,38 @@ export async function handlePluginApi(
     if (pathname === "/api/plugins/enabled" && method === "PUT") {
       const { enabled } = parse(SetPluginsEnabledRequestSchema, await readBody());
       return ok(await plugins.setEnabled(enabled));
+    }
+    if (pathname === "/api/plugins/marketplace" && method === "GET") {
+      const catalog = await plugins.marketplace();
+      const text = JSON.stringify(catalog);
+      if (Buffer.byteLength(text) < 512 * 1024) {
+        snapshots.delete(plugins);
+        return ok(catalog);
+      }
+      const snapshot = { hash: createHash("sha256").update(text).digest("hex"), text };
+      snapshots.set(plugins, snapshot);
+      return ok(page(snapshot, 0));
+    }
+    const cursor = /^\/api\/plugins\/marketplace\/page\/([a-f0-9]{64})\/(\d{1,10})$/.exec(pathname);
+    if (method === "GET" && cursor) {
+      const snapshot = snapshots.get(plugins);
+      const offset = Number(cursor[2]);
+      if (!snapshot || snapshot.hash !== cursor[1] || offset >= snapshot.text.length || offset % PAGE_SIZE) {
+        throw new PluginError("The marketplace changed. Refresh and try again.", 409);
+      }
+      return ok(page(snapshot, offset));
+    }
+    if (pathname === "/api/plugins/marketplace/install" && method === "POST") {
+      const { id, commit, turnOn, autoUpdate } = parse(InstallMarketplacePluginRequestSchema, await readBody());
+      return ok({ plugin: await plugins.installMarketplace(id, commit, turnOn, autoUpdate) }, 201);
+    }
+    if (pathname === "/api/plugins/marketplace/auto-update" && method === "PUT") {
+      const { id, autoUpdate } = parse(SetPluginAutoUpdateRequestSchema, await readBody());
+      return ok({ plugin: await plugins.setAutoUpdate(id, autoUpdate) });
+    }
+    // Older direct installs could already use the catalog's name.
+    if (pathname === "/api/plugins/marketplace/info" && method === "GET") {
+      return ok({ plugin: plugins.get("marketplace") });
     }
     const request = REQUEST.exec(pathname);
     if (request) {
