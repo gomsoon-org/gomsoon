@@ -53,7 +53,34 @@ it("picks such an agent by its name, with the CLI's default model", async () => 
       .click();
   });
   await act(async () => container.querySelector<HTMLButtonElement>(".ws-pick-model")!.click());
+  expect(container.querySelector(".ws-model-panel .ws-panel-head button")?.textContent).toBe("Done");
   await click("Local agent");
   await click("Default model");
   expect(onPick).toHaveBeenCalledWith("acp-picker", { model: null, reasoningEffort: null });
+});
+
+it("applies a permission once and closes without a Done button", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  Element.prototype.scrollIntoView = () => {};
+  const onPickMode = vi.fn();
+  root = createRoot(container);
+  await act(async () => root!.render(
+    <ChatSettings
+      provider="codex"
+      catalogs={[{ ...agent, provider: "codex", accessModes: ["plan", "full"] }]}
+      choice={{ mode: "full" }}
+      leavesRoom={false}
+      modeDisabled={false}
+      onPick={() => {}}
+      onPickMode={onPickMode}
+    />,
+  ));
+  await act(async () => container.querySelector<HTMLButtonElement>(".ws-pick-mode")!.click());
+  const panel = container.querySelector<HTMLDialogElement>("dialog[open]")!;
+  expect(panel.textContent).not.toContain("Done");
+  await act(async () => panel.querySelector<HTMLButtonElement>('[aria-pressed="false"]')!.click());
+  expect(onPickMode).toHaveBeenCalledExactlyOnceWith("plan");
+  expect(panel.open).toBe(false);
 });
