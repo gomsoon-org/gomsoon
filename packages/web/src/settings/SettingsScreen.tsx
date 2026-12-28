@@ -36,6 +36,7 @@ import {
 import { providerName } from "../lib/provider-labels";
 import { catalogProviders } from "../lib/providers";
 import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
+import { CustomAgentsPanel } from "./CustomAgentsPanel";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { LoginItemRow } from "./LoginItemRow";
 import { KeepRunningRow } from "./KeepRunningRow";
@@ -87,6 +88,8 @@ interface SettingsScreenProps {
   /** A pairing link read by the camera. */
   onPairingLink: (uri: string) => void;
   onSessionsImported?: (result: ImportAllActiveSessionsResponse) => Promise<void> | void;
+  /** The provider list changed here, so the chat pickers need the new one. */
+  onProvidersChanged?: (catalogs: ProviderCatalogSnapshot[]) => void;
 }
 
 const PROVIDER_META: Record<
@@ -157,6 +160,7 @@ export function SettingsScreen({
   onOpenCommandCenter,
   onPairingLink,
   onSessionsImported,
+  onProvidersChanged,
   pluginsRevision,
 }: SettingsScreenProps) {
   const nativeMobile = isNativeMobileRuntime();
@@ -167,6 +171,7 @@ export function SettingsScreen({
     jumpTarget || (nativeMobile && !getActiveRemoteHost()) ? "detail" : "list",
   );
   const [activeProvider, setActiveProvider] = useState<ProviderId>("claude");
+  const [customTab, setCustomTab] = useState(false);
   const [cliOpen, setCliOpen] = useState(false);
   // The accounts store only ever holds this machine's accounts, so never show it as a remote host's.
   const remoteHost = getActiveRemoteHost();
@@ -416,6 +421,20 @@ export function SettingsScreen({
     };
   }, [loading, nativeMobile, catalogHost, agyCatalogKey]);
 
+  const refreshProviderList = useCallback(() => {
+    fetchProviders(true).then(
+      (catalogs) => {
+        setProvidersCatalog(catalogs);
+        onProvidersChanged?.(catalogs);
+      },
+      () =>
+        setStatusBanner({
+          kind: "error",
+          text: "The agent was saved, but the provider list did not refresh. Run “Refresh provider model catalogs” from the Command Center.",
+        }),
+    );
+  }, [onProvidersChanged]);
+
   // Clear local-only config/secret/profile form state immediately when switching to or between remote hosts (F9/P2-M8)
   useEffect(() => {
     let first = true;
@@ -493,6 +512,8 @@ export function SettingsScreen({
       setSection(target.section);
       setMobilePane("detail");
       if (target.providerId) setActiveProvider(target.providerId);
+      // Search results and jumps all point at controls outside the Custom tab.
+      if (target.providerId || target.controlId) setCustomTab(false);
       if (!target.controlId) return;
       if (isCliControl(target.controlId)) setCliOpen(true);
       // Revealed by an effect, once the section, tab, and disclosure above are in the DOM.
@@ -1421,7 +1442,15 @@ export function SettingsScreen({
                 store={accountsStore}
                 unavailableReason={accountsUnavailableReason}
                 activeProvider={activeProvider}
-                onSelectProvider={setActiveProvider}
+                onSelectProvider={(provider) => {
+                  setCustomTab(false);
+                  setActiveProvider(provider);
+                }}
+                custom={{
+                  selected: customTab,
+                  content: <CustomAgentsPanel onChanged={refreshProviderList} />,
+                  onSelect: () => setCustomTab(true),
+                }}
                 highlightedControlId={highlightedControlId}
                 cliSettingsNode={renderCliSettings(activeProvider)}
                 cliSummaryBadge={renderCliBadge(activeProvider)}

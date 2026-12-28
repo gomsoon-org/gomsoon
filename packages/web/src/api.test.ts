@@ -170,6 +170,49 @@ describe("sidebar archive", () => {
   });
 });
 
+describe("custom agents", () => {
+  it("leaves out malformed providers without losing other agents", async () => {
+    const { fetchProviders } = await import("./api");
+    const valid = { provider:"acp-9",available:true,enabled:true,binaryPath:null,models:[],discoveredAt:new Date().toISOString() };
+    vi.stubGlobal("fetch",vi.fn().mockResolvedValue(Response.json({providers:[null, valid]})));
+    expect(await fetchProviders()).toEqual([valid]);
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const agent = {
+    id: "acp-9", revision: 3, name: "Local agent", executable: "/opt/bin/agent",
+    args: [], env: { API_TOKEN: null }, enabled: true,
+  };
+
+  it("lists and saves through one path, and learns the agents' names", async () => {
+    const { fetchCustomAgents, saveCustomAgent } = await import("./api");
+    const { providerName } = await import("./lib/provider-labels");
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ agents: [agent] }))
+      .mockResolvedValueOnce(Response.json({ agents: [{ ...agent, name: "Renamed" }] }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await fetchCustomAgents()).toEqual([agent]);
+    expect(providerName("acp-9")).toBe("Local agent");
+    await saveCustomAgent({ ...agent, name: "Renamed" });
+    expect(providerName("acp-9")).toBe("Renamed");
+    expect(fetch.mock.calls[0]![0]).toBe("/api/custom-agents");
+    expect(fetch.mock.calls[1]).toEqual([
+      "/api/custom-agents",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ ...agent, name: "Renamed" }) }),
+    ]);
+  });
+
+  it("takes display names from the provider list", async () => {
+    const { fetchProviderCatalogs } = await import("./api");
+    const { providerName } = await import("./lib/provider-labels");
+    const providers = [{ provider: "acp-7", displayName: "From the host", enabled: true, available: true, binaryPath: null, models: [], discoveredAt: new Date().toISOString() }];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ providers })));
+    await fetchProviderCatalogs();
+    expect(providerName("acp-7")).toBe("From the host");
+  });
+});
+
 it("sends the selected revision for rewind and undo", async () => {
   const { rewindChat } = await import("./api");
   const fetch = vi.fn(async () => Response.json({ session: { revision: 13 } }));
@@ -186,4 +229,27 @@ it("sends the selected revision for rewind and undo", async () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe("resuming a chat after a command change", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([false,true])("only retries with the reviewed version on consent (%s)", async (consent) => {
+    const { sendChatTurn } = await import("./api");
+    const confirm = vi.fn(() => consent);
+    vi.stubGlobal("window", {confirm});
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({error:"command_changed",commandVersion:"revision"}, {status:409}))
+      .mockResolvedValueOnce(Response.json({session:{sessionId:"chat"}}));
+    vi.stubGlobal("fetch",fetch);
+    const turn = sendChatTurn("chat", {prompt:"continue"});
+    if (consent) {
+      await expect(turn).resolves.toMatchObject({sessionId:"chat"});
+      expect(JSON.parse(fetch.mock.calls[1]![1].body)).toEqual({prompt:"continue",confirmedCommand:"revision"});
+    } else {
+      await expect(turn).rejects.toThrow();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
 });

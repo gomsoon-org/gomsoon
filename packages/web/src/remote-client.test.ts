@@ -363,6 +363,7 @@ describe("RemoteRelayClient", () => {
     expect(isLocalOnlyDaemonPath("/api/pairing/offer")).toBe(true);
     expect(isLocalOnlyDaemonPath("/api/relay/status")).toBe(true);
     expect(isLocalOnlyDaemonPath("/api/accounts/claude/policy")).toBe(true);
+    expect(isLocalOnlyDaemonPath("/api/custom-agents")).toBe(true);
     expect(isLocalOnlyDaemonPath("/api/terminals")).toBe(false);
     expect(isLocalOnlyDaemonPath("/api/chat/sessions/s1")).toBe(false);
     expect(isLocalOnlyDaemonPath("/api/workspaces")).toBe(false);

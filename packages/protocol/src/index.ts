@@ -241,6 +241,8 @@ export function offeredModeDetails(provider: AccessProvider): PermissionModeDeta
 }
 
 export const ProviderCatalogSnapshotSchema = z.object({
+  attachmentSupport: z.enum(["none","images","files"]).optional(),
+  displayName: z.string().optional(),
   provider: ChatSessionProviderSchema,
   enabled: z.boolean(),
   available: z.boolean(),
@@ -714,6 +716,7 @@ export const FollowUpActionSchema = z.discriminatedUnion("action", [
 ]);
 export type FollowUpAction = z.infer<typeof FollowUpActionSchema>;
 const sendTurnFields = z.object({
+  confirmedCommand: z.string().uuid().optional(),
   behavior: z.enum(["steer", "queue"]).optional(),
   /** Only for a repository draft. Reject a choice made before a move or another first send. */
   firstFolder: z.object({
@@ -971,6 +974,8 @@ export const ChatSessionStateSchema = z.object({
   pendingProviderHandoff: z.literal(true).optional(),
   provider: ChatSessionProviderSchema,
   /** Host fingerprints for registered providers used by this chat or its queue. */
+  acpModelOption: z.string().optional(),
+  commandVersions: z.record(ChatSessionProviderSchema, z.string().uuid()).optional(),
   providerSources: z.record(ChatSessionProviderSchema, z.string().length(64)).optional(),
   nativeId: z.string().min(1).nullable().optional(),
   /** The account a turn's error is about. Like every account field, it stays on the Mac. */

@@ -648,3 +648,32 @@
   color: var(--gm-muted);
   white-space: nowrap;
 }
+
+/* Custom agents */
+.pa-agent-main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pa-agent-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pa-agent-env {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.pa-agent-add-var {
+  align-self: flex-start;
+}
+
+@media (max-width: 640px) {
+  .pa-agent-env {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -358,3 +358,9 @@ describe("handing a chat to another provider", () => {
     }
   });
 });
+
+it("masks even short configured agent secrets before handing off a message", () => {
+  const input = { priorMessages: [], currentUserPrompt: "Token p4ss", agentSecrets: ["p4ss"] };
+  expect(buildProviderHandoff(input)).not.toContain("p4ss");
+  expect(buildStructuredContextHandoff({...input, partialAssistantText:"", currentTurnToolCalls:[], reason:"session_unavailable"})).not.toContain("p4ss");
+});

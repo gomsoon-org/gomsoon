@@ -18,16 +18,18 @@ export function catalogProviders(
   return [...builtins, ...ids];
 }
 
-/** The providers to offer for a new chat: all but those whose CLI is not installed. */
+/** The providers to offer for a new chat: all but missing CLIs and disabled custom agents. */
 export function installedProviders(
   catalogs: readonly ProviderCatalogSnapshot[],
   selected?: ChatSessionProvider,
 ): readonly ChatSessionProvider[] {
   const providers = catalogProviders(catalogs);
-  const installed = providers.filter(
-    (id) => catalogs.find((c) => c.provider === id)?.error?.code !== "binary_not_found",
-  );
-  const choices = installed.length > 0 ? installed : providers;
+  const installed = providers.filter((id) => {
+    const catalog = catalogs.find((c) => c.provider === id);
+    if (catalog?.error?.code === "binary_not_found") return false;
+    return isBuiltinProvider(id) || Boolean(catalog?.enabled && catalog.available);
+  });
+  const choices = installed.length > 0 ? installed : providers.filter(isBuiltinProvider);
   // Keep a selected extension while reconnecting. The host blocks a missing registration.
   if (selected && !isBuiltinProvider(selected) && !choices.includes(selected)) choices.push(selected);
   return choices;

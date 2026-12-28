@@ -201,8 +201,7 @@ export function ChatTimeline({
   const [dropping, setDropping] = useState(false);
   const { items: attachments, notice } = useAttachmentDrafts(session.sessionId);
   const listOpen = listOpenFor === session.sessionId && attachments.length > 0;
-  const addFiles = (files: File[]) =>
-    attachmentDrafts.add(session.sessionId, files, isDraft ? { deferUpload: true } : undefined);
+
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const { replies, pending: unanswered } = useMemo(() => conversation(session.messages), [session.messages]);
@@ -368,6 +367,15 @@ export function ChatTimeline({
   const switching = held !== null && held.provider !== session.provider;
   const provider = held?.provider ?? session.provider;
   const catalog = catalogs.find((c) => c.provider === provider);
+  const support = catalog?.attachmentSupport ?? (provider.startsWith("acp-") ? "none" : "files");
+  const addFiles = (files: File[]) => {
+    if (support === "none" || (support === "images" && files.some(file => !file.type.startsWith("image/")))) {
+      attachmentDrafts.setNotice(session.sessionId, support === "none"
+        ? "This agent does not accept attachments." : "This agent only accepts images.");
+      return;
+    }
+    attachmentDrafts.add(session.sessionId, files, isDraft ? { deferUpload: true } : undefined);
+  };
   const saved = { ...session, ...pending };
   const seen = { provider: session.provider, mode: saved.mode ?? "auto" };
   const chosen = held ?? saved;
@@ -877,10 +885,11 @@ export function ChatTimeline({
           />
           <div className={`ws-composer-bar${busy ? " busy" : ""}`}>
             <div className="ws-composer-pills">
-              <AttachButton
+              {support !== "none" && <AttachButton
+                imagesOnly={support === "images"}
                 onFiles={addFiles}
                 onNotice={(message) => attachmentDrafts.setNotice(session.sessionId, message)}
-              />
+              />}
               <ChatSettings
                 usageAccount={usageAccount}
                 provider={provider}

@@ -27,6 +27,7 @@ export interface ProviderDiscoveryOptions {
 }
 
 export interface ProviderDiscoveryResult {
+  attachmentSupport?: "none" | "images" | "files";
   binaryPath: string;
   models: ModelDescriptor[];
 }

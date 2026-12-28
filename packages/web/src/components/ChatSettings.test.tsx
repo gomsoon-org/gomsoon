@@ -1,0 +1,59 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ProviderCatalogSnapshot } from "@gomsoon/protocol";
+import { rememberProviderNames } from "../lib/provider-labels";
+import { ChatSettings, usableProviders } from "./ChatSettings";
+
+const agent: ProviderCatalogSnapshot = {
+  provider: "acp-picker",
+  enabled: true,
+  available: true,
+  binaryPath: null,
+  models: [],
+  accessModes: ["ask"],
+  discoveredAt: "2026-12-28T00:00:00.000Z",
+};
+
+const container = document.createElement("div");
+let root: ReturnType<typeof createRoot> | undefined;
+afterEach(() => {
+  act(() => root?.unmount());
+  vi.unstubAllGlobals();
+});
+
+it("offers a usable agent that lists no models, but not a disabled one", () => {
+  expect(usableProviders([agent], "claude")).toContain("acp-picker");
+  expect(usableProviders([{ ...agent, enabled: false }], "claude")).not.toContain("acp-picker");
+});
+
+it("picks such an agent by its name, with the CLI's default model", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  Element.prototype.scrollIntoView = () => {};
+  rememberProviderNames([{ provider: "acp-picker", displayName: "Local agent" }]);
+  const onPick = vi.fn();
+  root = createRoot(container);
+  await act(async () => root!.render(
+    <ChatSettings
+      provider="claude"
+      catalogs={[agent]}
+      choice={{ mode: "ask" }}
+      leavesRoom={false}
+      modeDisabled={false}
+      onPick={onPick}
+      onPickMode={() => {}}
+    />,
+  ));
+  const click = (text: string) => act(async () => {
+    // Only the panel's own rows: the button under the message box can read the same.
+    [...container.querySelectorAll<HTMLButtonElement>(".ws-panel-item")]
+      .find((el) => el.textContent?.includes(text))!
+      .click();
+  });
+  await act(async () => container.querySelector<HTMLButtonElement>(".ws-pick-model")!.click());
+  await click("Local agent");
+  await click("Default model");
+  expect(onPick).toHaveBeenCalledWith("acp-picker", { model: null, reasoningEffort: null });
+});

@@ -14,6 +14,7 @@ type ViewProps = Pick<
   | "cliOpen"
   | "onCliOpenChange"
   | "onSelectProvider"
+  | "custom"
 >;
 
 const NO_ACCOUNTS = createEmptyAccountsState();

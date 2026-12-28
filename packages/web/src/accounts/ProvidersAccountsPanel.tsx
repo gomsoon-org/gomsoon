@@ -81,6 +81,8 @@ export interface ProvidersAccountsPanelProps {
   cliOpen: boolean;
   onCliOpenChange: (open: boolean) => void;
   onSelectProvider: (provider: ProviderId) => void;
+  /** The tab for the user's own agents. Never shown away from this Mac. */
+  custom?: { selected: boolean; content: ReactNode; onSelect: () => void };
   onUpdatePolicy: (provider: ProviderId, patch: Partial<ProviderAccountPolicy>) => Result;
   onReorder: (provider: ProviderId, orderedIds: string[]) => Result;
   onToggleEnabled: (provider: ProviderId, accountId: string, enabled: boolean) => Result;
@@ -159,6 +161,17 @@ export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
       </button>
     </div>
   );
+
+  if (props.custom?.selected && props.unavailableReason === null) {
+    return (
+      <div>
+        <ProviderTabs {...props} />
+        <div role="tabpanel" id="pa-tabpanel" aria-labelledby="pa-tab-custom">
+          {props.custom.content}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -349,12 +362,21 @@ function ProviderTabs({
   unavailableReason,
   nowMs,
   onSelectProvider,
+  custom,
 }: ProvidersAccountsPanelProps) {
-  const tabRefs = useRef<Partial<Record<ProviderId, HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<ProviderId | "custom", HTMLButtonElement | null>>>({});
+  const own = unavailableReason === null ? custom : undefined;
+  const ids: (ProviderId | "custom")[] = own ? [...CHAT_PROVIDER_IDS, "custom"] : [...CHAT_PROVIDER_IDS];
+  const selectedId = own?.selected ? "custom" : activeProvider;
+
+  const select = (id: ProviderId | "custom") => {
+    if (id === "custom") own?.onSelect();
+    else onSelectProvider(id);
+  };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    const current = CHAT_PROVIDER_IDS.indexOf(activeProvider);
-    const last = CHAT_PROVIDER_IDS.length - 1;
+    const current = ids.indexOf(selectedId);
+    const last = ids.length - 1;
     const target = {
       ArrowRight: current === last ? 0 : current + 1,
       ArrowLeft: current === 0 ? last : current - 1,
@@ -363,8 +385,8 @@ function ProviderTabs({
     }[event.key];
     if (target === undefined) return;
     event.preventDefault();
-    const next = CHAT_PROVIDER_IDS[target]!;
-    onSelectProvider(next);
+    const next = ids[target]!;
+    select(next);
     tabRefs.current[next]?.focus();
   };
 
@@ -374,7 +396,7 @@ function ProviderTabs({
         const accounts = accountsState.providers[id].accounts;
         const usable = accounts.filter((account) => isAccountUsable(account, nowMs)).length;
         const controlId = `ctrl-providers-tab-${id}`;
-        const selected = id === activeProvider;
+        const selected = id === selectedId;
         return (
           <button
             key={id}
@@ -408,6 +430,23 @@ function ProviderTabs({
           </button>
         );
       })}
+      {own && (
+        <button
+          ref={(node) => {
+            tabRefs.current.custom = node;
+          }}
+          type="button"
+          role="tab"
+          id="pa-tab-custom"
+          aria-selected={own.selected}
+          aria-controls="pa-tabpanel"
+          tabIndex={own.selected ? 0 : -1}
+          className="pa-tab"
+          onClick={own.onSelect}
+        >
+          <span>Custom</span>
+        </button>
+      )}
     </div>
   );
 }

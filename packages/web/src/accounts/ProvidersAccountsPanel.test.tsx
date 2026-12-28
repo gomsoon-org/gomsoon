@@ -109,9 +109,11 @@ function renderPanel(overrides?: {
   error?: string | null;
   unavailableReason?: string | null;
   cliSettingsNode?: ReactNode;
+  custom?: { selected: boolean; content: ReactNode; onSelect: () => void };
 }) {
   return renderToStaticMarkup(
     <ProvidersAccountsPanel
+      custom={overrides?.custom}
       accountsState={buildSampleState()}
       onboardingSessions={overrides?.onboardingSessions ?? []}
       activeProvider={overrides?.activeProvider ?? "claude"}
@@ -251,5 +253,33 @@ describe("ProvidersAccountsPanel rendering", () => {
       error: "Managing provider accounts is restricted to local loopback clients",
     });
     expect(errHtml).toContain("restricted to local loopback clients");
+  });
+});
+
+describe("Custom agents tab", () => {
+  const custom = { selected: false, content: <p>custom agents here</p>, onSelect: vi.fn() };
+  const tabs = (html: string) => [...html.matchAll(/id="pa-tab-([a-z]+)"/g)].map((match) => match[1]);
+
+  it("follows the provider tabs and shows only its own content when selected", () => {
+    const closed = renderPanel({ custom });
+    expect(tabs(closed)).toEqual(["claude", "codex", "antigravity", "gemini", "custom"]);
+    expect(closed).not.toContain("custom agents here");
+
+    const html = renderPanel({ custom: { ...custom, selected: true } });
+    expect(html).toContain("custom agents here");
+    expect(html).not.toContain("Claude Max");
+    expect(html).not.toContain("CLI slot");
+    expect(html.match(/<button[^>]*aria-selected="true"[^>]*>/g)).toEqual([
+      expect.stringContaining('id="pa-tab-custom"'),
+    ]);
+  });
+
+  it("is absent away from the host", () => {
+    const html = renderPanel({
+      custom: { ...custom, selected: true },
+      unavailableReason: "Managed on your Mac.",
+    });
+    expect(tabs(html)).not.toContain("custom");
+    expect(html).not.toContain("custom agents here");
   });
 });
