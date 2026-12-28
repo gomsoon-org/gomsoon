@@ -525,3 +525,60 @@ it("shows permissions on an unopened chat without outrunning transcript hydratio
   expect(state["chat-1"]?.revision).toBe(7);
   expect(state["chat-1"]?.pendingPermissions).toHaveLength(0);
 });
+
+it("applies chat_thought and chat_plan updates onto the target assistant message", () => {
+  let state = mergeNewerSessionSnapshot(
+    {},
+    makeSession({
+      sessionId: "chat-1",
+      revision: 1,
+      status: "running",
+      messages: [
+        {
+          id: "a1",
+          role: "assistant",
+          text: "",
+          timestamp: "2026-12-22T10:00:00.000Z",
+          streaming: true,
+          toolCalls: [],
+        },
+      ],
+    }),
+  );
+
+  state = applyChatWsEvent(state, {
+    type: "chat_thought",
+    sessionId: "chat-1",
+    turnId: "turn-1",
+    messageId: "a1",
+    thought: { id: "th-1", text: "First idea", done: false },
+    revision: 2,
+  });
+  state = applyChatWsEvent(state, {
+    type: "chat_thought",
+    sessionId: "chat-1",
+    turnId: "turn-1",
+    messageId: "a1",
+    thought: { id: "th-1", text: "First idea refined", done: true },
+    revision: 3,
+  });
+  state = applyChatWsEvent(state, {
+    type: "chat_plan",
+    sessionId: "chat-1",
+    turnId: "turn-1",
+    messageId: "a1",
+    plan: {
+      entries: [
+        { content: "Inspect logs", status: "completed" },
+        { content: "Fix parser", status: "in_progress" },
+      ],
+    },
+    revision: 4,
+  });
+
+  expect(state["chat-1"]?.revision).toBe(4);
+  expect(state["chat-1"]?.messages[0]?.thoughts).toEqual([
+    { id: "th-1", text: "First idea refined", done: true },
+  ]);
+  expect(state["chat-1"]?.messages[0]?.plan?.entries).toHaveLength(2);
+});

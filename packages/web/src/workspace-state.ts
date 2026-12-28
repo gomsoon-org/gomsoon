@@ -1,7 +1,9 @@
 import type {
+  ChatPlan,
   ChatSessionProvider,
   ChatSessionState,
   ChatSessionStatus,
+  ChatThought,
   ChatToolCall,
   ImportedSessionRecord,
   PermissionDecision,
@@ -34,6 +36,22 @@ export type ChatWsEvent =
       turnId: string;
       messageId: string;
       toolCall: ChatToolCall;
+      revision?: number;
+    }
+  | {
+      type: "chat_thought";
+      sessionId: string;
+      turnId: string;
+      messageId: string;
+      thought: ChatThought;
+      revision?: number;
+    }
+  | {
+      type: "chat_plan";
+      sessionId: string;
+      turnId: string;
+      messageId: string;
+      plan: ChatPlan;
       revision?: number;
     }
   | { type: "chat_permission_requested"; permission: PermissionRequest; revision?: number }
@@ -294,6 +312,37 @@ export function applyChatWsEvent(
           : m.toolCalls.map((t, i) => (i === idx ? { ...t, ...event.toolCall } : t));
       return { ...m, toolCalls };
     });
+    return {
+      ...prev,
+      [sess.sessionId]: { ...sess, revision: nextRevision, messages },
+    };
+  }
+  if (event.type === "chat_thought") {
+    if (!sess.messages.some((m) => m.id === event.messageId)) {
+      return prev;
+    }
+    const messages = sess.messages.map((m) => {
+      if (m.id !== event.messageId) return m;
+      const existing = m.thoughts ?? [];
+      const idx = existing.findIndex((t) => t.id === event.thought.id);
+      const thoughts =
+        idx === -1
+          ? [...existing, event.thought]
+          : existing.map((t, i) => (i === idx ? { ...t, ...event.thought } : t));
+      return { ...m, thoughts };
+    });
+    return {
+      ...prev,
+      [sess.sessionId]: { ...sess, revision: nextRevision, messages },
+    };
+  }
+  if (event.type === "chat_plan") {
+    if (!sess.messages.some((m) => m.id === event.messageId)) {
+      return prev;
+    }
+    const messages = sess.messages.map((m) =>
+      m.id === event.messageId ? { ...m, plan: event.plan } : m,
+    );
     return {
       ...prev,
       [sess.sessionId]: { ...sess, revision: nextRevision, messages },

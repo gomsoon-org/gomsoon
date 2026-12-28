@@ -3244,6 +3244,156 @@ dialog.gm-dialog[open] {
 .ws-activity > summary:hover { color: var(--gm-accent-ink); }
 .ws-activity .ws-tool-card + .ws-tool-card { margin-top: 4px; }
 .ws-tool-list > .ws-tool-card .ws-tool-status { color: #fca5a5; }
+.ws-tool-card.running {
+  border-color: color-mix(in srgb, #e09f3e 50%, var(--gm-border));
+  background: color-mix(in srgb, #e09f3e 6%, var(--gm-surface));
+}
+.ws-tool-card.error {
+  border-color: color-mix(in srgb, #ef4444 45%, var(--gm-border));
+  background: color-mix(in srgb, #ef4444 6%, var(--gm-surface));
+}
+.ws-tool-card.error .ws-tool-status { color: #fca5a5; }
+.ws-tool-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  flex: none;
+  line-height: 1.4;
+}
+.ws-tool-badge.kind-command { background: rgba(96, 165, 250, 0.16); color: #93c5fd; }
+.ws-tool-badge.kind-edit { background: rgba(16, 163, 127, 0.18); color: #6ee7b7; }
+.ws-tool-badge.kind-read { background: rgba(156, 163, 175, 0.14); color: #d4d4d8; }
+.ws-tool-badge.kind-search { background: rgba(192, 132, 252, 0.16); color: #d8b4fe; }
+.ws-tool-badge.kind-subagent { background: rgba(224, 159, 62, 0.16); color: #fcd34d; }
+.ws-tool-badge.kind-plan { background: rgba(224, 159, 62, 0.16); color: #fcd34d; }
+
+.ws-live-banner {
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 10px;
+  background: var(--gm-surface);
+  padding: 9px 11px;
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ws-live-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--gm-ink);
+}
+.ws-live-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.ws-live-title span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-live-count {
+  font-size: 11px;
+  color: var(--gm-muted);
+  flex: none;
+}
+
+.ws-thought-pill {
+  border: 1px solid var(--gm-border);
+  border-radius: 8px;
+  background: var(--gm-surface);
+  margin: 4px 0;
+  overflow: hidden;
+}
+.ws-thought-pill > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--gm-ink-soft);
+}
+.ws-thought-pill > summary::-webkit-details-marker { display: none; }
+.ws-thought-pill > summary::before { content: "▸"; }
+.ws-thought-pill[open] > summary::before { content: "▾"; }
+.ws-thought-pill > summary:hover { color: var(--gm-accent-ink); }
+.ws-thought-body {
+  border-top: 1px solid var(--gm-border);
+  padding: 8px 10px;
+  background: var(--gm-surface-deep);
+  font-size: 12px;
+  color: var(--gm-ink-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ws-thought-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+}
+
+.ws-plan-card {
+  border: 1px solid var(--gm-border);
+  border-radius: 9px;
+  background: var(--gm-surface);
+  padding: 9px 11px;
+  margin: 6px 0;
+}
+.ws-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gm-ink-soft);
+  margin-bottom: 6px;
+}
+.ws-plan-count {
+  font-size: 11px;
+  color: var(--gm-muted);
+}
+.ws-plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ws-plan-item {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--gm-ink-soft);
+  line-height: 1.45;
+}
+.ws-plan-item.completed {
+  color: var(--gm-muted);
+  text-decoration: line-through;
+}
+.ws-plan-item.in_progress {
+  color: var(--gm-ink);
+  font-weight: 600;
+}
+.ws-plan-item.failed { color: #fca5a5; }
+.ws-plan-item.skipped { color: var(--gm-muted); }
+.ws-plan-icon {
+  flex: none;
+  width: 12px;
+  text-align: center;
+  font-size: 11px;
+}
 .ws-composer-wrap > * { flex: none; width: 100%; }
 .ws-composer-wrap > .ws-composer-box { flex: 0 1 auto; min-height: 0; }
 .ws-composer-wrap .ws-perm-stack { max-height: 34dvh; overflow-y: auto; }
