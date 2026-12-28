@@ -6,7 +6,7 @@ import {
   type SidebarWorkspaceSort,
   type WorkspaceSummary,
 } from "@gomsoon/protocol";
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   ArchiveIcon,
   CheckIcon,
@@ -71,7 +71,7 @@ function positionMenu(menu: HTMLDivElement | null) {
 }
 
 export function Sidebar({
-  controller,
+  controller, revealProject, onProjectRevealed,
   archivePanel,
   onToggleArchive,
   onSelectWorkspace,
@@ -100,6 +100,8 @@ export function Sidebar({
   onCloseMobile,
 }: {
   controller: SidebarSyncController;
+  revealProject?: string | null;
+  onProjectRevealed?: () => void;
   archivePanel?: ReactNode;
   onToggleArchive?: () => void;
   onSelectWorkspace?: (workspaceId: string) => void;
@@ -147,6 +149,28 @@ export function Sidebar({
     setOpenRowMenu(null);
   });
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set());
+  const revealTarget = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!revealProject) return;
+    if (collapsedProjects.has(revealProject)) {
+      const expanded = new Set(collapsedProjects);
+      expanded.delete(revealProject);
+      setCollapsedProjects(expanded);
+      return;
+    }
+    const button = revealTarget.current;
+    if (button) {
+      button.focus({preventScroll: true});
+      button.scrollIntoView({block: "center", behavior: "instant"});
+      const color = "color-mix(in srgb, var(--gm-success) 22%, transparent)";
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      button.parentElement?.animate(
+        {backgroundColor: [color, color, reduced ? color : "transparent"]},
+        {duration: 1100},
+      );
+    }
+    onProjectRevealed?.();
+  }, [revealProject, collapsedProjects, onProjectRevealed]);
   const headerRef = useRef<HTMLDivElement>(null);
 
   const { sidebarState, projected, connectionStatus, isSaving, errorMessage } = controller;
@@ -591,6 +615,7 @@ export function Sidebar({
           <button
             type="button"
             className="sb-project-toggle"
+            ref={revealProject === id ? revealTarget : undefined}
             aria-expanded={!collapsed}
             onClick={() => toggleProjectCollapsed(id)}
           >
@@ -937,6 +962,7 @@ export function Sidebar({
                         <button
                           type="button"
                           className="sb-project-toggle"
+                          ref={revealProject === project.id ? revealTarget : undefined}
                           aria-expanded={!collapsed}
                           onClick={() => toggleProjectCollapsed(project.id)}
                         >
