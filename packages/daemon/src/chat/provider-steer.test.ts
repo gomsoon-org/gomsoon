@@ -84,7 +84,15 @@ lines.on("line", (line) => {
   if (msg.method !== "turn/steer") return;
   const steered = msg.params.input[0].text;
   const refuse = (code) => say({ id: msg.id, error: { code, message: "no" } });
-  if (steered === "accept") {
+  if (steered === "review completed" || steered === "review failed" || steered === "old turn") {
+    const threadId = steered === "old turn" ? "thread-1" : "reviewer";
+    const turnId = steered === "old turn" ? "previous" : "review";
+    const status = steered === "review failed" ? "failed" : "completed";
+    say({ method: "item/started", params: { threadId, turnId, item: { type: "commandExecution", id: "cmd" } } });
+    say({ method: "item/agentMessage/delta", params: { threadId, turnId, delta: "Reviewer only" } });
+    say({ method: "turn/completed", params: { threadId, turn: { id: turnId, status } } });
+    say({ id: msg.id, result: { turnId: "turn-1" } });
+  } else if (steered === "accept") {
     say({ id: msg.id, result: { turnId: "turn-1" } });
     say({ method: "item/started", params: { item: { type: "userMessage", id: "u2" } } });
     delta("Heard.");
@@ -235,6 +243,22 @@ describe("steering a running Claude turn", () => {
 });
 
 describe("steering a running Codex turn", () => {
+  it.each(["review completed", "review failed", "old turn"])(
+    "keeps the parent running and its transcript separate after %s",
+    async (event) => {
+      const t = await running("codex");
+      await vi.waitFor(() => expect(t.run.steer).toBeDefined());
+      const steer = t.run.steer!;
+      await expect(steer(event)).resolves.toBe("accepted");
+      expect(t.reply()).toBe("Working.");
+      expect(t.session().messages.at(-1)?.toolCalls).toEqual([]);
+      await expect(steer("accept")).resolves.toBe("accepted");
+      await t.idle();
+      expect(t.reply()).toBe("Working.\n\nHeard.");
+      expect(t.session().status).toBe("idle");
+    },
+  );
+
   it("sends turn/steer for the running turn", async () => {
     const t = await running("codex");
     await vi.waitFor(() => expect(t.run.steer).toBeDefined());
