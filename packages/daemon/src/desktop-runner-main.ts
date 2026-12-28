@@ -105,6 +105,7 @@ if (teamResources && teamCache) {
 
 const host = createDesktopBridgeHost();
 const daemon = await startDaemon({
+  checkCliUpdates: true,
   homeDir,
   staticDir,
   appVersion,

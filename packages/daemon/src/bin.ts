@@ -5,6 +5,7 @@ const portEnv = process.env["GOMSOON_PORT"];
 const port = portEnv ? Number(portEnv) : undefined;
 
 const daemon = await startDaemon({
+  checkCliUpdates: true,
   config: port !== undefined ? { port } : undefined,
 });
 

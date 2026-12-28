@@ -3,7 +3,7 @@ import { museFixture } from "../chat/muse-fixture.js";
 import { cursorFixture, registeredFixture } from "../chat/registered-fixture.js";
 import { execFileSync } from "node:child_process";
 import { createDecipheriv, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { symlink, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -350,6 +350,52 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     const desktop = await fetch(`http://127.0.0.1:${daemon.port}${chat}`);
     expect((await desktop.text()).match(/Contents of this folder/g)).toHaveLength(2);
     client.channel.close();
+  });
+
+  it("shares a paired phone update with the Mac without accepting launch arguments", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-update-"));
+    tempDirs.push(root);
+    const bin = join(root, ".local/bin");
+    const versions = join(root, ".local/share/claude/versions");
+    await mkdir(bin, { recursive: true });
+    await mkdir(versions, { recursive: true });
+    await writeFile(join(versions, "1.0.0"), '#!/bin/sh\n[ "$1" = update ] || exit 1\n/bin/ln -sf "$HOME/.local/share/claude/versions/1.1.0" "$HOME/.local/bin/claude"\n', { mode: 0o755 });
+    await writeFile(join(versions, "1.1.0"), "#!/bin/sh\necho 1.1.0\n", { mode: 0o755 });
+    await symlink(join(versions, "1.0.0"), join(bin, "claude"));
+    relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    daemon = await startDaemon({
+      homeDir: join(root, "home"), baseEnv: { PATH: bin, HOME: root },
+      config: { host: "127.0.0.1", port: 0, relayUrl: `ws://${relay.host}:${relay.port}/relay` },
+      autoDiscoverDefaultAccounts: false,
+    });
+    const offer = parsePairingUri(daemon.createPairingOffer().uri);
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+    const client = await connectEncryptedClient(offer);
+    const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+    const original = globalThis.fetch;
+    const lookup = vi.spyOn(globalThis,"fetch").mockImplementation((url, init) =>
+      String(url) === "https://downloads.claude.ai/claude-code-releases/latest"
+        ? Promise.resolve(new Response("1.1.0")) : original(url,init));
+    try {
+      await send({ type:"pair_redeem",inviteToken:offer.inviteToken,deviceName:"Phone" });
+      await client.waitForMessage(m=>m.type==="auth_ok");
+      const path = "/api/cli-updates";
+      const local = `http://127.0.0.1:${daemon.port}${path}`;
+      expect((await (await fetch(local)).json()).items).toContainEqual(expect.objectContaining({provider:"claude",status:"available"}));
+      for(const [id,body,expected] of [
+        ["reject",{version:"1.1.0",args:["ignored"]},400],
+        ["install",{version:"1.1.0"},200],
+      ] as const){
+        await send({type:"rpc_request",id,method:"POST",path:path+"/claude",body});
+        const result=await client.waitForMessage(m=>m.type==="rpc_response"&&m.id===id);
+        expect(result.status).toBe(expected);
+      }
+      await vi.waitFor(async()=>expect((await (await fetch(local)).json()).items).toContainEqual(
+        expect.objectContaining({provider:"claude",status:"updated",installed:"1.1.0"})));
+    } finally {
+      lookup.mockRestore();
+      client.channel.close();
+    }
   });
 
   it("adds a catalog ID once across desktop and phone, launches and reconnects disabled", async () => {
