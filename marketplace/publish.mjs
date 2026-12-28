@@ -16,6 +16,7 @@ const stages = {
   ownership: "Public repository ownership could not be verified.",
   release: "The release tag or its history could not be verified.",
   source: "Check the source tree, manifest, version, media and plugin ID.",
+  quota: "No review slot is available. Retry this issue after the limit resets or the quota service recovers.",
   review: "The review was unavailable or inconclusive.",
   size: "The listing and setup commands exceed the automatic publication limit.",
 };

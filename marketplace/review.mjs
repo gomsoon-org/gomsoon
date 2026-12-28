@@ -18,13 +18,19 @@ Use "malicious" only for clearly harmful behavior proven by code, with reason "u
 "unauthorized-changes" or "hidden-code", "file" (exact source path) and "quote" (an exact excerpt of
 12 to 512 characters containing the harmful behavior in executable code). Never infer intent from votes.`;
 
-export function modelReviewer({ MARKET_REVIEW_URL: url, MARKET_REVIEW_KEY: key, MARKET_REVIEW_MODEL: model }) {
+class QuotaUnavailable extends Error {}
+
+export function modelReviewer({ MARKET_REVIEW_URL: url, MARKET_REVIEW_KEY: key, MARKET_REVIEW_MODEL: model, MARKET_QUOTA_KEY: quota }) {
   return async ({ images, ...input }) => {
     check(url && model && key);
     const content = [{ type: "text", text: JSON.stringify(input) }];
     for (const [name, data] of Object.entries(images)) {
       content.push({ type: "text", text: name }, { type: "image_url", image_url: { url: data } });
     }
+    // Reserve immediately before each paid attempt, including independent rechecks.
+    // No submitted code, issue data or provider credential goes to the ledger.
+    const slot = await json("https://gomsoon.com/api/marketplace/review-slot", quota, {}).catch(() => null);
+    if (slot?.granted !== true) throw new QuotaUnavailable();
     const response = await json(url, key, {
       model, response_format: { type: "json_object" },
       messages: [{ role: "system", content: policy }, { role: "user", content }],
@@ -133,8 +139,8 @@ async function examine(state, options, issue, repo, path, tag, evidence) {
     // A second assessment never sees the first answer, allegations, issue metadata or reactions.
     check(Object.hasOwn(reasons, result) && await verdict(review, input) === result);
     return { issue, action: "block", id, commit, reason: result };
-  } catch {
-    return { issue, action: "hold", stage: "review" };
+  } catch (error) {
+    return { issue, action: "hold", stage: error instanceof QuotaUnavailable ? "quota" : "review" };
   }
 }
 
@@ -188,6 +194,8 @@ export async function inspectUpdates(state, options) {
       if (!candidate) continue;
       stage = "source";
       const plan = await examine(state, options, row.issue, repo, row.path, candidate);
+      // Leave the tag eligible for the next scan instead of marking it reviewed.
+      if (plan.stage === "quota") break;
       plans.push({ ...plan, candidate: candidate.commit });
     } catch {
       plans.push({ action: "hold", issue: row.issue, stage, candidate: candidate?.commit });
