@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.82",
+    date: "2026-12-29",
+    summary: "See more of the conversation when you chat on a phone.",
+    changes: [
+      "One compact header on phones, with a menu for Diff, Terminal, search, account and team access.",
+      "Model, permission, context and send controls share one row under the message.",
+      "Queue and Steer appear only when there is a message to send.",
+    ],
+  },
+  {
     version: "0.1.81",
     date: "2026-12-29",
     summary: "Persist unsent prompt drafts across restarts, show live thoughts and plans in the chat timeline, and share home with extra Antigravity logins.",
