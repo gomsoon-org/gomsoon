@@ -69,10 +69,12 @@ describe.runIf(process.env.GOMSOON_TEST_GUEST === "1")("removing a member whose 
       setups: () => [],
       runtime: {
         // Writes a marker in the run's VM and then stays, as a turn that is still going.
-        runProvider: async function* (guest) {
-          wrote({ guest, code: await guest.exec(["sh", "-c", "echo partial > marker"]) });
-          await released;
-          yield "late";
+        providers: {
+          codex: async function* (guest) {
+            wrote({ guest, code: await guest.exec(["sh", "-c", "echo partial > marker"]) });
+            await released;
+            yield "late";
+          },
         },
       },
     });

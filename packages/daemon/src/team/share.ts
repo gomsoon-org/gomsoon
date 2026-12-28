@@ -101,7 +101,7 @@ interface Scope {
    * `id` is which folder each was. A tree that had gone by then has none and stays closed.
    * `below` marks one whose workspace is the whole checkout around it.
    */
-  trees: { tree: string; folder: string; spelled: string; id?: string; below?: boolean }[];
+  trees: { tree: string; folder: string; spelled: string; id?: string; birth?: string; below?: boolean }[];
   /** Folders it was not given, and the folders each came from. */
   withheld?: { folder: string; origins: Origin[] }[];
   /** Written before the share's record was, and not yet seen to have one. */
@@ -126,14 +126,16 @@ const real = (path: string): string => {
   }
 };
 
-const identity = (path: string): string | undefined => {
+const folderIdentity = (path: string) => {
   try {
     const found = statSync(path, { bigint: true });
-    return `${found.dev}:${found.ino}`;
+    return { id: `${found.dev}:${found.ino}`, birth: String(found.birthtimeNs) };
   } catch {
     return undefined;
   }
 };
+
+const identity = (path: string) => folderIdentity(path)?.id;
 
 const same = (a: string, b: string): boolean => a === b || (identity(a) !== undefined && identity(a) === identity(b));
 
@@ -230,9 +232,9 @@ export function createSharing(host: SharingHost) {
   function register(share: string, tree: string, folder: string): Promise<void> {
     return listed(async () => {
       const scope = scopes.find((found) => found.share === share);
-      const id = identity(folder);
-      if (!scope || !id) throw new TeamError("failed");
-      const made = { tree, folder, spelled: folder, id, ...(scope.rel ? { below: true } : {}) };
+      const found = folderIdentity(folder);
+      if (!scope || !found) throw new TeamError("failed");
+      const made = { tree, folder, spelled: folder, ...found, ...(scope.rel ? { below: true } : {}) };
       const next = [...scope.trees.filter((found) => found.tree !== tree), made];
       const withheld = scope.withheld?.filter((found) => found.folder !== folder);
       const changed = { ...scope, trees: next, withheld };
@@ -431,13 +433,15 @@ export function createSharing(host: SharingHost) {
     if (approved?.below && (real(folder) !== folder || !inside(listedAt, folder))) return undefined;
     // Its removal is under way, and may yet be refused.
     if (host.trees?.removing(folder)) throw new TeamError("unavailable");
-    const id = identity(folder);
-    if (!id || (scope.repository !== null && identity(scope.repository) !== scope.repositoryId)) return undefined;
+    const found = folderIdentity(folder);
+    if (!found || (scope.repository !== null && identity(scope.repository) !== scope.repositoryId)) return undefined;
     // Nothing but the very folder that was agreed to or checked.
-    if (approved?.id !== id) return undefined;
+    if (approved?.id !== found.id) return undefined;
+    // The filesystem may reuse the inode after removal. Older records only have the ID.
+    if (approved.birth !== undefined && approved.birth !== found.birth) return undefined;
     if (scope.repository !== null && !isWorktreeOf(folder, scope)) return undefined;
-    const [dev = "", ino = ""] = id.split(":");
-    return { path: folder, dev, ino };
+    const [dev = "", ino = ""] = found.id.split(":");
+    return { path: folder, dev, ino, birth: found.birth };
   }
 
   /** What sharing `project` would take in, looked up fresh from the host's own records. */
@@ -537,7 +541,10 @@ export function createSharing(host: SharingHost) {
     // The folders that were looked through are the ones that will stay open.
     for (const tree of scope.trees) {
       const seen = surveys.find((survey) => survey.tree === tree.tree);
-      if (seen) tree.id = `${seen.dev}:${seen.ino}`;
+      if (seen) {
+        tree.id = `${seen.dev}:${seen.ino}`;
+        tree.birth = seen.birth;
+      }
     }
     // Read once: what the owner is shown of these records is what is shared from them.
     const records: (HistoryChat & { sent: string })[] = [];
