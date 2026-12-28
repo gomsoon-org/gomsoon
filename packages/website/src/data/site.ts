@@ -13,6 +13,12 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.61",
+    date: "2026-12-28",
+    summary: "Check the identity of shared worktrees before reusing an approval.",
+    changes: ["Route shared tasks to a registered runner. Shared projects continue to use Codex."],
+  },
+  {
     version: "0.1.60",
     date: "2026-12-28",
     summary: "See the chat title and destination as you drag between projects.",
