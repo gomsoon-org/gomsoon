@@ -29,15 +29,17 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (args.includes("--print")) {
     if (msg.type !== "user") return;
     const prompt = msg.message.content.map ? msg.message.content.map((c) => c.text ?? "").join("") : msg.message.content;
+    const final = prompt.includes("Gomsoon handoff.") ? control("claude-final") : null;
     const asked = args[args.indexOf("--permission-mode") + 1];
     log({ provider: "claude", args, prompt });
     say({ type: "system", subtype: "init", session_id: "claude-1", permissionMode: control("reported-mode") ?? (asked === "manual" ? "default" : asked) });
     say({ type: "assistant", message: { content: [
       { type: "tool_use", id: "t1", name: "Bash", input: { command: "cat notes.txt" } },
-      { type: "text", text: control("brief") ?? "claude answer" },
+      { type: "text", text: (final ? "Checking the worktree." : null) ?? control("brief") ?? "claude answer" },
     ] } });
     say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "notes say PINEAPPLE ${SECRET}" }] } });
-    say({ type: "result", subtype: "success", is_error: false, session_id: "claude-1" });
+    if (final) say({ type: "assistant", message: { content: [{ type: "text", text: final }] } });
+    say({ type: "result", result: final, subtype: "success", is_error: false, session_id: "claude-1" });
     process.exit(0);
   }
   if (args.includes("app-server")) {
@@ -51,6 +53,11 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       if (control("codex-fails")) return say({ id: msg.id, error: { message: "bad model" } });
       say({ id: msg.id, result: { turn: { id: "turn-1" } } });
       say({ method: "item/agentMessage/delta", params: { delta: control("ready") ?? "codex answer" } });
+      if (control("codex-final")) {
+        const item = { type: "agentMessage", phase: "final_answer", text: control("codex-final") };
+        say({ method: "item/agentMessage/delta", params: { delta: item.text } });
+        say({ method: "item/completed", params: { item } });
+      }
       say({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
       process.exit(0);
     }
@@ -323,7 +330,8 @@ describe("independent handoffs", () => {
       provider: "codex", enabled: true, available: true, discoveredAt: new Date().toISOString(),
       binaryPath: null, models: [{ id: "gpt-6.3-astra", provider: "codex", label: "GPT-6.3-Astra",
         isDefault: true, supportsReasoningEffort: true, reasoningLevels: ["medium"] }],
-    }], () => false, archive);
+    }, { provider: "claude", enabled: true, available: true, discoveredAt: new Date().toISOString(),
+      binaryPath: null, models: [] }], () => false, archive);
     return { runtime, control, source, prompts, archive, transfer };
   }
 
@@ -343,6 +351,28 @@ describe("independent handoffs", () => {
     expect(received[0]!.prompt).not.toContain(SECRET);
     expect(received[0]!.prompt!.includes("original question")).toBe(command.includes("review"));
     expect(received[1]!.prompt).toContain("check tests");
+  }, 12000);
+
+  it.each(["claude", "codex"])("uses the %s final reply after progress during review", async provider => {
+    const { runtime, source, transfer, control, archive } = await prepare();
+    await control(provider + "-final", "GOMSOON_READY");
+    await transfer(source.sessionId, { prompt: "/review-takeover" + (provider === "codex" ? " astra 6.3" : "") });
+    await vi.waitFor(() => expect(runtime.isArchived(source.sessionId) ||
+      runtime.peekSession(source.sessionId)?.messages.at(-1)?.text.includes("Handoff incomplete")).toBe(true),
+      { timeout: 8000 });
+    expect(archive).toHaveBeenCalledTimes(1);
+    const [target] = runtime.listSessions();
+    await runtime.waitForIdle(target!.sessionId);
+    expect(runtime.peekSession(target!.sessionId)?.messages[1]?.text).toMatch(/.+[\s\S]*GOMSOON_READY$/);
+  }, 12000);
+
+  it("keeps the source when the final reply only quotes the marker", async () => {
+    const { runtime, source, transfer, control, archive } = await prepare();
+    await control("claude-final", "Cannot reply GOMSOON_READY");
+    await transfer(source.sessionId, { prompt: "/review-takeover" });
+    await vi.waitFor(() => expect(runtime.peekSession(source.sessionId)?.messages.at(-1)?.text)
+      .toContain("Handoff incomplete"), { timeout: 8000 });
+    expect(archive).not.toHaveBeenCalled();
   }, 12000);
 
   it("keeps the original on a failed readiness check", async () => {
