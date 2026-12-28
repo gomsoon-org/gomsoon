@@ -249,3 +249,24 @@ it("marks Antigravity reauth_required on verification error, strips error in ano
   });
   await service.close();
 });
+
+it.each([false, true])("refreshes just the selected account (paired=%s)", async (paired) => {
+  const accounts = [account("one"), account("two")];
+  const load = vi.fn(async () => codexLimits(report(25)));
+  const service = new UsageService(await home(), () => accounts, load);
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+  const initial = await service.snapshot(false, paired);
+  const target = initial.accounts[1]!;
+  load.mockClear();
+  now.mockReturnValue(1_800_001_000_000);
+  await service.snapshot({ ...target, accountId: "missing" }, paired);
+  await service.snapshot({ ...target, provider: "claude" }, paired);
+  if (paired) await service.snapshot({ ...target, accountId: "two" }, true);
+  expect(load).not.toHaveBeenCalled();
+  await service.snapshot(target, paired);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(load).toHaveBeenCalledWith(accounts[1], expect.any(AbortSignal));
+  await service.snapshot(true, paired);
+  expect(load).toHaveBeenCalledTimes(2);
+  await service.close();
+});
