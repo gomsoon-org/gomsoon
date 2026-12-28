@@ -1,10 +1,14 @@
 import { MarkdownContent } from "../components/MarkdownContent";
 import { scrollElementToBottom } from "../components/scroll-on-send";
 import { type ReactNode, useState, useRef, useEffect, useMemo, useLayoutEffect } from "react";
-import type { TeamEvent, TeamRequest, TeamTyping } from "@gomsoon/protocol";
+import { ChatSettings } from "../components/ChatSettings";
+import { modeChoices, pickedModel, startMode, usedMode, type ChatChoice } from "../lib/chat-options";
+import { providerName } from "../lib/provider-labels";
+import type { ChatSessionProvider, TeamEvent, TeamRequest, TeamTyping } from "@gomsoon/protocol";
 import { Changes, Downloads, FileActions } from "./Changes";
 import { Sheet } from "./Sheet";
 import {
+  aiAccess,
   issue,
   teamBridge,
   liveRequest,
@@ -42,8 +46,8 @@ export function ChangeWarning({
     <>
       <p>
         {warning.unreadable
-          ? "The record of which files this chat used cannot be read, so changes cannot be checked. Codex will be asked to read the project files again."
-          : "These files changed since this chat used them. Codex will be asked to read them again."}
+          ? "The record of which files this chat used cannot be read, so changes cannot be checked. The assistant will be asked to read the project files again."
+          : "These files changed since this chat used them. The assistant will be asked to read them again."}
       </p>
       {warning.paths.map((p) => (
         <div className="team-row" key={p}>
@@ -68,12 +72,14 @@ export function RunControls({
   act,
   permission,
   limit,
+  canRetry = true,
 }: {
   run: Run;
   member: string | null;
   act: Act;
   permission?: Body<"permission">;
   limit?: Body<"limit">;
+  canRetry?: boolean;
 }) {
   if (!member || run.member !== member) return null;
   const body = { run: run.run };
@@ -100,10 +106,10 @@ export function RunControls({
         <small>
           {limit.resumeAt
             ? "Retry after " + new Date(limit.resumeAt).toLocaleString()
-            : "Retry when your limit resets."}
+            : "Retry when the project account limit resets."}
         </small>
       )}
-      {run.waiting || run.state === "failed" || run.state === "interrupted" ? (
+      {canRetry && (run.waiting || run.state === "failed" || run.state === "interrupted") ? (
         <button className="ws-btn" onClick={() => act("retry", body)}>
           Retry
         </button>
@@ -117,18 +123,45 @@ export function RunControls({
   );
 }
 
+/** Access is private to this connection. A failed refresh must not leave the previous grant active. */
+function useAiAccess({ share, owner }: Session, member: string | null) {
+  const [access, setAccess] = useState<Body<"aiAccess"> | null>();
+  useEffect(() => {
+    setAccess(undefined);
+    if (!member) return;
+    const self = member;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function check() {
+      try {
+        const next = await aiAccess({ share, owner }, { self });
+        if (live) setAccess(next);
+      } catch {
+        if (live) setAccess(null);
+      } finally {
+        if (live) timer = setTimeout(check, 5000);
+      }
+    }
+    void check();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [share, owner, member]);
+  return access;
+}
+
 type Props = {
   session: Session;
   memory: ChatMemory;
   connected: boolean;
   close: () => void;
-  account: () => void;
   manage: () => void;
   pending: boolean;
   refresh: () => void;
 };
 type Panel = "tasks" | "files" | "create" | "archive" | "warning" | { run: string };
-export function TeamChat({ session, memory, connected, close, account, refresh, manage, pending }: Props) {
+export function TeamChat({ session, memory, connected, close, refresh, manage, pending }: Props) {
   const { share, owner } = session;
   const [events, setEvents] = useState<TeamEvent[]>([]);
   const [author, setAuthor] = useState<ReturnType<ChatMemory["open"]>>();
@@ -160,7 +193,6 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
   const chat = current?.chat || null;
   const key = JSON.stringify([member, tree, chat]);
   const draft = author?.draft(tree, chat);
-  const mode = draft?.mode || "ask";
   const text = draft?.text || "";
   const runs = [...view.runs.values()].filter((r) => r.tree === tree && r.chat === chat);
   const items = [...view.items.values()].filter((i) => i.tree === tree && i.chat === chat);
@@ -170,7 +202,25 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
   const gap = !!member && !completeHistory(view, events.length, latest);
   const blockedArchive = !owner && archive?.runs.some((r) => r.member !== member);
   const live = connected && !offline && !view.ended && !!member && !gap;
-  const canSend = live && selectedTree?.state === "active" && !current?.archived;
+  const access = useAiAccess(session, live ? member : null);
+  const catalogs = access?.allowed && access.member === member
+    ? access.catalogs.filter((c) => c.enabled && c.available && c.models.length && c.accessModes.length)
+    : [];
+  const catalog = catalogs.find((c) => c.provider === (draft?.provider ?? "codex")) ?? catalogs[0];
+  const provider = catalog?.provider ?? "codex";
+  const selection = draft?.provider === provider ? draft : undefined;
+  const picked = pickedModel(provider, catalog?.models ?? [], selection ?? {});
+  const requested = selection?.mode ?? (catalog?.accessModes.includes("ask") ? "ask" : undefined);
+  const modes = modeChoices(
+    provider,
+    catalog,
+    requested && catalog?.accessModes.includes(requested) ? requested : undefined,
+    picked.model
+  );
+  const mode = requested ? usedMode(modes, requested) : startMode(provider, modes);
+  const choice = { model: selection?.model, effort: selection?.effort, mode };
+  const writable = live && selectedTree?.state === "active" && !current?.archived;
+  const canSend = writable && !!catalog && modes.includes(mode);
   const input = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const bottom = useRef(true);
@@ -182,8 +232,10 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
     if (!live) return;
     if (!treeId) setTree(tree);
     if (chatId === undefined) setChat(chat ?? "");
-    input.current?.focus();
   }, [live, key, treeId, chatId, tree, chat]);
+  useEffect(() => {
+    if (canSend) input.current?.focus();
+  }, [canSend, key]);
   useEffect(() => {
     const run = view.runs.get(pendingRun);
     if (run) {
@@ -273,13 +325,13 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
     };
   }, [canSend, tree, chat, share, owner, text]);
 
-  const edit = (text: string, mode: string) => {
-    author?.edit(tree, chat, { id: crypto.randomUUID(), text, mode });
+  const edit = (text: string, next: ChatChoice = choice, ai: ChatSessionProvider = provider) => {
+    author?.edit(tree, chat, { id: crypto.randomUUID(), text, provider: ai, ...next });
     refreshDraft((v) => v + 1);
   };
   const send = (continued = false) =>
     action.run(async () => {
-      if (!author || !canSend || !draft || !text.trim()) return;
+      if (!author || !canSend || !draft || !text.trim() || pendingRun) return;
       const generation = epoch.current;
       let checked = draft.checked;
       if (chat && checked === undefined) {
@@ -303,20 +355,27 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
       bottom.current = true;
       scrollElementToBottom(list.current, "auto");
       try {
+        // The host validates catalog IDs and effort separately, even for Antigravity.
         const answer = await teamRequest(
           session,
           "send",
-          { tree, chat, text, mode, provider: "codex", checked },
+          {
+            tree, chat, text, mode, provider, checked,
+            model: picked.model?.id,
+            reasoningEffort: picked.effort,
+          },
           draft.id
         );
         if (answer.type !== "accepted" || !answer.body.run) throw new Error("invalid");
-        if (author.draft(tree, chat)?.id === draft.id) author.edit(tree, chat);
+        if (author.draft(tree, chat)?.id === draft.id) {
+          author.edit(tree, chat, { id: crypto.randomUUID(), text: "", provider, ...choice });
+        }
         if (generation !== epoch.current) return;
         refreshDraft((v) => v + 1);
         if (!chat) setPendingRun(answer.body.run);
         if (bottom.current) scrollElementToBottom(list.current, "auto");
       } catch (e) {
-        if (e instanceof Error && e.message === "stale" && generation === epoch.current) edit(text, mode);
+        if (e instanceof Error && e.message === "stale" && generation === epoch.current) edit(text);
         throw e;
       }
     });
@@ -357,7 +416,7 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
         <button className="ws-btn" onClick={close}>
           Back to project
         </button>
-        <strong>{view.name || "Team chat"}</strong>
+        <strong>{view.name || "Team chat"} · Shared</strong>
         <button className={pending ? "ws-btn active" : "ws-btn"} onClick={manage}>
           {pending ? "Team · Needs approval" : "Team"}
         </button>
@@ -422,9 +481,6 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
                 {current.archived ? "Restore for everyone" : "Archive for everyone"}
               </button>
             )}
-            <button className="ws-btn" onClick={account}>
-              Your account
-            </button>
           </>
         )}
       </header>
@@ -479,44 +535,61 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
               .join(" ")}
           </div>
           {!panel && action.error && <p role="alert">{action.error}</p>}
+          {writable && !canSend && (
+            <p role="status">
+              {access === undefined ? "Checking AI access…"
+                : !access ? "Read only. Couldn’t verify AI access. Retrying…"
+                : !access.allowed ? "Read only. Ask the project owner to allow AI tasks."
+                : "Read only. No supported AI models are available on the host."}
+            </p>
+          )}
           {canSend && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void send();
-              }}
-            >
-              <textarea
-                ref={input}
-                aria-label="Team message"
-                placeholder="Message Codex… (Enter to send, Shift+Enter for newline)"
-                value={text}
-                disabled={action.busy || !!pendingRun}
-                onChange={(e) => edit(e.target.value, mode)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void send();
-                  }
-                }}
-              />
-              <div className="team-actions">
-                Codex · {name(member)}
-                <select
-                  aria-label="Permission mode"
-                  value={mode}
-                  disabled={action.busy}
-                  onChange={(e) => edit(text, e.target.value)}
-                >
-                  {["ask", "plan", "auto", "full"].map((m) => (
-                    <option key={m} value={m}>
-                      {m[0]!.toUpperCase() + m.slice(1)}
-                    </option>
-                  ))}
-                </select>
-                <button className="ws-btn primary" disabled={!text.trim() || action.busy || !!pendingRun}>
-                  {action.busy ? "Working…" : "Send"}
-                </button>
+            <form className="ws-composer-wrap" onSubmit={(e) => {
+              e.preventDefault();
+              void send();
+            }}>
+              <div className="ws-composer-box">
+                <textarea
+                  className="ws-textarea"
+                  ref={input}
+                  aria-label="Team message"
+                  placeholder={`Message ${providerName(provider)}…`}
+                  value={text}
+                  disabled={action.busy || !!pendingRun}
+                  onChange={(e) => edit(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void send();
+                    }
+                  }}
+                />
+                <div className="ws-composer-bar">
+                  <div className="ws-composer-pills">
+                    <ChatSettings
+                      shared
+                      provider={provider}
+                      catalogs={catalogs}
+                      choice={choice}
+                      leavesRoom={false}
+                      modeDisabled={action.busy || !!pendingRun}
+                      onPick={(ai, change) => {
+                        if (action.busy || pendingRun) return;
+                        edit(text, {
+                          model: change.model ?? undefined,
+                          effort: change.reasoningEffort ?? undefined,
+                          mode,
+                        }, ai);
+                      }}
+                      onPickMode={(mode) => edit(text, { ...choice, mode })}
+                    />
+                  </div>
+                  <div className="ws-composer-actions">
+                    <button className="ws-btn primary" disabled={!text.trim() || action.busy || !!pendingRun}>
+                      {action.busy ? "Working…" : "Send"} <kbd>↵</kbd>
+                    </button>
+                  </div>
+                </div>
               </div>
             </form>
           )}
@@ -573,6 +646,7 @@ export function TeamChat({ session, memory, connected, close, account, refresh, 
                           act={act}
                           permission={permissions.get(r.run)}
                           limit={limits.get(r.run)}
+                          canRetry={!!access?.allowed}
                         />
                       </div>
                     </div>
@@ -678,8 +752,10 @@ export function TeamConversation({
       <article className={i.role} key={i.message}>
         <header>
           <b>
-            {i.role === "assistant" ? (i.run ? "Codex · " : "Assistant · ") : ""}
+            {i.role === "assistant" &&
+              (i.run && byRun.has(i.run) ? providerName(byRun.get(i.run)!.provider) : "Assistant") + " · "}
             {name(i.member)}
+            {i.role === "user" && " · Shared"}
           </b>
           <time>{new Date(i.createdAt).toLocaleString()}</time>
         </header>

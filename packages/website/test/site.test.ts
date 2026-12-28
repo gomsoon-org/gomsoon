@@ -102,7 +102,10 @@ describe("homepage and documentation", () => {
     expect(home).toContain('href="/docs/shared-projects/"');
     expect(home).toContain('href="/docs/accounts/"');
     expect(home).not.toContain("Go to bed");
-    expect(read("docs/shared-projects/index.html")).toContain("administrator can access this sign-in");
+    const guide = read("docs/shared-projects/index.html");
+    expect(guide).toContain("Usage counts against the host’s plan");
+    expect(guide).toContain("Existing and new members start without this permission");
+    expect(guide).not.toContain("I trust this host");
   });
 
   test("every guide is reachable from the documentation menu", () => {

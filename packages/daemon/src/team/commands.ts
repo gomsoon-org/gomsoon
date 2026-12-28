@@ -6,8 +6,9 @@
  */
 import { randomUUID } from "node:crypto";
 import {
-  TeamRequestSchema, type Actor, type ProviderId, type TeamEvent, type TeamRequest, type TeamResponse,
+  TeamRequestSchema, type Actor, type TeamEvent, type TeamRequest, type TeamResponse,
 } from "@gomsoon/protocol";
+import { aiChange, readAI } from "./ai-access.js";
 import { endedChanges, discardEnded, heldChange, type HeldChange } from "./conflicts.js";
 import { openAttachment, openDownload, openEnded, openHeld, type Download } from "./download.js";
 import { allowDestination, allowedDestinations, dismissDestination } from "./egress.js";
@@ -17,15 +18,12 @@ import { allHistory, chatPage, recordHistory, refreshHistory } from "./history.j
 import { listAllowed } from "./ignore.js";
 import { committed, digestOf, openShares, TeamError } from "./journal.js";
 import { grantOnce, startOnce, withdrawOnce } from "./ledger.js";
-import { revokeLogin } from "./login.js";
 import { actorFor, authorized, endShare, leave, removeMember } from "./roster.js";
 import type { SharePreview, StartCancellation } from "./share.js";
 import { replay, onQuestion } from "./timeline.js";
 import { createTree } from "./trees.js";
 import { accept, archive, chatContext, restore } from "./turns.js";
 
-/** The version of the text about trusting the host that a member has to have agreed to before signing in. */
-export const HOST_TRUST_NOTICE = 1;
 /** The device under which the host's owner is a member of every share it makes. */
 export const HOST_DEVICE = "host";
 const PAGE_CHARS = 1_000_000;
@@ -35,12 +33,11 @@ const REMEMBERED = 1_000;
 
 const ownerOnly = new Set<TeamRequest["action"]>(["invite", "approve", "revoke", "end", "grantFile", "grantOrigin"]);
 
-/** Only a live connection can type, sign in, be sent a file's bytes or be told what waits. */
+/** Only a live connection can type, be sent a file's bytes or be told what waits. */
 export interface Live {
   typing(tree: string, chat: string, active: boolean): void;
   /** Tells this connection again what still waits for its member. */
   pending(): void;
-  signIn(provider: ProviderId, request: string): void;
   transfer(id: string, request: string, file: Download): void;
 }
 
@@ -98,17 +95,8 @@ function once(who: unknown[], request: TeamRequest, work: () => Promise<TeamResp
   return result;
 }
 
-/** Which members have read that the host can reach their sign-in, and said to go on. */
-const trusted = new Set<string>();
-const trustKey = (actor: Actor, provider: ProviderId) =>
-  JSON.stringify([actor.share, actor.member, actor.epoch, provider]);
-
-/**
- * For a daemon that is stopping. Sign-ins end with it, so what was agreed to for
- * them goes too, and what was answered from memory is left to the lasting record.
- */
+/** For a daemon that is stopping: what was answered from memory is left to the lasting record. */
 export function forgetTeamRequests(): void {
-  trusted.clear();
   carried.clear();
 }
 
@@ -171,30 +159,31 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
     case "cancel":
     case "resolve":
       return void await sink.answer(await accepted(await accept(actor, request)));
-    case "consent": {
-      const { body } = request;
-      if (body.to === "permission") return void await sink.answer(await accepted(await accept(actor, request)));
-      if (body.notice !== HOST_TRUST_NOTICE) throw new TeamError("stale");
-      return void await sink.answer(await granting(() => {
-        trusted.add(trustKey(actor, body.provider));
-        return accepted();
-      }));
-    }
-    case "login": {
-      const { provider } = request.body;
-      if (!trusted.has(trustKey(actor, provider))) {
-        return void await reply("login", { state: "consent_required", provider, notice: HOST_TRUST_NOTICE });
+    case "consent":
+      // No member signs in to a provider here, so there is nothing to trust the host with for that.
+      if (request.body.to !== "permission") throw new TeamError("unsupported");
+      return void await sink.answer(await accepted(await accept(actor, request)));
+    case "login":
+    case "logout":
+      // The host's AI is used by the owner's permission, never by a member's own sign-in.
+      throw new TeamError("unsupported");
+    case "aiAccess": {
+      const { member, allowed } = request.body as { member?: string; allowed?: boolean };
+      if (member === undefined) return void await reply("aiAccess", await readAI(actor));
+      // Only the owner names a member, also to read.
+      if (actor.role !== "owner") throw new TeamError("not_allowed");
+      if (allowed !== undefined) {
+        const change = aiChange(actor, member, allowed);
+        const work = async () => {
+          await change();
+          return unordered();
+        };
+        // What the ledger keeps says only that it was done. The answer is what holds now.
+        await once(who, request, () => allowed
+          ? grantOnce(actor.share, actor.member, request, work)
+          : withdrawOnce(actor.share, actor.member, request, work));
       }
-      return live().signIn(provider, request.request);
-    }
-    case "logout": {
-      const { provider } = request.body;
-      return taking(async () => {
-        await revokeLogin({ share: actor.share, member: actor.member, provider }).catch(() => {
-          throw new TeamError("unavailable");
-        });
-        return response(request, "login", { state: "signed_out", provider });
-      });
+      return void await reply("aiAccess", await readAI(actor, member));
     }
     case "archive": {
       const answered = await archive(actor, request);

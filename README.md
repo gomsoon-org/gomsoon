@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <strong>One project. Separate logins.</strong>
+  <strong>One project. Shared chats.</strong>
 </p>
 
 <p align="center">
@@ -38,9 +38,9 @@
 
 ## Share a project between Macs · Experimental
 
-Invite a teammate to read the project history and continue a shared chat. Each person can run Codex with their own sign-in. Tasks run in separate Linux environments on the host Mac. If changes conflict, review them together before applying them.
+Invite a teammate to read the project history and continue a shared chat. Owners can let individual members run Codex against the host’s existing plan. Tasks run in separate Linux environments on the host Mac. If changes conflict, review them together before applying them.
 
-Both Macs need a configured signaling server and a direct connection. Keep the host awake and online. **Only use a trusted host. Its administrator can access your sign-in.** Review files, past chats, attachments and command output before inviting anyone.
+Both Macs need a configured signaling server and a direct connection. Keep the host awake and online. **Only grant AI access to people you trust. Their tasks consume your plan without further approval.** Review files, past chats, attachments and command output before inviting anyone.
 
 [Set up a shared project](https://gomsoon.com/docs/shared-projects/)
 

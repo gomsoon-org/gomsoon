@@ -956,6 +956,17 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   let knownImportedSessions: ImportedSessionRecord[] = [];
   /** Shared projects. Nothing of the host's own runs in one. */
   const sharing = createSharing({
+    ai: {
+      pool: () => accountManager.getState().providers.codex,
+      discover: () => providerRegistry.discoverProvider("codex"),
+      launch: async (id, model) => {
+        const account = await accountManager.prepareLaunchOverride("codex", id);
+        if (model && await providerRegistry.modelsWithout("codex", account, model)) {
+          throw new Error("Model unavailable on the selected account");
+        }
+        return providerRegistry.buildLaunchSpec("codex", { account });
+      },
+    },
     homeDir: resolve(homeDir),
     workspaces: {
       allWorkspaces: () => sessionImportService.allWorkspaces(),

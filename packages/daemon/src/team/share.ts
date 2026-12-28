@@ -7,6 +7,7 @@
  * and has no record, is dropped. When the list cannot be read, every folder is
  * closed.
  */
+import { configureHostCatalogs, hostRuntime, type HostAI } from "./host-ai.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
@@ -45,6 +46,7 @@ const FILE_LIMIT = 10_000;
 const ATTACHMENT_LIMIT = 10_000;
 
 export interface SharingHost {
+  ai?: HostAI;
   /** An absolute path that stays the same for as long as the daemon runs. */
   homeDir: string;
   workspaces: {
@@ -276,6 +278,12 @@ export function createSharing(host: SharingHost) {
     // Only the daemon that holds the team folder answers for what is in it.
     configureTeamFiles({ treeRoot, storage: copies });
     configureTeamHistory({ read: readInTurn, file: referredFile, append });
+    const runtime = host.ai ? hostRuntime(host.ai, share => {
+      const scope = active().find(item => item.share === share);
+      if (!scope) throw new TeamError("not_allowed");
+      return scope.repository ? "repo:" + scope.repository : scope.project;
+    }) : host.runtime;
+    configureHostCatalogs(runtime?.catalogs);
     turns = createTurns({
       read: readInTurn,
       append,
@@ -286,7 +294,7 @@ export function createSharing(host: SharingHost) {
       setArchived: (chat, archived, stops) => host.chats.setArchived(chat, archived, stops),
       ask,
       publish: host.publish?.bind(host),
-      runtime: host.runtime,
+      runtime,
     });
     configureTeamTurns(turns);
     if (host.trees) {
@@ -791,6 +799,7 @@ export function createSharing(host: SharingHost) {
       // Before the record closes: what runs have done is collected and saved first.
       await turns?.close();
       configureTeamTurns(undefined);
+      configureHostCatalogs();
       configureTeamTrees(undefined);
       configureTeamHistory(undefined);
       await closeTeam();

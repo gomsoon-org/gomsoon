@@ -1,16 +1,19 @@
 /**
  * One host and two members, from sharing to the end of sharing. The daemon, its
  * storage, the team journal, sharing, turns, publication and the personal relay
- * are the real ones. Two things are stand-ins: the Linux VM with the provider
- * CLI in it (no VM, account or provider is used), and the byte channel to each
- * member (no WebRTC; the desktop tests cover the real peer handshake).
+ * are the real ones. Three things are stand-ins: the Linux VM of a project, the
+ * host's provider CLI and accounts (no VM, account or provider is used), and the
+ * byte channel to each member (no WebRTC; the desktop tests cover the real peer
+ * handshake).
  */
 import { execFile } from "node:child_process";
 import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { TeamResponseSchema, TeamEventSchema, parsePairingUri, type Actor } from "@gomsoon/protocol";
+import {
+  TeamResponseSchema, TeamEventSchema, parsePairingUri, type Actor, type TeamProviderCatalog,
+} from "@gomsoon/protocol";
 import {
   openClientSecureChannel, startRelay, type SecureChannel, type Transport, type TransportMessage,
 } from "@gomsoon/relay";
@@ -23,13 +26,22 @@ import { dispatch } from "./channel.js";
 import { enroll } from "./enrollment.js";
 import { resultWriter, sourceFrames } from "./guest-files.js";
 import { AttachmentStore } from "../attachments/store.js";
+import { CodexRpc } from "./codex-rpc.js";
 import type { CliEvents, CommandIo } from "./guest.js";
+import { hostProvider } from "./provider.js";
 import { actorFor } from "./roster.js";
 import * as wire from "./wire.js";
 import { PART_BYTES } from "./download.js";
 import { teamPipe, type Frames } from "./wire.js";
 
-const host = vi.hoisted(() => ({ openGuest: undefined as unknown as () => Promise<unknown> }));
+const host = vi.hoisted(() => ({
+  openGuest: undefined as unknown as () => Promise<unknown>,
+  runtime: undefined as unknown as () => unknown,
+}));
+vi.mock("./host-ai.js", async (original) => ({
+  ...await original<typeof import("./host-ai.js")>(),
+  hostRuntime: () => host.runtime(),
+}));
 vi.mock("./guest.js", () => ({
   openGuest: () => host.openGuest(),
   startCli: async (guest: { attach(events: CliEvents): unknown }, events: CliEvents) => guest.attach(events),
@@ -108,15 +120,6 @@ class FakeVm {
     if (message.method === undefined) return this.answers.get(String(message.id))?.(message.result);
     if (message.id === undefined) return;
     const reply = (result: unknown) => queueMicrotask(() => this.emit({ id: message.id, result }));
-    if (message.method === "account/login/start") {
-      reply({
-        type: "chatgptDeviceCode", loginId: "login-1", userCode: "ABCD-12345",
-        verificationUrl: "https://auth.openai.com/codex/device",
-      });
-      return void setImmediate(() =>
-        this.emit({ method: "account/login/completed", params: { loginId: "login-1", success: true } }));
-    }
-    if (message.method === "account/read") return reply({ account: { type: "chatgpt" } });
     if (message.method === "thread/start") {
       return reply({ isolatedDynamicTools: true, instructionSources: [], thread: { id: "thread-" + ++made } });
     }
@@ -139,6 +142,28 @@ class FakeVm {
     reply({ turn: { id: "turn-" + threadId } });
   }
 }
+
+const catalog: TeamProviderCatalog = {
+  provider: "codex", enabled: true, available: true, binaryPath: null, discoveredAt: "2026-01-02T03:04:05.000Z",
+  models: [{
+    provider: "codex", id: "model-1", label: "Model 1", isDefault: true, supportsReasoningEffort: false,
+    reasoningLevels: [],
+  }],
+  accessModes: ["full", "auto", "review", "edits", "ask", "plan"],
+};
+
+/** The host's AI: the real run of one request, against a CLI that is only the protocol above. */
+const fakeHostRuntime = () => ({
+  catalogs: async () => [catalog],
+  providers: {
+    codex: hostProvider(async function* (_share, _options, run) {
+      let io: { write(text: string): Promise<void> } | undefined;
+      const rpc = new CodexRpc((text) => io!.write(text));
+      io = new FakeVm("").attach({ data: (text) => rpc.receive(text), end: () => rpc.end() });
+      yield* run(rpc);
+    }),
+  },
+});
 
 async function until<T>(probe: () => T | Promise<T>, what = "the expected state"): Promise<NonNullable<T>> {
   const deadline = Date.now() + 10_000;
@@ -296,11 +321,10 @@ async function admit(daemon: RunningDaemon, owner: ReturnType<typeof ownerOf>, s
   return (await actorFor(share, device))!;
 }
 
-/** Signs a member in to their own account, through the consent the host asks for first. */
-async function signIn(member: ReturnType<typeof connect>, request: string) {
-  await member.ask("consent", { to: "host_trust", provider: "codex", notice: 1 });
-  await member.send("login", { provider: "codex" }, request);
-  await until(() => member.answers(request).find((m) => m.body.state === "ready"), "sign-in");
+/** The owner lets a member use the host's AI, or takes that back. */
+async function setAI(owner: ReturnType<typeof ownerOf>, share: string, member: Actor, allowed = true) {
+  const [answer] = await owner("aiAccess", { member: member.member, allowed }, share);
+  expect(answer).toMatchObject({ type: "aiAccess", body: { member: member.member, allowed, catalogs: [] } });
 }
 
 let signals: ReturnType<typeof refuseSignals>;
@@ -318,6 +342,7 @@ beforeAll(async () => {
     await mkdir(work);
     return new FakeVm(work);
   };
+  host.runtime = fakeHostRuntime;
 });
 afterAll(async () => {
   await daemon?.close();
@@ -379,15 +404,29 @@ describe("a shared project over team channels", () => {
       expect((await member.ask("revoke", { member: kim.member })).body).toEqual({ code: "not_allowed" });
       expect((await member.ask("end", {})).body).toEqual({ code: "not_allowed" });
 
-      expect((await member.ask("login", { provider: "codex" })).body)
-        .toEqual({ state: "consent_required", provider: "codex", notice: 1 });
-      expect((await member.ask("consent", { to: "host_trust", provider: "codex", notice: 1 })).type).toBe("accepted");
-      await member.send("login", { provider: "codex" }, "login-" + member.actor.member);
-      await until(() => member.answers("login-" + member.actor.member).find((m) => m.body.state === "ready"), "sign-in");
+      // Nobody signs in to a provider of their own, and nobody gives themself the host's.
+      for (const [action, body] of [
+        ["login", { provider: "codex" }], ["logout", { provider: "codex" }],
+        ["consent", { to: "host_trust", provider: "codex", notice: 1 }],
+      ] as const) {
+        expect((await member.ask(action, body)).body).toEqual({ code: "unsupported" });
+      }
+      expect((await member.ask("aiAccess", { member: member.actor.member, allowed: true })).body)
+        .toEqual({ code: "not_allowed" });
+      expect((await member.ask("aiAccess", {})).body)
+        .toEqual({ member: member.actor.member, allowed: false, catalogs: [] });
+    }
+
+    // Membership alone runs nothing on the host's AI; the owner says who may.
+    const request = { tree, chat: null, provider: "codex", text: "Change both files", mode: "auto" };
+    expect((await s.ask("send", request, "send-early")).body).toEqual({ code: "not_allowed" });
+    for (const member of [s, k]) {
+      await setAI(owner, share, member.actor);
+      expect((await member.ask("aiAccess", {})).body)
+        .toEqual({ member: member.actor.member, allowed: true, catalogs: [catalog] });
     }
 
     // Both ask at once, from the same state of the project. A repeat starts nothing.
-    const request = { tree, chat: null, provider: "codex", text: "Change both files", mode: "auto" };
     const samRun = (await s.ask("send", request, "send-sam")).body.run as string;
     expect((await s.ask("send", request, "send-sam")).body.run).toBe(samRun);
     expect((await s.ask("send", { ...request, text: "Something else" }, "send-sam")).body).toEqual({ code: "invalid" });
@@ -510,10 +549,8 @@ describe("a shared project over team channels", () => {
     back.close();
 
     // A change still held when sharing ends stays the owner's to look at, on the host alone.
-    expect((await s.ask("login", { provider: "codex" })).body.state).toBe("consent_required");
-    await s.ask("consent", { to: "host_trust", provider: "codex", notice: 1 });
-    await s.send("login", { provider: "codex" }, "login-after");
-    await until(() => s.answers("login-after").find((m) => m.body.state === "ready"), "sign-in");
+    // The owner's permission outlasts the restart.
+    expect((await s.ask("aiAccess", {})).body).toMatchObject({ allowed: true });
     const lastRun = (await s.ask("send", { ...request, text: "Change once more" })).body.run as string;
     const last = await until(() => turns[turnsBefore], "the last turn");
     await last.write("src/app.ts", "app by Sam at the end\n");
@@ -590,7 +627,7 @@ describe("file bytes over a team channel", () => {
     await writeFile(join(project, "big.txt"), original);
 
     // A message's file comes the same way, by the reference in the history.
-    await signIn(quick, "login-sam");
+    await setAI(owner, share, sam);
     const run = (await quick.ask("send", { tree, chat: null, provider: "codex", text: "Start", mode: "auto" })).body.run;
     (await until(() => turns.find((turn) => turn.prompt === "Start"), "the turn")).finish("Started");
     await until(() => quick.events().find((e) => e.body.run === run && e.body.state === "completed"), "the end");
@@ -653,7 +690,7 @@ describe("a part of a file that is waiting for room", () => {
       .toBe("accepted");
 
     const author = connect(daemon, sam);
-    await signIn(author, "login-waiting");
+    await setAI(owner, share, sam);
     const run = (await author.ask("send", { tree, chat: null, provider: "codex", text: "Big", mode: "auto" }))
       .body.run as string;
     const turn = await until(() => turns.find((t) => t.prompt === "Big"), "the turn");
@@ -731,7 +768,7 @@ describe("the other team commands", () => {
     const sam = connect(daemon, await admit(daemon, owner, share, "Sam"));
     const kim = connect(daemon, await admit(daemon, owner, share, "Kim"));
 
-    // The owner's window signs in and chats over a connection of the host's own.
+    // The owner's window uses its own AI over a connection of the host's own.
     const heard: Json[] = [];
     const window_ = await daemon.team.connectOwner(share, (message) => void heard.push(message));
     let asked = 0;
@@ -740,12 +777,11 @@ describe("the other team commands", () => {
       window_.send({ version: 1, share, request, action, body });
       return until(() => heard.find((m) => m.request === request && m.seq === undefined), action);
     };
-    await say("consent", { to: "host_trust", provider: "codex", notice: 1 });
-    window_.send({ version: 1, share, request: "window-login", action: "login", body: { provider: "codex" } });
-    await until(() => heard.find((m) => m.request === "window-login" && m.body.state === "ready"), "sign-in");
+    expect((await say("aiAccess", {})).body).toMatchObject({ allowed: true, catalogs: [catalog] });
+    expect((await say("login", { provider: "codex" })).body).toEqual({ code: "unsupported" });
 
     await sam.ask("history", { of: "events", after: 0, limit: 500 });
-    await signIn(sam, "login-sam");
+    await setAI(owner, share, sam.actor);
     await sam.send("typing", { tree, chat: "chat-new", active: true }, "typing-1");
     await until(() => kim.messages.find((m) => m.type === "typing" && m.body.active), "typing");
     expect(sam.messages.some((m) => m.type === "typing")).toBe(false);
@@ -780,9 +816,13 @@ describe("the other team commands", () => {
     await until(() => sam.events().find((e) => e.body.run === running && e.body.state === "cancelled"), "the stop");
     expect((await sam.ask("restore", { tree, chat })).type).toBe("accepted");
 
-    expect((await sam.ask("logout", { provider: "codex" })).body).toEqual({ state: "signed_out", provider: "codex" });
-    expect((await sam.ask("send", { ...text, text: "After sign-out" })).type).toBe("accepted");
-    await until(() => sam.events().find((e) => e.body.of === "run" && e.body.state === "failed"), "the refusal");
+    // Taking the permission back stops what runs and refuses more; the membership stays.
+    const cut = (await sam.ask("send", { ...text, text: "Cut short" })).body.run as string;
+    await until(() => turns.find((turn) => turn.prompt === "Cut short"), "the turn");
+    await setAI(owner, share, sam.actor, false);
+    await until(() => sam.events().find((e) => e.body.run === cut && e.body.state === "cancelled"), "the stop");
+    expect((await sam.ask("send", { ...text, text: "After withdrawal" })).body).toEqual({ code: "not_allowed" });
+    expect(sam.open()).toBe(true);
 
     // Leaving ends the connection at once; nothing of that membership works again.
     await kim.send("leave", {}, "leave-kim");

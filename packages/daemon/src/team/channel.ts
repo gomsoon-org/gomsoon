@@ -5,15 +5,14 @@
  * member's access right before it leaves.
  */
 import {
-  TeamIdSchema, type Actor, type ProviderId, type TeamEvent, type TeamResponse, type TeamTyping,
+  TeamIdSchema, type Actor, type TeamEvent, type TeamResponse, type TeamTyping,
 } from "@gomsoon/protocol";
 import { codeOf, HOST_DEVICE, perform, response, teamRequest, type Sink } from "./commands.js";
 import { PART_BYTES, type Download } from "./download.js";
 import { guarded } from "./files.js";
 import { allHistory, refreshHistory } from "./history.js";
 import { TeamError } from "./journal.js";
-import { watchLogin, type LoginEvent } from "./login.js";
-import { actorFor, authorized, memberLogin, track } from "./roster.js";
+import { actorFor, authorized, track } from "./roster.js";
 import { watch } from "./timeline.js";
 import { teamPipe, type Frames } from "./wire.js";
 
@@ -57,12 +56,10 @@ function session(actor: Actor, outlet: Outlet): { take(value: unknown): void; cl
   let waiting = 0;
   let transfers = 0;
   let closed = false;
-  const logins = new Map<ProviderId, () => void>();
   const close = () => {
     if (closed) return;
     closed = true;
     watcher?.close();
-    for (const stop of logins.values()) stop();
     forget?.();
     outlet.close();
   };
@@ -72,28 +69,6 @@ function session(actor: Actor, outlet: Outlet): { take(value: unknown): void; cl
     await outlet.send(message).catch(() => {});
   };
   const answering = (request: string) => ({ share: actor.share, request });
-
-  function signIn(provider: ProviderId, request: string) {
-    logins.get(provider)?.();
-    let said = "";
-    const say = (event: LoginEvent) => {
-      if (event.state === said) return;
-      said = event.state;
-      void send(response(answering(request), "login", event.state === "pending"
-        ? { state: "pending", provider, verificationUrl: event.verificationUrl, userCode: event.userCode }
-        : { state: event.state, provider }));
-    };
-    const failed = () => say({ state: "unavailable" });
-    // Started first, so that what is watched below is this sign-in and not an earlier one.
-    const outcome = memberLogin(actor, provider);
-    let earlier = true;
-    logins.set(provider, watchLogin({ share: actor.share, member: actor.member, provider }, (event) => {
-      // How an earlier sign-in ended says nothing about this one.
-      if (!earlier || event.state === "pending" || event.state === "ready") say(event);
-    }));
-    earlier = false;
-    void outcome.then((result) => result === "unavailable" && failed(), failed);
-  }
 
   function transfer(id: string, request: string, file: Download) {
     const end = (body: { state: "done" } | { state: "failed"; code: ReturnType<typeof codeOf> }) =>
@@ -121,7 +96,6 @@ function session(actor: Actor, outlet: Outlet): { take(value: unknown): void; cl
     live: {
       typing: (tree, chat, active) => watcher!.typing(tree, chat, active),
       pending: () => watcher!.pending(),
-      signIn,
       transfer,
     },
   };
