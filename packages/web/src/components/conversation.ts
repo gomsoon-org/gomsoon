@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatToolCall } from "@gomsoon/protocol";
+import type { ChatMessage, ChatToolCall, ChatToolKind } from "@gomsoon/protocol";
 
 interface Part {
   text: string;
@@ -133,19 +133,37 @@ export function conversation(messages: readonly ChatMessage[]) {
   return { replies, pending };
 }
 
+export function inferToolKind(call: Pick<ChatToolCall, "name" | "kind">): ChatToolKind {
+  if (call.kind) return call.kind;
+  const n = call.name.trim().toLowerCase();
+  if (/^(commandexecution|bash|shell|exec_command|run_command|terminal)$/.test(n)) return "command";
+  if (/^(read|read_file|view_file|view_file_outline|view_code_item|read_resource)$/.test(n)) return "read";
+  if (/^(edit|write|filechange|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|notebookedit)$/.test(n)) {
+    return "edit";
+  }
+  if (/search|grep|glob|find_by_name|list_dir/.test(n)) return "search";
+  if (/^(agent|task|invoke_subagent|subagent)$/.test(n)) return "subagent";
+  if (/^(todowrite|update_steps|update_plan|plan)$/.test(n)) return "plan";
+  return "other";
+}
+
+const KIND_WORK_LABEL: Record<ChatToolKind, string> = {
+  command: "command",
+  read: "file read",
+  edit: "edit",
+  search: "search",
+  subagent: "subagent",
+  plan: "plan",
+  other: "tool call",
+};
+
 export function workLabel(calls: ChatToolCall[], notes: number) {
   const active = calls.findLast(c => c.status === "running" || c.status === "pending");
   const failed = calls.filter(c => c.status === "error").length;
-  const label = (name: string) => {
-    if (/^(commandExecution|bash|shell|exec_command)$/i.test(name)) return "command";
-    if (/^(read|read_file)$/i.test(name)) return "file read";
-    if (/^(edit|write|fileChange)$/i.test(name)) return "edit";
-    if (/search|grep|glob/i.test(name)) return "search";
-    return "tool call";
-  };
+  const label = (call: ChatToolCall) => KIND_WORK_LABEL[inferToolKind(call)];
   const counts = new Map<string, number>();
   for (const c of calls) {
-    const name = label(c.name);
+    const name = label(c);
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
   if (notes) counts.set("update", notes);
@@ -153,6 +171,6 @@ export function workLabel(calls: ChatToolCall[], notes: number) {
     const suffix = count === 1 ? "" : name === "search" ? "es" : "s";
     return count + " " + name + suffix;
   });
-  const text = active ? "Running " + label(active.name) : summary.join(" · ");
+  const text = active ? "Running " + label(active) : summary.join(" · ");
   return { failed, text };
 }

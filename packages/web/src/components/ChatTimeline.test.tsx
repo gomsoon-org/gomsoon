@@ -552,3 +552,64 @@ describe("rewind controls", () => {
     expect(render({ messages })).not.toContain("Undo rewind");
   });
 });
+
+describe("timeline activity improvements (Q1-C, Q2-C, Q3-B, Q4-A, Q5-C)", () => {
+  const baseMsg = {
+    id: "a-live",
+    role: "assistant" as const,
+    text: "Working on the fix.",
+    timestamp: T(1),
+    attachments: [],
+    thoughts: [{ id: "th-1", text: "Checking parser event mapping.", done: false }],
+    plan: {
+      entries: [
+        { content: "Extend protocol", status: "completed" as const },
+        { content: "Update web timeline", status: "in_progress" as const },
+        { content: "Run tests", status: "pending" as const },
+      ],
+    },
+    toolCalls: [
+      { id: "t1", name: "read_file", kind: "read" as const, status: "done" as const, summary: "src/index.ts" },
+      { id: "t2", name: "run_command", kind: "command" as const, status: "running" as const, summary: "pnpm test" },
+      { id: "t3", name: "edit_file", kind: "edit" as const, status: "error" as const, summary: "src/ui.tsx" },
+    ],
+  };
+
+  it("shows a live banner, collapsed thought pill, inline plan card, and collapsed activity drawer while streaming", () => {
+    const html = render({ messages: [{ ...baseMsg, streaming: true }] });
+    expect(html).toContain('class="ws-live-banner"');
+    expect(html).toContain("Update web timeline (2/3)");
+    expect(html).toContain('class="ws-thought-pill"');
+    expect(html).not.toMatch(/<details class="ws-thought-pill" open/);
+    expect(html).toContain("Thinking…");
+    expect(html).toContain('class="ws-plan-card"');
+    expect(html).toContain("1 / 3");
+    expect(html).toContain('class="ws-tool-badge kind-command"');
+    expect(html).toContain('class="ws-tool-badge kind-edit"');
+    expect(html).toMatch(/<details class="ws-activity">/);
+    expect(html).toContain("1 failed");
+  });
+
+  it("collapses into a single summary line with failed badge and preserves the inline plan card after completion", () => {
+    const html = render({
+      messages: [
+        {
+          ...baseMsg,
+          streaming: false,
+          thoughts: [{ id: "th-1", text: "Checking parser event mapping.", done: true }],
+          toolCalls: [
+            { id: "t1", name: "read_file", kind: "read", status: "done", summary: "src/index.ts" },
+            { id: "t3", name: "edit_file", kind: "edit", status: "error", summary: "src/ui.tsx" },
+          ],
+        },
+      ],
+    });
+    expect(html).not.toContain('class="ws-live-banner"');
+    expect(html).toMatch(/<details class="ws-activity">/);
+    expect(html).not.toMatch(/<details[^>]* open/);
+    expect(html).toContain("Finished with errors · 2 actions");
+    expect(html).toContain("1 failed");
+    expect(html).toContain("Thought");
+    expect(html).toContain('class="ws-plan-card"');
+  });
+});

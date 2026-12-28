@@ -21,9 +21,13 @@ import {
   type AccountSwitchedWsEvent,
   type RewindChatRequest,
   type ChatMessage,
+  type ChatPlan,
+  type ChatPlanEntry,
   type ChatSessionProvider,
   type ChatSessionState,
+  type ChatThought,
   type ChatToolCall,
+  type ChatToolKind,
   type ContinuityMode,
   type CreateChatSessionRequest,
   type DeleteChatResult,
@@ -138,6 +142,68 @@ const CODEX_TOOL_ITEM_TYPES = new Set([
   "webSearch",
 ]);
 
+function classifyToolKind(name: string, rawKind?: string): ChatToolKind {
+  const rk = rawKind?.trim().toLowerCase();
+  if (rk === "execute") return "command";
+  if (rk === "read") return "read";
+  if (rk === "edit" || rk === "delete" || rk === "move") return "edit";
+  if (rk === "search" || rk === "fetch") return "search";
+  const n = name.trim().toLowerCase();
+  if (/^(commandexecution|command_execution|bash|shell|exec_command|run_command|terminal)$/i.test(n)) {
+    return "command";
+  }
+  if (/^(read|read_file|view_file|list_dir|find_by_name|ls)$/i.test(n)) {
+    return "read";
+  }
+  if (/^(edit|edit_file|write|write_file|multi_edit|replace_file_content|filechange|file_change|notebookedit|apply_patch)$/i.test(n)) {
+    return "edit";
+  }
+  if (/search|grep|glob|websearch|web_search|fetch/i.test(n)) {
+    return "search";
+  }
+  if (/^(agent|task|invoke_subagent|subagent|swarm|run_workflow)$/i.test(n)) {
+    return "subagent";
+  }
+  if (/^(update_steps|todowrite|todo_write|plan|update_plan)$/i.test(n)) {
+    return "plan";
+  }
+  return "other";
+}
+
+function normalizePlanStatus(raw: unknown): ChatPlanEntry["status"] {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "in_progress" || s === "inprogress" || s === "running" || s === "active") return "in_progress";
+  if (s === "completed" || s === "done" || s === "complete") return "completed";
+  if (s === "failed" || s === "error") return "failed";
+  if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped";
+  return "pending";
+}
+
+function extractPlanEntries(raw: unknown): ChatPlanEntry[] | null {
+  if (!Array.isArray(raw)) return null;
+  const entries: ChatPlanEntry[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const content =
+      typeof item["content"] === "string"
+        ? item["content"]
+        : typeof item["title"] === "string"
+          ? item["title"]
+          : typeof item["step"] === "string"
+            ? item["step"]
+            : "";
+    if (!content.trim()) continue;
+    entries.push({
+      content: content.trim(),
+      status: normalizePlanStatus(item["status"]),
+      ...(typeof item["priority"] === "string" ? { priority: item["priority"] } : {}),
+    });
+  }
+  return entries.length > 0 ? entries : null;
+}
+
+const MAX_THOUGHT_CHARS = 16_000;
+
 export type ChatRuntimeEvent =
   | { type: "chat_session_updated"; session: ChatSessionState }
   | {
@@ -161,6 +227,22 @@ export type ChatRuntimeEvent =
       turnId: string;
       messageId: string;
       toolCall: ChatToolCall;
+      revision: number;
+    }
+  | {
+      type: "chat_thought";
+      sessionId: string;
+      turnId: string;
+      messageId: string;
+      thought: ChatThought;
+      revision: number;
+    }
+  | {
+      type: "chat_plan";
+      sessionId: string;
+      turnId: string;
+      messageId: string;
+      plan: ChatPlan;
       revision: number;
     }
   | { type: "chat_permission_requested"; permission: PermissionRequest; revision: number }
@@ -3131,10 +3213,12 @@ export class ChatRuntimeManager {
   ): void {
     const idx = assistantMessage.toolCalls.findIndex((t) => t.id === toolCall.id);
     if (idx === -1) {
+      const name = toolCall.name ?? "Tool";
       assistantMessage.toolCalls.push({
         textOffset: assistantMessage.text.length,
         id: toolCall.id,
-        name: toolCall.name ?? "Tool",
+        name,
+        kind: toolCall.kind ?? classifyToolKind(name),
         status: toolCall.status ?? "running",
         summary: toolCall.summary ?? "",
         input: toolCall.input,
@@ -3142,9 +3226,11 @@ export class ChatRuntimeManager {
       });
     } else {
       const existing = assistantMessage.toolCalls[idx]!;
+      const nextName = toolCall.name ?? existing.name;
       assistantMessage.toolCalls[idx] = {
         ...existing,
         ...(toolCall.name !== undefined ? { name: toolCall.name } : {}),
+        kind: toolCall.kind ?? existing.kind ?? classifyToolKind(nextName),
         ...(toolCall.status !== undefined ? { status: toolCall.status } : {}),
         ...(toolCall.summary !== undefined ? { summary: toolCall.summary } : {}),
         ...(toolCall.input !== undefined ? { input: toolCall.input } : {}),
@@ -3160,6 +3246,68 @@ export class ChatRuntimeManager {
       toolCall: {
         ...assistantMessage.toolCalls[idx === -1 ? assistantMessage.toolCalls.length - 1 : idx]!,
       },
+      revision: rev,
+    });
+  }
+
+  private upsertThought(
+    state: ChatSessionState,
+    assistantMessage: ChatMessage,
+    turnId: string,
+    thought: { id: string; delta?: string; text?: string; done?: boolean },
+  ): void {
+    const list = (assistantMessage.thoughts ??= []);
+    const idx = list.findIndex((t) => t.id === thought.id);
+    if (idx === -1) {
+      const initial = (thought.text ?? thought.delta ?? "").slice(0, MAX_THOUGHT_CHARS);
+      if (!initial && !thought.done) return;
+      list.push({
+        textOffset: assistantMessage.text.length,
+        id: thought.id,
+        text: initial,
+        ...(thought.done !== undefined ? { done: thought.done } : {}),
+      });
+    } else {
+      const existing = list[idx]!;
+      let nextText = existing.text;
+      if (thought.text !== undefined) {
+        nextText = thought.text.slice(0, MAX_THOUGHT_CHARS);
+      } else if (thought.delta) {
+        nextText = (existing.text + thought.delta).slice(0, MAX_THOUGHT_CHARS);
+      }
+      list[idx] = {
+        ...existing,
+        text: nextText,
+        ...(thought.done !== undefined ? { done: thought.done } : {}),
+      };
+    }
+    const current = list[idx === -1 ? list.length - 1 : idx]!;
+    const rev = this.bumpRevision(state);
+    this.emit({
+      type: "chat_thought",
+      sessionId: state.sessionId,
+      turnId,
+      messageId: assistantMessage.id,
+      thought: { ...current },
+      revision: rev,
+    });
+  }
+
+  private updatePlan(
+    state: ChatSessionState,
+    assistantMessage: ChatMessage,
+    turnId: string,
+    entries: ChatPlanEntry[],
+  ): void {
+    const textOffset = assistantMessage.plan?.textOffset ?? assistantMessage.text.length;
+    assistantMessage.plan = { textOffset, entries };
+    const rev = this.bumpRevision(state);
+    this.emit({
+      type: "chat_plan",
+      sessionId: state.sessionId,
+      turnId,
+      messageId: assistantMessage.id,
+      plan: { textOffset, entries: entries.map((e) => ({ ...e })) },
       revision: rev,
     });
   }
@@ -4279,6 +4427,28 @@ export class ChatRuntimeManager {
             if (
               ev["type"] === "content_block_delta" &&
               isRecord(ev["delta"]) &&
+              ev["delta"]["type"] === "thinking_delta" &&
+              typeof ev["delta"]["thinking"] === "string"
+            ) {
+              producedAnyOutput = true;
+              commitNativeIdIfReady();
+              execOpts.onFirstOutput?.();
+              const blockIdx = typeof ev["index"] === "number" ? ev["index"] : 0;
+              this.upsertThought(state, assistantMessage, run.turnId, {
+                id: `claude-think-${assistantMessage.toolCalls.length}-${blockIdx}`,
+                delta: ev["delta"]["thinking"],
+              });
+            } else if (
+              ev["type"] === "content_block_stop" &&
+              typeof ev["index"] === "number"
+            ) {
+              const id = `claude-think-${assistantMessage.toolCalls.length}-${ev["index"]}`;
+              if (assistantMessage.thoughts?.some((t) => t.id === id && !t.done)) {
+                this.upsertThought(state, assistantMessage, run.turnId, { id, done: true });
+              }
+            } else if (
+              ev["type"] === "content_block_delta" &&
+              isRecord(ev["delta"]) &&
               ev["delta"]["type"] === "text_delta" &&
               typeof ev["delta"]["text"] === "string"
             ) {
@@ -4309,7 +4479,19 @@ export class ChatRuntimeManager {
               if (Array.isArray(content)) {
                 for (const block of content) {
                   if (!isRecord(block)) continue;
-                  if (block["type"] === "text" && typeof block["text"] === "string") {
+                  if (block["type"] === "thinking" && typeof block["thinking"] === "string" && block["thinking"].trim()) {
+                    const alreadyStreamed = assistantMessage.thoughts?.some((t) => t.text === block["thinking"]);
+                    if (!alreadyStreamed) {
+                      producedAnyOutput = true;
+                      commitNativeIdIfReady();
+                      execOpts.onFirstOutput?.();
+                      this.upsertThought(state, assistantMessage, run.turnId, {
+                        id: `claude-think-msg-${assistantMessage.thoughts?.length ?? 0}`,
+                        text: block["thinking"],
+                        done: true,
+                      });
+                    }
+                  } else if (block["type"] === "text" && typeof block["text"] === "string") {
                     if (hasErrorOnMessage || claudeSignals.rateLimitInfo?.status === "rejected") {
                       lastErrorText = block["text"];
                     } else if (!streamedViaDeltas) {
@@ -4332,10 +4514,15 @@ export class ChatRuntimeManager {
                     this.upsertToolCall(state, assistantMessage, run.turnId, {
                       id,
                       name,
+                      kind: classifyToolKind(name),
                       status: "running",
                       summary: info.summary,
                       input: info.formatted,
                     });
+                    if (/^todowrite$/i.test(name) && isRecord(block["input"])) {
+                      const entries = extractPlanEntries(block["input"]["todos"]);
+                      if (entries) this.updatePlan(state, assistantMessage, run.turnId, entries);
+                    }
                   }
                 }
               }
@@ -4863,6 +5050,23 @@ export class ChatRuntimeManager {
           if (usage) this.recordUsage(state, run, usage);
           return;
         }
+        if (
+          (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") &&
+          typeof params["delta"] === "string"
+        ) {
+          commitCodexNativeId();
+          const itemId = typeof params["itemId"] === "string" ? params["itemId"] : "codex-reason";
+          this.upsertThought(state, assistantMessage, run.turnId, {
+            id: `codex-${itemId}`,
+            delta: params["delta"],
+          });
+          return;
+        }
+        if (method === "turn/plan/updated") {
+          const entries = extractPlanEntries(params["plan"] ?? params["entries"]);
+          if (entries) this.updatePlan(state, assistantMessage, run.turnId, entries);
+          return;
+        }
         if (method === "item/agentMessage/delta" && typeof params["delta"] === "string") {
           commitCodexNativeId();
           const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
@@ -4886,6 +5090,30 @@ export class ChatRuntimeManager {
           if (item.type === "contextCompaction" && method === "item/completed") {
             run.compacted = true;
             if (!run.compact) this.recordUsage(state, run, undefined);
+          }
+          if (item["type"] === "reasoning") {
+            const rawId = typeof item["id"] === "string" ? item["id"] : "codex-reason";
+            const summaryParts = Array.isArray(item["summary"])
+              ? item["summary"]
+                  .map((s) => (typeof s === "string" ? s : isRecord(s) && typeof s["text"] === "string" ? s["text"] : ""))
+                  .filter(Boolean)
+                  .join("\n")
+              : typeof item["text"] === "string"
+                ? item["text"]
+                : "";
+            if (summaryParts || method === "item/completed") {
+              this.upsertThought(state, assistantMessage, run.turnId, {
+                id: `codex-${rawId}`,
+                ...(summaryParts ? { text: summaryParts } : {}),
+                done: method === "item/completed",
+              });
+            }
+            return;
+          }
+          if (item["type"] === "plan") {
+            const entries = extractPlanEntries(item["entries"] ?? item["steps"] ?? item["plan"]);
+            if (entries) this.updatePlan(state, assistantMessage, run.turnId, entries);
+            return;
           }
           // The answer to a steered message starts a paragraph of its own.
           if (steered && item["type"] === "userMessage") sawToolSinceLastText = true;
@@ -5309,6 +5537,18 @@ export class ChatRuntimeManager {
             const item = msg["item"];
             const itemType = typeof item["type"] === "string" ? item["type"] : "";
             if (
+              itemType === "reasoning" &&
+              typeof item["text"] === "string" &&
+              item["text"].trim()
+            ) {
+              commitExecNativeId();
+              const rawId = typeof item["id"] === "string" ? item["id"] : `codex-exec-reason`;
+              this.upsertThought(state, assistantMessage, run.turnId, {
+                id: `codex-${rawId}`,
+                text: item["text"],
+                done: msg["type"] === "item.completed",
+              });
+            } else if (
               msg["type"] === "item.completed" &&
               itemType === "agent_message" &&
               typeof item["text"] === "string"
@@ -5497,6 +5737,15 @@ export class ChatRuntimeManager {
     let loadingHistory = false;
     let recoveredPrompt: string | undefined;
     let sawToolSinceLastText = false;
+    let activeAcpThoughtId: string | null = null;
+    const finishAcpThought = () => {
+      if (!activeAcpThoughtId) return;
+      this.upsertThought(state, assistantMessage, run.turnId, {
+        id: activeAcpThoughtId,
+        done: true,
+      });
+      activeAcpThoughtId = null;
+    };
     const appendText = (text: string) => {
       const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
       sawToolSinceLastText = false;
@@ -5808,15 +6057,43 @@ export class ChatRuntimeManager {
             this.providerTitle(state, typeof update.title === "string" ? clean(update.title) : undefined);
           }
           if (
-            kind === "agent_message_chunk" &&
+            kind === "agent_thought_chunk" &&
             isRecord(update["content"]) &&
             typeof update["content"]["text"] === "string"
           ) {
             commitAcpNativeId();
             execOpts.onFirstOutput?.();
+            if (!activeAcpThoughtId) {
+              activeAcpThoughtId = `acp-think-${assistantMessage.thoughts?.length ?? 0}`;
+            }
+            this.upsertThought(state, assistantMessage, run.turnId, {
+              id: activeAcpThoughtId,
+              delta: clean(update["content"]["text"]),
+            });
+          } else if (kind === "plan") {
+            commitAcpNativeId();
+            execOpts.onFirstOutput?.();
+            const entries = extractPlanEntries(update["entries"] ?? update["steps"]);
+            if (entries) {
+              this.updatePlan(
+                state,
+                assistantMessage,
+                run.turnId,
+                entries.map((e) => ({ ...e, content: clean(e.content) })),
+              );
+            }
+          } else if (
+            kind === "agent_message_chunk" &&
+            isRecord(update["content"]) &&
+            typeof update["content"]["text"] === "string"
+          ) {
+            finishAcpThought();
+            commitAcpNativeId();
+            execOpts.onFirstOutput?.();
             const text = update["content"]["text"];
             for (const shown of execOpts.quotaGate?.push(text) ?? [text]) streamText(shown);
           } else if (kind === "tool_call" || kind === "tool_call_update") {
+            finishAcpThought();
             commitAcpNativeId();
             execOpts.onFirstOutput?.();
             const isUpdate = kind === "tool_call_update";
@@ -5862,13 +6139,31 @@ export class ChatRuntimeManager {
                     })()
                   : undefined;
 
+            const rawKind = typeof update["kind"] === "string" ? update["kind"] : undefined;
             this.upsertToolCall(state, assistantMessage, run.turnId, {
               id: clean(id) === id ? id : createHash("sha256").update(id).digest("hex"),
               ...(rawName !== undefined ? { name: clean(rawName) } : isUpdate ? {} : { name: "Tool" }),
+              ...(rawName !== undefined || rawKind !== undefined
+                ? { kind: classifyToolKind(rawName ?? "Tool", rawKind) }
+                : {}),
               ...(mappedStatus !== undefined ? { status: mappedStatus } : {}),
               ...(info !== undefined ? { summary: clean(info.summary), input: info.formatted && clean(info.formatted) } : {}),
               ...(contentOutput !== undefined ? { output: clean(contentOutput) } : {}),
             });
+            if (
+              (rawName && /^update_steps$/i.test(rawName)) &&
+              isRecord(display["rawInput"])
+            ) {
+              const entries = extractPlanEntries(display["rawInput"]["steps"]);
+              if (entries) {
+                this.updatePlan(
+                  state,
+                  assistantMessage,
+                  run.turnId,
+                  entries.map((e) => ({ ...e, content: clean(e.content) })),
+                );
+              }
+            }
           }
         }
       },

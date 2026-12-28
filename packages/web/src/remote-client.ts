@@ -48,6 +48,8 @@ const REMOTE_MESSAGE_TYPES = new Set([
   "chat_turn_delta",
   "chat_context_updated",
   "chat_tool_call",
+  "chat_thought",
+  "chat_plan",
   "chat_permission_requested",
   "chat_permission_resolved",
   "chat_turn_finished",

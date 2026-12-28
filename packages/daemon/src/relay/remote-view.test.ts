@@ -244,6 +244,33 @@ describe("loading older messages", () => {
     expect(readAll(full).messages).toEqual(full.messages);
   });
 
+  it("sends chat_thought and chat_plan events through to remote clients", () => {
+    const thoughtEvent = toRemoteChatEvent({
+      type: "chat_thought",
+      sessionId: "s1",
+      turnId: "t1",
+      messageId: "m1",
+      thought: { id: "th-1", text: "reasoning text", done: true },
+      revision: 2,
+    });
+    expect(thoughtEvent).toMatchObject({
+      type: "chat_thought",
+      thought: { id: "th-1", text: "reasoning text", done: true },
+    });
+    const planEvent = toRemoteChatEvent({
+      type: "chat_plan",
+      sessionId: "s1",
+      turnId: "t1",
+      messageId: "m1",
+      plan: { entries: [{ content: "Step 1", status: "completed" }] },
+      revision: 3,
+    });
+    expect(planEvent).toMatchObject({
+      type: "chat_plan",
+      plan: { entries: [{ content: "Step 1", status: "completed" }] },
+    });
+  });
+
   it("does not get stuck on a tool call that fits no page", () => {
     const full = session([message("a", "first"), message("b", "", [tool("t", "\x01".repeat(40_000))])]);
     const { messages } = readAll(full);

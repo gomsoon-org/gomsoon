@@ -794,17 +794,52 @@ export const RespondPermissionRequestSchema = z.object({
 });
 export type RespondPermissionRequest = z.infer<typeof RespondPermissionRequestSchema>;
 
+export const ChatToolKindSchema = z.enum([
+  "command",
+  "read",
+  "edit",
+  "search",
+  "subagent",
+  "plan",
+  "other",
+]);
+export type ChatToolKind = z.infer<typeof ChatToolKindSchema>;
+
 export const ChatToolCallSchema = z.object({
   /** UTF-16 length of the assistant text when this call first appeared. */
   textOffset: z.number().int().nonnegative().optional(),
   id: z.string().min(1),
   name: z.string().min(1),
+  kind: ChatToolKindSchema.optional(),
   status: z.enum(["pending", "running", "done", "error"]).default("running"),
   summary: z.string().default(""),
   input: z.string().optional(),
   output: z.string().optional(),
 });
 export type ChatToolCall = z.infer<typeof ChatToolCallSchema>;
+
+export const ChatThoughtSchema = z.object({
+  /** UTF-16 length of the assistant text when this thought block started. */
+  textOffset: z.number().int().nonnegative().optional(),
+  id: z.string().min(1),
+  text: z.string(),
+  done: z.boolean().optional(),
+});
+export type ChatThought = z.infer<typeof ChatThoughtSchema>;
+
+export const ChatPlanEntrySchema = z.object({
+  content: z.string(),
+  status: z.enum(["pending", "in_progress", "completed", "failed", "skipped"]).default("pending"),
+  priority: z.string().optional(),
+});
+export type ChatPlanEntry = z.infer<typeof ChatPlanEntrySchema>;
+
+export const ChatPlanSchema = z.object({
+  /** UTF-16 length of the assistant text when this plan first appeared. */
+  textOffset: z.number().int().nonnegative().optional(),
+  entries: z.array(ChatPlanEntrySchema),
+});
+export type ChatPlan = z.infer<typeof ChatPlanSchema>;
 
 export const RewindChatRequestSchema = z.union([
   z.object({ messageId: z.string().min(1), revision: z.number().int().nonnegative() }).strict(),
@@ -822,6 +857,8 @@ export const ChatMessageSchema = z.object({
   /** Who wrote a reply. Missing in older chats, where it is the chat's own provider. */
   provider: ChatSessionProviderSchema.optional(),
   toolCalls: z.array(ChatToolCallSchema).default([]),
+  thoughts: z.array(ChatThoughtSchema).optional(),
+  plan: ChatPlanSchema.optional(),
   attachments: z.array(ChatAttachmentSchema).optional(),
   /** The daemon stopped before this reply was finished. */
   interrupted: z.boolean().optional(),

@@ -70,6 +70,12 @@ function fitMessage(message: ChatMessage, budget: number): ChatMessage {
     });
   }
   const text = tailText(message.text, left + budget - forCalls - 1_000);
+  const thoughts = message.thoughts?.length
+    ? takeTail(
+        message.thoughts.map((t) => ({ ...t, text: tailText(t.text, Math.max(500, Math.floor(budget / 8))) })),
+        Math.max(1_000, Math.floor(budget / 4)),
+      ).kept
+    : undefined;
   const omitted = {
     textChars: message.text.length - text.length,
     toolCalls: message.toolCalls.length - kept.length,
@@ -78,6 +84,7 @@ function fitMessage(message: ChatMessage, budget: number): ChatMessage {
     ...message,
     text,
     toolCalls: kept,
+    ...(thoughts !== undefined ? { thoughts } : {}),
     ...(omitted.textChars || omitted.toolCalls ? { omitted } : {}),
   };
 }
@@ -257,10 +264,19 @@ export function toRemoteChatEvent(event: ChatRuntimeEvent): ChatRuntimeEvent | n
       return { ...event, delta: tailText(event.delta, REMOTE_TRANSCRIPT_CHARS) };
     case "chat_context_updated":
     case "chat_tool_call":
+    case "chat_plan":
     case "chat_permission_requested":
     case "chat_permission_resolved":
     case "chat_turn_finished":
       return event;
+    case "chat_thought":
+      return {
+        ...event,
+        thought: {
+          ...event.thought,
+          text: tailText(event.thought.text, REMOTE_TRANSCRIPT_CHARS),
+        },
+      };
     // Listed one by one so that a new event type fails to compile until someone decides here.
     case "account_switched":
     case "quota_wait_started":

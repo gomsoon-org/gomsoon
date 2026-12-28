@@ -631,9 +631,13 @@ export function ChatTimeline({
                   </p>
                 );
               }
+              const hasActivity = Boolean(
+                work.text || msg.thoughts?.length || msg.plan?.entries.length,
+              );
               const content = (<>
-                {work.text && <ToolActivity calls={msg.toolCalls} streaming={isStreaming}
-                  work={work} notes={reply?.notes ?? []} cwd={session.cwd} />}
+                {hasActivity && <ToolActivity calls={msg.toolCalls} thoughts={msg.thoughts}
+                  plan={msg.plan} streaming={isStreaming} work={work} notes={reply?.notes ?? []}
+                  cwd={session.cwd} />}
                 {reply ? reply.visible.map(part => part.question ? (
                   <section key={part.id} className="ws-question" data-pending-question={unanswered.has(part.id) ? "" : undefined} tabIndex={-1}>
                     <MarkdownContent text={part.text} cwd={session.cwd} />
@@ -679,7 +683,7 @@ export function ChatTimeline({
                     {msg.role === "assistant" && getActiveRemoteHost() ? (
                       <ReplyFiles sessionId={session.sessionId} messageId={msg.id}>{content}</ReplyFiles>
                     ) : content}
-                    {!msg.text && isStreaming && !work.text && (
+                    {!msg.text && isStreaming && !hasActivity && (
                       <div className="ws-thinking-placeholder">Thinking…</div>
                     )}
                     {msg.role === "user" && (

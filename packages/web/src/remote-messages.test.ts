@@ -22,6 +22,24 @@ describe("messages from a paired Mac", () => {
     });
     const delta = { type: "chat_turn_delta", sessionId: "s1", turnId: "t", messageId: "m1", delta: "x", revision: 3 };
     expect(checkRemoteMessage({ ...delta })).toEqual({ message: delta, unreadable: [] });
+    const thought = {
+      type: "chat_thought",
+      sessionId: "s1",
+      turnId: "t",
+      messageId: "m1",
+      thought: { id: "th-1", text: "thinking", done: false },
+      revision: 4,
+    };
+    expect(checkRemoteMessage({ ...thought })).toEqual({ message: thought, unreadable: [] });
+    const plan = {
+      type: "chat_plan",
+      sessionId: "s1",
+      turnId: "t",
+      messageId: "m1",
+      plan: { entries: [{ content: "Step 1", status: "in_progress" }] },
+      revision: 5,
+    };
+    expect(checkRemoteMessage({ ...plan })).toEqual({ message: plan, unreadable: [] });
     const plugin = { type: "plugin_event", pluginId: "p", name: "n", payload: { any: 1 } };
     expect(checkRemoteMessage({ ...plugin })).toEqual({ message: plugin, unreadable: [] });
   });
