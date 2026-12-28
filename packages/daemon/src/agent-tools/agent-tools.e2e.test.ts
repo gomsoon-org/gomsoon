@@ -1158,6 +1158,7 @@ describe("built-in agent tools", () => {
       "codex",
       "antigravity",
       "gemini",
+      "muse",
     ]);
     const antigravity = providers.data.providers[2];
     expect(antigravity.models).toEqual([
