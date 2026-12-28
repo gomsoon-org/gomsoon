@@ -4042,6 +4042,7 @@ export class ChatRuntimeManager {
     let streamedViaDeltas = false;
     let sawToolSinceLastText = false;
     let sawResult = false;
+    let sawErrorResult = false;
     let resultError: string | null = null;
     let lastErrorText: string | null = null;
     let nativeInitChecked = false;
@@ -4423,14 +4424,12 @@ export class ChatRuntimeManager {
               claudeSignals.assistantError === "rate_limit" ||
               claudeSignals.assistantError === "authentication_failed";
             if (hasFailureSignal) {
-              const candidateText =
-                typeof msg["result"] === "string" && msg["result"].trim()
-                  ? msg["result"]
-                  : typeof msg["error"] === "string" && msg["error"].trim()
-                    ? msg["error"]
-                    : lastErrorText;
+              const candidateText = extractClaudeResultError(msg, lastErrorText);
               if (msg["is_error"] === true || candidateText) {
-                resultError = candidateText || "Claude returned an error result";
+                sawErrorResult = true;
+                if (candidateText) {
+                  resultError = candidateText;
+                }
               }
             } else if (!streamedViaDeltas && !assistantMessage.text && typeof msg["result"] === "string") {
               appendWithStepBreak(msg["result"]);
@@ -4483,8 +4482,13 @@ export class ChatRuntimeManager {
           finishOk();
           return;
         }
-        if (resultError) {
-          finishErr(buildClaudeFailure(resultError, code));
+        if (sawErrorResult) {
+          finishErr(
+            buildClaudeFailure(
+              resultError || stderr.trim() || "Claude returned an error result",
+              code,
+            ),
+          );
           return;
         }
         if (
@@ -6117,6 +6121,26 @@ type SteerOutcome = Awaited<ReturnType<NonNullable<ActiveTurnRun["steer"]>>>;
 
 /** How long Claude has, after a result, to start on a message it had not read. */
 const CLAUDE_STEER_PICKUP_MS = 10_000;
+
+function extractClaudeResultError(
+  msg: Record<string, unknown>,
+  lastErrorText: string | null,
+): string | null {
+  if (typeof msg["result"] === "string" && msg["result"].trim()) {
+    return msg["result"];
+  }
+  if (typeof msg["error"] === "string" && msg["error"].trim()) {
+    return msg["error"];
+  }
+  if (Array.isArray(msg["errors"])) {
+    const joined = msg["errors"]
+      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      .map((item) => item.trim())
+      .join("\n");
+    if (joined) return joined;
+  }
+  return lastErrorText;
+}
 /** How long an ended Codex turn waits for the answer to a steer still on its way. */
 const CODEX_STEER_ANSWER_MS = 1_000;
 /** JSON-RPC codes for a request the server turned down without acting on it. */

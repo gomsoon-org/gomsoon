@@ -155,6 +155,7 @@ async function launch(options: Launch = {}) {
   }));
   vi.doMock("@gomsoon/daemon", () => ({
     resolveGomsoonHome: () => "/Users/dev/.gomsoon",
+    sanitizeHostStartupEnv: () => ({ restoredHome: false, removedKeys: [] }),
   }));
   vi.doMock("./daemon-manager.js", () => ({
     ensureDesktopDaemon,

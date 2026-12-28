@@ -14,6 +14,7 @@ import {
   writeRuntimeInfo,
   type DaemonRuntimeInfo,
 } from "./desktop-bridge.js";
+import { sanitizeHostStartupEnv } from "./accounts/env-hygiene.js";
 import { resolveGomsoonHome, startDaemon } from "./index.js";
 import { configureGuestRuntime } from "./team/guest.js";
 import { startShared } from "./shared-projects/wiring.js";
@@ -81,6 +82,7 @@ function consumeEnv(name: string): string | undefined {
   return value;
 }
 
+sanitizeHostStartupEnv(process.env);
 const homeDir = resolveGomsoonHome();
 attachDaemonLogFile(join(homeDir, "logs"));
 

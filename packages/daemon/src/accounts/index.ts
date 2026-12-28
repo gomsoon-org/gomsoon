@@ -7,7 +7,10 @@ export {
   VENDOR_AMBIENT_UNSET_PREFIXES,
   buildAccountLaunchOverride,
   isAmbientStrippedEnvKey,
+  sanitizeHostStartupEnv,
   type BuildAccountLaunchOverrideInput,
+  type SanitizeHostStartupEnvOptions,
+  type SanitizeHostStartupEnvResult,
 } from "./env-hygiene.js";
 export {
   probeProviderAccountAuth,

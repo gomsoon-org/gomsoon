@@ -1110,3 +1110,129 @@ describe("automatic chat titles", () => {
     expect(generateNames).toHaveBeenCalledOnce();
   });
 });
+
+describe("Claude error result diagnostics", () => {
+  it("surfaces msg.errors from Claude error_during_execution results", async () => {
+    const dir = await makeTempDir("gomsoon-chat-claude-errors-");
+    const homeDir = join(dir, "home");
+    const fakeClaude = await writeFakeCli(
+      dir,
+      "fake-claude-errors.mjs",
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  console.log(JSON.stringify({
+    type: "result",
+    subtype: "error_during_execution",
+    is_error: true,
+    errors: ["No conversation found with session ID: 11111111-2222-4333-8444-555555555555"],
+    startup_failure_reason: "resume_target_not_found",
+  }));
+  process.exit(1);
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: { claude: { command: fakeClaude } },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "resume" });
+    await runtime.waitForIdle(sessionId);
+
+    const session = runtime.peekSession(sessionId);
+    expect(session?.status).toBe("error");
+    expect(session?.error).toContain("No conversation found with session ID: 11111111-2222-4333-8444-555555555555");
+  });
+
+  it("falls back to stderr when Claude error result has no result, error, or errors text", async () => {
+    const dir = await makeTempDir("gomsoon-chat-claude-stderr-");
+    const homeDir = join(dir, "home");
+    const fakeClaude = await writeFakeCli(
+      dir,
+      "fake-claude-stderr.mjs",
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  console.log(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true }));
+  process.stderr.write("Missing session transcript on disk\\n");
+  process.exit(1);
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: { claude: { command: fakeClaude } },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "resume" });
+    await runtime.waitForIdle(sessionId);
+
+    const session = runtime.peekSession(sessionId);
+    expect(session?.status).toBe("error");
+    expect(session?.error).toContain("Missing session transcript on disk");
+  });
+
+  it("still fails with default message when Claude emits textless is_error result and exits 0", async () => {
+    const dir = await makeTempDir("gomsoon-chat-claude-textless-");
+    const homeDir = join(dir, "home");
+    const fakeClaude = await writeFakeCli(
+      dir,
+      "fake-claude-textless.mjs",
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  console.log(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true }));
+  process.exit(0);
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: { claude: { command: fakeClaude } },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "resume" });
+    await runtime.waitForIdle(sessionId);
+
+    const session = runtime.peekSession(sessionId);
+    expect(session?.status).toBe("error");
+    expect(session?.error).toBe("Claude returned an error result");
+  });
+});

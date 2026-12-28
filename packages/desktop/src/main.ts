@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { app, BrowserWindow, dialog, Menu, Notification, powerMonitor, safeStorage, shell } from "electron";
 import {
   resolveGomsoonHome,
+  sanitizeHostStartupEnv,
   type DesktopBridgeClient,
   type NotificationTarget,
 } from "@gomsoon/daemon";
@@ -247,6 +248,7 @@ app.whenReady().then(async () => {
       ),
     );
   }
+  sanitizeHostStartupEnv(process.env);
   hydrateGuiProcessPath();
 
   const loginItem = loginItemFor(app);
