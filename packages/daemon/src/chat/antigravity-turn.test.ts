@@ -25,7 +25,7 @@ const LOG = ${JSON.stringify(logFile)};
 const args = process.argv.slice(2);
 const root = args.includes("--gemini-dir") ? args[args.indexOf("--gemini-dir")+1] : process.env.HOME + "/.gemini";
 const signedOut = Boolean(process.env.FAKE_SIGNED_OUT) || (process.env.EXPIRE_MAIN && !root.includes("/accounts/"));
-const log = (entry) => appendFileSync(LOG, JSON.stringify({ home: process.env.HOME, args: process.argv.slice(2), mark: process.env.AGY_MARK, ...entry }) + "\\n");
+const log = (entry) => appendFileSync(LOG, JSON.stringify({ home: process.env.HOME, args: process.argv.slice(2), mark: process.env.AGY_MARK, limit: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, ...entry }) + "\\n");
 if (args.includes("--status")) {
   if (!existsSync(root + "/antigravity-cli/example")) process.exit(1);
   console.log("Signed in as " + readFileSync(root + "/antigravity-cli/example", "utf8") + " (Google OAuth).");
@@ -63,7 +63,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   log({ method: msg.method, params: msg.params });
   const reply = (result) => say({ id: msg.id, result });
   if (msg.method === "initialize") {
-    return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { additionalDirectories: {} } } });
+    return reply({ protocolVersion: 1, agentInfo: { version: "1.6.4" }, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { additionalDirectories: {} } } });
   }
   if ((msg.method === "session/new" || msg.method === "session/load") && signedOut) {
     return say({ id: msg.id, error: { code: -32000, message: "Authentication required" } });
@@ -77,7 +77,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     }, 20);
     return;
   }
-  if (msg.method === "session/new") return reply({ sessionId: "agy-session-1", modes: {} });
+  const update = (update) => say({ method: "session/update", params: { sessionId: "agy-session-1", update } });
+  const commands = () => update({ sessionUpdate: "available_commands_update", availableCommands: [{name:"compact"}] });
+  if (msg.method === "session/new") {
+    if (process.env.EARLY_COMMAND) commands();
+    return reply({ sessionId: "agy-session-1", modes: {} });
+  }
   if (msg.method === "session/set_mode" && process.env.EXPIRE_MODE && !root.includes("/accounts/")) {
     return say({id:msg.id,error:{code:-32000,message:"invalid_grant"}});
   }
@@ -92,6 +97,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (msg.method === "session/prompt") {
     const sessionId = msg.params.sessionId;
     const text = JSON.stringify(msg.params.prompt);
+    if (text.includes("context-read")) {
+      update({ sessionUpdate: "usage_update", used: 15713, size: 1048576 });
+      if (!process.env.EARLY_COMMAND) commands();
+    }
     const count = readFileSync(LOG, "utf8").split("\\n").filter((l) => l.includes('"method":"session/prompt"')).length;
     if (text.includes("quota-long") && count === 1) chunk(sessionId, notice("1h0m0s"));
     else if (text.includes("quota-soon") && count === 1) chunk(sessionId, notice("1s"));
@@ -108,7 +117,7 @@ interface Harness {
   daemon: RunningDaemon;
   dir: string;
   homeDir: string;
-  calls: (method: string) => Promise<Array<{ params: any; home: string; mark?: string; args: string[] }>>;
+  calls: (method: string) => Promise<Array<{ params: any; home: string; mark?: string; limit?: string; args: string[] }>>;
 }
 
 async function start(options: { env?: Record<string, string>; importId?: string; managed?: boolean } = {}): Promise<Harness> {
@@ -248,6 +257,20 @@ async function addBackup({ daemon }: Harness) {
 }
 
 describe("Antigravity chat turns", () => {
+  it.each(["early", "late"])("handles %s command discovery and keeps the window across efforts", async order => {
+    const h = await start({ env: order === "early" ? { EARLY_COMMAND: "1" } : {} });
+    const session = await createChat(h);
+    await send(h, session, { prompt: "context-read", model: "gemini-4-neon-low" });
+    const usage = (await waitFor(h, session, finished)).contextUsage!;
+    expect(usage).toMatchObject({ compact: true, used: 15713, window: 1048576 });
+    const saved = await api(h, "PATCH", `/api/chat/sessions/${session}`, {
+      contextChange: { id: usage.id, value: 400000 },
+    });
+    expect(saved.status).toBe(200);
+    await send(h, session, { prompt: "context-read", model: "gemini-4-neon-high" });
+    expect((await waitFor(h, session, finished)).contextUsage?.window).toBe(400000);
+    expect((await h.calls("session/prompt")).at(-1)?.limit).toBe("400000");
+  });
   it("uses the same private HOME for agy login, status, models, chat and logout", async () => {
     const h = await start({ managed: true });
     const id = await addBackup(h);

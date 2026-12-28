@@ -255,6 +255,7 @@ export function toRemoteChatEvent(event: ChatRuntimeEvent): ChatRuntimeEvent | n
       return { ...event, session: toRemoteSession(event.session) };
     case "chat_turn_delta":
       return { ...event, delta: tailText(event.delta, REMOTE_TRANSCRIPT_CHARS) };
+    case "chat_context_updated":
     case "chat_tool_call":
     case "chat_permission_requested":
     case "chat_permission_resolved":

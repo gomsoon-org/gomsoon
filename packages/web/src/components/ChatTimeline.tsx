@@ -1,6 +1,7 @@
 import { draftText, type PromptDraft, renderPrompt } from "./prompt-choices";
 import { MessageCopy } from "./MessageCopy";
 import { ToolActivity } from "./ToolActivity";
+import { ContextMeter } from "./ContextMeter";
 import { PromptInput } from "./PromptInput";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
@@ -847,6 +848,20 @@ export function ChatTimeline({
             </select>
             {!useMain && worktreeBase && <span title={worktreeBase}>from {worktreeBase}</span>}
           </div>
+        )}
+        {!switching && !listOpen && !session.pendingPermissions.length && (
+          !wsConnected && session.contextUsage ? <div className="context-meter">Context unavailable while offline</div>
+          : !session.contextUsage ? isRunning && (provider === "claude" || provider === "codex") &&
+            <div className="context-meter">Waiting for context usage…</div>
+          : <ContextMeter
+            key={session.sessionId}
+            usage={session.contextUsage}
+            limit={session.contextLimit}
+            model={pickedModel(provider, models, choice).label}
+            busy={isRunning || !!queue.length}
+            disabled={loading || waitingForQuota || rewinding || !!held || pending.model !== undefined}
+            change={onChangeSettings}
+          />
         )}
         <div className={`ws-composer-box${mode === "full" ? " full-access" : ""}`}>
           <ComposerAttachments

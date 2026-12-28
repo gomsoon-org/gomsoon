@@ -37,19 +37,28 @@ let first;
 lines.on("line", (line) => {
   const msg = JSON.parse(line);
   log(msg);
+  if (msg.request?.subtype === "get_context_usage") {
+    return say({ type: "control_response", response: { subtype: "success", request_id: msg.request_id,
+      response: { model: "opus", rawMaxTokens: 400000, totalTokens: 120100, isAutoCompactEnabled: true, autocompactSource: "auto" } } });
+  }
   if (msg.type !== "user") return;
   if (!first) {
     first = msg;
-    say({ type: "system", subtype: "init", session_id: "claude-1", permissionMode: "bypassPermissions" });
+    say({ type: "system", subtype: "init", session_id: "claude-1", permissionMode: "bypassPermissions",
+      model: "opus", claude_code_version: "2.1.354", slash_commands: ["compact"] });
     replay({ message: msg.message });
+    if (JSON.stringify(msg.message).includes("new chat")) return result();
     text("Working.");
     return;
   }
   const steered = msg.message.content[0].text;
-  if (steered === "same turn") {
+  if (steered === "use tool") {
+    replay(msg);
+    say({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", id: "t" }] } });
+  } else if (steered === "same turn") {
     replay(msg);
     text("Heard.");
-    result([msg.uuid]);
+    result([msg.uuid], { modelUsage: { opus: { contextWindow: 1000000 } } });
   } else if (steered === "listed only") {
     result([msg.uuid]);
   } else if (steered === "next turn") {
@@ -180,6 +189,27 @@ async function running(provider: Provider, command?: string[]) {
 }
 
 describe("steering a running Claude turn", () => {
+  it("reads usage before closing input and changes only the next launch", async () => {
+    const t = await running("claude");
+    await t.run.steer!("use tool");
+    await vi.waitFor(() => expect(t.session().contextUsage?.used).toBe(120100));
+    expect(t.session().status).toBe("running");
+    await t.run.steer!("same turn");
+    await t.idle();
+    const usage = t.session().contextUsage!;
+    expect(usage).toMatchObject({ used: 120100, window: 400000, compact: true });
+    expect(usage.choices).toContain(1000000);
+    await t.runtime.updateSettings(t.sessionId, { contextChange: { id: usage.id, value: 500000 } });
+    const next = await t.runtime.createSession({ workspaceId: "ws-1", provider: "claude", mode: "full" });
+    await t.runtime.sendTurn(next.sessionId, SendTurnRequestSchema.parse({ prompt: "new chat" }));
+    await t.runtime.waitForIdle(next.sessionId);
+    expect(t.runtime.peekSession(next.sessionId)?.contextUsage?.choices).toContain(1000000);
+    await vi.waitFor(async () => {
+      const launches = (await t.logged()).filter(m => m.argv);
+      expect(launches[0].argv).not.toContain("--autocompact");
+      expect(launches[1]?.argv).toEqual(expect.arrayContaining(["--autocompact", "500000"]));
+    });
+  });
   it("sends the text on stdin and reports it accepted once Claude echoes it", async () => {
     const t = await running("claude");
     const steer = t.run.steer!;

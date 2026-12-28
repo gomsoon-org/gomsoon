@@ -1362,7 +1362,7 @@ export function App() {
       try {
         const session = await request;
         // A refused change must not start the next chat.
-        rememberChoice(selectedProvider, change);
+        if (!change.contextChange) rememberChoice(selectedProvider, change);
         setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
       } catch (err) {
         if (err instanceof UnreadableChatError) setUnreadable([targetId], true);
