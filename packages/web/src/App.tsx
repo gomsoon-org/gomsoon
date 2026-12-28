@@ -47,6 +47,12 @@ import {
   type DraftSendFailureContext,
   type PendingChatDraft,
 } from "./lib/pending-draft";
+import {
+  loadPendingDraft,
+  loadPromptDrafts,
+  savePendingDraft,
+  savePromptDrafts,
+} from "./lib/prompt-drafts";
 import type { FollowUpAction } from "./lib/follow-ups";
 import { DeleteChatDialog } from "./components/DeleteChatDialog";
 import { createAccountsStore } from "./accounts/accounts-store";
@@ -289,11 +295,58 @@ export function App() {
   useEffect(() => {
     if (!recoverable.length) setResumeLater(false);
   }, [recoverable.length]);
-  const [draftsBySession, setDraftsBySession] = useState<Record<string, PromptDraft>>({});
+  const [draftsState, setDraftsState] = useState<{
+    hostKey: string | null;
+    drafts: Record<string, PromptDraft>;
+  }>(() => {
+    const initialHost = activeRemoteHost?.deviceId ?? null;
+    return { hostKey: initialHost, drafts: loadPromptDrafts(initialHost) };
+  });
+  const draftsBySession = draftsState.drafts;
+  const setDraftsBySession = useCallback(
+    (
+      updater:
+        | Record<string, PromptDraft>
+        | ((prev: Record<string, PromptDraft>) => Record<string, PromptDraft>),
+    ) => {
+      setDraftsState((prev) => {
+        const next = typeof updater === "function" ? updater(prev.drafts) : updater;
+        return next === prev.drafts ? prev : { hostKey: prev.hostKey, drafts: next };
+      });
+    },
+    [],
+  );
+  useEffect(() => {
+    savePromptDrafts(draftsState.hostKey, draftsState.drafts);
+  }, [draftsState]);
 
   const [sessionLoading, setSessionLoading] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [pendingDraft, setPendingDraft] = useState<PendingChatDraft | null>(null);
+  const [pendingDraftState, setPendingDraftState] = useState<{
+    hostKey: string | null;
+    draft: PendingChatDraft | null;
+  }>(() => {
+    const initialHost = activeRemoteHost?.deviceId ?? null;
+    return { hostKey: initialHost, draft: loadPendingDraft(initialHost) };
+  });
+  const pendingDraft = pendingDraftState.draft;
+  const setPendingDraft = useCallback(
+    (
+      updater:
+        | PendingChatDraft
+        | null
+        | ((prev: PendingChatDraft | null) => PendingChatDraft | null),
+    ) => {
+      setPendingDraftState((prev) => {
+        const next = typeof updater === "function" ? updater(prev.draft) : updater;
+        return next === prev.draft ? prev : { hostKey: prev.hostKey, draft: next };
+      });
+    },
+    [],
+  );
+  useEffect(() => {
+    savePendingDraft(pendingDraftState.hostKey, pendingDraftState.draft);
+  }, [pendingDraftState]);
   const pendingDraftRef = useRef<PendingChatDraft | null>(null);
   pendingDraftRef.current = pendingDraft;
   const draftSendingKeysRef = useRef(new Set<string>());
@@ -636,8 +689,8 @@ export function App() {
       setAdding(false);
       setNewWsPath("");
       setNewWsError(null);
-      setPendingDraft(null);
-      setDraftsBySession({});
+      setPendingDraftState({ hostKey: nextHostKey, draft: loadPendingDraft(nextHostKey) });
+      setDraftsState({ hostKey: nextHostKey, drafts: loadPromptDrafts(nextHostKey) });
       deletePreviewSeq.current += 1;
       daemonBootIdRef.current = null;
       setWorkspaces([]);
