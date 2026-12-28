@@ -3,6 +3,7 @@ import { inspectCli } from "./providers/cli-installation.js";
 import { withMuse } from "./providers/muse.js";
 import { withMistralVibe } from "./providers/mistral-vibe.js";
 import { withCopilot } from "./providers/copilot.js";
+import { withFx } from "./providers/fx.js";
 import { CustomAgents } from "./providers/custom.js";
 import { handoffCommand, handoffs, HandoffError } from "./chat/handoff.js";
 import { SearchRequestSchema } from "@gomsoon/protocol";
@@ -949,7 +950,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     },
     adapters: options.providerAdapters,
     registrations: [
-      ...withCopilot(withMistralVibe(withMuse(options.providerRegistrations), identityDirectory)),
+      ...withFx(
+        withCopilot(withMistralVibe(withMuse(options.providerRegistrations), identityDirectory)),
+        identityDirectory,
+        customAgents,
+      ),
       ...customAgents.registrations(),
     ],
     identityDirectory,

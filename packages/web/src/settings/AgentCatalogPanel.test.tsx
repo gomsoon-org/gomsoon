@@ -102,6 +102,16 @@ it("protects existing plugins and distinguishes a detected runner from a downloa
   expect(control("Enable Cline")!.closest(".catalog-row")?.querySelector("a")?.href).toContain("nodejs.org");
 });
 
+it("keeps the install guide for an integrated agent whose CLI is missing", async () => {
+  vi.mocked(fetchAgentCatalog).mockResolvedValue([
+    { ...added, id: "fx", builtin: true, provider: "fx", available: false },
+  ]);
+  await open();
+  expect(control("Add fx")).toBeNull();
+  const link = [...document.querySelectorAll("a")].find((a) => a.href.includes("fx.sh"));
+  expect(link?.closest(".catalog-row")?.textContent).toContain("Install fx CLI on this Mac");
+});
+
 it("requires a fresh status check after a duplicate add", async () => {
   vi.mocked(updateAgentCatalog).mockRejectedValueOnce(Object.assign(new Error("duplicate"), { status: 409 }));
   await open();

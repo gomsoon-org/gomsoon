@@ -25,7 +25,7 @@ it("resolves catalog IDs once, checks installation and preserves launch settings
     expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
     const list = async () => (await (await call()).json()).agents;
     const initial = await list();
-    expect(initial).toHaveLength(2);
+    expect(initial.map((a: { id: string }) => a.id).sort()).toEqual(["cursor", "fx", "gemini"]);
     const cursor = initial.find((a: { id: string }) => a.id === "cursor");
     expect(cursor.available).toBe(false);
     await writeFile(join(homeDir, "cursor-agent"), cursorFixture, { mode: 0o755 });

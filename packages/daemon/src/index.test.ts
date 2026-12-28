@@ -531,10 +531,11 @@ describe("@gomsoon/daemon", () => {
     const { providers } = JSON.parse(providersRaw) as {
       providers: ProviderCatalogSnapshot[];
     };
-    expect(providers).toHaveLength(7);
+    expect(providers).toHaveLength(8);
     expect(providers.filter(p => p.provider === "muse")).toHaveLength(1);
     expect(providers.filter(p => p.provider === "mistral-vibe")).toHaveLength(1);
     expect(providers.filter(p => p.provider === "copilot")).toHaveLength(1);
+    expect(providers.filter(p => p.provider === "fx")).toHaveLength(1);
     expect(providers.find((p) => p.provider === "antigravity")?.error?.code).toBe(
       "binary_not_found",
     );

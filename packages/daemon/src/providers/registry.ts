@@ -195,6 +195,11 @@ export class ProviderRegistry {
     return Object.hasOwn(this.adapters, provider);
   }
 
+  async isInstalled(provider: string): Promise<boolean> {
+    const options = { config: this.getConfig(), baseEnv: this.baseEnv };
+    return (await this.adapter(provider).isInstalled?.(options)) ?? true;
+  }
+
   private adapter(provider: string): ProviderAdapter {
     if (!this.has(provider)) throw new Error(`Provider '${provider}' is not registered`);
     return this.adapters[provider];
@@ -378,12 +383,13 @@ export class ProviderRegistry {
       muse: "Muse Code",
       [MISTRAL_VIBE_ID]: MISTRAL_VIBE_NAME,
       copilot: "GitHub Copilot",
+      fx: "fx",
     };
     return Object.entries(this.adapters).map(([provider, adapter]) => {
       if (adapter instanceof CustomAdapter) {
         return { provider, name: adapter.displayName, catalogId: adapter.catalogId, binary: adapter.catalogBinary };
       }
-      const managed = isBuiltinProvider(provider) || provider === "muse" || provider === MISTRAL_VIBE_ID || provider === "copilot";
+      const managed = Object.hasOwn(names, provider);
       return { provider, name: managed ? names[provider] ?? provider : provider,
         binary: managed ? DEFAULT_PROVIDER_BINARIES[provider] : undefined };
     });
