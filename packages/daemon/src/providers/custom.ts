@@ -172,6 +172,14 @@ export class CustomAgents {
     const old = this.agents.find((a) => a.id === id);
     if (old?.catalogId || (id && !old) || revision !== old?.revision)
       return { status: 409, message: "Agent changed. Reload settings and try again." } as const;
+    if (
+      !id &&
+      registry.has("copilot") &&
+      isDeepStrictEqual([fields.executable, ...fields.args], ["copilot", "--acp"]) &&
+      Object.keys(env).length === 0
+    ) {
+      return { status: 409, message: "GitHub Copilot is already integrated on this host." } as const;
+    }
     const resolved = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v ?? old?.env[k]]));
     // PATH and other launch variables can select a different program or account.
     const changed =
