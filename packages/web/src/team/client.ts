@@ -1,5 +1,6 @@
 import {
   TeamRequestSchema,
+  TeamResponseSchema,
   type TeamEvent,
   type TeamRequest,
   type TeamResponse,
@@ -96,9 +97,9 @@ export function issue(error: unknown): string {
     case "invalid":
       return "Check the details and try again.";
     case "sign_in_required":
-      return "Sign in with your own account to continue.";
+      return "The project owner needs to check the AI account on the host.";
     case "cleanup_pending":
-      return "You left. The host hasn’t confirmed sign-out yet.";
+      return "You left. The host hasn’t confirmed your departure yet.";
     case "unanswered":
       return "The host stopped responding. Access may have ended.";
     case "unsaved":
@@ -232,4 +233,19 @@ export async function replay(
     if (page.length < 500) break;
   }
   if (current()) await liveRequest(session, "history", { of: "pending" });
+}
+
+/** An empty body always means this connection's own access, including for the owner. */
+export async function aiAccess(
+  session: Session,
+  target: { self: string } | { member: string; allowed?: boolean },
+) {
+  const member = "self" in target ? target.self : target.member;
+  const reply = TeamResponseSchema.parse(await teamRequest(session, "aiAccess", "self" in target ? {} : target));
+  if (
+    reply.type !== "aiAccess" ||
+    reply.body.member !== member ||
+    ("allowed" in target && reply.body.allowed !== target.allowed)
+  ) throw new Error("stale");
+  return reply.body;
 }

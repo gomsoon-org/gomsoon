@@ -4,6 +4,7 @@
  * and the worktree service are the real ones, on folders made here. Terminals,
  * chats, the VM and the provider are stand-ins, so no agent or shell is started.
  */
+import { setRunAccess } from "./ai-fixture.test-support.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
@@ -208,7 +209,7 @@ async function admit(device: string, name: string) {
   const link = await createInvite(owner);
   await enroll(share, link.invite, device, name, link.secret);
   await approveInvite(owner, link.invite, device);
-  return (await actorFor(share, device))!;
+  return setRunAccess(owner, (await actorFor(share, device))!);
 }
 
 /** Shares a folder of the repository, the whole of it unless said otherwise. */

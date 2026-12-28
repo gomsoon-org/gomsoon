@@ -1,7 +1,7 @@
 export const REPO = "https://github.com/gomsoon-org/gomsoon";
 
 export const DESCRIPTION =
-  "Manage AI coding accounts on your Mac, review changes from Android and try experimental shared projects with separate Codex logins.";
+  "Manage AI coding accounts on your Mac, review changes from Android and try experimental shared projects with owner-managed AI access.";
 
 export interface Release {
   version: string;
@@ -344,7 +344,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: "Can I share a project with a teammate?",
-    a: "Experimental sharing connects two Macs directly through a setup process that requires a signaling server. Shared tasks use Codex on Linux. Only join a trusted host because its administrator can access your sign-in.",
+    a: "Experimental sharing connects two Macs directly through a setup process that requires a signaling server. Shared tasks use Codex on Linux. The host chooses who can run tasks. Those tasks use the host’s plan.",
   },
   {
     q: "What happens when an account reaches its limit?",

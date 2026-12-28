@@ -196,7 +196,7 @@ it("replays owner pages and asks for pending once without opening a second conne
 
 import { createChatMemory } from "./state";
 const room = { share: "one", owner: false };
-const sampleDraft = { id: "unique", text: "Do not persist this note.txt", mode: "ask" };
+const sampleDraft = { id: "unique", text: "Do not persist this note.txt", mode: "ask" } as const;
 it("remembers reviewed versions after remount and reload without persisting drafts", () => {
   const disk = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -258,7 +258,6 @@ it("shows current owner approval requests inside the chat header", () => {
       connected
       close={() => {}}
       refresh={() => {}}
-      account={() => {}}
       manage={() => {}}
       pending
     />
@@ -321,4 +320,17 @@ it("keeps interleaved answers, tools and results with each request and renders a
   expect(html).toMatch(
     /Earlier first.*Earlier next.*Question A.*a.txt.*<strong>Answer A<\/strong>.*completed.*Question B.*<strong>Answer B<\/strong>/s
   );
+});
+
+
+it("preserves private limit details and cancellation while AI retry access is off", () => {
+  const run = reduceTeam([first, second, limit]).runs.get("sam")!;
+  const controls = (member: string) => render(
+    <RunControls run={run} member={member} act={() => {}} canRetry={false}
+      limit={{ run: "sam", provider: "codex", resumeAt: "2026-12-28T00:00:00Z" }} />
+  );
+  expect(controls("sam")).toContain("Retry after");
+  expect(controls("sam")).toContain("Cancel wait");
+  expect(controls("sam")).not.toContain(">Retry<");
+  expect(controls("kim")).toBe("");
 });

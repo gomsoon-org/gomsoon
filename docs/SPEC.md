@@ -28,7 +28,7 @@ Signaling sets up a direct connection. If the two Macs cannot connect directly, 
 does not relay project data through the signaling server.
 
 - Choose **Share…** in the workspace header. Review the files, chat history, command output and attachments before inviting someone you trust. The project includes its worktrees, including ones added later. Check the joining device and code before approving it.
-- Members can download permitted files and run tasks using their own provider login. Shared runs use an isolated Linux environment. The current provider path is Codex. Live account and multi-provider support still need release verification.
+- Members can download permitted files. Only members granted AI access may start tasks on the host’s plan. Account order and automatic switching follow the host’s project settings. Shared runs use an isolated Linux environment. The current provider path is Codex. Live account and multi-provider support still need release verification.
 - Use **Team** to manage access and shared chats. Personal chat actions cannot move chats into or out of a shared folder or delete a shared chat. Review conflicting edits together before applying them. Changes made outside Gomsoon, including deletions, remain the host’s responsibility.
 - Ending sharing stops access. It cannot recall files already downloaded by a member.
 

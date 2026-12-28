@@ -8,6 +8,7 @@ import {
   prepare,
   request,
   sendTeam,
+  aiAccess,
   useAction,
   type Body,
   type Invite,
@@ -142,7 +143,7 @@ export function MemberPanel({
   invites,
   setInvites,
   refresh,
-  account,
+  manageAccess,
   ended,
   resolveOrigin,
 }: {
@@ -153,7 +154,7 @@ export function MemberPanel({
   invites: Invite[];
   setInvites: (items: Invite[]) => void;
   refresh: () => void;
-  account: () => void;
+  manageAccess: (person: Person) => void;
   ended: () => void;
   resolveOrigin: (origin: string) => void;
 }) {
@@ -239,6 +240,9 @@ export function MemberPanel({
           {p.role === "member" && (
             <>
               <small>Member · {p.member}</small>
+              <button className="ws-btn" disabled={busy} onClick={() => manageAccess(p)}>
+                AI access
+              </button>
               <button
                 className="ws-btn danger"
                 disabled={busy}
@@ -311,11 +315,6 @@ export function MemberPanel({
         </div>
       ))}
       {notice && <p role="status">{notice}</p>}
-      <div className="team-actions">
-        <button className="ws-btn" onClick={account}>
-          Your account
-        </button>
-      </div>
       {access && (
         <>
           <details>
@@ -452,6 +451,62 @@ export function MemberPanel({
         >
           End sharing
         </button>
+      </footer>
+    </>
+  );
+}
+
+type Person = Pick<Member, "member" | "name">;
+
+export function MemberAccess({ share, project, person, back }: {
+  share: string;
+  project: string;
+  person: Person;
+  back: () => void;
+}) {
+  const { member, name } = person;
+  const [saved, setSaved] = useState<boolean>();
+  const [allowed, setAllowed] = useState(false);
+  const [failure, setFailure] = useState("");
+  const { run, busy, error } = useAction(ownerIssue);
+  useEffect(() => {
+    let live = true;
+    void aiAccess({ owner: true, share }, { member }).then((answer) => {
+      if (!live) return;
+      setSaved(answer.allowed);
+      setAllowed(answer.allowed);
+    }).catch((e) => {
+      if (live) setFailure(ownerIssue(e));
+    });
+    return () => { live = false; };
+  }, [share, member]);
+  const save = () => run(async (current) => {
+    if (saved === undefined || saved === allowed) return;
+    await aiAccess({ owner: true, share }, { member, allowed });
+    if (current()) back();
+  });
+  return (
+    <>
+      <button className="team-link" disabled={busy} onClick={back}>‹ Manage members</button>
+      <br />
+      <b>{project} · <bdi>{name}</bdi></b>
+      <small>Member · {member}</small>
+      <br />
+      <p><bdi>{name}</bdi> can run tasks on this Mac without asking each time. Usage counts against your plans.</p>
+      <label>
+        <input type="checkbox" disabled={busy || saved === undefined} checked={allowed}
+          onChange={(e) => setAllowed(e.target.checked)} />
+        Allow <bdi>{name}</bdi> to run AI tasks
+      </label>
+      <small>Includes all supported providers in this project, now and in the future.</small>
+      <small>Uses this project’s account order and automatic switching settings, including future changes.</small>
+      {saved === undefined && !failure && <small role="status">Checking access…</small>}
+      {(failure || error) && <small role="alert">{failure || error}</small>}
+      <footer>
+        <button className="ws-btn primary" disabled={busy || saved === undefined || saved === allowed} onClick={save}>
+          Save access
+        </button>
+        <button className="ws-btn" disabled={busy} onClick={back}>Cancel</button>
       </footer>
     </>
   );

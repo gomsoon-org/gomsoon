@@ -7,6 +7,7 @@
  * Nothing under test writes to the project. `publish` here stands in for the
  * later step that does.
  */
+import { setRunAccess } from "./ai-fixture.test-support.js";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
@@ -177,7 +178,7 @@ async function admit(device: string, name: string) {
   const link = await createInvite(owner);
   await enroll(share, link.invite, device, name, link.secret);
   await approveInvite(owner, link.invite, device);
-  return (await actorFor(share, device))!;
+  return setRunAccess(owner, (await actorFor(share, device))!);
 }
 
 let home: string;

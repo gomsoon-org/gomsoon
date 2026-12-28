@@ -16,7 +16,7 @@ Review notification previews on locked devices. A command or part of a reply can
 
 ## Shared projects
 
-Sharing grants access to retained history and permitted files. Check past command output for private material before inviting anyone. The host administrator can access a member’s sign-in. See [invitations and access](/docs/team-access/).
+Sharing grants access to retained history and permitted files. Check past command output for private material before inviting anyone. Members do not sign in on the host. The owner can allow them to run tasks that use the host’s AI plans. See [invitations and access](/docs/team-access/).
 
 ## Extensions
 

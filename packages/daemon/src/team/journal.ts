@@ -63,6 +63,13 @@ export interface TeamMember {
   /** Something of this member's may still be running or signed in. */
   cleanup: boolean;
   /**
+   * Whether the owner lets this member use the host's AI. Denied when missing.
+   * The owner needs no such permission and has none recorded.
+   */
+  aiAccess?: boolean;
+  /** Rises whenever that permission is taken away, so that an earlier grant still under way is not made. */
+  aiEpoch?: number;
+  /**
    * What this member's computer names to be answered when it returns: random,
    * new with each membership, and none for the owner. That computer and the
    * setup server learn it; history and team responses never carry it.
@@ -86,6 +93,8 @@ export type HeldReason = Extract<Extract<TeamEvent, { type: "file" }>["body"], {
 
 /** One execution of one request, as far as it has to be known after a restart. */
 export interface TeamRun {
+  /** Grant under which this job was accepted. */
+  aiEpoch?: number;
   id: string;
   /** The request that asked for it, which its history events name. */
   request: string;
@@ -101,6 +110,9 @@ export interface TeamRun {
   attachments?: string[];
   /** Chosen for this run alone. */
   mode: PermissionMode;
+  /** The model and reasoning effort asked for; the provider's defaults when missing. */
+  model?: string;
+  reasoningEffort?: string;
   /** The durable prefix of this run's private reads. Older records kept them inline. */
   readIndex?: ReadIndex;
   used?: [path: string, version: string, command?: string][];
@@ -427,6 +439,9 @@ function withRevocations(state: TeamState, next: TeamState): TeamState {
   for (const member of result.members) {
     const after = next.members.find((other) => other.id === member.id);
     if (after && after.epoch > member.epoch) Object.assign(member, after);
+    if (after && (after.aiEpoch ?? 0) > (member.aiEpoch ?? 0)) {
+      Object.assign(member, { aiAccess: false, aiEpoch: after.aiEpoch });
+    }
   }
   for (const invite of result.invites) {
     const after = next.invites.find((other) => other.id === invite.id);

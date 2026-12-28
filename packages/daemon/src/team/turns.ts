@@ -9,6 +9,8 @@
  * author asks for that. A run that may not change the project by itself asks
  * its author, and only its author can answer.
  */
+import { permitsAI, canRunAI } from "./ai-access.js";
+import { validateChoice, type hostCatalogs } from "./host-ai.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
@@ -39,6 +41,7 @@ type Upload = ChatAttachment & { path: string };
 type Attached = ReturnType<typeof teamFile> & { text: string };
 
 export interface TurnRuntime {
+  catalogs?: typeof hostCatalogs;
   openGuest: typeof openGuest;
   bindGuest: typeof bindGuest;
   providers: Readonly<Partial<Record<TeamRun["provider"], typeof runProvider>>>;
@@ -74,6 +77,7 @@ export type ArchiveAnswer =
 
 /** A run that this daemon is carrying out. */
 interface Live {
+  actor: Actor;
   abort: AbortController;
   done: Promise<void>;
   /** The question its author has been asked and has not answered. */
@@ -390,10 +394,16 @@ async function gather(guest: Guest, taken: Snapshot): Promise<Links | undefined>
   return undefined;
 }
 
+function grantLapsed(state: Readonly<TeamState>, run: TeamRun) {
+  const author = state.members.find(m => m.id === run.member);
+  return !author || (author.role !== "owner" &&
+    (!author.aiAccess || (author.aiEpoch ?? 0) !== (run.aiEpoch ?? 0)));
+}
+
 /** Fixes how a run ended, in one step with the check of its author's access. */
 function conclude(record: TeamRun, state: TeamState, end: End) {
   const removed = lapsed(state, record);
-  const outcome: RunState = removed || record.stop ? "cancelled"
+  const outcome: RunState = removed || grantLapsed(state, record) || record.stop ? "cancelled"
     : end.failure === "usage_limit" ? "limited"
     : end.failure === "interrupted" ? "interrupted"
     // A plan's copies are thrown away, so there is nothing it has to collect.
@@ -621,7 +631,7 @@ export function createTurns(host: TurnsHost) {
 
   /** Gives up the waits for a limit that their authors can no longer come back to. */
   async function lapse(share: string) {
-    const lost = (run: TeamRun, state: Readonly<TeamState>) => run.state === "limited" && lapsed(state, run);
+    const lost = (run: TeamRun, state: Readonly<TeamState>) => run.state === "limited" && (lapsed(state, run) || grantLapsed(state, run));
     if (await transact(share, (state) => !!state.runs?.some((run) => lost(run, state)))) {
       const after = await seen(share);
       await transact(share, (state) => {
@@ -792,7 +802,10 @@ export function createTurns(host: TurnsHost) {
     let asked = false;
     let finished = false;
     let failure: TeamErrorCode | "usage_limit" | undefined;
-    const stopped = () => live.abort.signal.aborted || !authorized(actor);
+    const stopped = () => {
+      const state = committed(actor.share);
+      return live.abort.signal.aborted || !state || !permitsAI(state, actor) || grantLapsed(state, run);
+    };
 
     try {
       // Losing access stops the run, and is answered only once its work is safe.
@@ -816,6 +829,7 @@ export function createTurns(host: TurnsHost) {
         writer.say(runState(run, "running"));
         await update(actor.share, run.id, (record) => void (record.state = "running"));
         const sharing: RunSharing = {
+          model: run.model, reasoningEffort: run.reasoningEffort, authorized: () => !stopped(),
           read: (name, args) => callTeamTool(actor, name, args),
           progress: (step) => {
             const entry = toolEntry(run, shared, step);
@@ -845,10 +859,10 @@ export function createTurns(host: TurnsHost) {
           if (!provide) throw new TeamError("unsupported");
           asked = true;
           for await (const text of provide(guest, who, prompt, live.abort.signal, sharing)) {
-            if (!authorized(actor)) break;
+            if (stopped()) break;
             writer.reply(text);
           }
-          finished = true;
+          finished = !stopped();
         }
       }
     } catch (error) {
@@ -904,7 +918,7 @@ export function createTurns(host: TurnsHost) {
   }
 
   function launch(actor: Actor, run: TeamRun, prompt: string) {
-    const live: Live = { abort: new AbortController(), done: Promise.resolve() };
+    const live: Live = { actor, abort: new AbortController(), done: Promise.resolve() };
     running.set(run.id, live);
     live.done = execute(actor, run, prompt, live)
       .catch(note("How a shared run ended could not be saved:"))
@@ -941,7 +955,7 @@ export function createTurns(host: TurnsHost) {
     const hold = run.attachments?.length ? await host.hold(run.chat, run.attachments) : undefined;
     try {
       await transact(actor.share, (state) => {
-        permitted(state, actor);
+        if (!permitsAI(state, actor) || grantLapsed(state, run)) throw new TeamError("not_allowed");
         if (retried) {
           const before = found(state, retried.id);
           if (before.retriedAs) throw new TeamError("stale");
@@ -977,14 +991,20 @@ export function createTurns(host: TurnsHost) {
     return run.id;
   }
 
+  async function checkChoice(actor: Actor, choice: Pick<TeamRun, "provider" | "model" | "reasoningEffort" | "mode">) {
+    const { provider, model, reasoningEffort, mode } = choice;
+    if (!canRunAI(actor)) throw new TeamError("not_allowed");
+    if (!runtime.providers[provider]) throw new TeamError("unsupported");
+    if (runtime.catalogs) validateChoice(await runtime.catalogs(actor.share), provider, model, reasoningEffort, mode);
+    else if (model !== undefined || reasoningEffort !== undefined) throw new TeamError("unsupported");
+  }
+
   async function send(actor: Actor, request: Request<"send">): Promise<string> {
+    const aiEpoch = currentGrant(actor);
     const prior = await previous(actor, request);
     if (prior) return prior;
     const { tree, chat: named, provider, text, mode, model, reasoningEffort, attachments = [] } = request.body;
-    // Only host-installed runners can be selected, with their own defaults.
-    if (!runtime.providers[provider] || model !== undefined || reasoningEffort !== undefined) {
-      throw new TeamError("unsupported");
-    }
+    await checkChoice(actor, { provider, model, reasoningEffort, mode: mode ?? "ask" });
     await tell(actor.share);
     const events = await allHistory(actor);
     requireTree(events, tree);
@@ -994,20 +1014,21 @@ export function createTurns(host: TurnsHost) {
     const chat = named ?? `chat-${randomUUID()}`;
     const files = await attached(chat, attachments);
     return start(actor, request, {
-      id: `run-${randomUUID()}`, request: request.request, member: actor.member, epoch: actor.epoch,
+      id: `run-${randomUUID()}`, aiEpoch, request: request.request, member: actor.member, epoch: actor.epoch,
       // Nobody's own settings are taken over: without a choice the author is asked.
-      tree, chat, provider, prompt: text, mode: mode ?? "ask", state: "queued",
+      tree, chat, provider, model, reasoningEffort, prompt: text, mode: mode ?? "ask", state: "queued",
       ...(attachments.length ? { attachments } : {}),
       ...(named ? {} : { title: titleOf(text) }),
     }, files, events);
   }
 
   async function retry(actor: Actor, request: Request<"retry">): Promise<string> {
+    const aiEpoch = currentGrant(actor);
     const prior = await previous(actor, request);
     if (prior) return prior;
     const old = await transact(actor.share, (state) => structuredClone(found(state, request.body.run)));
     if (!canStop(actor, old.member)) throw new TeamError("not_allowed");
-    if (!runtime.providers[old.provider]) throw new TeamError("unsupported");
+    await checkChoice(actor, old);
     if (old.retriedAs || unfinished(old) || old.state === "completed") throw new TeamError("stale");
     // What it says about ending comes before what is said about asking again.
     await running.get(old.id)?.done;
@@ -1017,8 +1038,8 @@ export function createTurns(host: TurnsHost) {
     const files = await attached(old.chat, old.attachments ?? []);
     const { tree, chat, provider, prompt, mode, attachments } = old;
     return start(actor, request, {
-      id: `run-${randomUUID()}`, request: request.request, member: actor.member, epoch: actor.epoch,
-      tree, chat, provider, prompt, mode, state: "queued", retryOf: old.id,
+      id: `run-${randomUUID()}`, aiEpoch, request: request.request, member: actor.member, epoch: actor.epoch,
+      tree, chat, provider, model: old.model, reasoningEffort: old.reasoningEffort, prompt, mode, state: "queued", retryOf: old.id,
       ...(attachments ? { attachments } : {}),
     }, files, events, old);
   }
@@ -1092,6 +1113,35 @@ export function createTurns(host: TurnsHost) {
   }
 
   return {
+    interruptMemberAI(share: string, member: string) {
+      for (const live of running.values()) {
+        if (live.actor.share === share && live.actor.member === member) live.abort.abort();
+      }
+    },
+
+    async stopMemberAI(share: string, member: string) {
+      const lives = await gated(share, async () => {
+        const after = await seen(share);
+        const ids = await transact(share, state => {
+          const stopped: string[] = [];
+          for (const run of state.runs ?? []) {
+            if (run.member !== member || !grantLapsed(state, run)) continue;
+            const result = halt(run, "cancel");
+            if (result === "stopping") stopped.push(run.id);
+            if (result === "ended" && run.reported) owe(state, run.request, after, givenUp(run));
+          }
+          return stopped;
+        });
+        return ids.flatMap(id => {
+          const live = running.get(id);
+          live?.abort.abort();
+          return live ? [live] : [];
+        });
+      });
+      await Promise.all(lives.map(live => live.done));
+      await catchUp(share);
+    },
+
     /** Takes a request from a member's authenticated connection. Returns the run it stands for. */
     async accept(actor: Actor, message: TeamRequest): Promise<string> {
       const parsed = TeamRequestSchema.safeParse(message);
@@ -1329,3 +1379,17 @@ export const restore = (actor: Actor, request: Request<"restore">): Promise<void
   current().then((installed) => installed.restore(actor, request));
 export const prepare = (share: string, run: string) =>
   current().then((installed) => installed.prepare(share, run));
+
+
+export async function stopMemberAI(share: string, member: string) {
+  await turns?.stopMemberAI(share, member);
+}
+
+export function interruptMemberAI(share: string, member: string) {
+  turns?.interruptMemberAI(share, member);
+}
+
+function currentGrant(actor: Actor) {
+  if (!canRunAI(actor)) throw new TeamError("not_allowed");
+  return committed(actor.share)?.members.find(m => m.id === actor.member)?.aiEpoch ?? 0;
+}

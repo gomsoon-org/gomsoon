@@ -122,6 +122,31 @@ const TeamProviderSchema = z.enum([
 ] as const satisfies readonly ChatSessionProvider[]);
 const TeamModeSchema = z.enum(["full", "auto", "review", "edits", "ask", "plan"] as const satisfies readonly PermissionMode[]);
 
+/** Only model choices travel to a member. Never include CLI paths, diagnostics or free-form descriptions. */
+const ModelChoiceSchema = TitleSchema.refine((value) => !/[\\/]/.test(value));
+const TeamModelSchema = z.object({
+  id: ModelChoiceSchema,
+  label: ModelChoiceSchema,
+  provider: TeamProviderSchema,
+  isDefault: z.boolean(),
+  supportsReasoningEffort: z.boolean(),
+  reasoningLevels: z.array(ModelChoiceSchema).max(32),
+  defaultReasoningLevel: ModelChoiceSchema.optional(),
+  aliases: z.array(ModelChoiceSchema).max(32).optional(),
+  supportsAutoMode: z.boolean().optional(),
+}).strict();
+
+export const TeamProviderCatalogSchema = z.object({
+  provider: TeamProviderSchema,
+  enabled: z.literal(true),
+  available: z.literal(true),
+  binaryPath: z.null(),
+  models: z.array(TeamModelSchema).max(1_000),
+  discoveredAt: z.string().datetime(),
+  accessModes: z.array(TeamModeSchema).max(TeamModeSchema.options.length),
+}).strict().refine(({ models, provider }) => models.every((model) => model.provider === provider));
+export type TeamProviderCatalog = z.infer<typeof TeamProviderCatalogSchema>;
+
 const place = { tree: TeamIdSchema, chat: TeamIdSchema };
 const envelope = { version: z.literal(1), share: TeamIdSchema, request: TeamIdSchema };
 
@@ -163,6 +188,11 @@ export const TeamRequestSchema = z.discriminatedUnion("action", [
   request("revoke", z.object({ member: TeamIdSchema }).strict()),
   request("leave", z.object({}).strict()),
   request("end", z.object({}).strict()),
+  /** Read one's own access. Only the owner can name a member to inspect or change. */
+  request("aiAccess", z.union([
+    z.object({}).strict(),
+    z.object({ member: TeamIdSchema, allowed: z.boolean().optional() }).strict(),
+  ])),
   request("login", z.object({ provider: TeamProviderSchema }).strict()),
   request("logout", z.object({ provider: TeamProviderSchema }).strict()),
   request(
@@ -519,6 +549,11 @@ export const TeamResponseSchema = z.discriminatedUnion("type", [
     member: TeamIdSchema, paths: z.array(TeamPathSchema), version: TeamIdSchema.nullable(), latest: CounterSchema.optional(),
     /** Some of what this chat read cannot be checked: `version` names that, and a message has to name it. */
     unreadable: z.literal(true).optional(),
+  }).strict()),
+  response("aiAccess", z.object({
+    member: TeamIdSchema,
+    allowed: z.boolean(),
+    catalogs: z.array(TeamProviderCatalogSchema).max(TeamProviderSchema.options.length),
   }).strict()),
   response("accepted", z.object({ seq: CounterSchema, run: TeamIdSchema.nullable() }).strict()),
   response("error", z.object({ code: TeamErrorCodeSchema }).strict()),

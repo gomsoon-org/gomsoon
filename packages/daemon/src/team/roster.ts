@@ -220,6 +220,7 @@ function withdraw(state: TeamState, member: TeamMember, as: "left" | "removed") 
   member.state = as;
   member.epoch++;
   member.cleanup = true;
+  member.aiAccess = false;
   for (const invite of state.invites) if (invite.claimant === member.device) invite.state = "closed";
 }
 
@@ -256,6 +257,7 @@ export function endShare(owner: Actor): Promise<void> {
         if (member.role === "member" && member.state === "active") member.state = "removed";
         member.epoch++;
         member.cleanup = true;
+        member.aiAccess = false;
       }
       for (const invite of state.invites) invite.state = "closed";
     } else if (owner.role !== "owner" || owner.share !== state.share ||
