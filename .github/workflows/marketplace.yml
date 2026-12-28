@@ -46,7 +46,8 @@ jobs:
           MARKET_APP_ID: ${{ vars.MARKET_APP_ID }}
           MARKET_REVIEW_URL: ${{ vars.MARKET_REVIEW_URL }}
           MARKET_REVIEW_MODEL: ${{ vars.MARKET_REVIEW_MODEL }}
-          MARKET_REVIEW_KEY: ${{ secrets.MARKET_REVIEW_KEY }}
+          MARKET_QUOTA_KEY: ${{ secrets.MARKET_QUOTA_KEY }}
+          MARKET_REVIEW_KEY: ${{ secrets.MARKET_CAPPED_REVIEW_KEY }}
 
   publish:
     needs: review

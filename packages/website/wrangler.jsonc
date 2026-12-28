@@ -9,7 +9,7 @@
   "migrations": [{ "tag": "market-stats-v1", "new_sqlite_classes": ["MarketStats"] }],
   "assets": {
     "binding": "ASSETS",
-    "run_worker_first": ["/api/marketplace"],
+    "run_worker_first": ["/api/marketplace", "/api/marketplace/review-slot"],
     "directory": "./dist",
     "html_handling": "force-trailing-slash",
     "not_found_handling": "404-page"
