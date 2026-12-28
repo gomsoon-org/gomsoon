@@ -111,6 +111,20 @@ import {
   isCopilotAuthError,
   resolveCopilotAcpModeId,
 } from "../providers/copilot.js";
+import {
+  HOPLITE_INSTALL_HINT,
+  HOPLITE_NAME,
+  HOPLITE_SIGN_IN_HINT,
+  HOPLITE_THREAD_NOT_FOUND,
+  HOPLITE_TRANSPORT,
+  HopliteReplay,
+  type HopliteThread,
+  hopliteQuestion,
+  hopliteRunEnd,
+  hopliteRunFailure,
+  hopliteThread,
+  watchHopliteSignIn,
+} from "../providers/hoplite.js";
 import { agyAcpArgs, agyBaseModel, agyModelId, agyTurnEnv } from "../providers/antigravity.js";
 import { stripUserRequestWrapper } from "../sessions/antigravity-scanner.js";
 import {
@@ -148,6 +162,9 @@ const MAX_STDOUT_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_TOOL_TEXT_CHARS = 8_000;
 const INTERRUPT_GRACE_MS = 180;
 const CANCEL_GRACE_MS = 500;
+/** How long a stop may take to reach a run in the cloud. The app gives a closing daemon 3.5 s. */
+const REMOTE_STOP_MS = 5_000;
+const REMOTE_STOP_ON_EXIT_MS = 1_500;
 const EXIT_DRAIN_MS = 350;
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -3166,6 +3183,8 @@ export class ChatRuntimeManager {
       input?: string;
       rawInput?: unknown;
     },
+    /** Aborts when the agent takes its request back. */
+    withdrawn?: AbortSignal,
   ): Promise<PermissionDecision> {
     if (mode === "auto" || mode === "full") {
       return Promise.resolve("allow_once");
@@ -3205,6 +3224,9 @@ export class ChatRuntimeManager {
 
     return new Promise<PermissionDecision>((resolve) => {
       this.pendingPermissions.set(req.id, { request: req, scopeKey, resolve });
+      withdrawn?.addEventListener("abort", () => {
+        void this.respondPermission(state.sessionId, req.id, "deny").catch(() => undefined);
+      }, { once: true });
     });
   }
 
@@ -5671,6 +5693,7 @@ export class ChatRuntimeManager {
     let modeId: string;
     let model = input.model;
     let initialPromptPrefix: string | undefined;
+    let hoplite = false;
     if (provider === "gemini" || provider === "antigravity") {
       const launch = await this.resolveBinaryForProvider(provider, execOpts.accountOverride);
       if (this.disposed || run.cancelled) return;
@@ -5726,11 +5749,13 @@ export class ChatRuntimeManager {
         }
       }
       ({ command: binaryPath, args, env } = launch);
+      hoplite = launch.protocolParams?.transport === HOPLITE_TRANSPORT;
       const resolvedBinary = await resolveExecutablePath(binaryPath, env);
       if (this.disposed || run.cancelled) return;
       if (!resolvedBinary && provider === MISTRAL_VIBE_ID) {
         throw new Error(MISTRAL_VIBE_INSTALL_HINT);
       }
+      if (!resolvedBinary && hoplite) throw new Error(HOPLITE_INSTALL_HINT);
       binaryPath = resolvedBinary ?? binaryPath;
       modeId = launch.modeId ?? input.mode;
       model = launch.model ?? model;
@@ -5745,11 +5770,15 @@ export class ChatRuntimeManager {
             ? MISTRAL_VIBE_NAME
             : provider === COPILOT_PROVIDER_ID
               ? "GitHub Copilot"
-              : provider;
+              : hoplite
+                ? HOPLITE_NAME
+                : provider;
+    // Other agents keep their ID in protocol errors. A catalog entry's ID says nothing to a person.
+    const errorName = hoplite ? HOPLITE_NAME : provider;
 
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
-      env: { ...withSessionEnv(withToolToken(env, null), state), NO_BROWSER: "true" },
+      env: { ...withSessionEnv(withToolToken(env, null), state), ...(hoplite ? {} : { NO_BROWSER: "true" }) },
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -5767,6 +5796,9 @@ export class ChatRuntimeManager {
     };
     let stderr = "";
     child.stderr.setEncoding("utf8");
+    if (hoplite) {
+      child.stderr.on("data", watchHopliteSignIn(() => failProcess(new Error(HOPLITE_SIGN_IN_HINT))));
+    }
     child.stderr.on("data", (chunk: string) => {
       if (!isBuiltinProvider(provider) && provider !== MISTRAL_VIBE_ID && provider !== COPILOT_PROVIDER_ID) return;
       stderr = appendRollingTail(stderr, chunk, 16_384);
@@ -5946,15 +5978,65 @@ export class ChatRuntimeManager {
       });
     };
 
+    let thread: HopliteThread = {};
+    const replay = new HopliteReplay();
+    /** What a turn that a restart interrupted has left to do. */
+    let resumed: { follow?: string; answer?: string; refusal?: string } | undefined;
+    const resumeRemoteRun = (): NonNullable<typeof resumed> => {
+      const interrupted: string[] = [];
+      for (const message of this.priorTurnMessages(state, assistantMessage).reverse()) {
+        if (message.role !== "user") continue;
+        interrupted.push(message.id.replace(/^msg-/, "turn-"));
+        if (message.text !== RECOVERY_PROMPT) break;
+      }
+      if (!replay.endsWithOneOf(interrupted)) return { refusal: "The interrupted message is not the last one in the thread" };
+      if (thread.activeRun) return { follow: thread.activeRun };
+      if (thread.lastRun === "completed") return { answer: replay.answer };
+      // The daemon stops the run when it closes, so this one still has work to do.
+      if (thread.lastRun === "cancelled") return {};
+      return { refusal: thread.lastRun === "failed"
+        ? "The Hoplite run failed" : "Hoplite could not tell how the interrupted run ended" };
+    };
+    const runFailures = new Map<string, unknown>();
+    const endedRuns = new Map<string, Record<string, unknown>>();
+    let followedRun: { runId: string; rpc: number } | undefined;
+    /** Resolves when a run that an earlier process started ends, and fails with this process. */
+    const followRun = (runId: string) => new Promise<unknown>((resolve, reject) => {
+      const end = endedRuns.get(runId);
+      if (end) return resolve(end);
+      if (closedError) return reject(closedError);
+      followedRun = { runId, rpc: nextId++ };
+      pendingRpc.set(followedRun.rpc, { resolve, reject });
+    });
+    const withdrawals = new Map<unknown, AbortController>();
+    let remoteRun: Promise<unknown> | undefined;
+    let remoteStop: Promise<void> | undefined;
+    const threadLink = () => (thread.url ? `: ${thread.url}` : ".");
     // Gemini has no concurrent prompt contract. Antigravity supports one below.
     run.cancelHook = () => {
+      if (remoteStop) return remoteStop;
       if (acpSessionId) {
         writeNdjson(child, {
           jsonrpc: "2.0",
-          method: "session/cancel",
+          // Hoplite's cancel stops only a run that this process prompted.
+          ...(resumed?.follow ? { id: nextId++, method: "_hoplite/thread/stop" } : { method: "session/cancel" }),
           params: { sessionId: acpSessionId },
         });
       }
+      if (remoteRun) return (remoteStop = confirmRemoteStop(remoteRun));
+    };
+    // The run is in the cloud, so ending the CLI before the stop arrives would leave it working.
+    const confirmRemoteStop = async (remote: Promise<unknown>) => {
+      const limit = run.cancelReason === "daemon_restart" ? REMOTE_STOP_ON_EXIT_MS : REMOTE_STOP_MS;
+      let timer: NodeJS.Timeout | undefined;
+      const stopped = await Promise.race([
+        remote.then(() => true, () => false),
+        new Promise<boolean>((resolve) => { timer = setTimeout(resolve, limit, false); }),
+      ]);
+      clearTimeout(timer);
+      if (stopped) return;
+      appendText(`\n\n[Hoplite did not confirm the stop. The run may continue in Hoplite${threadLink()}]`);
+      throw new Error("Hoplite did not confirm the stop.");
     };
 
     attachNdjsonReader(
@@ -5968,7 +6050,7 @@ export class ChatRuntimeManager {
             const errMsg =
               errRec && typeof errRec["message"] === "string"
                 ? errRec["message"]
-                : `${provider} ACP error`;
+                : `${errorName} ACP error`;
             slot.reject(
               buildAcpFailure(clean(errMsg), {
                 acpErrorCode:
@@ -5977,6 +6059,12 @@ export class ChatRuntimeManager {
               }),
             );
           } else {
+            // A live run's activity can be in the same chunk as the answer that ends the replay.
+            if (hoplite && loadingHistory) {
+              thread = hopliteThread(msg["result"]);
+              if (input.recovery) resumed = resumeRemoteRun();
+              loadingHistory = resumed?.refusal !== undefined;
+            }
             slot.resolve(msg["result"]);
           }
           return;
@@ -6015,6 +6103,12 @@ export class ChatRuntimeManager {
             respond({ outcome: "cancelled" });
             return;
           }
+          const question = hoplite ? hopliteQuestion(toolCall, thread.url) : null;
+          if (question !== null) {
+            appendText(`${assistantMessage.text.trim() ? "\n\n" : ""}${clean(question)}\n\n`);
+            respond({ outcome: "cancelled" });
+            return;
+          }
           // Custom agents may send only the call ID and leave the details to `tool_call`.
           const isCustom = !isBuiltinProvider(provider);
           const detailsElsewhere = isCustom && toolCall["rawInput"] === undefined;
@@ -6034,6 +6128,8 @@ export class ChatRuntimeManager {
           const isOwnTool =
             hasAgentTools && (provider === "gemini" || provider === "antigravity") &&
             acpRequestedMcpServer(provider, toolCall) === AGENT_TOOLS_SERVER;
+          const withdrawn = new AbortController();
+          withdrawals.set(msg["id"], withdrawn);
           const answer: Promise<PermissionDecision> = isOwnTool
             ? Promise.resolve("allow_once")
             : this.requestPermissionFromUser(state, run.turnId, input.mode, {
@@ -6047,10 +6143,11 @@ export class ChatRuntimeManager {
                 rawInput: detailsElsewhere
                   ? { toolCall, input: known?.input, turnId: run.turnId }
                   : sensitive.length ? toolCall : (toolCall["rawInput"] ?? toolCall),
-              });
+              }, withdrawn.signal);
 
           void answer.then((decision) => {
-            if (run.cancelled) {
+            withdrawals.delete(msg["id"]);
+            if (run.cancelled || withdrawn.signal.aborted) {
               respond({ outcome: "cancelled" });
               return;
             }
@@ -6098,8 +6195,31 @@ export class ChatRuntimeManager {
             }
           }
         }
+        // The request was decided somewhere else, such as in the agent's own app.
+        if (method === "$/cancel_request") {
+          withdrawals.get(params["requestId"])?.abort();
+          return;
+        }
+        if (hoplite && method === "_hoplite/run_failed") {
+          runFailures.set(String(params["runId"]), params["failure"]);
+          return;
+        }
+        if (hoplite && method === "_hoplite/run_status") {
+          const runId = String(params["runId"]);
+          const end = hopliteRunEnd(params["status"], runFailures.get(runId));
+          if (!end) return;
+          endedRuns.set(runId, end);
+          if (followedRun?.runId === runId) {
+            pendingRpc.get(followedRun.rpc)?.resolve(end);
+            pendingRpc.delete(followedRun.rpc);
+          }
+          return;
+        }
         // Suppress replayed historical chunks emitted while session/load is hydrating context.
-        if (loadingHistory) return;
+        if (loadingHistory) {
+          if (hoplite && isRecord(params["update"])) replay.read(params["update"]);
+          return;
+        }
 
         if (method === "session/update" && isRecord(params["update"])) {
           const update = params["update"];
@@ -6236,7 +6356,7 @@ export class ChatRuntimeManager {
     child.once("close", (code) =>
       failProcess(
         buildAcpFailure(
-          stderr.trim() || `${provider} ACP exited with status ${code ?? "unknown"}`,
+          stderr.trim() || `${errorName} ACP exited with status ${code ?? "unknown"}`,
           { exitCode: code },
         ),
       ),
@@ -6245,7 +6365,7 @@ export class ChatRuntimeManager {
       const drain = setTimeout(() => {
         failProcess(
           buildAcpFailure(
-            stderr.trim() || `${provider} ACP exited with status ${code ?? "unknown"}`,
+            stderr.trim() || `${errorName} ACP exited with status ${code ?? "unknown"}`,
             { exitCode: code },
           ),
         );
@@ -6352,19 +6472,29 @@ export class ChatRuntimeManager {
           ) {
             throw loadErr;
           }
+          if (hoplite) {
+            // The thread may still hold a run, and a new one would do the same work again.
+            if ((loadErr as { acpCode?: number }).acpCode !== HOPLITE_THREAD_NOT_FOUND) throw loadErr;
+            if (input.recovery) {
+              throw new Error("Hoplite could not find the interrupted thread, so nothing was sent. Check it in Hoplite.");
+            }
+          }
           if (provider !== "gemini" || state.pendingDirectoryChange) recoveredPrompt = recoverPrompt();
           // Fall back cleanly to a fresh session and inform the user.
           this.appendDelta(
             state,
             assistantMessage,
             run.turnId,
-            `[Prior ${provider} session could not be resumed; started a new session]\n\n`,
+            `[Prior ${errorName} session could not be resumed; started a new session]\n\n`,
           );
         } finally {
           loadingHistory = false;
         }
       }
 
+      if (resumed?.refusal) {
+        throw new Error(`${resumed.refusal}, so nothing was sent. Check it in Hoplite${threadLink()}`);
+      }
       if (run.compact && (!acpSessionId || recoveredPrompt || execOpts.promptOverride))
         throw new Error("This provider cannot compact without the original chat.");
       if (!acpSessionId) {
@@ -6375,11 +6505,12 @@ export class ChatRuntimeManager {
         });
         if (isRecord(sessRes) && typeof sessRes["sessionId"] === "string") {
           readModelOption(sessRes);
+          if (hoplite) thread = hopliteThread(sessRes);
           acpSessionId = sessRes["sessionId"];
           supportsSetMode = isRecord(sessRes["modes"]);
           offeredModes = listedModes(sessRes["modes"]);
         } else {
-          throw new Error(`${provider} ACP did not return a sessionId`);
+          throw new Error(`${errorName} ACP did not return a sessionId`);
         }
       }
 
@@ -6455,7 +6586,8 @@ export class ChatRuntimeManager {
         }
       }
 
-      if (model && !run.cancelled && !closedError) {
+      const sendsPrompt = resumed?.follow === undefined && resumed?.answer === undefined;
+      if (model && sendsPrompt && !run.cancelled && !closedError) {
         const selection = modelOption
           ? sendRpc("session/set_config_option", { sessionId: acpSessionId, configId: modelOption, value: model })
           : sendRpc("session/set_model", { sessionId: acpSessionId, modelId: model });
@@ -6473,14 +6605,48 @@ export class ChatRuntimeManager {
       }
 
       const prompt = recoveredPrompt ?? execOpts.promptOverride ?? input.prompt;
-      let activePrompt = sendRpc("session/prompt", {
-        sessionId: acpSessionId,
-        prompt: await acpPrompt(
-          initialPromptPrefix ? `${initialPromptPrefix}\n\n${prompt}` : prompt,
-          run.attachments?.images ?? [],
-          caps,
-        ),
-      });
+      const blocks = await acpPrompt(
+        initialPromptPrefix ? `${initialPromptPrefix}\n\n${prompt}` : prompt,
+        run.attachments?.images ?? [],
+        caps,
+      );
+      if (hoplite) {
+        // The run outlives this process, so the way back to it is on disk before it starts.
+        commitAcpNativeId();
+        if (state.nativeId !== acpSessionId) {
+          throw new Error("The Hoplite thread's ID could not be saved, so the message was not sent.");
+        }
+        await this.persistSession(state);
+      }
+      let activePrompt = resumed?.follow ? followRun(resumed.follow)
+        : resumed?.answer !== undefined ? Promise.resolve(appendText(clean(resumed.answer)))
+        : sendRpc("session/prompt", {
+          sessionId: acpSessionId,
+          prompt: blocks,
+          ...(hoplite ? { _meta: { hoplite: {
+            clientMessageId: run.turnId,
+            // Hoplite refuses a plain prompt while an earlier run is still working.
+            ...(thread.activeRun ? { delivery: "steer" } : {}),
+          } } } : {}),
+        });
+      if (hoplite) {
+        remoteRun = activePrompt;
+        activePrompt = remoteRun.then(
+          (response) => {
+            const failure = hopliteRunFailure(response);
+            if (failure) throw new Error(clean(failure));
+            if (!run.cancelled && isRecord(response) && response["stopReason"] === "cancelled") {
+              appendText("\n\n[Stopped in Hoplite]");
+            }
+          },
+          (error: Error & { acpCode?: number }) => {
+            if (run.cancelled || (error.acpCode !== undefined && RPC_REFUSALS.has(error.acpCode))) throw error;
+            throw new Error(
+              `${error.message.replace(/\.$/, "")}. The message was not sent again. Its run may continue in Hoplite${threadLink()}`,
+            );
+          },
+        );
+      }
       // Antigravity yields the open prompt when it takes another on the same
       // session. Keep the process alive through the most recent prompt.
       if (provider === "antigravity") {

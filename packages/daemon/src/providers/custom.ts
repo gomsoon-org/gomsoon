@@ -10,6 +10,16 @@ import { z } from "zod";
 import { acpAcceptsDirectories } from "../attachments/prompt.js";
 import { ProviderAdapterError } from "./errors.js";
 import { parseGeminiAcpCatalog } from "./gemini.js";
+import {
+  HOPLITE_ID,
+  HOPLITE_INSTALL_HINT,
+  HOPLITE_SIGN_IN_HINT,
+  HOPLITE_TRANSPORT,
+  hopliteEnv,
+  isHopliteCommand,
+  isMissingHopliteProject,
+  watchHopliteSignIn,
+} from "./hoplite.js";
 import { isRecord, resolveExecutablePath } from "./launch-config.js";
 import { createTimeoutSignal, NdjsonProcessClient } from "./ndjson-rpc.js";
 import type { ProviderAdapter, ProviderDiscoveryOptions, BuildProviderLaunchOptions } from "./types.js";
@@ -51,6 +61,36 @@ const change = agentSchema
   });
 type Agent = z.infer<typeof agentSchema>;
 
+const isHoplite = (agent: Pick<Agent, "executable" | "args">) => isHopliteCommand(agent.executable, agent.args);
+
+/** Whether an entry only repeats another's Hoplite command, which has several names and locations. */
+const sameHoplite = (a: Pick<Agent, "executable" | "args" | "env">, b: Pick<Agent, "executable" | "args" | "env">) =>
+  isHoplite(a) && isHoplite(b) && isDeepStrictEqual([a.args, a.env], [b.args, b.env]);
+
+function agentEnvironment(agent: Agent, base = process.env) {
+  const env: Record<string, string> = {};
+  for (const k of [
+    "HOME",
+    "PATH",
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SystemRoot",
+    "PATHEXT",
+  ]) {
+    if (base[k]) env[k] = base[k];
+  }
+  Object.assign(env, agent.env);
+  if (env.PATH)
+    env.PATH = env.PATH.split(process.platform === "win32" ? ";" : ":")
+      .filter(isAbsolute)
+      .join(process.platform === "win32" ? ";" : ":");
+  return isHoplite(agent) ? hopliteEnv(env, base) : env;
+}
+
 export class CustomAgents {
   private readonly file: string;
   private agents: Agent[];
@@ -89,8 +129,8 @@ export class CustomAgents {
     return this.agents.find(
       (a) =>
         !a.catalogId &&
-        isDeepStrictEqual([a.executable, ...a.args], command) &&
-        isDeepStrictEqual(a.env, env ?? {}),
+        ((isDeepStrictEqual([a.executable, ...a.args], command) && isDeepStrictEqual(a.env, env ?? {})) ||
+          sameHoplite(a, { executable: command[0]!, args: command.slice(1), env: env ?? {} })),
     );
   }
 
@@ -100,7 +140,10 @@ export class CustomAgents {
       const agent = this.agents.find((a) => a.catalogId === entry.id) ?? this.manualMatch(entry);
       if (agent) {
         rows.push(
-          resolveExecutablePath(agent.executable).then((path) => ({
+          resolveExecutablePath(
+            agent.executable,
+            isHoplite(agent) ? agentEnvironment(agent) : process.env,
+          ).then((path) => ({
             id: entry.id,
             provider: agent.id,
             enabled: agent.enabled,
@@ -181,6 +224,11 @@ export class CustomAgents {
       return { status: 409, message: "GitHub Copilot is already integrated on this host." } as const;
     }
     const resolved = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v ?? old?.env[k]]));
+    const command = { ...fields, env: resolved as Record<string, string> };
+    // An entry from before this check stays editable.
+    if (!(old && sameHoplite(old, command)) && this.agents.some((a) => a !== old && sameHoplite(a, command))) {
+      return { status: 409, message: "Hoplite is already added with this command." } as const;
+    }
     // PATH and other launch variables can select a different program or account.
     const changed =
       old &&
@@ -254,30 +302,6 @@ export class CustomAdapter implements ProviderAdapter {
     this.controller.abort();
   }
 
-  private environment(base = process.env) {
-    const env: Record<string, string> = {};
-    for (const k of [
-      "HOME",
-      "PATH",
-      "USER",
-      "LANG",
-      "LC_ALL",
-      "TMPDIR",
-      "TEMP",
-      "TMP",
-      "SystemRoot",
-      "PATHEXT",
-    ]) {
-      if (base[k]) env[k] = base[k];
-    }
-    Object.assign(env, this.agent.env);
-    if (env.PATH)
-      env.PATH = env.PATH.split(process.platform === "win32" ? ";" : ":")
-        .filter(isAbsolute)
-        .join(process.platform === "win32" ? ";" : ":");
-    return env;
-  }
-
   buildLaunchSpec(options: BuildProviderLaunchOptions) {
     if (!this.enabled || (options.modeId && options.modeId !== "ask"))
       throw new Error("Agent unavailable in this mode");
@@ -285,27 +309,30 @@ export class CustomAdapter implements ProviderAdapter {
       provider: this.id,
       command: this.agent.executable,
       args: [...this.agent.args],
-      env: this.environment(options.baseEnv),
+      env: agentEnvironment(this.agent, options.baseEnv),
       modeId: "ask",
       model: options.model,
       supportsAppendSystemPrompt: false,
       systemPromptDelivery: "prepend_first_prompt" as const,
+      ...(isHoplite(this.agent) ? { protocolParams: { transport: HOPLITE_TRANSPORT } } : {}),
     };
   }
 
   async discoverModels(options: ProviderDiscoveryOptions) {
-    const env = this.environment(options.baseEnv);
+    const hoplite = isHoplite(this.agent);
+    const env = agentEnvironment(this.agent, options.baseEnv);
     const command = await resolveExecutablePath(this.agent.executable, env);
     if (!command)
       throw new ProviderAdapterError({
         provider: this.id,
         code: "binary_not_found",
-        message: "Agent executable not found on the host.",
+        message: hoplite ? HOPLITE_INSTALL_HINT : "Agent executable not found on the host.",
       });
     const cwd = await mkdtemp(join(tmpdir(), "gomsoon-acp-"));
+    const signedOut = new AbortController();
     const { signal, cleanup } = createTimeoutSignal(
       options.timeoutMs ?? 10000,
-      AbortSignal.any([this.controller.signal, ...(options.signal ? [options.signal] : [])]),
+      AbortSignal.any([this.controller.signal, signedOut.signal, ...(options.signal ? [options.signal] : [])]),
     );
     let client: NdjsonProcessClient | undefined;
     try {
@@ -315,13 +342,22 @@ export class CustomAdapter implements ProviderAdapter {
         command,
         args: this.agent.args,
         cwd,
-        env: { ...env, NO_BROWSER: "true" },
+        env: hoplite ? env : { ...env, NO_BROWSER: "true" },
       });
+      if (hoplite) {
+        client.child.stderr.on("data", watchHopliteSignIn(() => signedOut.abort()));
+      }
       const rpc = { signal, jsonrpc: "2.0" as const };
       const init = await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} }, rpc);
       if (!isRecord(init) || (init.protocolVersion !== undefined && init.protocolVersion !== 1))
         throw new Error();
-      const session = await client.request("session/new", { cwd, mcpServers: [] }, rpc);
+      const session = await client.request("session/new", { cwd, mcpServers: [] }, rpc).catch((error) => {
+        // Hoplite picks the project by the folder's repository, and this folder has none.
+        if (hoplite && isMissingHopliteProject(String(error))) return null;
+        throw error;
+      });
+      if (session === null && hoplite)
+        return { binaryPath: command, models: [], attachmentSupport: "none" as const };
       if (!isRecord(session) || !session.sessionId) throw new Error();
       const caps = isRecord(init.agentCapabilities) ? init.agentCapabilities : {};
       const attachmentSupport = acpAcceptsDirectories(caps)
@@ -340,7 +376,16 @@ export class CustomAdapter implements ProviderAdapter {
       if (models.some((m) => this.secrets.some((s) => [m.id, m.label].some((v) => v.includes(s)))))
         throw new Error();
       return { binaryPath: command, models, attachmentSupport };
-    } catch {
+    } catch (error) {
+      if (signedOut.signal.aborted)
+        throw new ProviderAdapterError({ provider: this.id, code: "auth_required", message: HOPLITE_SIGN_IN_HINT });
+      // Only a catalog entry has no saved values that the reason could repeat.
+      if (hoplite && this.agent.catalogId && error instanceof ProviderAdapterError && error.rpcCode !== undefined)
+        throw new ProviderAdapterError({
+          provider: this.id,
+          code: "protocol_error",
+          message: `Hoplite could not open a project: ${error.message}`,
+        });
       throw new ProviderAdapterError({
         provider: this.id,
         code: signal.aborted ? "timeout" : "protocol_error",
