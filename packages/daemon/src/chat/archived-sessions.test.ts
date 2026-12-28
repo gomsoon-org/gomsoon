@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DaemonConfigSchema } from "@gomsoon/protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { nextChatTitle } from "./handoff.js";
 import { ChatRuntimeManager, type ChatRuntimeEvent } from "./chat-runtime.js";
 
 const BODY = "ARCHIVED-BODY-MARKER";
@@ -263,4 +264,31 @@ it("rejects a stale handoff without archiving or revoking the source", async () 
   await runtime.archiveSession("chat-live", { revision: revision + 1, revoke });
   expect(revoke).toHaveBeenCalledOnce();
   expect(runtime.isArchived("chat-live")).toBe(true);
+});
+
+it("increments the original title without inheriting transfer labels", () => {
+  expect(nextChatTitle("[handoff] [Handoff] Task - 2")).toBe("Task - 3");
+  expect(nextChatTitle("[review-takeover] Review")).toBe("Review - 2");
+});
+
+it.each(["[Handoff] Task", "Old chat - 2", "archived"])("detaches only the verified successor across restarts (%s)", async title => {
+  const user = { id: "msg-1", timestamp: "2026-01-02T00:00:00.000Z", role: "user", text: "/handoff" };
+  await seed("old", { messages: [user, { ...user, id: "msg-2", role: "assistant", text: "Sent",
+    toolCalls: [{ id: "tool-1", name: "MCP Tool create_agent", status: "done", output: '{"agentId":"new"}' }] }] });
+  for (const id of ["new", "other"]) {
+    await seed(id, { parentSessionId: "old", title: title === "archived" ? "[Handoff] Task" : title,
+      archivedAt: title === "archived" ? "2026-01-02T00:00:00.000Z" : undefined });
+  }
+  for (let count = 0; count < 2; count++) {
+    const runtime = await boot();
+    expect(runtime.isArchived("old")).toBe(true);
+    expect(runtime.peekSession("other")?.parentSessionId).toBe("old");
+    expect(runtime.peekSession("new")?.title).toBe("Old chat - 2");
+    expect(runtime.isArchived("new")).toBe(title === "archived");
+    expect(runtime.peekSession("new")?.parentSessionId).toBeUndefined();
+    expect(texts(runtime.peekSession("new")?.messages)).toEqual(bodyTexts);
+    expect((await saved("new")).parentSessionId).toBeUndefined();
+    await runtime.dispose();
+    runtimes.pop();
+  }
 });

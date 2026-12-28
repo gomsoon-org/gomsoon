@@ -1,7 +1,8 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { handoffs, handoffCommand } from "./handoff.js";
+import { afterEach, vi, describe, expect, it } from "vitest";
 import { DaemonConfigSchema, SendTurnRequestSchema, type SendTurnRequest } from "@gomsoon/protocol";
 import { ChatRuntimeManager } from "./chat-runtime.js";
 
@@ -33,7 +34,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     say({ type: "system", subtype: "init", session_id: "claude-1", permissionMode: control("reported-mode") ?? (asked === "manual" ? "default" : asked) });
     say({ type: "assistant", message: { content: [
       { type: "tool_use", id: "t1", name: "Bash", input: { command: "cat notes.txt" } },
-      { type: "text", text: "claude answer" },
+      { type: "text", text: control("brief") ?? "claude answer" },
     ] } });
     say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "notes say PINEAPPLE ${SECRET}" }] } });
     say({ type: "result", subtype: "success", is_error: false, session_id: "claude-1" });
@@ -49,7 +50,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       log({ provider: "codex", method: msg.method, prompt: msg.params.input.map((i) => i.text ?? "").join("") });
       if (control("codex-fails")) return say({ id: msg.id, error: { message: "bad model" } });
       say({ id: msg.id, result: { turn: { id: "turn-1" } } });
-      say({ method: "item/agentMessage/delta", params: { delta: "codex answer" } });
+      say({ method: "item/agentMessage/delta", params: { delta: control("ready") ?? "codex answer" } });
       say({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
       process.exit(0);
     }
@@ -307,5 +308,74 @@ describe("permissions of each CLI", () => {
     expect(await prompts()).toEqual([]);
     const asking = await runtime.createSession({ workspaceId: "ws-1", provider: "gemini", mode: "ask" });
     expect((await turn(asking.sessionId, {})).status).toBe("idle");
+  });
+});
+
+describe("independent handoffs", () => {
+  async function prepare() {
+    const { runtime, control, turn, prompts } = await setup();
+    const source = await runtime.createSession({ workspaceId: "ws-1", provider: "claude", title: "Task" });
+    await turn(source.sessionId, { prompt: "original question" });
+    await control("brief", "GOMSOON_BRIEF\nKeep the project and continue " + SECRET);
+    const archive = vi.fn(async (id: string, revision: number) =>
+      runtime.archiveSession(id, { revision, revoke: () => {} }));
+    const transfer = handoffs(runtime, async () => [{
+      provider: "codex", enabled: true, available: true, discoveredAt: new Date().toISOString(),
+      binaryPath: null, models: [{ id: "gpt-6.3-astra", provider: "codex", label: "GPT-6.3-Astra",
+        isDefault: true, supportsReasoningEffort: true, reasoningLevels: ["medium"] }],
+    }], () => false, archive);
+    return { runtime, control, source, prompts, archive, transfer };
+  }
+
+  it.each(["/handoff", "$review-takeover"])("transfers %s after a saved acknowledgement", async command => {
+    const { runtime, source, control, transfer, prompts } = await prepare();
+    await control("ready", "GOMSOON_READY");
+    await transfer(source.sessionId, { prompt: command + " gpt astra 6.3 medium check tests" });
+    await vi.waitFor(() => expect(runtime.isArchived(source.sessionId)).toBe(true), { timeout: 8000 });
+    const [target] = runtime.listSessions();
+    expect(target).toMatchObject({ title: "Task - 2", cwd: source.cwd, workspaceId: source.workspaceId,
+      provider: "codex", model: "gpt-6.3-astra", reasoningEffort: "medium" });
+    expect(target!.parentSessionId).toBeUndefined();
+    await runtime.waitForIdle(target!.sessionId);
+    const received = (await prompts()).filter(entry => entry.provider === "codex");
+    expect(received).toHaveLength(2);
+    expect(received[0]!.prompt).toContain("Keep the project");
+    expect(received[0]!.prompt).not.toContain(SECRET);
+    expect(received[0]!.prompt!.includes("original question")).toBe(command.includes("review"));
+    expect(received[1]!.prompt).toContain("check tests");
+  }, 12000);
+
+  it("keeps the original on a failed readiness check", async () => {
+    const { runtime, source, transfer, archive } = await prepare();
+    await transfer(source.sessionId, { prompt: "/handoff gpt-6.3-astra medium" });
+    await vi.waitFor(() => expect(runtime.peekSession(source.sessionId)?.messages.at(-1)?.text)
+      .toContain("Handoff incomplete"), { timeout: 6000 });
+    expect(archive).not.toHaveBeenCalled();
+    expect(runtime.isArchived(source.sessionId)).toBe(false);
+  }, 10000);
+
+  it("does not archive a source changed while the receiver checks readiness", async () => {
+    const { runtime, source, control, transfer, archive } = await prepare();
+    await control("ready", "GOMSOON_READY");
+    const send = runtime.sendTurn.bind(runtime);
+    vi.spyOn(runtime, "sendTurn").mockImplementation(async (id, request, options) => {
+      if (id !== source.sessionId) {
+        await runtime.addPluginNote(source.sessionId, { id: "test", name: "Test" }, { text: "New information" });
+      }
+      return send(id, request, options);
+    });
+    await transfer(source.sessionId, { prompt: "/handoff astra 6.3 medium" });
+    await vi.waitFor(() => expect(runtime.peekSession(source.sessionId)?.messages.at(-1)?.text)
+      .toContain("Handoff incomplete"), { timeout: 8000 });
+    expect(archive).not.toHaveBeenCalled();
+  }, 12000);
+
+  it("leaves ordinary prose alone and rejects invalid destinations before sending", async () => {
+    const { source, transfer, prompts } = await prepare();
+    expect(handoffCommand.test("explain /handoff")).toBe(false);
+    expect(handoffCommand.test("/handoff-extra")).toBe(false);
+    await expect(transfer(source.sessionId, { prompt: "/handoff gpt-9.0 max" })).rejects.toThrow("Unknown model");
+    await expect(transfer(source.sessionId, { prompt: "/handoff astra 6.3 high" })).rejects.toThrow("Unsupported effort");
+    expect(await prompts()).toHaveLength(1);
   });
 });
