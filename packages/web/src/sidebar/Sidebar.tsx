@@ -104,7 +104,7 @@ export function Sidebar({
   onProjectRevealed?: () => void;
   archivePanel?: ReactNode;
   onToggleArchive?: () => void;
-  onSelectWorkspace?: (workspaceId: string) => void;
+  onSelectWorkspace?: (workspaceId: string, row: HTMLButtonElement) => void;
   onOpenSettings?: () => void;
   onOpenImport?: () => void;
   onMoveChat?: MoveChat;
@@ -289,11 +289,12 @@ export function Sidebar({
           draggableRow={!!movable || canReorder}
           type="button"
           className="sb-row-main"
+          data-sidebar-chat={ws.id}
           title={ws.projectId && places.get(ws.projectId)?.git ? projectLabel(ws.projectId) : undefined}
           aria-current={selected ? "page" : undefined}
-          onClick={() => {
+          onClick={(event) => {
             controller.selectWorkspace(ws.id);
-            onSelectWorkspace?.(ws.id);
+            onSelectWorkspace?.(ws.id, event.currentTarget);
             onCloseMobile?.();
           }}
         >
