@@ -729,6 +729,14 @@ function upsertById<T extends { id: string }>(items: readonly T[], nextItem: T):
     : [...items, nextItem];
 }
 
+function usageRefresh(url: URL) {
+  if (url.pathname === "/api/usage") return parseRefreshParam(url);
+  const provider = url.searchParams.get("provider");
+  const accountId = url.searchParams.get("accountId");
+  if (!provider || !accountId) throw new HttpRequestError(400, "Missing usage account");
+  return { provider, accountId };
+}
+
 function parseRefreshParam(url: URL): boolean {
   const raw = url.searchParams.get("refresh");
   return raw === "1" || raw === "true";
@@ -1396,12 +1404,25 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     }
 
-    const chatArchiveMatch = /^\/api\/chat\/sessions\/([^/]+)\/archive$/.exec(pathname);
+    const chatArchiveMatch = /^\/api\/chat\/sessions\/([^/]+)\/(archive|archive-if-idle)$/.exec(pathname);
     if (method === "POST" && chatArchiveMatch) {
       const id = safeDecodePathParam(chatArchiveMatch[1]!);
       const session = chatRuntime.peekSession(id);
       if (!session) return { status: 404, body: { error: "chat_session_not_found" } };
-      if (!session.archivedAt) await agentTools.archiveChat(id);
+      if (chatArchiveMatch[2] === "archive-if-idle") {
+        const raw = url.searchParams.get("revision");
+        if (!raw || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+          return { status: 400, body: { error: "invalid_revision" } };
+        }
+        try {
+          if (!session.archivedAt) await agentTools.archiveChat(id, Number(raw));
+        } catch (error) {
+          if (error instanceof ChatRevisionConflictError || error instanceof ChatTurnConflictError) {
+            return { status: 409, body: { error: "chat_changed" } };
+          }
+          throw error;
+        }
+      } else if (!session.archivedAt) await agentTools.archiveChat(id);
       return { status: 200, body: { session: viewSession(chatRuntime.peekSession(id)!) } };
     }
 
@@ -1720,8 +1741,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return { status: 200, body: updated };
     }
 
-    if (method === "GET" && pathname === "/api/usage") {
-      return { status: 200, body: await usage.snapshot(parseRefreshParam(url), true) };
+    if (method === "GET" && (pathname === "/api/usage" || pathname === "/api/usage/account")) {
+      return { status: 200, body: await usage.snapshot(usageRefresh(url), true) };
     }
 
     if (method === "GET" && pathname === "/api/providers") {
@@ -3145,8 +3166,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return;
     }
 
-    if (method === "GET" && pathname === "/api/usage") {
-      sendJson(req, res, 200, await usage.snapshot(parseRefreshParam(url)));
+    if (method === "GET" && (pathname === "/api/usage" || pathname === "/api/usage/account")) {
+      sendJson(req, res, 200, await usage.snapshot(usageRefresh(url)));
       return;
     }
 

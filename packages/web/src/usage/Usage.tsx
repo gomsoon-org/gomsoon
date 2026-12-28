@@ -34,6 +34,8 @@ function initial(key: string) {
     prefs: preferences(key),
     accounts: [] as UsageAccount[],
     busy: false,
+    refreshing: new Set<string>(),
+    errors: new Set<string>(),
     failed: false,
     open: false,
   };
@@ -53,7 +55,7 @@ export function UsageProvider({
   // Reset synchronously so a paired host can never paint the previous host's labels.
   if (state.key !== key) set(initial(key));
   const { accounts, prefs, failed, busy, open } = state;
-  const request = useRef<(() => void) | null>(null);
+  const request = useRef<((account?: UsageAccount) => void) | null>(null);
   const update = useCallback(
     (patch: Partial<Preferences>) => set((s) => ({ ...s, prefs: { ...s.prefs, ...patch } })),
     [],
@@ -72,16 +74,49 @@ export function UsageProvider({
       inFlight = false,
       retried = false;
     let retry: number | undefined;
+    const pending = new Set<string>();
+    let pollDue = false;
+    async function refreshOne(account: UsageAccount) {
+      const id = accountKey(account);
+      if (!live || inFlight || pending.has(id)) return;
+      pending.add(id);
+      set((s) => ({ ...s, refreshing: new Set(s.refreshing).add(id) }));
+      let result: UsageAccount | undefined;
+      try {
+        const snapshot = await fetchUsage(account);
+        result = snapshot.accounts.find((a) => accountKey(a) === id);
+      } catch {
+        // Keep the last reading and report the failure on this card only.
+      }
+      if (!live) return;
+      pending.delete(id);
+      const refreshing = new Set(pending);
+      set((s) => {
+        const errors = new Set(s.errors);
+        if (result) errors.delete(id);
+        else errors.add(id);
+        return {
+          ...s, refreshing, errors,
+          accounts: s.accounts.map((a) => result && accountKey(a) === id ? result : a),
+        };
+      });
+      if (!pending.size && pollDue) poll();
+    }
     async function load(manual = false) {
+      if (pending.size) {
+        pollDue = true;
+        return;
+      }
+      pollDue = false;
       if (!live || inFlight || document.hidden) return;
       inFlight = true;
-      set((s) => ({ ...s, busy: true }));
+      set((s) => ({ ...s, busy: true, refreshing: new Set<string>() }));
       let missing = true;
       try {
         const { accounts } = await fetchUsage(manual);
         if (!live) return;
         missing = accounts.some((a) => a.status === "unavailable") || !accounts.length;
-        set((s) => ({ ...s, accounts, busy: false, failed: false }));
+        set((s) => ({ ...s, accounts, busy: false, failed: false, errors: new Set<string>() }));
       } catch {
         if (live) set((s) => ({ ...s, busy: false, failed: true }));
       } finally {
@@ -93,7 +128,7 @@ export function UsageProvider({
       }
     }
     const poll = () => void load();
-    request.current = () => void load(true);
+    request.current = (account) => account ? void refreshOne(account) : void load(true);
     poll();
     const timer = window.setInterval(poll, 60000);
     document.addEventListener("visibilitychange", poll);
@@ -114,7 +149,9 @@ export function UsageProvider({
         <Panel
           busy={busy}
           update={update}
-          refresh={() => request.current?.()}
+          refreshing={state.refreshing}
+          errors={state.errors}
+          refresh={(account) => request.current?.(account)}
           close={() => set((s) => ({ ...s, open: false }))}
         />
       )}
@@ -259,13 +296,17 @@ export function AccountStatusNote({ account }: { account: UsageAccount }) {
 
 function Panel({
   busy,
+  refreshing,
+  errors,
   update,
   refresh,
   close,
 }: {
   busy: boolean;
+  refreshing: Set<string>;
+  errors: Set<string>;
   update: (p: Partial<Preferences>) => void;
-  refresh: () => void;
+  refresh: (account?: UsageAccount) => void;
   close: () => void;
 }) {
   const usage = useUsage()!;
@@ -301,7 +342,7 @@ function Panel({
       <div className="usage-body">
         <div className="usage-line">
           <h2>Usage</h2>
-          <button disabled={busy} onClick={refresh}>
+          <button disabled={busy || refreshing.size > 0} onClick={() => refresh()}>
             {busy ? "Refreshing…" : "Refresh"}
           </button>
           <button onClick={close}>Done</button>
@@ -376,6 +417,19 @@ function Panel({
                   <Icon provider={a.provider} />
                   <b>{PROVIDER_LABELS[a.provider]}</b>
                   <small>{a.label}</small>
+                  <button
+                    className="usage-refresh"
+                    aria-label={`Refresh ${PROVIDER_LABELS[a.provider]} · ${a.label}`}
+                    title={`Refresh ${a.label}`}
+                    aria-busy={refreshing.has(accountKey(a))}
+                    disabled={busy || refreshing.has(accountKey(a)) || a.status === "disconnected"}
+                    onClick={() => refresh(a)}
+                  >
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M20 5v6h-6M20 11a8 8 0 1 0-1.5 6" />
+                    </svg>
+                  </button>
                   <button aria-label="Move up" disabled={!i} onClick={() => move(accountKey(a), i - 1)}>
                     ↑
                   </button>
@@ -387,6 +441,9 @@ function Panel({
                     ↓
                   </button>
                 </div>
+                {errors.has(accountKey(a)) && (
+                  <small role="status" className="usage-status-warn">Refresh failed · Showing last reading</small>
+                )}
                 <AccountStatusNote account={a} />
                 {a.windows.map((w) => {
                   const id = itemKey(a, w),

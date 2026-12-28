@@ -278,6 +278,35 @@ describe("gomsoon chat and provider", () => {
     expect(output.turnId).toBe("turn-1");
   });
 
+  it("archives only the requested chat and returns its state", async () => {
+    const session = { ...sampleSession, archivedAt: "2026-12-28T00:00:00Z" };
+    const res = await runWithServer(["chat", "archive", session.sessionId, "--json"], () => ({
+      body: { session },
+    }));
+    expect(res.code).toBe(0);
+    expect(res.sent).toHaveLength(1);
+    expect(res.sent[0]).toMatchObject({ method: "POST", url: `/api/chat/sessions/${session.sessionId}/archive` });
+    expect(JSON.parse(res.lines.join(""))).toEqual(session);
+  });
+
+  it("forwards the expected revision for a handoff", async () => {
+    const res = await runWithServer(["chat", "archive", "chat-a", "--if-revision", "7"], () => ({
+      status: 409, body: {},
+    }));
+    expect(res.sent[0]?.url).toBe("/api/chat/sessions/chat-a/archive-if-idle?revision=7");
+    expect(res.code).toBe(1);
+  });
+
+  it("rejects ambiguous archive requests and reports daemon failures", async () => {
+    for (const args of [[], ["a", "b"]]) {
+      const res = await runWithServer(["chat", "archive", ...args], () => ({ body: {} }));
+      expect(res.code).toBe(2);
+      expect(res.sent).toHaveLength(0);
+    }
+    const res = await runWithServer(["chat", "archive", "missing"], () => ({ status: 404, body: {} }));
+    expect(res.code).toBe(1);
+  });
+
   it("renames a chat via POST /api/chat/sessions/:id/title", async () => {
     const res = await runWithServer(
       ["chat", "rename", sampleSession.sessionId, "Fix login (continued)", "--json"],

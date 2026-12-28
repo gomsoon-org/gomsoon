@@ -195,6 +195,13 @@ describe("@gomsoon/daemon", () => {
     expect(remaining).not.toContain(assigned.sessionId);
     expect((await (await post(`${projectChat}/unarchive`)).json()).session.archivedAt).toBeFalsy();
     expect((await post(`${chats}/absent/archive`)).status).toBe(404);
+    const handoff = await create(workspace.id);
+    const guarded = `${chats}/${handoff.sessionId}/archive-if-idle`;
+    expect((await post(guarded)).status).toBe(400);
+    expect((await post(`${guarded}?revision=${handoff.revision + 1}`)).status).toBe(409);
+    expect((await (await fetch(`${chats}/${handoff.sessionId}`)).json()).session.archivedAt).toBeFalsy();
+    const result = await post(`${guarded}?revision=${handoff.revision}`);
+    expect((await result.json()).session.archivedAt).toEqual(expect.any(String));
     const projectFile = join(tempHome, "project-file");
     await writeFile(projectFile, "keep this");
     const deletion = `${chats}/${assigned.sessionId}/delete`;

@@ -133,9 +133,13 @@ export class AgentToolsService {
   }
 
   /** Removes a chat the daemon is done with from the lists, as the archive tool does. */
-  async archiveChat(sessionId: string): Promise<void> {
-    this.revoke(sessionId);
-    await this.chat!.archiveSession(sessionId);
+  async archiveChat(sessionId: string, revision?: number): Promise<void> {
+    if (revision === undefined) {
+      this.revoke(sessionId);
+      await this.chat!.archiveSession(sessionId);
+    } else {
+      await this.chat!.archiveSession(sessionId, { revision, revoke: () => this.revoke(sessionId) });
+    }
     await this.options.workspaces.archiveSession(sessionId);
     await this.notifications?.archived(sessionId);
     void this.flush();

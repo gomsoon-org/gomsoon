@@ -204,3 +204,35 @@ dialog.gm-dialog.usage-dialog {
     gap: 4px;
   }
 }
+@media (max-width: 440px) {
+  .usage-card > .usage-line {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) repeat(3, auto);
+    row-gap: 0;
+  }
+  .usage-card > .usage-line > :is(.usage-handle, svg, button) {
+    grid-row: 1 / 3;
+  }
+  .usage-card > .usage-line > small {
+    grid-area: 2 / 3;
+    margin: 0;
+    text-align: left;
+  }
+}
+.usage-refresh {
+  display: grid;
+  place-items: center;
+}
+.usage-body .usage-refresh[aria-busy="true"] {
+  color: var(--gm-accent-ink);
+  background: var(--gm-accent-soft);
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .usage-refresh[aria-busy="true"] svg {
+    animation: usage-spin 1s linear infinite;
+  }
+}
+@keyframes usage-spin {
+  to { transform: rotate(360deg); }
+}
