@@ -1,4 +1,4 @@
-import { legacyHandoff } from "./handoff.js";
+import { legacyHandoff, nextChatTitle, transferPrefix } from "./handoff.js";
 import { applyRewind, journal, prepareRewind, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
 import { asksForReply } from "./reply-status.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -1157,16 +1157,34 @@ export class ChatRuntimeManager {
     }
     // Only inspect archived transcripts for plausible legacy receivers.
     for (const state of runtime.sessions.values()) {
-      if (!state.parentSessionId || state.archivedAt || state.status !== "idle" || state.restartRecovery ||
-          state.queue?.length || state.pendingPermissions.length || !/^\[(handoff|review-takeover)\] /i.test(state.title)) continue;
+      if (!state.parentSessionId) continue;
       const parent = runtime.sessions.get(state.parentSessionId);
       if (!parent?.archivedAt || parent.workspaceId !== state.workspaceId || parent.cwd !== state.cwd ||
           options.sharing?.blocks(state.cwd)) continue;
+      const title = nextChatTitle(parent.title);
+      if (!transferPrefix.test(state.title) && state.title !== title) continue;
       const messages = await runtime.readSearchMessages(parent.sessionId).catch(() => null);
-      if (!messages || !legacyHandoff(messages, state)) continue;
-      delete state.parentSessionId;
-      runtime.bumpRevision(state);
-      await runtime.persistSession(state);
+      const replies = state.archivedAt
+        ? await runtime.readSearchMessages(state.sessionId).catch(() => null) : state.messages;
+      if (!messages || !replies || !legacyHandoff(messages, { sessionId: state.sessionId, messages: replies })) continue;
+      // Startup normalizes interrupted turns and rewind controls in memory. Change only
+      // the three transfer fields in the original file so recovery can still read it.
+      const file = runtime.sessionFilePath(state.sessionId);
+      if (!file) continue;
+      try {
+        const stored = JSON.parse(await readFile(file, "utf8"));
+        if (stored.sessionId !== state.sessionId || stored.parentSessionId !== parent.sessionId ||
+            stored.revision !== state.revision) continue;
+        delete stored.parentSessionId;
+        stored.title = title;
+        stored.revision = state.revision + 1;
+        await writeJsonAtomic0600(file, stored);
+        delete state.parentSessionId;
+        state.title = title;
+        runtime.bumpRevision(state);
+      } catch {
+        console.warn("Could not detach a legacy handoff. Will retry at next startup.");
+      }
     }
     for (const [id, folder] of retained) runtime.retained.set(id, folder);
     // Persist manual offers before exposing the daemon, including after a crash.

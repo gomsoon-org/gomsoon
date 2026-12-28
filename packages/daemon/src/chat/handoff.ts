@@ -4,6 +4,15 @@ import type { ChatRuntimeManager } from "./chat-runtime.js";
 export const handoffCommand = /^[/$](handoff|review-takeover)(?:\s+([\s\S]*))?$/;
 export class HandoffError extends Error {}
 
+export const transferPrefix = /^(?:\[(?:handoff|review-takeover)\]\s*)+/i;
+
+export function nextChatTitle(title: string) {
+  const original = title.replace(transferPrefix, "").trim() || "New chat";
+  const number = / - (\d{1,9})$/.exec(original);
+  const base = number ? original.slice(0, number.index) : original;
+  return Array.from(base).slice(0, 70).join("") + " - " + (Number(number?.[1] ?? 1) + 1);
+}
+
 function normalize(value: string) {
   return value.toLowerCase().replace(/[\s_-]+/g, " ");
 }
@@ -102,8 +111,7 @@ export function handoffs(chat: Port, catalog: () => Promise<ProviderCatalogSnaps
           const source = check(id, revision);
           const brief = /^GOMSOON_BRIEF\s*\n([\s\S]+)/.exec(text.trim())?.[1]?.trim();
           if (!brief || source.cwd !== initial.cwd || source.workspaceId !== initial.workspaceId) return warn(id);
-          const n = / - (\d+)$/.exec(source.title);
-          const title = source.title.replace(/ - \d+$/, "").slice(0, 140) + " - " + (Number(n?.[1] ?? 1) + 1);
+          const title = nextChatTitle(source.title);
           const next = await chat.createSession({ workspaceId: source.workspaceId, mode: source.mode, title, ...target });
           check(id, revision);
           if (next.cwd !== source.cwd || next.parentSessionId || next.provider !== target.provider) return warn(id);
@@ -134,7 +142,7 @@ export function handoffs(chat: Port, catalog: () => Promise<ProviderCatalogSnaps
 }
 
 // A title or an archived parent alone is not evidence of a transfer.
-export function legacyHandoff(messages: ChatSessionState["messages"], child: ChatSessionState) {
+export function legacyHandoff(messages: ChatSessionState["messages"], child: Pick<ChatSessionState, "sessionId" | "messages">) {
   const last = messages.findLastIndex(m => m.role === "user" && !m.text.startsWith("[Gomsoon]"));
   if (last < 0 || !handoffCommand.test(messages[last]!.text.trim()) ||
       !child.messages.some(m => m.role === "assistant" && m.text.trim() && !m.hostError && !m.interrupted)) return false;
