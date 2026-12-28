@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ChatMessageSchema, ChatSessionStateSchema, type ChatMessage, type ChatSessionState } from "@gomsoon/protocol";
-import { fitsBefore, olderMessagesPath, prependOlderMessages } from "./older-messages";
+import { recoverPrompts, fitsBefore, olderMessagesPath, prependOlderMessages } from "./older-messages";
 import { applyChatWsEvent, mergeNewerSessionSnapshot, type ClientChatSessionState } from "./workspace-state";
 
 const NOW = "2026-12-25T01:00:00.000Z";
@@ -130,4 +130,69 @@ it("keeps only the surviving prefix when a paired Mac rewinds a paged chat", () 
   expect(ids(cut["s1"])).toEqual(["a", "b"]);
   expect(mergeNewerSessionSnapshot(cut, session)).toBe(cut);
   expect(ids(mergeNewerSessionSnapshot(cut, chat([], { ...end, revision: 7 }))["s1"])).toEqual([]);
+});
+
+describe("prompts before a paged reply", () => {
+  const prompt = (id: string) => message(id, id, { role: "user" });
+  const reply = message("reply", "tail", { streaming: true, omitted: { textChars: 4, toolCalls: 0 } });
+  const page = { messages: ["first", "one", "two", "three"].map(prompt), ...end };
+  const snapshot = chat([reply], { revision: 6 });
+
+  it("recovers intervening prompts once and preserves live reply updates", () => {
+    const held = chat([prompt("first"), message("reply", "head")], end);
+    let map = mergeNewerSessionSnapshot({ s1: held }, snapshot);
+    const anchor = map["s1"]!.promptAnchor!;
+    map = applyChatWsEvent(map, { type: "chat_turn_delta", sessionId: "s1", turnId: "turn",
+      messageId: "reply", delta: "!", revision: 7 });
+    map = recoverPrompts(map, anchor, page);
+    expect(ids(map["s1"])).toEqual(["first", "one", "two", "three", "reply"]);
+    expect(map["s1"]!.messages.at(-1)!.text).toBe("headtail!");
+    expect(recoverPrompts(map, anchor, page)).toBe(map);
+  });
+
+  it("keeps a clipped reply pageable after reopening the chat", () => {
+    const map = mergeNewerSessionSnapshot({}, snapshot);
+    const shown = recoverPrompts(map, map["s1"]!.promptAnchor!, page)["s1"]!;
+    expect(ids(shown)).toEqual(["first", "one", "two", "three", "reply"]);
+    expect(shown.hasOlderMessages).toBe(true);
+    expect(olderMessagesPath(shown)).toContain("before=reply&textChars=4");
+    const loaded = prependOlderMessages({ s1: shown }, shown, {
+      ...end, messages: [...page.messages, message("reply", "head")],
+    })["s1"]!;
+    expect(ids(loaded)).toEqual(["first", "one", "two", "three", "reply"]);
+    expect(loaded.messages.at(-1)!.text).toBe("headtail");
+    expect(loaded.hasOlderMessages).toBe(false);
+  });
+
+  it("ignores a late page after a newer snapshot of the same reply", () => {
+    const map = mergeNewerSessionSnapshot({}, snapshot);
+    const later = mergeNewerSessionSnapshot(map, { ...snapshot, revision: 7 });
+    expect(recoverPrompts(later, map["s1"]!.promptAnchor!, page)).toBe(later);
+  });
+});
+
+it("keeps history returned with the start of a reply and never moves older prompts after newer ones", () => {
+  const first = message("first", "", { role: "user" });
+  const last = message("last", "", { role: "user" });
+  const reply = message("reply", "tail", { omitted: { textChars: 4, toolCalls: 0 } });
+  const snapshot = chat([reply], { revision: 6 });
+  const map = mergeNewerSessionSnapshot({ s1: chat([last, reply]) }, snapshot);
+  const page = { messages: [message("history"), first, last], ...end };
+  const shown = recoverPrompts(map, map["s1"]!.promptAnchor!, page)["s1"]!;
+  expect(ids(shown)).toEqual(["first", "last", "reply"]);
+  const full = prependOlderMessages({ s1: shown }, shown, {
+    ...end, messages: [...page.messages, message("reply", "head")],
+  });
+  expect(ids(full["s1"])).toEqual(["history", "first", "last", "reply"]);
+});
+
+it("does not clip a recovered prompt again while completing the reply", () => {
+  const prompt = message("p", "whole", { role: "user" });
+  const reply = message("r", "tail", { omitted: { textChars: 4, toolCalls: 0 } });
+  const shown = chat([prompt, reply]);
+  const page = { ...end, hasOlderMessages: true, messages: [
+    message("p", "le", { role: "user", omitted: { textChars: 3, toolCalls: 0 } }),
+    message("r", "head"),
+  ] };
+  expect(prependOlderMessages({ s1: shown }, shown, page)["s1"]!.messages[0]).toEqual(prompt);
 });

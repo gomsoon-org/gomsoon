@@ -399,7 +399,7 @@ export async function fetchChatSession(sessionId: string): Promise<ChatSessionSt
 }
 
 /** What comes before the messages this device has of a paired Mac's chat. */
-export async function fetchOlderMessages(session: ChatSessionState): Promise<OlderChatMessages> {
+export async function fetchOlderMessages(session: Parameters<typeof olderMessagesPath>[0]): Promise<OlderChatMessages> {
   const parsed = OlderChatMessagesSchema.safeParse(await requestJson(olderMessagesPath(session)));
   if (!parsed.success) throw new Error("The app could not read the earlier messages");
   return parsed.data;

@@ -134,7 +134,7 @@ import {
 import { FailedSends, withoutSentDraft } from "./failed-sends";
 import { ChatError } from "./components/ChatError";
 import { draftWithPrompt } from "./components/InterruptedNotice";
-import { fitsBefore, prependOlderMessages } from "./older-messages";
+import { fitsBefore, prependOlderMessages, recoverPrompts } from "./older-messages";
 import { UnreadableChatError } from "./remote-messages";
 import { mergeRecords, SessionListLoader } from "./session-list";
 import { SchedulesScreen } from "./schedules/SchedulesScreen";
@@ -1104,6 +1104,21 @@ export function App() {
       return `Could not load it: ${err instanceof Error ? err.message : String(err)}`;
     }
   }, [selectedSessionId, setUnreadable]);
+
+  // Refresh once per paged snapshot of the open chat, never per streamed token.
+  const anchor = selectedLiveSession?.promptAnchor;
+  useEffect(() => {
+    if (!activeRemoteHost || !anchor) return;
+    let cancelled = false;
+    void fetchOlderMessages({ sessionId: anchor.sessionId, messages: [anchor] })
+      .then(page => {
+        if (!cancelled) setChatSessionsMap(prev => recoverPrompts(prev, anchor, page));
+      })
+      .catch(() => {
+        if (!cancelled) console.warn("Could not refresh the messages before this reply");
+      });
+    return () => { cancelled = true; };
+  }, [activeRemoteHost, anchor]);
 
   const handleLoadOlder = useCallback(async () => {
     if (!selectedLiveSession) return;

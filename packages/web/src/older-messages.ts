@@ -1,8 +1,16 @@
+import type { ClientChatSessionState } from "./workspace-state";
 import type { ChatMessage, ChatSessionState, OlderChatMessages } from "@gomsoon/protocol";
 
+type Cursor = Pick<ChatMessage, "id" | "omitted">;
+
+// Prompts recovered ahead of a clipped reply must not hide its missing start.
+function cursor<T extends Cursor>(messages: readonly T[]): T | undefined {
+  return messages.findLast(m => m.omitted) ?? messages[0];
+}
+
 /** Where a paired Mac answers with what comes before the messages this device has. */
-export function olderMessagesPath(session: ChatSessionState): string {
-  const [first] = session.messages;
+export function olderMessagesPath(session: { sessionId: string; messages: readonly Cursor[] }): string {
+  const first = cursor(session.messages);
   const query = new URLSearchParams({ before: first?.id ?? "" });
   if (first?.omitted) {
     query.set("textChars", String(first.omitted.textChars));
@@ -13,7 +21,7 @@ export function olderMessagesPath(session: ChatSessionState): string {
 
 /** Changes whenever something is put before the messages that are shown. */
 export function frontKey(messages: readonly ChatMessage[]): string {
-  const [first] = messages;
+  const first = cursor(messages);
   const { textChars = 0, toolCalls = 0 } = first?.omitted ?? {};
   return `${first?.id}/${textChars}/${toolCalls}`;
 }
@@ -43,10 +51,20 @@ function joinMessage(head: ChatMessage, tail: ChatMessage): ChatMessage | null {
 
 /** False for a page that would leave the chat as it is, so that asking again would never end. */
 export function fitsBefore(asked: ChatSessionState, page: OlderChatMessages): boolean {
-  const [first] = asked.messages;
+  const first = cursor(asked.messages);
   const last = page.messages.at(-1);
   if (!last) return !page.hasOlderMessages;
   return !first || last.id !== first.id || joinMessage(last, first) !== null;
+}
+
+// The two lists end just before the same reply. Keep the longer history
+// and any newly inserted prompts, joining the boundary if it was clipped.
+function mergePrefix(held: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+  if (!held.length || !page.length) return held.length ? held : page;
+  const at = held.findIndex(m => m.id === page[0]!.id);
+  if (at < 0) return page;
+  const boundary = joinMessage(held[at]!, page[0]!) ?? page[0]!;
+  return [...held.slice(0, at), boundary, ...page.slice(1)];
 }
 
 /** Puts a page before the messages it was asked for, unless those have changed at the front. */
@@ -57,13 +75,15 @@ export function prependOlderMessages<T extends ChatSessionState>(
 ): Record<string, T> {
   const session = chats[asked.sessionId];
   if (!session || frontKey(session.messages) !== frontKey(asked.messages)) return chats;
-  const [first, ...rest] = session.messages;
+  const first = cursor(session.messages);
+  const at = first ? session.messages.indexOf(first) : 0;
   let messages = [...page.messages, ...session.messages];
   const last = page.messages.at(-1);
   if (first && last?.id === first.id) {
     const joined = joinMessage(last, first);
     if (!joined) return chats;
-    messages = [...page.messages.slice(0, -1), joined, ...rest];
+    const prefix = mergePrefix(session.messages.slice(0, at), page.messages.slice(0, -1));
+    messages = [...prefix, joined, ...session.messages.slice(at + 1)];
   }
   return {
     ...chats,
@@ -72,6 +92,32 @@ export function prependOlderMessages<T extends ChatSessionState>(
       messages,
       hasOlderMessages: page.hasOlderMessages,
       transcriptTruncated: page.hasOlderMessages || page.transcriptTruncated,
+    },
+  };
+}
+
+/** Only the consecutive user messages immediately before the reply can be steers. */
+export function recoverPrompts(
+  chats: Record<string, ClientChatSessionState>,
+  anchor: NonNullable<ClientChatSessionState["promptAnchor"]>,
+  page: OlderChatMessages,
+): Record<string, ClientChatSessionState> {
+  const session = chats[anchor.sessionId];
+  if (!session || session.promptAnchor !== anchor) return chats;
+  const at = session.messages.findIndex(m => m.id === anchor.id);
+  if (at < 0) return chats;
+  const prompts = page.messages.slice(page.messages.findLastIndex(m => m.role !== "user") + 1);
+  const before = mergePrefix(session.messages.slice(0, at), prompts);
+  const lostPrefix = at > 0 && before === prompts;
+  const messages = [...before, ...session.messages.slice(at)];
+  return {
+    ...chats,
+    [session.sessionId]: {
+      ...session,
+      promptAnchor: undefined,
+      messages,
+      hasOlderMessages: messages.some(m => m.omitted) ||
+        ((lostPrefix || session.hasOlderMessages) && (page.hasOlderMessages || prompts.length < page.messages.length)),
     },
   };
 }
