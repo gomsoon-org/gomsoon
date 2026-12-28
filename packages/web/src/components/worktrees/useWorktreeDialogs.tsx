@@ -44,6 +44,7 @@ export function useWorktreeDialogs({
   const [removing, setRemoving] = useState(false);
   // Why a removal failed, kept with the dialog it belongs to.
   const [failure, setFailure] = useState<{ of: PendingRemoval; text: string } | null>(null);
+  const previewing = useRef(new Set<string>());
   const shownNow = useRef(pending);
   shownNow.current = pending;
 
@@ -80,6 +81,10 @@ export function useWorktreeDialogs({
   /** Archives at once when nothing would be lost or stopped, and asks otherwise. */
   const archive = useCallback(
     async (workspaceId: string, archiveChat?: () => void) => {
+      // A late duplicate preview would replace the dialog already being confirmed,
+      // so its success callback could no longer close it.
+      if (previewing.current.has(workspaceId)) return;
+      previewing.current.add(workspaceId);
       const repository = places.get(workspaceId)?.git?.repository ?? "the repository";
       setFailure(null);
       try {
@@ -112,6 +117,8 @@ export function useWorktreeDialogs({
         await reload();
       } catch (error) {
         notify({ kind: "error", text: `Could not archive: ${message(error)}` });
+      } finally {
+        previewing.current.delete(workspaceId);
       }
     },
     [notify, places, reload],
