@@ -102,3 +102,28 @@ describe("homepage and documentation", () => {
     expect(read("llms.txt")).toContain("https://gomsoon.com/docs/");
   });
 });
+
+describe("user guides", () => {
+  const guides = pages.filter(path => path.startsWith("docs/"));
+  test.each(guides)("%s exposes the same topic in both menus and the text index", file => {
+    const path = "/" + file.replace(/index\.html$/, "");
+    const html = read(file);
+    const topics = [...html.matchAll(/<div class="topics"[^>]*>(.*?)<\/div>/gs)];
+    expect(topics).toHaveLength(2);
+    for (const menu of topics) {
+      expect(menu[1]).toContain(`href="${path}" aria-current="page"`);
+      expect(menu[1]?.match(/aria-current="page"/g)).toHaveLength(1);
+    }
+    expect(read("llms.txt")).toContain(`](https://gomsoon.com${path})`);
+    expect(html).toContain('<div class="body"');
+  });
+
+  test("keeps the original guide URLs and runnable examples", () => {
+    for (const slug of ["accounts", "usage", "shared-projects", "agents", "chats", "android", "schedules", "plugins", "help"]) {
+      expect(guides).toContain(`docs/${slug}/index.html`);
+    }
+    for (const slug of ["cli", "cli-chats", "plugin-quickstart", "worktree-config", "mcp"]) {
+      expect(read(`docs/${slug}/index.html`)).toContain("<pre");
+    }
+  });
+});

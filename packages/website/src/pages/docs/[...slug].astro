@@ -8,6 +8,7 @@ export function getStaticPaths() {
 }
 const { index } = Astro.props;
 const guide = guides[index]!;
+const { Content } = guide;
 const next = guides[index + 1];
 const previous = guides[index - 1];
 const data = [{"@type":"TechArticle", headline:guide.title, description:guide.intro}];
@@ -34,11 +35,10 @@ const data = [{"@type":"TechArticle", headline:guide.title, description:guide.in
         <h1>{guide.title}</h1>
         <p>{guide.intro}</p>
         {index === 0 && <a href="/download/">Download Gomsoon →</a>}
-        {guide.sections.map(({title, steps, note}, i) => <section id={`step-${i+1}`}>
-          <h2>{title}</h2>
-          <ol>{steps.map(step => <li>{step}</li>)}</ol>
-          {note && <aside>{note}</aside>}
-        </section>)}
+        {guide.headings.length > 2 && <div class="jump">
+          {guide.headings.map(({slug,text}) => <a href={`#${slug}`}>{text}</a>)}
+        </div>}
+        <div class="body"><Content /></div>
         {guide.slug === "plugins" && <a href={`${REPO}/tree/main/packages/plugin-sdk`}>Write your own plugin →</a>}
         {guide.slug === "help" && <a href={`${REPO}/issues`}>Report a problem →</a>}
         <footer>
@@ -61,17 +61,25 @@ const data = [{"@type":"TechArticle", headline:guide.title, description:guide.in
   [aria-current] {background:var(--moon);color:var(--ink)}
   h1 {font-size:clamp(2.3rem,5vw,3.4rem);margin:1rem 0}
   article {font:1.1rem/1.6 system-ui;overflow-wrap:anywhere}
-  article :is(h1,h2) {font-family:"Bricolage Grotesque",sans-serif}
-  article h2 {font-size:clamp(1.5rem,3vw,2rem);margin:2rem 0 1rem}
-  article a,li::marker {color:var(--moon)}
+  article :global(:is(h1,h2)) {font-family:"Bricolage Grotesque",sans-serif}
+  article :global(h2) {font-size:clamp(1.5rem,3vw,2rem);margin:2rem 0 1rem}
+  article :global(a),article :global(li::marker) {color:var(--moon)}
   p {font-size:1.15em;margin-bottom:1rem}
-  ol {padding-left:1.5rem}
-  li {padding:.35rem 0 .35rem .3rem}
-  aside {background:var(--indigo);border-left:4px solid var(--moon);padding:1rem 1.3rem;margin:1.4rem 0}
+  article :global(ol) {padding-left:1.5rem}
+  article :global(li) {padding:.35rem 0 .35rem .3rem}
+  article :global(blockquote) {background:var(--indigo);border-left:4px solid var(--moon);padding:1rem 1.3rem;margin:1.4rem 0}
   footer {border-top:1px solid #ffffff40;padding-top:1.5rem;margin-top:3rem;display:flex;flex-wrap:wrap;gap:1rem;justify-content:space-between}
+  .jump {display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;font-size:.94rem;margin:1.4rem 0}
+  .body :global(p) {margin:1rem 0}
+  .body :global(img) {max-height:32rem;width:auto;margin:1.4rem auto;border-radius:.7rem}
+  .body :global(pre) {padding:1rem;overflow:auto;font-size:.93rem;border-radius:.5rem;white-space:pre-wrap;overflow-wrap:anywhere}
+  .body :global(:not(pre)>code) {font-size:.9em;color:var(--moon)}
+  .body :global(blockquote p) {margin:0}
+  .body :global(h3) {margin-top:1.5rem}
+  .body :global(ul) {padding-left:1.4rem}
   summary {cursor:pointer;color:var(--moon)}
   @media(min-width:821px) {
-    nav {position:sticky;top:1rem;align-self:start;max-height:calc(100vh - 2rem);overflow:auto;padding:0 .65rem 1rem}
+    nav {position:sticky;top:1rem;align-self:start;max-height:calc(100vh - 10rem);overflow:auto;padding:0 .65rem 1rem}
     details {display:none}
   }
   @media(max-width:820px){
@@ -82,3 +90,12 @@ const data = [{"@type":"TechArticle", headline:guide.title, description:guide.in
     article {font-size:1rem}
   }
 </style>
+
+<script>
+  // Keep the selected topic visible without scrolling the article.
+  const nav = document.querySelector<HTMLElement>(".docs nav");
+  const current = nav?.querySelector<HTMLElement>(".desktop [aria-current]");
+  if (nav && current && current.offsetTop > nav.clientHeight / 2) {
+    nav.scrollTop = current.offsetTop - nav.clientHeight / 2;
+  }
+</script>
