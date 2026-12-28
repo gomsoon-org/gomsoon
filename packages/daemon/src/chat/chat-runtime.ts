@@ -4529,6 +4529,12 @@ export class ChatRuntimeManager {
           return;
         }
 
+        // Codex also streams subagent notifications on this connection. Only
+        // the parent can write to this reply or end the shared process.
+        if (typeof params["threadId"] === "string" && params["threadId"] !== activeThreadId) return;
+        const eventTurnId = isRecord(params["turn"]) ? params["turn"]["id"] : params["turnId"];
+        if (activeTurnId && typeof eventTurnId === "string" && eventTurnId !== activeTurnId) return;
+
         if (method === "item/agentMessage/delta" && typeof params["delta"] === "string") {
           commitCodexNativeId();
           const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
