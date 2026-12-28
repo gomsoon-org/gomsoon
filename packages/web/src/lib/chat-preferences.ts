@@ -1,6 +1,6 @@
 /** The last model, effort and permission chosen for each provider, kept on this device. */
 import {
-  CHAT_PROVIDER_IDS,
+  ChatSessionProviderSchema,
   PermissionModeSchema,
   type ChatSessionProvider,
   type PermissionMode,
@@ -80,7 +80,7 @@ export function rememberProvider(provider: ChatSessionProvider, storage = device
 export function rememberedProvider(storage = deviceStorage()): ChatSessionProvider {
   try {
     const stored = storage?.getItem(PROVIDER_KEY);
-    return CHAT_PROVIDER_IDS.find((id) => id === stored) ?? "claude";
+    return ChatSessionProviderSchema.safeParse(stored).data ?? "claude";
   } catch {
     return "claude";
   }

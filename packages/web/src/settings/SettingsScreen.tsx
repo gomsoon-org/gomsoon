@@ -7,12 +7,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
-  CHAT_PROVIDER_IDS,
   isSensitiveEnvEntry,
   type AgentProfile,
   type ImportAllActiveSessionsResponse,
   type PairedDevice,
   type ProviderCatalogSnapshot,
+  type ProviderId,
   type ChatSessionProvider,
   type RedactedDaemonConfig,
   type RelayStatusSnapshot,
@@ -33,6 +33,8 @@ import {
   subscribeRemoteHost,
   upsertAgentProfile,
 } from "../api";
+import { providerName } from "../lib/provider-labels";
+import { catalogProviders } from "../lib/providers";
 import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { LoginItemRow } from "./LoginItemRow";
@@ -88,7 +90,7 @@ interface SettingsScreenProps {
 }
 
 const PROVIDER_META: Record<
-  ChatSessionProvider,
+  ProviderId,
   { label: string; accent: string; binary: string }
 > = {
   claude: { label: "Claude Code", accent: "#e59a4b", binary: "claude" },
@@ -164,7 +166,7 @@ export function SettingsScreen({
   const [mobilePane, setMobilePane] = useState<"list" | "detail">(
     jumpTarget || (nativeMobile && !getActiveRemoteHost()) ? "detail" : "list",
   );
-  const [activeProvider, setActiveProvider] = useState<ChatSessionProvider>("claude");
+  const [activeProvider, setActiveProvider] = useState<ProviderId>("claude");
   const [cliOpen, setCliOpen] = useState(false);
   // The accounts store only ever holds this machine's accounts, so never show it as a remote host's.
   const remoteHost = getActiveRemoteHost();
@@ -208,22 +210,22 @@ export function SettingsScreen({
   const [agentToolsEnabled, setAgentToolsEnabled] = useState(true);
   const [catalogRefreshTimeoutMs, setCatalogRefreshTimeoutMs] = useState("15000");
   const [relayUrl, setRelayUrl] = useState("");
-  const [providerEnabled, setProviderEnabled] = useState<Record<ChatSessionProvider, boolean>>({
+  const [providerEnabled, setProviderEnabled] = useState<Record<ProviderId, boolean>>({
     claude: true,
     codex: true,
     gemini: true,
     antigravity: true,
   });
-  const [providerCommand, setProviderCommand] = useState<Record<ChatSessionProvider, string>>({
+  const [providerCommand, setProviderCommand] = useState<Record<ProviderId, string>>({
     claude: "",
     codex: "",
     gemini: "",
     antigravity: "",
   });
   const [providerEnvChanges, setProviderEnvChanges] = useState<
-    Record<ChatSessionProvider, Record<string, string | null>>
+    Record<ProviderId, Record<string, string | null>>
   >({ claude: {}, codex: {}, gemini: {}, antigravity: {} });
-  const [providerUnsetEnvText, setProviderUnsetEnvText] = useState<Record<ChatSessionProvider, string>>({
+  const [providerUnsetEnvText, setProviderUnsetEnvText] = useState<Record<ProviderId, string>>({
     claude: "",
     codex: "",
     gemini: "",
@@ -237,7 +239,7 @@ export function SettingsScreen({
   } | null>(null);
   const [loadingProviders, setLoadingProviders] = useState(false);
   const [newEnvDraft, setNewEnvDraft] = useState<
-    Record<ChatSessionProvider, { key: string; value: string; error?: string }>
+    Record<ProviderId, { key: string; value: string; error?: string }>
   >({
     claude: { key: "", value: "" },
     codex: { key: "", value: "" },
@@ -264,7 +266,7 @@ export function SettingsScreen({
   const highlightTimerRef = useRef<number | null>(null);
   const claimedJumpNonceRef = useRef<number | null>(null);
 
-  const parsedUnsetEnv = useMemo<Record<ChatSessionProvider, string[]>>(
+  const parsedUnsetEnv = useMemo<Record<ProviderId, string[]>>(
     () => ({
       claude: providerUnsetEnvText.claude
         .split(",")
@@ -485,7 +487,7 @@ export function SettingsScreen({
     (target: {
       section: SettingsSectionId;
       controlId: string | null;
-      providerId?: ChatSessionProvider;
+      providerId?: ProviderId;
       title?: string;
     }) => {
       setSection(target.section);
@@ -662,7 +664,7 @@ export function SettingsScreen({
   };
 
   const handleRevealEnv = async (
-    providerId: ChatSessionProvider,
+    providerId: ProviderId,
     key: string,
     pendingValue?: string | null,
   ) => {
@@ -693,7 +695,7 @@ export function SettingsScreen({
     }
   };
 
-  const handleAddEnv = (providerId: ChatSessionProvider) => {
+  const handleAddEnv = (providerId: ProviderId) => {
     const draft = newEnvDraft[providerId];
     const key = draft.key.trim();
     const keyErr = validateEnvKey(key);
@@ -708,7 +710,7 @@ export function SettingsScreen({
     setNewEnvDraft((prev) => ({ ...prev, [providerId]: { key: "", value: "" } }));
   };
 
-  const handleRemoveEnv = (providerId: ChatSessionProvider, key: string) => {
+  const handleRemoveEnv = (providerId: ProviderId, key: string) => {
     setProviderEnvChanges((prev) => {
       const baselineHas = Boolean(
         configBaseline?.providers[providerId]?.env.some((e) => e.key === key),
@@ -840,7 +842,7 @@ export function SettingsScreen({
     );
   }, [profileDraft, providersCatalog]);
 
-  const renderCliBadge = (pid: ChatSessionProvider) => {
+  const renderCliBadge = (pid: ProviderId) => {
     const snapshot = providersCatalog.find((p) => p.provider === pid);
     if (!snapshot) return null;
     return (
@@ -854,7 +856,7 @@ export function SettingsScreen({
     );
   };
 
-  const renderCliSettings = (pid: ChatSessionProvider) => {
+  const renderCliSettings = (pid: ProviderId) => {
     const meta = PROVIDER_META[pid];
     const snapshot = providersCatalog.find((p) => p.provider === pid);
     const baseEnv = configBaseline?.providers[pid]?.env ?? [];
@@ -1489,7 +1491,7 @@ export function SettingsScreen({
                         >
                           <span className="gm-session-title">{prof.name}</span>
                           <span className="gm-session-meta">
-                            <span>{PROVIDER_META[prof.provider].label}</span>
+                            <span>{providerName(prof.provider)}</span>
                             {prof.model && (
                               <>
                                 <span>·</span>
@@ -1610,13 +1612,13 @@ export function SettingsScreen({
                           value={profileDraft.provider}
                           onChange={(e) =>
                             setProfileDraft((prev) =>
-                              prev ? { ...prev, provider: e.target.value as ChatSessionProvider } : null,
+                              prev ? { ...prev, provider: e.target.value } : null,
                             )
                           }
                         >
-                          {CHAT_PROVIDER_IDS.map((pid) => (
+                          {catalogProviders(providersCatalog, profileDraft.provider).map((pid) => (
                             <option key={pid} value={pid}>
-                              {PROVIDER_META[pid].label}
+                              {providerName(pid)}
                             </option>
                           ))}
                         </select>

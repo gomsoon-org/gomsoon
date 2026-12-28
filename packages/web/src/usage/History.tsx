@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { UsageAccount } from "@gomsoon/protocol";
-import { PROVIDER_LABELS } from "../lib/provider-labels";
+import { providerName } from "../lib/provider-labels";
 import { amount, itemKey, period, segments } from "./model";
 
 const colors = ["#ffc375", "#8bc5ff", "#ff9189", "#87dfb5", "#cdadff", "#efd768"];
@@ -16,7 +16,7 @@ export function History({ accounts, used }: { accounts: UsageAccount[]; used: bo
     .filter(({ w }) => period(w) === selected)
     .map(({ a, w, key }, i) => ({
       key,
-      label: [PROVIDER_LABELS[a.provider], a.label, w.label, a.status === "stale" ? "Stale" : ""]
+      label: [providerName(a.provider), a.label, w.label, a.status === "stale" ? "Stale" : ""]
         .filter(Boolean)
         .join(" · "),
       parts: segments(w),

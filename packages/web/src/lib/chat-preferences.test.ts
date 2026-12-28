@@ -83,7 +83,9 @@ describe("chat preferences", () => {
     expect(rememberedProvider(storage)).toBe("claude");
     rememberProvider("codex", storage);
     expect(rememberedProvider(storage)).toBe("codex");
-    storage.setItem("gomsoon.chatProvider", "nope");
+    rememberProvider("custom-cli", storage);
+    expect(rememberedProvider(storage)).toBe("custom-cli");
+    storage.setItem("gomsoon.chatProvider", "bad id");
     expect(rememberedProvider(storage)).toBe("claude");
   });
 

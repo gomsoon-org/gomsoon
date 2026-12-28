@@ -32,6 +32,7 @@ import {
   type PermissionDecision,
   type PermissionMode,
   defaultMode,
+  isBuiltinProvider,
   supportedMode,
   type UpdateChatSettingsRequest,
   type PermissionRequest,
@@ -188,6 +189,13 @@ export class ChatSessionNotFoundError extends Error {
   }
 }
 
+export class ChatProviderUnavailableError extends Error {
+  constructor(provider: ChatSessionProvider) {
+    super(`Provider '${provider}' is unavailable. Restore it or select another provider.`);
+    this.name = "ChatProviderUnavailableError";
+  }
+}
+
 export class ChatRevisionConflictError extends Error {
   constructor(sessionId: string) {
     super(`Chat changed since the last read: ${sessionId}`);
@@ -292,6 +300,7 @@ export interface ChatRuntimeOptions {
   getConfig: () => DaemonConfig;
   baseEnv?: NodeJS.ProcessEnv;
   accountManager?: AccountManager;
+  providerRegistry?: Pick<ProviderRegistry, "has" | "source" | "buildLaunchSpec">;
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   /** See `ProviderRegistry.modelsWithout`. Without it no account is checked. */
   modelsWithout?: ProviderRegistry["modelsWithout"];
@@ -1290,7 +1299,7 @@ export class ChatRuntimeManager {
   private async migrateTitle(state: ChatSessionState, prompt: string): Promise<void> {
     const generate = this.options.generateNames;
     const { provider, activeAccountId, nativeAccountId, title, model } = state;
-    if (!generate || !this.canRename(state) || this.options.getConfig().providers?.[provider]?.enabled === false) return;
+    if (!isBuiltinProvider(provider) || !generate || !this.canRename(state) || this.options.getConfig().providers?.[provider]?.enabled === false) return;
     const accountId = activeAccountId ?? nativeAccountId;
     const accounts = this.accountManager;
     if (!accountId && accounts?.getState().unlinkedDefaultProviders.includes(provider)) return;
@@ -1464,6 +1473,7 @@ export class ChatRuntimeManager {
     const { mode, model, reasoningEffort, nativeId, nativeAccountId, activeAccountId } = state;
     const before = {
       provider: state.provider,
+      providerSources: state.providerSources,
       mode,
       model,
       reasoningEffort,
@@ -1476,6 +1486,8 @@ export class ChatRuntimeManager {
       if (message.role === "assistant") message.provider ??= state.provider;
     }
     this.allowedGrantsBySession.delete(state.sessionId);
+    const source = this.options.providerRegistry?.source(provider);
+    if (source) state.providerSources = { ...state.providerSources, [provider]: source };
     state.provider = provider;
     state.nativeId = null;
     state.nativeAccountId = null;
@@ -1553,6 +1565,7 @@ export class ChatRuntimeManager {
       );
     }
     const settings = resolveSettings(state, request);
+    this.requireProvider(state.provider, settings.mode, state);
     // A reply that restarts, on another account for example, still has the mode it started with.
     const replying = state.status === "running" || state.status === "waiting_permission";
     if (replying && settings.mode !== (state.mode ?? "auto")) {
@@ -1707,6 +1720,7 @@ export class ChatRuntimeManager {
     this.launchDirectory(state);
     const save = async () => {
       const prepared = await prepareRewind(state, request, async () => {
+        if (!isBuiltinProvider(state.provider)) throw new ChatProviderUnavailableError(state.provider);
         const override = state.nativeAccountId && this.accountManager
           ? await this.accountManager.prepareLaunchOverride(state.provider, state.nativeAccountId)
           : undefined;
@@ -1988,6 +2002,17 @@ export class ChatRuntimeManager {
     });
   }
 
+  /** Loading old transcripts never depends on the adapters installed today. */
+  private requireProvider(provider: ChatSessionProvider, mode: PermissionMode, state?: ChatSessionState): void {
+    if (isBuiltinProvider(provider)) return;
+    const source = this.options.providerRegistry?.source(provider);
+    const saved = state?.providerSources?.[provider];
+    if (!source || (state && (state.provider === provider || saved !== undefined) && saved !== source) || this.options.getConfig().providers?.[provider]?.enabled === false) {
+      throw new ChatProviderUnavailableError(provider);
+    }
+    if (mode !== "ask") throw new ChatSettingsHeldError(`Provider '${provider}' only supports Ask mode.`);
+  }
+
   async createSession(
     request: Omit<CreateChatSessionRequest, "mode"> & { mode?: PermissionMode },
     origin: { parentSessionId?: string } = {},
@@ -1996,6 +2021,9 @@ export class ChatRuntimeManager {
       throw new Error("Chat runtime is shutting down");
     }
     const now = new Date().toISOString();
+    const mode = supportedMode(request.provider, request.mode ?? defaultMode(request.provider));
+    this.requireProvider(request.provider, mode);
+    const source = this.options.providerRegistry?.source(request.provider);
     const sessionId = `chat-${randomUUID()}`;
     const parent = origin.parentSessionId ? this.sessions.get(origin.parentSessionId) : undefined;
     if (parent && this.deleting.has(parent.sessionId)) throw new ChatTurnConflictError(parent.sessionId);
@@ -2025,6 +2053,7 @@ export class ChatRuntimeManager {
       newWorktreeOnSend: projectId ? request.newWorktreeOnSend : undefined,
       createdAt: now,
       provider: request.provider,
+      ...(source ? { providerSources: { [request.provider]: source } } : {}),
       nativeId: null,
       title: request.title ?? "New chat",
       titleSource: request.title ? "manual" : undefined,
@@ -2035,7 +2064,7 @@ export class ChatRuntimeManager {
           ? agyModelId(request.model, request.reasoningEffort)
           : request.model,
       reasoningEffort: request.reasoningEffort,
-      mode: supportedMode(request.provider, request.mode ?? defaultMode(request.provider)),
+      mode,
       status: "idle",
       revision: 1,
       activeTurnId: null,
@@ -2175,19 +2204,24 @@ export class ChatRuntimeManager {
       if (request.seen && request.seen.provider !== state.provider)
         throw new ChatMovedError(state.mode ?? "auto", request.mode ?? "auto");
       const settings = resolveSettings(state, request);
+      this.requireProvider(request.provider ?? state.provider, settings.mode, state);
       if (ACCESS_RANK[settings.mode] > ACCESS_RANK[state.mode ?? "auto"])
         throw new ChatAccessChangedError(state.mode ?? "auto", settings.mode);
       const id = request.clientRequestId ?? randomUUID();
       const hold = request.attachmentIds?.length
         ? await this.attachments.reserve(sessionId, request.attachmentIds) : undefined;
       const previous = state.queue;
+      const previousSources = state.providerSources;
+      const source = request.provider && this.options.providerRegistry?.source(request.provider);
       try {
         if (stops !== this.stopRequests.get(sessionId) || this.sessions.get(sessionId) !== state)
           throw new ChatTurnStoppedError(sessionId);
+        if (request.provider && source) state.providerSources = { ...previousSources, [request.provider]: source };
         state.queue = [...(previous ?? []), { ...request, id, clientRequestId: id }];
         await this.publishQueue(state);
       } catch (error) {
         state.queue = previous;
+        state.providerSources = previousSources;
         hold?.release();
         throw error;
       }
@@ -2233,6 +2267,7 @@ export class ChatRuntimeManager {
       state.queuePaused = true;
     };
     try {
+      this.requireProvider(first.provider ?? state.provider, resolveSettings(state, first).mode, state);
       const same = key(first) === key({ id: "", prompt: "" });
       if (run && this.activeTurns.get(id) === run && state.activeTurnId && state.status !== "idle" && state.status !== "error") {
         if (run.waitingForQuota && !run.input) return;
@@ -2362,6 +2397,7 @@ export class ChatRuntimeManager {
     const refuseWiderAccess = (): void => {
       const current = chat.mode ?? "auto";
       const { mode } = resolveSettings(chat, request);
+      this.requireProvider(request.provider ?? chat.provider, mode, chat);
       const { seen } = request;
       const moves = Boolean(request.provider && request.provider !== chat.provider);
       if (seen && (seen.provider !== chat.provider || (moves && seen.mode !== current))) {
@@ -2575,7 +2611,8 @@ export class ChatRuntimeManager {
         if (file) await unlink(file + ".reservation").catch(() => undefined);
       }
       const generate = this.options.generateNames;
-      if ((firstMessage || needsTitle) && generate && task) {
+      const provider = state.provider;
+      if (isBuiltinProvider(provider) && (firstMessage || needsTitle) && generate && task) {
         const nameBranch = this.options.resolveWorkspace(state.workspaceId)?.pendingBranch
           ? await this.options.prepareBranchNaming?.(state.workspaceId).catch(() => null) : null;
         if (nameBranch || state.titleSource === "prompt") {
@@ -2586,7 +2623,7 @@ export class ChatRuntimeManager {
             const job = new AbortController();
             this.titleJobs.set(sessionId, job);
             const signal = AbortSignal.any([job.signal, this.naming.signal]);
-            const names = generate(state.provider, launch, prompt, signal, !!nameBranch);
+            const names = generate(provider, launch, prompt, signal, !!nameBranch);
             // The branch guard can decline a rename. The chat still needs its own title.
             nameBranch?.(async (branchSignal) => {
               const stop = () => job.abort();
@@ -3010,11 +3047,14 @@ export class ChatRuntimeManager {
     run: ActiveTurnRun,
     input: TurnInput,
   ): Promise<void> {
-    run.agentTools = this.options.agentTools?.open({
-      callerSessionId: state.sessionId,
-      provider: state.provider,
-      mode: input.mode,
-    });
+    const provider = state.provider;
+    if (isBuiltinProvider(provider)) {
+      run.agentTools = this.options.agentTools?.open({
+        callerSessionId: state.sessionId,
+        provider,
+        mode: input.mode,
+      });
+    }
     try {
       if (state.pendingProviderHandoff || (input.recovery && !state.nativeId)) {
         input = {
@@ -3028,15 +3068,13 @@ export class ChatRuntimeManager {
         };
       }
       run.input = input;
-      const useRoutedAccounts =
-        this.turnRouter !== undefined &&
-        this.accountManager !== undefined &&
-        this.accountManager.getState().providers[state.provider].accounts.length > 0;
-
-      if (useRoutedAccounts) {
-        await this.executeRoutedTurn(state.provider, state, assistantMessage, run, input);
+      if (!isBuiltinProvider(provider)) {
+        await this.runAcpTurn(provider, state, assistantMessage, run, input);
+      } else if (this.turnRouter && this.accountManager &&
+          this.accountManager.getState().providers[provider].accounts.length > 0) {
+        await this.executeRoutedTurn(provider, state, assistantMessage, run, input);
       } else {
-        switch (state.provider) {
+        switch (provider) {
           case "claude":
             await this.runClaudeTurn(state, assistantMessage, run, input);
             break;
@@ -3301,7 +3339,7 @@ export class ChatRuntimeManager {
   private quotaWaitHandlers(
     state: ChatSessionState,
     run: ActiveTurnRun,
-    provider: ChatSessionProvider,
+    provider: ProviderId,
   ) {
     return {
       onQuotaWaitStarted: (ev: {
@@ -3709,7 +3747,7 @@ export class ChatRuntimeManager {
   }
 
   private async resolveBinaryForProvider(
-    provider: ChatSessionProvider,
+    provider: ProviderId,
     accountOverride?: ProviderAccountLaunchOverride,
   ): Promise<{ binaryPath: string; prefixArgs: string[]; env: Record<string, string> }> {
     const config = this.options.getConfig();
@@ -5084,31 +5122,49 @@ export class ChatRuntimeManager {
   }
 
   private async runAcpTurn(
-    provider: "gemini" | "antigravity",
+    provider: ChatSessionProvider,
     state: ChatSessionState,
     assistantMessage: ChatMessage,
     run: ActiveTurnRun,
     input: TurnInput,
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
-    const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
-      provider,
-      execOpts.accountOverride,
-    );
-    if (this.disposed || run.cancelled) return;
-    run.onFirstLaunch?.({ binaryPath, prefixArgs, env, model: input.model });
-
+    if (provider !== state.provider) throw new ChatProviderUnavailableError(provider);
+    this.requireProvider(provider, input.mode, state);
+    let binaryPath: string;
     let args: string[];
-    if (provider === "antigravity") {
-      args = [...prefixArgs, ...agyAcpArgs(execOpts.accountOverride)];
-      if (input.mode === "auto") {
-        args.push("--dangerously-skip-permissions");
+    let env: Record<string, string>;
+    let modeId: string;
+    let model = input.model;
+    let initialPromptPrefix: string | undefined;
+    if (provider === "gemini" || provider === "antigravity") {
+      const launch = await this.resolveBinaryForProvider(provider, execOpts.accountOverride);
+      if (this.disposed || run.cancelled) return;
+      run.onFirstLaunch?.({ ...launch, model });
+      ({ binaryPath, env } = launch);
+      const { prefixArgs } = launch;
+      modeId = ACP_MODES[provider][input.mode];
+      if (provider === "antigravity") {
+        args = [...prefixArgs, ...agyAcpArgs(execOpts.accountOverride)];
+        if (input.mode === "auto") args.push("--dangerously-skip-permissions");
+      } else {
+        const hasAcp = prefixArgs.some((a) => a === "--acp" || a === "--experimental-acp");
+        args = hasAcp ? [...prefixArgs] : [...prefixArgs, "--acp"];
+        args.push(...directoryArgs("--include-directories", run.attachments?.directory));
       }
     } else {
-      const hasAcp = prefixArgs.some((a) => a === "--acp" || a === "--experimental-acp");
-      args = hasAcp ? [...prefixArgs] : [...prefixArgs, "--acp"];
-      args.push(...directoryArgs("--include-directories", run.attachments?.directory));
+      // A registered adapter supplies the complete ACP command, including any required flags.
+      const launch = this.options.providerRegistry?.buildLaunchSpec(provider, {
+        baseEnv: this.options.baseEnv, model, modeId: input.mode, reasoningEffort: input.reasoningEffort,
+      });
+      if (!launch || launch.provider !== provider) throw new ChatProviderUnavailableError(provider);
+      if (this.disposed || run.cancelled) return;
+      ({ command: binaryPath, args, env } = launch);
+      modeId = launch.modeId ?? input.mode;
+      model = launch.model ?? model;
+      if (launch.systemPromptDelivery === "prepend_first_prompt") initialPromptPrefix = launch.composedSystemPrompt;
     }
+    const label = provider === "gemini" ? "Gemini" : provider === "antigravity" ? "Antigravity" : provider;
 
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
@@ -5306,7 +5362,8 @@ export class ChatRuntimeManager {
           const info = summarizeInput(toolCall["rawInput"] ?? toolCall);
           // The daemon applies the access mode to its own tools.
           const isOwnTool =
-            hasAgentTools && acpRequestedMcpServer(provider, toolCall) === AGENT_TOOLS_SERVER;
+            hasAgentTools && (provider === "gemini" || provider === "antigravity") &&
+            acpRequestedMcpServer(provider, toolCall) === AGENT_TOOLS_SERVER;
           const answer: Promise<PermissionDecision> = isOwnTool
             ? Promise.resolve("allow_once")
             : this.requestPermissionFromUser(state, run.turnId, input.mode, {
@@ -5495,6 +5552,17 @@ export class ChatRuntimeManager {
           ? { additionalDirectories: [run.attachments.directory] }
           : {};
 
+      const recoverPrompt = () => buildStructuredContextHandoff({
+        priorMessages: this.priorTurnMessages(state, assistantMessage),
+        currentUserPrompt: input.request ?? input.prompt,
+        partialAssistantText: assistantMessage.text,
+        currentTurnToolCalls: assistantMessage.toolCalls,
+        reason: "session_unavailable",
+        secretValues: this.allSecrets(),
+      });
+      if (state.nativeId && !caps?.["loadSession"] && !isBuiltinProvider(provider)) {
+        recoveredPrompt = recoverPrompt();
+      }
       if (!execOpts.skipNativeResume && state.nativeId && caps?.["loadSession"]) {
         loadingHistory = true;
         try {
@@ -5505,6 +5573,7 @@ export class ChatRuntimeManager {
             ...extraDirectories,
           });
           acpSessionId = state.nativeId;
+          initialPromptPrefix = undefined;
           supportsSetMode = isRecord(loadRes) ? isRecord(loadRes["modes"]) : true;
         } catch (loadErr) {
           if (
@@ -5515,16 +5584,7 @@ export class ChatRuntimeManager {
           ) {
             throw loadErr;
           }
-          if (provider === "antigravity" || state.pendingDirectoryChange) {
-            recoveredPrompt = buildStructuredContextHandoff({
-              priorMessages: this.priorTurnMessages(state, assistantMessage),
-              currentUserPrompt: input.request ?? input.prompt,
-              partialAssistantText: assistantMessage.text,
-              currentTurnToolCalls: assistantMessage.toolCalls,
-              reason: "session_unavailable",
-              secretValues: this.allSecrets(),
-            });
-          }
+          if (provider !== "gemini" || state.pendingDirectoryChange) recoveredPrompt = recoverPrompt();
           // Fall back cleanly to a fresh session and inform the user.
           this.appendDelta(
             state,
@@ -5559,7 +5619,7 @@ export class ChatRuntimeManager {
           try {
             await sendRpc("session/set_mode", {
               sessionId: acpSessionId,
-              modeId: ACP_MODES[provider][input.mode],
+              modeId,
             });
             confirmed = true;
           } catch (err) {
@@ -5570,15 +5630,15 @@ export class ChatRuntimeManager {
         }
         if (!confirmed) {
           throw new Error(
-            `${provider === "gemini" ? "Gemini" : "Antigravity"} did not switch to the permission this chat is set to, so the message was not sent. Choose another permission and send it again.`,
+            `${label} did not switch to the permission this chat is set to, so the message was not sent. Choose another permission and send it again.`,
           );
         }
       }
 
-      if (input.model && !run.cancelled && !closedError) {
+      if (model && !run.cancelled && !closedError) {
         await sendRpc("session/set_model", {
           sessionId: acpSessionId,
-          modelId: input.model,
+          modelId: model,
         }).catch((err) => {
           if (run.cancelled || closedError) throw err;
           if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
@@ -5587,15 +5647,16 @@ export class ChatRuntimeManager {
             throw new ModelNotOnAccountError(input.model!, execOpts.noOtherModelOn.accountLabel);
           }
           throw new Error(
-            `${provider === "gemini" ? "Gemini" : "Antigravity"} did not accept the model ${input.model}, so the message was not sent. Choose another model and send it again.`,
+            `${label} did not accept the model ${model}, so the message was not sent. Choose another model and send it again.`,
           );
         });
       }
 
+      const prompt = recoveredPrompt ?? execOpts.promptOverride ?? input.prompt;
       let activePrompt = sendRpc("session/prompt", {
         sessionId: acpSessionId,
         prompt: await acpPrompt(
-          recoveredPrompt ?? execOpts.promptOverride ?? input.prompt,
+          initialPromptPrefix ? `${initialPromptPrefix}\n\n${prompt}` : prompt,
           run.attachments?.images ?? [],
           caps,
         ),

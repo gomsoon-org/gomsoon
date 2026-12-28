@@ -5,7 +5,7 @@ import { isAbsolute } from "node:path";
 import {
   PermissionModeSchema,
   accessModesFor,
-  CHAT_PROVIDER_IDS,
+  ChatSessionProviderSchema,
   supportedMode,
   type ChatSessionProvider,
   type ChatSessionState,
@@ -329,7 +329,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         "Start a new agent in its own chat with a first task. It can use another provider. It does not see this conversation, so put everything it needs in the prompt. See list_providers for models and efforts.",
       inputSchema: object(
         {
-          provider: text("Provider to run it on", CHAT_PROVIDER_IDS),
+          provider: text("Provider ID from list_providers"),
           prompt: text("The task, with all the context the agent needs"),
           title: text("Short chat title"),
           model: text("Model ID. Leave out for the provider's default"),
@@ -341,9 +341,12 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         ["provider", "prompt"],
       ),
       check: (args, context) => {
+        if (!ChatSessionProviderSchema.safeParse(args["provider"]).success) {
+          throw new AgentToolError("Invalid provider ID");
+        }
         checkCeiling(newAgentMode(args, context), context);
         if (!String(args["prompt"]).trim()) throw new AgentToolError("'prompt' is empty");
-        const provider = args["provider"] as (typeof CHAT_PROVIDER_IDS)[number];
+        const provider = args["provider"] as ChatSessionProvider;
         if (deps.getConfig().providers?.[provider]?.enabled === false) {
           throw new AgentToolError(`${provider} is turned off in Gomsoon`);
         }
@@ -359,7 +362,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         const state = await chat.createSession(
           {
             workspaceId: chosenWorkspace(args, context).id,
-            provider: args["provider"] as (typeof CHAT_PROVIDER_IDS)[number],
+            provider: args["provider"] as ChatSessionProvider,
             title: (args["title"] as string | undefined)?.trim().slice(0, 160) || undefined,
             model: (args["model"] as string | undefined)?.trim() || undefined,
             mode: newAgentMode(args, context),

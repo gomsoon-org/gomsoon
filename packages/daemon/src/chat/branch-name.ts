@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ChatSessionProvider } from "@gomsoon/protocol";
+import type { ProviderId } from "@gomsoon/protocol";
 import { withSessionEnv, withToolToken } from "../agent-tools/launch.js";
 
 export type StartBranchNaming = (generate: (signal: AbortSignal) => Promise<string>) => void;
@@ -14,7 +14,7 @@ export interface NamingLaunch {
   model?: string;
 }
 
-function namingArgs(provider: ChatSessionProvider, launch: NamingLaunch): string[] {
+function namingArgs(provider: ProviderId, launch: NamingLaunch): string[] {
   const args = [...launch.prefixArgs];
   const model = launch.model && !args.includes("--model") && !args.includes("-m")
     ? ["--model", launch.model] : [];
@@ -39,7 +39,7 @@ function namingArgs(provider: ChatSessionProvider, launch: NamingLaunch): string
 
 /** No chat history, attachments, workspace tools or account routing for this one extra request. */
 async function runNamingCli(
-  provider: ChatSessionProvider,
+  provider: ProviderId,
   launch: NamingLaunch,
   instruction: string,
   signal: AbortSignal,
@@ -80,7 +80,7 @@ export function cleanTitle(value: unknown): string | undefined {
 }
 
 export async function generateNames(
-  provider: ChatSessionProvider,
+  provider: ProviderId,
   launch: NamingLaunch,
   prompt: string,
   signal: AbortSignal,

@@ -153,7 +153,7 @@ describe("@gomsoon/protocol schemas", () => {
     expect(() => ProviderConfigSchema.parse({ command: "" })).toThrow();
   });
 
-  it("validates agent profiles and rejects unknown providers", () => {
+  it("validates agent profiles and rejects malformed provider IDs", () => {
     const profile = AgentProfileSchema.parse({
       id: "deep-reviewer",
       name: "Deep Reviewer",
@@ -172,7 +172,7 @@ describe("@gomsoon/protocol schemas", () => {
       AgentProfileSchema.parse({
         id: "bad",
         name: "Bad",
-        provider: "unknown",
+        provider: "../unknown",
       }),
     ).toThrow();
   });
@@ -1048,7 +1048,7 @@ describe("access modes and chat settings", () => {
     expect(ChatSessionStateSchema.parse(old).mode).toBe("auto");
     expect(CreateChatSessionRequestSchema.parse({ workspaceId: "w", provider: "codex" }).mode).toBeUndefined();
     expect(SendTurnRequestSchema.parse({ prompt: "a", provider: "codex" }).provider).toBe("codex");
-    expect(SendTurnRequestSchema.safeParse({ prompt: "a", provider: "nope" }).success).toBe(false);
+    expect(SendTurnRequestSchema.safeParse({ prompt: "a", provider: "no/pe" }).success).toBe(false);
   });
 
   it("accepts a cleared effort and rejects an empty settings change", () => {
@@ -1108,4 +1108,16 @@ it("allows only an explicit boolean to opt into Trash", () => {
   for (const value of [{ trash: "true" }, { trash: 1 }, { path: "/project" }]) {
     expect(DeleteChatRequestSchema.safeParse(value).success).toBe(false);
   }
+});
+
+it("round trips a runtime provider without granting managed account access", async () => {
+  const { ChatSessionProviderSchema, ProviderIdSchema } = await import("./index.js");
+  expect(ChatSessionProviderSchema.parse("test-5")).toBe("test-5");
+  expect(ProviderIdSchema.safeParse("test-5").success).toBe(false);
+  for (const id of ["", "../bad", "Upper", "constructor", "__proto__", "a".repeat(65)]) {
+    expect(ChatSessionProviderSchema.safeParse(id).success).toBe(false);
+  }
+  expect(accessModesFor("test-5")).toEqual(["ask"]);
+  expect(offeredModes("test-5")).toEqual(["ask"]);
+  expect(supportedMode("test-5", "full")).toBe("ask");
 });

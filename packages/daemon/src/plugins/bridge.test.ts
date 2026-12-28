@@ -104,6 +104,12 @@ describe("plugin calls", () => {
     expect(agent).toMatchObject({ id: "chat-2", directory: "/repo" });
   });
 
+  it("passes a runtime provider through to the host in ask mode", async () => {
+    const { bridge: calls, chat } = bridge();
+    await calls.handle("p", "agents.start", { directory: "/elsewhere", provider: "test-5", prompt: "Do it" });
+    expect(chat.createSession).toHaveBeenCalledWith(expect.objectContaining({ provider: "test-5", mode: "ask" }));
+  });
+
   it("refuses bad arguments with a message for the plugin", async () => {
     const { bridge: calls } = bridge();
     await expect(calls.handle("p", "agents.start", { prompt: "x" })).rejects.toThrow(

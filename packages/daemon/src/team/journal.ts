@@ -16,7 +16,7 @@ import { mkdir, open, readdir, readFile, rename, rm, unlink, type FileHandle } f
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
-  TeamIdSchema, type Actor, type ChatSessionProvider, type Invite, type PermissionMode, type TeamEvent,
+  TeamIdSchema, type Actor, type ProviderId, type Invite, type PermissionMode, type TeamEvent,
   type TeamRequest, type TeamResponse,
 } from "@gomsoon/protocol";
 import type { Entry as HistoryEntry } from "./history.js";
@@ -95,7 +95,7 @@ export interface TeamRun {
   chat: string;
   /** Set on the run that starts its chat. */
   title?: string;
-  provider: ChatSessionProvider;
+  provider: ProviderId;
   /** What was asked, kept so that only its author's explicit retry can ask it again. */
   prompt: string;
   attachments?: string[];

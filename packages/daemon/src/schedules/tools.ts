@@ -1,6 +1,5 @@
 /** The schedule tools agents get, next to the built-in ones. */
 import {
-  CHAT_PROVIDER_IDS,
   PermissionModeSchema,
   supportedMode,
   type ChatSessionProvider,
@@ -35,7 +34,7 @@ const FIELDS: Record<string, JsonSchema> = {
   prompt: text("What each run is asked to do. The run does not see this conversation"),
   cron: text("Five fields: minute hour day-of-month month day-of-week, for example 0 9 * * 1-5"),
   timeZone: text("IANA time zone, for example Europe/Paris. Defaults to this computer's"),
-  provider: text("Provider to run on. Defaults to yours", CHAT_PROVIDER_IDS),
+  provider: text("Provider ID from list_providers. Defaults to yours"),
   model: text("Model ID. Leave out for the provider's default"),
   effort: text("Reasoning effort. Gemini takes none, and Antigravity only with a model"),
   mode: text("Access mode of the runs, at most your own. Defaults to yours. Only Codex has full", PermissionModeSchema.options),

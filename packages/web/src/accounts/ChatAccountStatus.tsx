@@ -1,11 +1,12 @@
 import { useId, useSyncExternalStore, type CSSProperties } from "react";
 import {
+  isBuiltinProvider,
   resolveProviderAccountOrder,
   type ChatSessionState,
   type ProviderAccountsPool,
   type ProviderId,
 } from "@gomsoon/protocol";
-import { PROVIDER_LABELS } from "../lib/provider-labels";
+import { providerName } from "../lib/provider-labels";
 import { heldChoices } from "../lib/provider-switch";
 import { useNow } from "../lib/use-now";
 import {
@@ -52,7 +53,7 @@ export function ChatAccountStatus({
   const held = useSyncExternalStore(heldChoices.subscribe, readHeld, readHeld);
   // An empty chat has nothing to move, so it is already the other provider's.
   const provider = (session.messages.length === 0 && held?.provider) || session.provider;
-  const pool = snapshot.accounts.providers[provider];
+  const pool = isBuiltinProvider(provider) ? snapshot.accounts.providers[provider] : undefined;
   const nowMs = useNow(
     Boolean(session.quotaWait) || Boolean(pool?.accounts.some((a) => a.status === "cooldown")),
   );
@@ -60,8 +61,8 @@ export function ChatAccountStatus({
   const menuId = `account-status-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
 
   // Only the local Mac has an account snapshot to display.
-  if (isRemoteHost || !pool || !snapshot.hydrated) {
-    return <span className="ws-account-pill">{PROVIDER_LABELS[provider]}</span>;
+  if (isRemoteHost || !isBuiltinProvider(provider) || !pool || !snapshot.hydrated) {
+    return <span className="ws-account-pill">{providerName(provider)}</span>;
   }
   return (
     <ChatAccountStatusView
@@ -99,7 +100,7 @@ export function ChatAccountStatusView({
     : pool;
   const header = describeHeaderAccount(session, effectivePool, nowMs);
   const activeId = header.kind === "active" ? header.accountId : null;
-  const providerLabel = PROVIDER_LABELS[provider];
+  const providerLabel = providerName(provider);
   const anchorName = `--${menuId}`;
   const openActiveOrder = () => {
     if (isCustom && workspaceKey) {

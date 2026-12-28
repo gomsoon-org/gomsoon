@@ -1,3 +1,4 @@
+import { ChatSessionProviderSchema } from "./provider-id.js";
 /** Saved prompts that the daemon runs on a cron schedule. */
 import { z } from "zod";
 
@@ -38,7 +39,7 @@ const scheduleFields = {
   prompt: z.string().trim().min(1, "A schedule needs a prompt").max(MAX_SCHEDULE_PROMPT_CHARS),
   /** Folder the chats work in. */
   cwd: z.string().trim().min(1, "A schedule needs a folder"),
-  provider: z.enum(["claude", "codex", "gemini", "antigravity"]),
+  provider: ChatSessionProviderSchema,
   model: z.string().trim().min(1).nullable(),
   reasoningEffort: z.string().trim().min(1).nullable(),
   /** A provider that lacks the mode gets the closest one that allows no more. */
@@ -71,6 +72,7 @@ export const UpdateScheduleRequestSchema = z.object(scheduleFields).partial().st
 export type UpdateScheduleRequest = z.infer<typeof UpdateScheduleRequestSchema>;
 
 export const ScheduleSchema = z.object({
+  providerSource: z.string().length(64).optional(),
   id: z.string().regex(/^sch-[a-f0-9]{8,32}$/),
   ...scheduleFields,
   status: ScheduleStatusSchema,

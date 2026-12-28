@@ -49,6 +49,7 @@ export interface ScheduleServiceOptions {
   runner: ScheduleRunner;
   now?: () => Date;
   /** Throws when a chat could not be started with these settings. */
+  providerSource?: (id: string) => string | undefined;
   checkTarget?: (schedule: Schedule) => Promise<void>;
   /** Something a list of schedules shows has changed. */
   onChange?: () => void;
@@ -232,6 +233,7 @@ export class ScheduleService {
       const schedule: Schedule = {
         ...input,
         name: input.name || null,
+        providerSource: this.options.providerSource?.(input.provider),
         mode: supportedMode(
           input.provider,
           input.mode ?? defaultScheduleMode(input.provider),
@@ -269,6 +271,7 @@ export class ScheduleService {
       };
       schedule.name = schedule.name || null;
       if (schedule.provider !== current.provider) {
+        schedule.providerSource = this.options.providerSource?.(schedule.provider);
         // A model ID and an effort belong to one provider.
         if (input.model === undefined) schedule.model = null;
         if (input.reasoningEffort === undefined) schedule.reasoningEffort = null;

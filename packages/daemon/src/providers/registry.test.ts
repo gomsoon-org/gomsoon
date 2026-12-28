@@ -360,3 +360,36 @@ describe("ProviderRegistry", () => {
     expect(reads).toBe(1);
   });
 });
+
+it("keeps registration ownership across removal, restart and recovery", async () => {
+  const identityDirectory = await mkdtemp(join(tmpdir(), "provider-owner-"));
+  const config = () => DaemonConfigSchema.parse({});
+  const adapter = {
+    id: "test-5",
+    async discoverModels() { return { binaryPath: "/test", models: [] }; },
+    buildLaunchSpec(): never { throw new Error("unused"); },
+  };
+  const registration = { source: "plugin-a", adapter };
+  const open = (...registrations: typeof registration[]) =>
+    new ProviderRegistry(config, { identityDirectory, registrations });
+  try {
+    for (const id of ["codex", "../bad", "constructor"]) {
+      expect(() => open({ ...registration, adapter: { ...adapter, id } })).toThrow();
+    }
+    expect(() => open(registration, registration)).toThrow(/already/);
+    const first = open(registration);
+    expect((await first.discoverProvider(adapter.id)).available).toBe(true);
+    await first.dispose();
+    const removed = open();
+    expect(() => removed.buildLaunchSpec(adapter.id)).toThrow(/not registered/);
+    await removed.dispose();
+    expect(() => open({ ...registration, source: "plugin-b" })).toThrow(/source/);
+    const second = { ...adapter, id: "second" };
+    expect(() => open({ adapter: second, source: "x" }, { ...registration, source: "b" })).toThrow(/source/);
+    const restored = open(registration, { adapter: second, source: "y" });
+    expect(restored.has(adapter.id)).toBe(true);
+    await restored.dispose();
+  } finally {
+    await rm(identityDirectory, { recursive: true, force: true });
+  }
+});

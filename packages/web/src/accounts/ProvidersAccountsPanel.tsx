@@ -4,7 +4,6 @@ import {
   SUPPORTED_OAUTH_LOGIN_MODES,
   type AccountOnboardingSession,
   type AccountsState,
-  type ChatSessionProvider,
   type OAuthLoginMode,
   type ProviderAccount,
   type ProviderAccountPolicy,
@@ -26,7 +25,7 @@ import {
 import "./accounts.css";
 
 const PROVIDER_TABS: Record<
-  ChatSessionProvider,
+  ProviderId,
   { label: string; shortLabel: string; accent: string; defaultPath: string }
 > = {
   claude: {
@@ -68,7 +67,7 @@ export interface ProvidersAccountsPanelProps {
   accountsState: AccountsState;
   onboardingSessions: readonly AccountOnboardingSession[];
   removingAccountIds: ReadonlySet<string>;
-  activeProvider: ChatSessionProvider;
+  activeProvider: ProviderId;
   /** Set when the accounts cannot be managed from here, such as while viewing a paired Mac. */
   unavailableReason: string | null;
   loading: boolean;
@@ -81,7 +80,7 @@ export interface ProvidersAccountsPanelProps {
   cliSummaryBadge: ReactNode;
   cliOpen: boolean;
   onCliOpenChange: (open: boolean) => void;
-  onSelectProvider: (provider: ChatSessionProvider) => void;
+  onSelectProvider: (provider: ProviderId) => void;
   onUpdatePolicy: (provider: ProviderId, patch: Partial<ProviderAccountPolicy>) => Result;
   onReorder: (provider: ProviderId, orderedIds: string[]) => Result;
   onToggleEnabled: (provider: ProviderId, accountId: string, enabled: boolean) => Result;
@@ -351,7 +350,7 @@ function ProviderTabs({
   nowMs,
   onSelectProvider,
 }: ProvidersAccountsPanelProps) {
-  const tabRefs = useRef<Partial<Record<ChatSessionProvider, HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<ProviderId, HTMLButtonElement | null>>>({});
 
   const onKeyDown = (event: KeyboardEvent) => {
     const current = CHAT_PROVIDER_IDS.indexOf(activeProvider);

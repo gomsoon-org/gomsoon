@@ -1,7 +1,8 @@
 import { useUsage, UsagePercent } from "../usage/Usage";
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
-  CHAT_PROVIDER_IDS,
+  isBuiltinProvider,
+  type ProviderId,
   type ChatSessionProvider,
   type ModelDescriptor,
   type PermissionMode,
@@ -19,8 +20,8 @@ import {
   type ChatChoice,
 } from "../lib/chat-options";
 import { rememberedEffort } from "../lib/chat-preferences";
-import { effortLabel } from "../lib/providers";
-import { PROVIDER_LABELS } from "../lib/provider-labels";
+import { catalogProviders, effortLabel } from "../lib/providers";
+import { providerName } from "../lib/provider-labels";
 import { useBackHandler } from "../lib/back-stack";
 
 export interface ChatSettingsProps {
@@ -41,7 +42,7 @@ export function usableProviders(
   catalogs: readonly ProviderCatalogSnapshot[],
   current: ChatSessionProvider,
 ): ChatSessionProvider[] {
-  return CHAT_PROVIDER_IDS.filter((id) => {
+  return catalogProviders(catalogs, current).filter((id) => {
     if (id === current) return true;
     const catalog = catalogs.find((c) => c.provider === id);
     return Boolean(
@@ -88,7 +89,7 @@ export function ChatSettings({
         type="button"
         className="ws-select-pill ws-pick ws-pick-model"
         aria-haspopup="dialog"
-        aria-label={`AI and model: ${[PROVIDER_LABELS[provider], picked.label, effort].filter(Boolean).join(", ")}`}
+        aria-label={`AI and model: ${[providerName(provider), picked.label, effort].filter(Boolean).join(", ")}`}
         onClick={() => {
           setSeen(provider);
           setOpen("model");
@@ -131,8 +132,8 @@ export function ChatSettings({
                 onClick={() => setSeen(id)}
               >
                 <ProviderMark provider={id} />
-                <span className="ws-panel-name">{PROVIDER_LABELS[id]}</span>
-                {usage && <UsagePercent provider={id} accountId={open === "model" ? usageAccount?.(id) : undefined}
+                <span className="ws-panel-name">{providerName(id)}</span>
+                {usage && isBuiltinProvider(id) && <UsagePercent provider={id} accountId={open === "model" ? usageAccount?.(id) : undefined}
                   model={id === provider ? picked.model?.id : snapshot(id)?.models[0]?.id} />}
               </button>
             ))}
@@ -141,7 +142,7 @@ export function ChatSettings({
             key={seen}
             className="ws-panel-list"
             role="group"
-            aria-label={`${PROVIDER_LABELS[seen]} models`}
+            aria-label={`${providerName(seen)} models`}
           >
             {seenModels.map((model) => (
               <button
@@ -191,7 +192,7 @@ export function ChatSettings({
       <Panel
         open={open === "mode"}
         className="ws-mode-panel"
-        title={`${PROVIDER_LABELS[provider]} permissions`}
+        title={`${providerName(provider)} permissions`}
         reserve={0}
         onClose={() => setOpen(null)}
       >
@@ -304,7 +305,7 @@ function Panel({
   );
 }
 
-const MARKS: Record<ChatSessionProvider, string> = {
+const MARKS: Record<ProviderId, string> = {
   claude: "Cl",
   codex: "Cx",
   antigravity: "Ag",
@@ -314,7 +315,7 @@ const MARKS: Record<ChatSessionProvider, string> = {
 export function ProviderMark({ provider }: { provider: ChatSessionProvider }) {
   return (
     <span className={`ws-mark ${provider}`} aria-hidden="true">
-      {MARKS[provider]}
+      {isBuiltinProvider(provider) ? MARKS[provider] : provider.slice(0, 2).toUpperCase()}
     </span>
   );
 }

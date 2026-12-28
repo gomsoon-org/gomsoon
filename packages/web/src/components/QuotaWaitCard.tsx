@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ChatQuotaWaitState, ChatSessionProvider } from "@gomsoon/protocol";
+import { isBuiltinProvider, type ChatQuotaWaitState, type ProviderId } from "@gomsoon/protocol";
 import { formatRemainingCooldown } from "../accounts/accounts-state";
 import { formatMessageTimestamp } from "../lib/format-timestamp";
 import { useNow } from "../lib/use-now";
@@ -7,7 +7,7 @@ import "../accounts/chat-accounts.css";
 
 /** Resolves to an error message, or null when the account is ready again. */
 export type RetryAccount = (
-  provider: ChatSessionProvider,
+  provider: ProviderId,
   accountId: string,
 ) => Promise<string | null>;
 
@@ -32,7 +32,7 @@ export function QuotaWaitCard({
   const [error, setError] = useState<string | null>(null);
 
   const { provider, targetAccountId } = wait;
-  const retry = async (accountId: string) => {
+  const retry = async (provider: ProviderId, accountId: string) => {
     setBusy("retry");
     setError(null);
     setError(await onRetryAccount(provider, accountId));
@@ -52,7 +52,7 @@ export function QuotaWaitCard({
       busy={busy}
       error={error}
       // Accounts stay on the Mac, so a paired device does not know which one to try.
-      onRetry={targetAccountId ? () => void retry(targetAccountId) : null}
+      onRetry={targetAccountId && isBuiltinProvider(provider) ? () => void retry(provider, targetAccountId) : null}
       onCancel={() => void cancel()}
     />
   );

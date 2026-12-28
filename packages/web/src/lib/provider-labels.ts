@@ -1,8 +1,12 @@
-import type { ChatSessionProvider } from "@gomsoon/protocol";
+import { isBuiltinProvider, type ChatSessionProvider, type ProviderId } from "@gomsoon/protocol";
 
-export const PROVIDER_LABELS: Record<ChatSessionProvider, string> = {
+const PROVIDER_LABELS: Record<ProviderId, string> = {
   claude: "Claude Code",
   codex: "Codex",
   gemini: "Gemini CLI",
   antigravity: "Antigravity",
 };
+
+export function providerName(id: ChatSessionProvider): string {
+  return isBuiltinProvider(id) ? PROVIDER_LABELS[id] : id;
+}

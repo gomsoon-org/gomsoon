@@ -101,6 +101,19 @@ describe("remote-cache", () => {
     expect(raw).not.toContain("Secret last prompt");
   });
 
+  it("reopens a cached custom chat before its host sends a fresh catalog", () => {
+    const storage = createMemoryStorage();
+    const chat = { ...sampleChat, provider: "custom-cli", mode: "ask" as const };
+    saveRemoteSnapshot({
+      hostDeviceId: "dev-mac-1",
+      workspaces: [sampleWorkspace],
+      importedSessions: [],
+      chatSessions: { [chat.sessionId]: chat },
+    }, storage);
+    const cached = loadRemoteSnapshot("dev-mac-1", storage);
+    expect(cached?.chatSessions[chat.sessionId]?.provider).toBe("custom-cli");
+  });
+
   it("refuses to load a snapshot belonging to a different paired host", () => {
     const storage = createMemoryStorage();
     saveRemoteSnapshot(
