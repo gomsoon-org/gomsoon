@@ -13,6 +13,7 @@ import {
   type DaemonRuntimeInfo,
 } from "./desktop-bridge.js";
 import { TeamError } from "./team/journal.js";
+import type { Shared } from "./shared-projects/wiring.js";
 
 const tempDirs: string[] = [];
 
@@ -37,6 +38,7 @@ describe("runtime info persistence", () => {
       port: 7420,
       appVersion: "0.1.42",
       managedByDesktop: true,
+      teamUnlocked: false,
       desktopSocket: desktopSocketPath(dir),
       startedAt: "2026-12-28T00:00:00.000Z",
     };
@@ -55,7 +57,7 @@ describe("runtime info persistence", () => {
 });
 
 describe("desktop-daemon Unix socket bridge", () => {
-  it("proxies power events, notifications, userIsHere, loginItem, shutdown, and falls back after disconnect", async () => {
+  async function start(shared?: Shared) {
     const dir = makeTempDir();
     const sock = desktopSocketPath(dir);
     const info: DaemonRuntimeInfo = {
@@ -77,6 +79,7 @@ describe("desktop-daemon Unix socket bridge", () => {
       socketPath: sock,
       info,
       host,
+      shared,
       daemon: {
         reconnectRelayNow,
         userLeftMac,
@@ -103,11 +106,11 @@ describe("desktop-daemon Unix socket bridge", () => {
               return [];
             },
             file: async () => ({
-              size: 5,
+              size: 6,
               revision: 1,
               async *chunks() {
-                yield Buffer.from("he");
-                yield Buffer.from("llo");
+                yield Buffer.from([1, 2]);
+                yield Buffer.from([0, 255, 10, 128]);
               },
             }),
             onDestination: (fn) => {
@@ -119,6 +122,66 @@ describe("desktop-daemon Unix socket bridge", () => {
       },
       onShutdown,
     });
+    return { sock, server, info, host, onShutdown, reconnectRelayNow, userLeftMac, destinationListeners };
+  }
+
+  it("passes shared calls and desktop-chosen paths separately, and fans out events to the active desktop", async () => {
+    const shared: Shared = {
+      handle: vi.fn(async () => ({ ok: true as const, value: { saved: true } })),
+      wake: vi.fn(),
+      openLink: vi.fn(),
+      close: vi.fn(),
+    };
+    const { sock, host, server } = await start(shared);
+    try {
+      const client = await connectDesktopBridge(sock, {});
+      const updates = vi.fn();
+      const notices = vi.fn();
+      const offUpdate = client.shared.onUpdate(updates);
+      const offNotify = client.shared.onNotify(notices);
+      const other = vi.fn();
+      client.shared.onUpdate(other);
+      const update = { type: "invitation" as const, link: "test" };
+      client.shared.wake();
+      client.shared.openLink("gomsoon://team/test");
+      host.sharedUpdate(update);
+      host.sharedNotify("Join request", "Someone is waiting");
+      const message = { op: "save", body: { path: "a.bin" }, savePath: "ignored" };
+      expect(await client.shared.handle(message, "/tmp/chosen-📁.bin")).toEqual({ ok: true, value: { saved: true } });
+      expect(shared.handle).toHaveBeenCalledWith(message, "/tmp/chosen-📁.bin");
+      expect(shared.wake).toHaveBeenCalledOnce();
+      expect(shared.openLink).toHaveBeenCalledWith("gomsoon://team/test");
+      expect(updates).toHaveBeenCalledWith(update);
+      expect(other).toHaveBeenCalledWith(update);
+      expect(notices).toHaveBeenCalledWith("Join request", "Someone is waiting");
+
+      offUpdate();
+      offNotify();
+      host.sharedUpdate(update);
+      host.sharedNotify("Ignored", "Ignored");
+      vi.mocked(shared.handle).mockResolvedValueOnce({ ok: false, code: "invalid" });
+      expect(await client.shared.handle(message)).toEqual({ ok: false, code: "invalid" });
+      expect(shared.handle).toHaveBeenLastCalledWith(message, undefined);
+      expect(updates).toHaveBeenCalledOnce();
+      expect(notices).toHaveBeenCalledOnce();
+      expect(other).toHaveBeenCalledTimes(2);
+
+      const next = await connectDesktopBridge(sock, {});
+      const nextUpdate = vi.fn();
+      next.shared.onUpdate(nextUpdate);
+      host.sharedUpdate(update);
+      await next.setUserActive(true);
+      expect(nextUpdate).toHaveBeenCalledWith(update);
+      expect(other).toHaveBeenCalledTimes(2);
+      expect(shared.close).not.toHaveBeenCalled();
+      next.disconnect();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("proxies power events, notifications, userIsHere, loginItem, shutdown, and falls back after disconnect", async () => {
+    const { sock, server, info, host, onShutdown, reconnectRelayNow, userLeftMac, destinationListeners } = await start();
 
     try {
       expect(statSync(sock).mode & 0o777).toBe(0o600);
@@ -145,6 +208,7 @@ describe("desktop-daemon Unix socket bridge", () => {
       });
 
       expect(client.info).toEqual(info);
+      expect(await client.shared.handle({ op: "status" })).toEqual({ ok: false, code: "unsupported" });
 
       // Power & idle sync
       await client.setUserActive(true);
@@ -171,7 +235,7 @@ describe("desktop-daemon Unix socket bridge", () => {
       const dl = await client.team.owner.file("s1", "download", {});
       const parts: Uint8Array[] = [];
       for await (const chunk of dl.chunks()) parts.push(chunk);
-      expect(Buffer.concat(parts).toString("utf8")).toBe("hello");
+      expect(Buffer.concat(parts)).toEqual(Buffer.from([1, 2, 0, 255, 10, 128]));
 
       // Destination event push
       const destEvents: unknown[] = [];

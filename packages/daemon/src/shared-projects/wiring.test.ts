@@ -7,9 +7,9 @@
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startDaemon, type RunningDaemon } from "@gomsoon/daemon";
-import { actorFor } from "@gomsoon/daemon/dist/team/roster.js";
-import { ask } from "@gomsoon/daemon/dist/team/timeline.js";
+import { startDaemon, type RunningDaemon } from "../index.js";
+import { actorFor } from "../team/roster.js";
+import { ask } from "../team/timeline.js";
 import { deriveRelayRouteId, generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import { formatTeamLink } from "./invite.js";
 import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
@@ -19,8 +19,8 @@ import type { Vault } from "./invite.js";
 import { startShared, type Shared, type SharedOptions, type SharedUpdate } from "./wiring.js";
 
 const guest = vi.hoisted(() => vi.fn());
-vi.mock("@gomsoon/daemon/dist/team/guest.js", async (original) => ({
-  ...await original<typeof import("@gomsoon/daemon/dist/team/guest.js")>(), openGuest: guest,
+vi.mock("../team/guest.js", async (original) => ({
+  ...await original<typeof import("../team/guest.js")>(), openGuest: guest,
 }));
 
 const refused = vi.hoisted(() => [] as string[]);
@@ -84,7 +84,7 @@ afterEach(async () => {
   for (const side of sides.splice(0)) side.close();
   await server.close();
   await daemon.close();
-  await rm(dir, { recursive: true, force: true });
+  await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   expect(refused).toEqual([]);
 });
 
@@ -99,7 +99,6 @@ function computer(name: string, own: RunningDaemon["team"], env?: Record<string,
   const updates: SharedUpdate[] = [];
   const notified: string[] = [];
   let destination: string | undefined;
-  const suggested: string[] = [];
   const through = page(net);
   const options: SharedOptions = {
     env: env ?? { GOMSOON_TEAM_SIGNALING_URL: `ws://127.0.0.1:${server.port}/signal` },
@@ -109,15 +108,14 @@ function computer(name: string, own: RunningDaemon["team"], env?: Record<string,
     daemon: own,
     tell: (update) => void updates.push(update),
     notify: (title, body) => void notified.push(`${title}: ${body}`),
-    chooseSave: async (file) => (suggested.push(file), destination),
     retryMs: 20,
   };
   const make = () => {
     const side = startShared(options);
     sides.push(side);
-    return side;
+    return { ...side, handle: (message: unknown) => side.handle(message, destination) };
   };
-  return { make, updates, notified, suggested, saveTo: (path: string | undefined) => { destination = path; } };
+  return { make, updates, notified, saveTo: (path: string | undefined) => { destination = path; } };
 }
 
 let asked = 0;
@@ -200,7 +198,6 @@ describe("shared projects in the app", () => {
     expect(await value(samSide, { ...file, destination: join(dir, "elsewhere.ts") })).toEqual({ saved: true });
     expect(await readFile(join(dir, "out", "copy.ts"), "utf8")).toBe("export const a = 1;\n");
     expect(await readdir(dir)).not.toContain("elsewhere.ts");
-    expect(sam.suggested).toEqual(["app.ts", "app.ts"]);
     expect(await call(samSide, { ...file, body: { tree, path: "gone.ts" } })).toEqual({ ok: false, code: "not_found" });
 
     // The owner's own window, over no network.
@@ -272,7 +269,6 @@ describe("shared projects in the app", () => {
     expect(await value(hostSide, { ...save, destination: join(dir, "elsewhere.ts") })).toEqual({ saved: true });
     expect(await readFile(join(dir, "mine", "copy.ts"), "utf8")).toBe(text);
     expect(await readdir(join(dir, "mine"))).toEqual(["copy.ts"]);
-    expect(host.suggested).toEqual(["app.ts", "app.ts"]);
     expect(await call(hostSide, { ...save, body: { tree, path: ".env" } })).toEqual({ ok: false, code: "not_found" });
     expect(await readdir(join(dir, "mine"))).toEqual(["copy.ts"]);
 

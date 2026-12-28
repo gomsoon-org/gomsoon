@@ -1,14 +1,12 @@
-/**
- * The team window's page on a network that is only memory: what WebRTC would
- * do, without any connection leaving the test. Used by the team tests alone.
- */
+/** A WebRTC network in memory. No connection leaves the test. */
+import type { RTCPeerConnection } from "werift";
 import { randomBytes, randomInt } from "node:crypto";
 import { servePeer, type PeerCommand, type PeerEngine, type PeerEvent } from "./transport.js";
 
 /**
  * Two computers' WebRTC, in memory. As with the real one, a connection opens only
  * when each side's certificate is the one the other side was told to expect.
- * Everything above it, down to the page's own code, is the real thing.
+ * Everything above it, down to the message framing, is the real thing.
  */
 export class Network {
   route: [string, string] = ["host", "host"];
@@ -52,7 +50,7 @@ export class Network {
 
   reroute(kind: string): void {
     this.route = [kind, "host"];
-    for (const connection of this.connections) connection.sctp.transport.iceTransport.onselectedcandidatepairchange?.();
+    for (const connection of this.connections) connection.oniceconnectionstatechange?.();
   }
 }
 
@@ -105,7 +103,12 @@ class Connection {
   onicecandidate: ((event: { candidate: object | null }) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
   ondatachannel: ((event: { channel: Channel }) => void) | null = null;
-  readonly sctp = { transport: { iceTransport: { onselectedcandidatepairchange: null as null | (() => void) } } };
+  oniceconnectionstatechange: (() => void) | null = null;
+  get sctp() {
+    const [local, remote] = this.net.route;
+    const nominated = { localCandidate: { type: local }, remoteCandidate: { type: remote } };
+    return { transport: { iceTransport: { connection: { nominated } } } };
+  }
   constructor(private readonly net: Network) {}
 
   createDataChannel(): Channel {
@@ -141,15 +144,6 @@ class Connection {
   async addIceCandidate(): Promise<void> {
     if (!this.remote) throw new Error("InvalidStateError");
   }
-  async getStats() {
-    const [local, remote] = this.net.route;
-    return new Map<string, object>([
-      ["T", { id: "T", type: "transport", selectedCandidatePairId: "P" }],
-      ["P", { id: "P", type: "candidate-pair", localCandidateId: "L", remoteCandidateId: "R" }],
-      ["L", { id: "L", type: "local-candidate", candidateType: local }],
-      ["R", { id: "R", type: "remote-candidate", candidateType: remote }],
-    ]);
-  }
   become(state: string): void {
     if (this.state === "closed") return;
     this.state = this.connectionState = state;
@@ -162,23 +156,20 @@ class Connection {
   }
 }
 
-/** The page's code, reached the way the app reaches it, with the messages copied as between processes. */
+/** Record commands while keeping simulated message delivery asynchronous. */
 export function page(net: Network) {
   const listeners = new Set<(event: PeerEvent) => void>();
-  let command: (command: PeerCommand) => void = () => {};
-  servePeer({
-    post: (event) => {
-      const copy = structuredClone(event);
-      queueMicrotask(() => listeners.forEach((listener) => listener(copy)));
-    },
-    onCommand: (listener) => { command = listener; },
-  }, net.connect);
+  const peer = servePeer(net.connect);
+  peer.onEvent((event) => {
+    const copy = structuredClone(event);
+    queueMicrotask(() => listeners.forEach((listener) => listener(copy)));
+  });
   const commands: PeerCommand[] = [];
   const engine: PeerEngine = {
     send: (sent) => {
       const copy = structuredClone(sent);
       commands.push(copy);
-      queueMicrotask(() => command(copy));
+      queueMicrotask(() => peer.send(copy));
     },
     onEvent: (listener) => {
       listeners.add(listener);

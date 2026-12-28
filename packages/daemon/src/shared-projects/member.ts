@@ -11,8 +11,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, rm, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
-import { TeamError } from "@gomsoon/daemon/dist/team/journal.js";
-import { teamPipe, type TeamPipe } from "@gomsoon/daemon/dist/team/wire.js";
+import { TeamError } from "../team/journal.js";
+import { teamPipe, type TeamPipe } from "../team/wire.js";
 import {
   TeamEventSchema, TeamRequestSchema, TeamResponseSchema, TeamTypingSchema, type TeamEvent, type TeamResponse,
   type TeamTyping,
