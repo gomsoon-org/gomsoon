@@ -33,13 +33,30 @@ export function markPairingLinkUsed(uri: string): void {
   }
 }
 
-export function subscribePairingDeepLinks(onOfferUri: (uri: string) => void): () => void {
+export function subscribePairingDeepLinks(
+  onOfferUri: (uri: string) => void,
+  onMarketPlugin?: (id: string) => void,
+): () => void {
   let disposed = false;
   let lastDeliveredUri: string | null = null;
   let lastDeliveredAt = 0;
 
   const deliver = (rawUrl: string | null | undefined, clearBrowserHash = false) => {
     if (disposed) return;
+    // Electron forwards only an id via the local page fragment. Native intents
+    // must match the entire scheme. No URL can supply a source or approve setup.
+    const pluginId = clearBrowserHash
+      ? /^#plugin=([a-z0-9][a-z0-9-]{0,63})$/.exec(window.location.hash)?.[1]
+      : /^gomsoon:\/\/plugin\/([a-z0-9][a-z0-9-]{0,63})$/.exec(rawUrl ?? "")?.[1];
+    if (pluginId && onMarketPlugin) {
+      if (clearBrowserHash) window.history.replaceState({}, "", window.location.pathname + window.location.search);
+      const now = Date.now();
+      if (lastDeliveredUri === pluginId && now - lastDeliveredAt < 1500) return;
+      lastDeliveredUri = pluginId;
+      lastDeliveredAt = now;
+      onMarketPlugin(pluginId);
+      return;
+    }
     const valid = extractPairingOfferUri(rawUrl);
     if (!valid) return;
     // Android hands the launch link over again each time it restarts the app, such as after an update.

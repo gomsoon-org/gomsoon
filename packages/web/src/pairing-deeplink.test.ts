@@ -90,3 +90,17 @@ describe("pairing-deeplink", () => {
     expect(extractPairingOfferUri(null)).toBeNull();
   });
 });
+
+it("only offers confirmation for exact marketplace links and ignores duplicate delivery", async () => {
+  const offer = vi.fn();
+  const plugin = vi.fn();
+  native.opened = null;
+  native.launchUrl = "gomsoon://plugin/task-bell";
+  const stop = subscribePairingDeepLinks(offer, plugin);
+  await vi.waitFor(() => expect(plugin).toHaveBeenCalledExactlyOnceWith("task-bell"));
+  const send = native.opened as null | ((event: { url: string }) => void);
+  for (const url of ["gomsoon://plugin/task-bell", "gomsoon://plugin/../x", "gomsoon://plugin/x?install=1", "https://example.org/#plugin=x"]) send?.({ url });
+  expect(plugin).toHaveBeenCalledTimes(1);
+  expect(offer).not.toHaveBeenCalled();
+  stop();
+});

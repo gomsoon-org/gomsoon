@@ -38,6 +38,7 @@ const graph = {
 };
 const links = [
   ["/features/", "Features"],
+  ["/plugins/", "Plugins"],
   ["/docs/", "Docs"],
   ["/faq/", "FAQ"],
   ["/changelog/", "Changelog"],
@@ -97,6 +98,7 @@ const here = Astro.url.pathname;
           </div>
         </details>
       </nav>
+      <slot name="detail-nav" />
     </header>
     <main id="main"><slot /></main>
     <footer class="site-end">
@@ -104,6 +106,7 @@ const here = Astro.url.pathname;
         <p>Gomsoon is free and open source under the Apache 2.0 license.</p>
         <nav aria-label="Footer">
           <a href="/features/">Features</a>
+          <a href="/plugins/">Plugins</a>
           <a href="/docs/">Docs</a>
           <a href="/download/">Download</a>
           <a href="/faq/">FAQ</a>

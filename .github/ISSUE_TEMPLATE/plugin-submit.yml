@@ -1,0 +1,33 @@
+name: Submit a plugin
+description: Ask the marketplace bot to review a free plugin from your public GitHub repository.
+title: "[Plugin submission] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Submit as the repository owner or a verifiable organization owner. Use an English listing.
+        Follow the [manifest and release instructions](https://github.com/gomsoon-org/gomsoon/blob/main/marketplace/README.md).
+        The bot reviews the public source and images through a configured model service. Never include secrets.
+        Keep the title prefix. Later release tags are checked automatically.
+  - type: input
+    id: repository
+    attributes:
+      label: Repository
+      description: Use the exact GitHub owner and repository name, including capitalization.
+      placeholder: https://github.com/owner/my-tools
+    validations:
+      required: true
+  - type: input
+    id: folder
+    attributes:
+      label: Plugin folder
+      description: Leave blank for the repository root.
+      placeholder: plugins/word-count
+  - type: input
+    id: tag
+    attributes:
+      label: Release tag
+      description: Use v1.0.0 or a plugin-specific tag such as word-count-v1.0.0.
+      placeholder: word-count-v1.0.0
+    validations:
+      required: true

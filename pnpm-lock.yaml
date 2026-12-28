@@ -375,6 +375,9 @@ importers:
       '@astrojs/sitemap':
         specifier: ^3.7.8
         version: 3.7.8
+      '@gomsoon/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       astro:
         specifier: ^7.5.3
         version: 7.5.3(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
@@ -382,6 +385,9 @@ importers:
       '@astrojs/check':
         specifier: ^0.9.12
         version: 0.9.12(prettier@3.10.3)(typescript@5.9.3)
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0(supports-color@7.2.0)
 
 packages:
 

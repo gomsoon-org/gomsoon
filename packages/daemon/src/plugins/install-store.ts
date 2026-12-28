@@ -1,7 +1,10 @@
 /** Which plugins are installed, and the switch over all of them, in one private file. */
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { PluginCommitSchema, type PluginCommit } from "@gomsoon/protocol";
+import {
+  MarketCatalogSchema, PluginCommitSchema, PluginMarketplaceSchema,
+  type MarketCatalog, type PluginCommit, type PluginSummary,
+} from "@gomsoon/protocol";
 import { isEnoentError, writePrivateJsonAtomic } from "../relay/private-files.js";
 import { PluginError } from "./errors.js";
 
@@ -11,6 +14,9 @@ export interface InstalledPlugin {
   /** Where its files are: the folder itself, or the downloaded copy. */
   directory: string;
   revision: PluginCommit | null;
+  marketplace?: PluginSummary["marketplace"];
+  /** The reviewed version saved atomically with the commit, independent of the runtime. */
+  marketplaceVersion?: string;
   enabled: boolean;
   /** Made at install. An update keeps it; removing and installing again does not. */
   installId: string;
@@ -19,6 +25,8 @@ export interface InstalledPlugin {
 interface State {
   enabled: boolean;
   plugins: InstalledPlugin[];
+  /** Confirmed blocks survive offline restarts and stale catalog responses. */
+  blocked?: MarketCatalog["blocked"];
 }
 
 export class InstallStore {
@@ -35,6 +43,14 @@ export class InstallStore {
 
   get enabled(): boolean {
     return this.state.enabled;
+  }
+
+  get blocked(): MarketCatalog["blocked"] {
+    return this.state.blocked ?? [];
+  }
+
+  saveBlocks(blocked: MarketCatalog["blocked"]): Promise<void> {
+    return this.change((state) => ({ ...state, blocked }));
   }
 
   async load(): Promise<void> {
@@ -104,7 +120,8 @@ export class InstallStore {
 }
 
 function parse(data: unknown): State {
-  const { enabled, plugins } = data as State;
+  const { enabled, plugins, blocked = [] } = data as State;
+  MarketCatalogSchema.parse({ entries: [], blocked });
   if (typeof enabled !== "boolean" || !Array.isArray(plugins)) throw new Error("shape");
   for (const plugin of plugins) {
     const source = plugin.source;
@@ -122,8 +139,15 @@ function parse(data: unknown): State {
       throw new Error("shape");
     }
     if (plugin.revision !== null) PluginCommitSchema.parse(plugin.revision);
+    if (plugin.marketplace !== undefined) {
+      if (source.kind !== "github" || !plugin.revision) throw new Error("marketplace source");
+      PluginMarketplaceSchema.parse(plugin.marketplace);
+      if (plugin.marketplaceVersion !== undefined && typeof plugin.marketplaceVersion !== "string") {
+        throw new Error("marketplace version");
+      }
+    }
     // Written before installations had names.
     if (typeof plugin.installId !== "string") plugin.installId = "";
   }
-  return { enabled, plugins };
+  return { enabled, plugins, blocked };
 }

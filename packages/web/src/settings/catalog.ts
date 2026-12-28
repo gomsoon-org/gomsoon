@@ -68,8 +68,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     id: "plugins",
     group: "Host & Agents",
     label: "Plugins",
-    description: "Programs you add to Gomsoon: screens in the app, tools for agents and background work.",
-    keywords: ["plugins", "extensions", "add-ons", "tools"],
+    description: "Browse the marketplace or manage installed plugins.",
+    keywords: ["plugins", "marketplace", "extensions", "add-ons", "tools"],
   },
   {
     id: "daemon",

@@ -1,0 +1,31 @@
+name: Report a plugin
+description: Request an independent review of one specific marketplace revision.
+title: "[Plugin report] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is public. The bot reviews this text and the exact source through a configured model service.
+        Leave out secrets and personal information. Report security vulnerabilities [privately](https://github.com/gomsoon-org/gomsoon/security/advisories/new).
+        Keep the title prefix. Votes and duplicate reports do not decide the outcome.
+  - type: input
+    id: plugin
+    attributes:
+      label: Plugin ID
+      placeholder: word-count
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The full 40-character commit from the installed or listed revision.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Describe the behavior and where you observed it. Include relevant filenames or line numbers. Limit to 4,000 characters.
+    validations:
+      required: true

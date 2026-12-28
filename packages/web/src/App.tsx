@@ -852,7 +852,14 @@ export function App() {
     }
   }, []);
 
-  useEffect(() => subscribePairingDeepLinks(offerPairing), [offerPairing]);
+  useEffect(() => subscribePairingDeepLinks(offerPairing, (id) => {
+    // The event reaches an already open panel. Otherwise it consumes the pending id on mount.
+    (window as Window & { __gomsoonMarketPlugin?: string }).__gomsoonMarketPlugin = id;
+    setSettingsJumpTarget({ section: "plugins", controlId: null, nonce: ++jumpNonceRef.current });
+    setMobileOpen(false);
+    setActiveView("settings");
+    window.dispatchEvent(new CustomEvent("gomsoon-market-plugin", { detail: id }));
+  }), [offerPairing]);
 
   const handleCancelDeepLinkPair = useCallback(() => {
     pendingDeepLinkLockRef.current = false;

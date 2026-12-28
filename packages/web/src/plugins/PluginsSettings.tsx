@@ -5,6 +5,7 @@ import { actOnPlugin, fetchPlugins, setPluginsEnabled } from "../api";
 import { ToggleSwitch } from "../settings/ToggleSwitch";
 import { sourceText, statusBadge } from "./format";
 import { InstallDialog } from "./InstallDialog";
+import { Marketplace } from "./Marketplace";
 import { PluginDetail } from "./PluginDetail";
 import { PluginSettingsScreen } from "./app/surfaces";
 import { usePlugins } from "./app/instance";
@@ -74,13 +75,17 @@ export function PluginsSettings({
   revision,
   rowClass,
   jumpTarget,
+  onMobileBack,
 }: {
   /** `plugin:<id>` opens that plugin's settings. */
   jumpTarget?: { controlId: string | null; nonce: number } | null;
   /** Goes up whenever the daemon says plugins changed. */
   revision: number;
   rowClass: (controlId: string) => string;
+  onMobileBack?: () => void;
 }) {
+  const [market, setMarket] = useState(!jumpTarget?.controlId);
+  const [link, setLink] = useState<{ id: string } | null>(null);
   const [list, setList] = useState<PluginList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -107,11 +112,30 @@ export function PluginsSettings({
   }, [load, revision]);
 
   useEffect(() => {
-    const id = jumpTarget?.controlId?.startsWith("plugin:") ? jumpTarget.controlId.slice("plugin:".length) : null;
-    if (!id) return;
-    setOpenId(id);
+    const control = jumpTarget?.controlId;
+    if (!control) return;
+    setMarket(false);
+    setLink(null);
+    setOpenId(control.startsWith("plugin:") ? control.slice("plugin:".length) : null);
     setSettingsId(null);
   }, [jumpTarget?.nonce, jumpTarget?.controlId]);
+
+  useEffect(() => {
+    const host = window as Window & { __gomsoonMarketPlugin?: string };
+    const receive = (id: unknown) => {
+      if (typeof id !== "string" || !id) return;
+      delete host.__gomsoonMarketPlugin;
+      setAdding(false);
+      setOpenId(null);
+      setSettingsId(null);
+      setMarket(true);
+      setLink({ id });
+    };
+    const onLink = (event: Event) => receive((event as CustomEvent).detail);
+    window.addEventListener("gomsoon-market-plugin", onLink);
+    receive(host.__gomsoonMarketPlugin);
+    return () => window.removeEventListener("gomsoon-market-plugin", onLink);
+  }, []);
 
   const run = async (id: string, work: () => Promise<unknown>) => {
     setPending(id);
@@ -130,8 +154,31 @@ export function PluginsSettings({
   const toggle = (id: string, enabled: boolean) =>
     void run(id, () => actOnPlugin(id, enabled ? "enable" : "disable"));
 
+  const navigation = (
+    <header className="plg-nav">
+      <h1>
+        <button type="button" className="plg-nav-back" aria-label="Back to settings" onClick={onMobileBack}>
+          ‹ Plugins
+        </button>
+        <span>Plugins</span>
+      </h1>
+      <button type="button" aria-pressed={market} onClick={() => {
+        setOpenId(null);
+        setSettingsId(null);
+        setMarket(true);
+      }}>Marketplace</button>
+      <button type="button" aria-pressed={!market} onClick={() => {
+        setOpenId(null);
+        setSettingsId(null);
+        setLink(null);
+        setMarket(false);
+      }}>Installed</button>
+    </header>
+  );
+
   return (
-    <div className="gm-setting-stack">
+    <div className="gm-setting-stack plg-page">
+      {!market && navigation}
       {error && (
         <div className="gm-banner error" role="alert">
           <span className="plg-wrap">{error}</span>
@@ -140,7 +187,20 @@ export function PluginsSettings({
           </button>
         </div>
       )}
-      {settingsId && configurable.has(settingsId) ? (
+      {market ? (
+        <Marketplace
+          navigation={navigation}
+          list={list}
+          link={link}
+          onManage={id => {
+            setLink(null);
+            setMarket(false);
+            setOpenId(id);
+          }}
+          onInstalled={load}
+          onFailedUnseen={setError}
+        />
+      ) : settingsId && configurable.has(settingsId) ? (
         <PluginSettingsScreen pluginId={settingsId} onBack={() => setSettingsId(null)} />
       ) : open ? (
         <PluginDetail

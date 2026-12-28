@@ -7,6 +7,7 @@ import {
 import { PlaceholderBranchSchema, WorkspaceGitSchema, WorkspaceWorktreeSchema } from "./worktrees.js";
 
 export * from "./attachments.js";
+export * from "./marketplace.js";
 export * from "./inline.js";
 export * from "./team.js";
 export * from "./updates.js";

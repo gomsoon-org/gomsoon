@@ -84,6 +84,17 @@ describe("the built site", () => {
 });
 
 describe("homepage and documentation", () => {
+  test("links to the plugin marketplace from the main menu, footer and installation guide", () => {
+    expect(read("index.html").match(/href="\/plugins\/"/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(read("docs/plugins/index.html")).toContain('href="/plugins/"');
+    expect(read("llms.txt")).toContain("https://gomsoon.com/plugins/");
+    const market = read("plugins/index.html");
+    expect(market).toContain("Plugin marketplace");
+    expect(market).toContain("plugin-submit.yml");
+    expect(market).toContain("plugin-report.yml");
+    expect(market).not.toContain("gomsoon://");
+  });
+
   test("identifies the experimental feature and links setup and private account guides", () => {
     const home = read("index.html");
     expect(home).toContain("Experimental");

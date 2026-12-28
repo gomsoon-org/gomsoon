@@ -59,6 +59,7 @@ export async function fetchCommit(url: string, commit: string, dest: string): Pr
     await download(["-C", dest, "checkout", "-q", "--detach", commit]);
     const log = await download(["-C", dest, "log", "-1", "--format=%H%x00%s%x00%cI"]);
     const [head = "", subject = "", committedAt = ""] = log.trim().split("\0");
+    if (head !== commit) throw new Error("Git did not return the requested plugin commit");
     await rm(path.join(dest, ".git"), { recursive: true, force: true });
     return { commit: head, subject, committedAt };
   } catch (error) {

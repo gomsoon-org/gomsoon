@@ -13,10 +13,12 @@
     "clean": "rm -rf dist .astro"
   },
   "dependencies": {
+    "@gomsoon/protocol": "workspace:*",
     "@astrojs/sitemap": "^3.7.8",
     "astro": "^7.5.3"
   },
   "devDependencies": {
+    "jsdom": "26.1.0",
     "@astrojs/check": "^0.9.12"
   }
 }

@@ -21,3 +21,5 @@ Sharing grants access to retained history and permitted files. Check past comman
 ## Extensions
 
 Plugins run with the host user’s access. Review the source and installation commands before installing one. A permission prompt inside an agent chat does not isolate a plugin from your files.
+
+The marketplace counts new install requests automatically. Read [how install requests are counted](/docs/plugins/#how-install-requests-are-counted) for details about the temporary network fingerprint and daily totals.
