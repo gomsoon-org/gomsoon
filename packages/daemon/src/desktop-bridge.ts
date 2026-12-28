@@ -14,6 +14,7 @@ import type { OwnerDesk } from "./team/commands.js";
 import type { Download } from "./team/download.js";
 import { TeamError } from "./team/journal.js";
 import type { Frames } from "./team/wire.js";
+import type { Shared, SharedReply, SharedUpdate } from "./shared-projects/wiring.js";
 
 const MAX_SOCKET_PATH = 103;
 const RPC_TIMEOUT_MS = 10_000;
@@ -24,6 +25,7 @@ export interface DaemonRuntimeInfo {
   port: number;
   appVersion: string;
   managedByDesktop: boolean;
+  teamUnlocked?: boolean;
   desktopSocket: string;
   startedAt: string;
 }
@@ -37,8 +39,13 @@ export interface DesktopBridgeHost {
   notificationSender: NotificationSender;
   userIsHere: () => boolean;
   loginItem: LoginItemHost;
+  sharedUpdate(update: SharedUpdate): void;
+  sharedNotify(title: string, body: string): void;
   /** Internal wiring used by startDesktopBridge. */
-  _attach(sendReq: ((method: string, params?: unknown) => Promise<unknown>) | undefined): void;
+  _attach(
+    sendReq: ((method: string, params?: unknown) => Promise<unknown>) | undefined,
+    sendEvent?: (event: string, data: unknown) => void,
+  ): void;
   _setUserActive(active: boolean): void;
 }
 
@@ -81,6 +88,13 @@ export interface DesktopBridgeClient {
   shutdown(): Promise<void>;
   disconnect(): void;
   onClose(listener: () => void): () => void;
+  shared: {
+    handle(message: unknown, savePath?: string): Promise<SharedReply>;
+    wake(): void;
+    openLink(url: string): void;
+    onUpdate(listener: (update: SharedUpdate) => void): () => void;
+    onNotify(listener: (title: string, body: string) => void): () => void;
+  };
   team: {
     serve(actor: Actor, channel: Frames): () => void;
     owner: RemoteOwnerDesk;
@@ -118,6 +132,7 @@ export async function readRuntimeInfo(homeDir: string): Promise<DaemonRuntimeInf
       typeof raw.port !== "number" ||
       typeof raw.appVersion !== "string" ||
       typeof raw.managedByDesktop !== "boolean" ||
+      (raw.teamUnlocked !== undefined && typeof raw.teamUnlocked !== "boolean") ||
       typeof raw.desktopSocket !== "string" ||
       typeof raw.startedAt !== "string"
     ) {
@@ -248,6 +263,7 @@ class RpcPeer {
 
 export function createDesktopBridgeHost(): DesktopBridgeHost {
   let sendReq: ((method: string, params?: unknown) => Promise<unknown>) | undefined;
+  let sendEvent: ((event: string, data: unknown) => void) | undefined;
   let userActive = false;
 
   const notificationSender: NotificationSender = {
@@ -283,8 +299,11 @@ export function createDesktopBridgeHost(): DesktopBridgeHost {
     notificationSender,
     userIsHere: () => !!sendReq && userActive,
     loginItem,
-    _attach(next) {
+    sharedUpdate: (update) => sendEvent?.("shared.update", update),
+    sharedNotify: (title, body) => sendEvent?.("shared.notify", { title, body }),
+    _attach(next, events) {
       sendReq = next;
+      sendEvent = events;
       if (!next) userActive = false;
     },
     _setUserActive(active: boolean) {
@@ -298,9 +317,10 @@ export async function startDesktopBridge(options: {
   info: DaemonRuntimeInfo;
   host: DesktopBridgeHost;
   daemon: BridgeableDaemon;
+  shared?: Shared;
   onShutdown: () => void;
 }): Promise<DesktopBridgeServer> {
-  const { socketPath, info, host, daemon, onShutdown } = options;
+  const { socketPath, info, host, daemon, shared, onShutdown } = options;
   await mkdir(dirname(socketPath), { recursive: true, mode: 0o700 });
   await chmod(dirname(socketPath), 0o700).catch(() => undefined);
   await rm(socketPath, { force: true });
@@ -355,6 +375,9 @@ export async function startDesktopBridge(options: {
           case "power.idle":
             host._setUserActive(Boolean(p["active"]));
             return { ok: true };
+          case "shared.handle":
+            if (!shared) return { ok: false, code: "unsupported" };
+            return shared.handle(p["message"], typeof p["savePath"] === "string" ? p["savePath"] : undefined);
           case "team.owner.shares":
             return daemon.team.owner.shares();
           case "team.owner.claims":
@@ -457,7 +480,11 @@ export async function startDesktopBridge(options: {
       },
       (event, data) => {
         const d = (data ?? {}) as Record<string, unknown>;
-        if (event === "team.serve.frame") {
+        if (event === "shared.wake") {
+          shared?.wake();
+        } else if (event === "shared.openLink" && typeof d["url"] === "string") {
+          shared?.openLink(d["url"]);
+        } else if (event === "team.serve.frame") {
           const entry = serveStops.get(String(d["serveId"]));
           if (entry && typeof d["data"] === "string") {
             entry.deliver(Buffer.from(d["data"], "base64"));
@@ -479,7 +506,7 @@ export async function startDesktopBridge(options: {
     );
 
     activePeer = { peer, cleanup: cleanupPeerResources };
-    host._attach((method, params) => peer.request(method, params));
+    host._attach((method, params) => peer.request(method, params), (event, data) => peer.event(event, data));
   });
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
@@ -517,6 +544,8 @@ export async function connectDesktopBridge(
   });
 
   const closeListeners = new Set<() => void>();
+  const updateListeners = new Set<(update: SharedUpdate) => void>();
+  const notifyListeners = new Set<(title: string, body: string) => void>();
   const destinationListeners = new Set<(share: string, message: TeamResponse) => void>();
   const ownerListeners = new Map<string, (message: TeamEvent | TeamTyping | TeamResponse) => void>();
   const serveChannels = new Map<string, Frames>();
@@ -538,7 +567,11 @@ export async function connectDesktopBridge(
     },
     (event, data) => {
       const d = (data ?? {}) as Record<string, unknown>;
-      if (event === "team.owner.destination") {
+      if (event === "shared.update") {
+        for (const fn of [...updateListeners]) fn(data as SharedUpdate);
+      } else if (event === "shared.notify") {
+        for (const fn of [...notifyListeners]) fn(String(d["title"]), String(d["body"]));
+      } else if (event === "team.owner.destination") {
         for (const fn of [...destinationListeners]) {
           fn(String(d["share"]), d["message"] as TeamResponse);
         }
@@ -560,6 +593,8 @@ export async function connectDesktopBridge(
       for (const ch of serveChannels.values()) ch.close();
       serveChannels.clear();
       ownerListeners.clear();
+      updateListeners.clear();
+      notifyListeners.clear();
       for (const fn of [...closeListeners]) fn();
     },
   );
@@ -633,6 +668,20 @@ export async function connectDesktopBridge(
     onClose: (listener) => {
       closeListeners.add(listener);
       return () => void closeListeners.delete(listener);
+    },
+    shared: {
+      // Joining can wait for a human to approve it. A disconnect still rejects the request.
+      handle: (message, savePath) => peer.request("shared.handle", { message, savePath }, 0) as Promise<SharedReply>,
+      wake: () => peer.event("shared.wake"),
+      openLink: (url) => peer.event("shared.openLink", { url }),
+      onUpdate: (listener) => {
+        updateListeners.add(listener);
+        return () => void updateListeners.delete(listener);
+      },
+      onNotify: (listener) => {
+        notifyListeners.add(listener);
+        return () => void notifyListeners.delete(listener);
+      },
     },
     team: {
       owner,

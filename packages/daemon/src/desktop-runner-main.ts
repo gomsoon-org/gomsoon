@@ -16,6 +16,25 @@ import {
 } from "./desktop-bridge.js";
 import { resolveGomsoonHome, startDaemon } from "./index.js";
 import { configureGuestRuntime } from "./team/guest.js";
+import { startShared } from "./shared-projects/wiring.js";
+import { teamVault } from "./shared-projects/vault.js";
+import type { Vault } from "./shared-projects/invite.js";
+
+async function readVault(): Promise<Vault> {
+  const key = Buffer.alloc(32);
+  let offset = 0;
+  try {
+    for await (const chunk of process.stdin) {
+      if (offset + chunk.length > key.length) throw new Error("Invalid team key");
+      offset += chunk.copy(key, offset);
+      chunk.fill(0);
+    }
+    if (offset !== key.length) throw new Error("Incomplete team key");
+    return teamVault(key);
+  } finally {
+    key.fill(0);
+  }
+}
 
 const MAX_LOG_BYTES = 1_000_000;
 
@@ -69,6 +88,8 @@ const staticDir = consumeEnv("GOMSOON_STATIC_DIR") || undefined;
 const appVersion = consumeEnv("GOMSOON_APP_VERSION") || "0.0.0";
 const managedByDesktop = consumeEnv("GOMSOON_MANAGED_BY_DESKTOP") === "1";
 const teamResources = consumeEnv("GOMSOON_TEAM_RESOURCES");
+const teamFolder = consumeEnv("GOMSOON_TEAM_KEY_FOLDER");
+const vault = teamFolder && managedByDesktop ? await readVault() : undefined;
 const teamCache = consumeEnv("GOMSOON_TEAM_CACHE");
 const packaged = consumeEnv("GOMSOON_APP_PACKAGED") === "1";
 const portEnv = consumeEnv("GOMSOON_PORT");
@@ -93,9 +114,26 @@ const daemon = await startDaemon({
   userIsHere: host.userIsHere,
 });
 
+// Even with no setup server the owner can inspect and discard local changes.
+let engine: Promise<ReturnType<typeof import("./shared-projects/rtc.js").createPeerEngine>> | undefined;
+const shared = startShared({
+  env: vault ? process.env : {},
+  folder: join(teamFolder || homeDir, "v2"),
+  vault: vault ?? {
+    isEncryptionAvailable: () => false,
+    encryptString() { throw new Error("Locked"); },
+    decryptString() { throw new Error("Locked"); },
+  },
+  engine: () => engine ??= import("./shared-projects/rtc.js").then(({ createPeerEngine }) => createPeerEngine()),
+  daemon: daemon.team,
+  tell: (update) => host.sharedUpdate(update),
+  notify: (title, body) => host.sharedNotify(title, body),
+});
+
 const socketPath = desktopSocketPath(homeDir);
 const runtimeInfo: DaemonRuntimeInfo = {
   pid: process.pid,
+  teamUnlocked: !!vault,
   host: daemon.host,
   port: daemon.port,
   appVersion,
@@ -119,6 +157,8 @@ const shutdown = () => {
   }, 3500);
   forceTimer.unref();
   void (async () => {
+    shared.close();
+    await engine?.then((rtc) => rtc.close()).catch(() => undefined);
     await bridge?.close().catch(() => undefined);
     await removeRuntimeInfo(homeDir, process.pid).catch(() => undefined);
     await daemon.close().catch(() => undefined);
@@ -131,6 +171,7 @@ try {
     info: runtimeInfo,
     host,
     daemon,
+    shared,
     onShutdown: shutdown,
   });
   await writeRuntimeInfo(homeDir, runtimeInfo);

@@ -4,10 +4,10 @@
  * app's page asks. The page can ask only what is listed here. It is never given
  * a saved link, and it names no path on this computer.
  */
-import { basename, join } from "node:path";
-import type { DesktopBridgeClient, RunningDaemon } from "@gomsoon/daemon";
-import { openGuest } from "@gomsoon/daemon/dist/team/guest.js";
-import { committed, TeamError } from "@gomsoon/daemon/dist/team/journal.js";
+import { join } from "node:path";
+import type { RunningDaemon } from "../index.js";
+import { openGuest } from "../team/guest.js";
+import { committed, TeamError } from "../team/journal.js";
 import { TeamRequestSchema, type TeamEvent, type TeamResponse, type TeamTyping } from "@gomsoon/protocol";
 import { teamMember, writeWhole, type FileAction, type MemberUpdate } from "./member.js";
 import { startTeam, type TeamApp, type TeamAppOptions } from "./peer.js";
@@ -27,18 +27,16 @@ export type SharedUpdate =
 export type SharedReply = { ok: true; value: unknown } | { ok: false; code: string };
 
 export interface SharedOptions extends Pick<TeamAppOptions, "env" | "folder" | "vault" | "engine"> {
-  daemon: RunningDaemon["team"] | DesktopBridgeClient["team"];
+  daemon: RunningDaemon["team"];
   tell(update: SharedUpdate): void;
   notify(title: string, body: string): void;
-  /** Asks the user where a file goes. Nothing is written when they do not say. */
-  chooseSave(name: string): Promise<string | undefined>;
   retryMs?: number;
 }
 
 export interface Shared {
   openLink(url: string): void;
   /** One call from the app's page. */
-  handle(message: unknown): Promise<SharedReply>;
+  handle(message: unknown, savePath?: string): Promise<SharedReply>;
   wake(): void;
   close(): void;
 }
@@ -72,7 +70,7 @@ const codeOf = (error: unknown) => {
 };
 
 export function startShared(options: SharedOptions): Shared {
-  const { env, folder, vault, engine, daemon, tell, notify, chooseSave, retryMs } = options;
+  const { env, folder, vault, engine, daemon, tell, notify, retryMs } = options;
   const owned = new Map<string, OwnerConnection>();
   /** Claims the user has been told about. A guest who reconnects claims again. */
   const announced = new Set<string>();
@@ -124,7 +122,7 @@ export function startShared(options: SharedOptions): Shared {
   });
   void member?.resumeAll().catch(failed);
 
-  async function carry(message: unknown): Promise<unknown> {
+  async function carry(message: unknown, savePath?: string): Promise<unknown> {
     const asked = (typeof message === "object" && message !== null ? message : {}) as Record<string, unknown>;
     const text = (name: string) => {
       const value = asked[name];
@@ -142,12 +140,6 @@ export function startShared(options: SharedOptions): Shared {
       if (value !== "download" && value !== "attachment" && value !== "heldFile") throw new TeamError("invalid");
       return value;
     };
-    /** Asks where a file goes, under the name it has. */
-    const destination = (of: FileAction, wanted: Record<string, unknown>) => {
-      const suggested = basename(String((of === "attachment" ? asked["name"] : wanted["path"]) ?? ""));
-      return chooseSave(/^\.{0,2}$/.test(suggested) ? "file" : suggested);
-    };
-
     // The owner's own files and clearing up after a share that ended need no team connection.
     switch (asked["op"]) {
       case "owner.shares":
@@ -170,7 +162,7 @@ export function startShared(options: SharedOptions): Shared {
       }
       case "owner.save": {
         const [share, of, wanted] = [text("share"), kind(), body()];
-        const chosen = await destination(of, wanted);
+        const chosen = savePath;
         if (!chosen) return { saved: false };
         // Opened after the dialog, so that what is checked is how things are now.
         const file = await daemon.owner.file(share, of, wanted);
@@ -242,7 +234,7 @@ export function startShared(options: SharedOptions): Shared {
       }
       case "save": {
         const [share, of, wanted] = [text("share"), kind(), body()];
-        const chosen = await destination(of, wanted);
+        const chosen = savePath;
         if (!chosen) return { saved: false };
         await member.save(share, of, wanted, chosen);
         return { saved: true };
@@ -308,9 +300,9 @@ export function startShared(options: SharedOptions): Shared {
       invitation = team.openLink(url) ?? null;
       tell({ type: "invitation", link: invitation });
     },
-    handle: async (message) => {
+    handle: async (message, savePath) => {
       try {
-        return { ok: true, value: (await carry(message)) ?? null };
+        return { ok: true, value: (await carry(message, savePath)) ?? null };
       } catch (error) {
         return { ok: false, code: codeOf(error) };
       }

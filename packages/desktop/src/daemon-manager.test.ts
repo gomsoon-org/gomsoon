@@ -94,3 +94,40 @@ describe("ensureDesktopDaemon (detached daemon integration)", () => {
     expect(await readRuntimeInfo(homeDir)).toBeNull();
   }, 20_000);
 });
+
+it("keeps team hosting unlocked across desktop disconnects but starts locked without the key", async () => {
+  const homeDir = makeTempDir();
+  const teamFolder = join(homeDir, "team-keys");
+  const options = { homeDir, teamFolder, appVersion: "test", isPackaged: false, port: 0, handlers: {} };
+  const teamStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (text: string) => Buffer.from(text),
+    decryptString: (bytes: Buffer) => bytes.toString(),
+  };
+  const old = process.env.GOMSOON_TEAM_SIGNALING_URL;
+  process.env.GOMSOON_TEAM_SIGNALING_URL = "ws://127.0.0.1:1";
+  try {
+    const first = await ensureDesktopDaemon({ ...options, teamStorage });
+    spawnedPids.add(first.info.pid);
+    expect(await first.shared.handle({ op: "status" })).toMatchObject({ ok: true, value:{ configured: true } });
+    first.disconnect();
+    const second = await ensureDesktopDaemon(options);
+    expect(second.info.pid).toBe(first.info.pid);
+    expect(await second.shared.handle({ op: "status" })).toMatchObject({ ok: true });
+    await stopDaemonGracefully(second);
+    spawnedPids.delete(first.info.pid);
+    const locked = await ensureDesktopDaemon(options);
+    spawnedPids.add(locked.info.pid);
+    expect(await locked.shared.handle({ op: "status" })).toMatchObject({ ok: false });
+    await stopDaemonGracefully(locked);
+    spawnedPids.delete(locked.info.pid);
+    const restored = await ensureDesktopDaemon({ ...options, teamStorage });
+    spawnedPids.add(restored.info.pid);
+    expect(await restored.shared.handle({ op: "status" })).toMatchObject({ ok: true });
+    await stopDaemonGracefully(restored);
+    spawnedPids.delete(restored.info.pid);
+  } finally {
+    if (old === undefined) delete process.env.GOMSOON_TEAM_SIGNALING_URL;
+    else process.env.GOMSOON_TEAM_SIGNALING_URL = old;
+  }
+}, 30000);
