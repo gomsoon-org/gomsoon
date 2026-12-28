@@ -119,6 +119,7 @@ export function ChatSettings({
         open={open === "model"}
         className="ws-model-panel"
         title="AI and model"
+        showDone
         reserve={leavesRoom ? 56 : 0}
         onClose={() => setOpen(null)}
       >
@@ -240,6 +241,7 @@ function Panel({
   open,
   className,
   title,
+  showDone,
   reserve,
   onClose,
   children,
@@ -247,6 +249,7 @@ function Panel({
   open: boolean;
   className: string;
   title: string;
+  showDone?: boolean;
   reserve: number;
   onClose: () => void;
   children: ReactNode;
@@ -308,9 +311,11 @@ function Panel({
         <div className="ws-panel-body">
           <div className="ws-panel-head">
             <h2>{title}</h2>
-            <button type="button" onClick={() => dialog.current?.close()}>
-              Done
-            </button>
+            {showDone && (
+              <button type="button" onClick={() => dialog.current?.close()}>
+                Done
+              </button>
+            )}
           </div>
           {children}
         </div>
