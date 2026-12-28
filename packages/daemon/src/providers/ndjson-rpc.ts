@@ -398,6 +398,7 @@ export class NdjsonProcessClient {
             provider: this.provider,
             message: msg,
             stderr: this.stderrText.trim() || undefined,
+            rpcCode: typeof errObj?.["code"] === "number" ? errObj["code"] : undefined,
           }),
         );
         return;

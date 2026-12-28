@@ -95,6 +95,12 @@ import {
 } from "../accounts/index.js";
 import { AgyQuotaError, AgyQuotaGate, runAntigravityTurn } from "./antigravity-turn.js";
 import { runMuseTurn } from "../providers/muse.js";
+import {
+  MISTRAL_VIBE_ID,
+  MISTRAL_VIBE_INSTALL_HINT,
+  MISTRAL_VIBE_NAME,
+  mapMistralVibeError,
+} from "../providers/mistral-vibe.js";
 import { agyAcpArgs, agyBaseModel, agyModelId } from "../providers/antigravity.js";
 import { stripUserRequestWrapper } from "../sessions/antigravity-scanner.js";
 import {
@@ -5700,11 +5706,24 @@ export class ChatRuntimeManager {
         }
       }
       ({ command: binaryPath, args, env } = launch);
+      const resolvedBinary = await resolveExecutablePath(binaryPath, env);
+      if (this.disposed || run.cancelled) return;
+      if (!resolvedBinary && provider === MISTRAL_VIBE_ID) {
+        throw new Error(MISTRAL_VIBE_INSTALL_HINT);
+      }
+      binaryPath = resolvedBinary ?? binaryPath;
       modeId = launch.modeId ?? input.mode;
       model = launch.model ?? model;
       if (launch.systemPromptDelivery === "prepend_first_prompt") initialPromptPrefix = launch.composedSystemPrompt;
     }
-    const label = provider === "gemini" ? "Gemini" : provider === "antigravity" ? "Antigravity" : provider;
+    const label =
+      provider === "gemini"
+        ? "Gemini"
+        : provider === "antigravity"
+          ? "Antigravity"
+          : provider === MISTRAL_VIBE_ID
+            ? MISTRAL_VIBE_NAME
+            : provider;
 
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
@@ -5727,7 +5746,7 @@ export class ChatRuntimeManager {
     let stderr = "";
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
-      if (!isBuiltinProvider(provider)) return;
+      if (!isBuiltinProvider(provider) && provider !== MISTRAL_VIBE_ID) return;
       stderr = appendRollingTail(stderr, chunk, 16_384);
     });
     child.stdin.on("error", () => undefined);
@@ -5845,7 +5864,9 @@ export class ChatRuntimeManager {
       opts?: { acpErrorCode?: number; acpErrorData?: unknown; exitCode?: number | null },
     ): Error => {
       if (provider !== "gemini") {
-        return Object.assign(new Error(message), { acpCode: opts?.acpErrorCode });
+        const mapped =
+          provider === MISTRAL_VIBE_ID ? mapMistralVibeError(opts?.acpErrorCode, message, env) : message;
+        return Object.assign(new Error(mapped), { acpCode: opts?.acpErrorCode });
       }
       const stderrJson = parseGeminiStderrJson();
       const geminiDetails: GeminiFailureDetails = {};
