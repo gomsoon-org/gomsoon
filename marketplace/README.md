@@ -34,13 +34,22 @@ Use **Report plugin** in Gomsoon or [open a report](https://github.com/gomsoon-o
 
 The bot locates the exact approved release in [history.json](history.json), even after an update. Report counts and reactions have no role. A proposed block needs a source citation and a second matching finding from a fresh review without the report or first answer. An unclear result leaves the catalog unchanged and flags the issue for maintainers. A merged block removes only the matching listing and adds the ID, commit and reason to [catalog.json](catalog.json). Other versions stay available. The site and daemon consume the catalog from `main` after merge.
 
+## Review budget
+
+All submissions, tagged releases, reports and manual runs share three model calls per Melbourne calendar day and per rolling 24 hours. The monthly ceiling is 99 calls, with at most 93 possible in a 31-day month. Unused slots do not carry over. A second assessment needs its own slot, and failed calls consume their reservations.
+
+The website reserves each call in one SQLite statement on the shared catalog Durable Object. Only timestamps and calendar buckets are stored. Missing credentials, an unavailable counter or an exhausted budget stop the model call. New tags wait for the next scheduled scan. For held submissions or reports, rerun the review workflow with the issue number after capacity returns.
+
 ## Operator setup
+
+Provision the same dedicated random `MARKET_QUOTA_KEY` as a Worker secret and a repository Actions secret. Never reuse the provider key. Keep model credentials out of old workflow runs that predate the quota gate.
+
 
 Review is **off by default**. No review requests or publication jobs run until a maintainer opts in. The checked-in catalog starts empty. Do not submit production data or enable a billable service without approval.
 
 1. Keep `main` protected with required CI and no bypass for the publisher. Keep squash merging enabled. Create the `marketplace: needs review` issue label. Keep the [marketplace checks](../.github/workflows/marketplace-checks.yml) workflow enabled.
 2. Use a dedicated [GitHub App](https://github.com/actions/create-github-app-token) installed only on this repository, with read and write access for Contents, Issues and Pull requests and read access for Checks and Commit statuses. Set repository variable `MARKET_APP_ID`. Put the private key in environment secret `MARKET_APP_PRIVATE_KEY` under `marketplace-publisher`, restricted to `main`. Do not grant administration or branch protection bypass rights.
-3. Configure a trusted HTTPS Chat Completions endpoint, including the endpoint path, in `MARKET_REVIEW_URL`, a model in `MARKET_REVIEW_MODEL` and a scoped key in Actions secret `MARKET_REVIEW_KEY`. Use a model that supports JSON object responses, image inputs and the full review size. Disable tools, network access and code execution on the model service. Set a hard budget and rate limits before enabling public submissions. Each candidate or report may invoke the service twice. Check data retention and any charges for the chosen service and Actions account.
+3. Configure a trusted HTTPS Chat Completions endpoint, including the endpoint path, in `MARKET_REVIEW_URL`, a model in `MARKET_REVIEW_MODEL` and a scoped key in Actions secret `MARKET_CAPPED_REVIEW_KEY` (leave the legacy `MARKET_REVIEW_KEY` unset). Use a model that supports JSON object responses, image inputs and the full review size. Disable tools, network access and code execution on the model service. Set a hard budget and rate limits before enabling public submissions. Each candidate or report may invoke the service twice. Check data retention and any charges for the chosen service and Actions account.
 4. Set repository variable `MARKET_ENABLED` to `true` last. Run [Marketplace review](../.github/workflows/marketplace.yml) on `main` with an issue number to reprocess a request or with an empty input to check tags. Only newly opened forms start an issue review automatically. Edited issues can be retried by maintainers after checking the edits.
 
 The read-only job handles the submitted Git objects and reviewer. A separate runner checks out the same trusted Gomsoon commit. It validates bounded decisions, comments on the issue, and proposes changes only to the two fixed JSON files on a fresh branch. The App creates a PR so normal CI runs. The publisher waits up to 15 minutes for successful `verify`, `relay-stack`, `marketplace-checks` and any other checks or statuses. It checks branch protection, the base and head commits, reviews and comments before requesting a squash merge at the exact reviewed head. It does not require GitHub's auto-merge setting.

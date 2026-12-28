@@ -273,6 +273,11 @@ test("missing checks, failures, stale heads, reviews or comments leave the PR op
 test("a reviewer receives the exact snapshot only at the configured endpoint and truncation fails closed", async t => {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, request) => {
+    if (url === "https://gomsoon.com/api/marketplace/review-slot") {
+      assert.equal(request.headers.Authorization, "Bearer quota-fixture");
+      assert.equal(request.body, "{}");
+      return Response.json({ granted: true });
+    }
     calls.push([url, request]);
     return Response.json({
       choices: [{
@@ -283,7 +288,7 @@ test("a reviewer receives the exact snapshot only at the configured endpoint and
   });
   const config = {
     MARKET_REVIEW_KEY: "fixture", MARKET_REVIEW_URL: "https://review.example.invalid/v1/chat/completions",
-    MARKET_REVIEW_MODEL: "fixture",
+    MARKET_REVIEW_MODEL: "fixture", MARKET_QUOTA_KEY: "quota-fixture",
   };
   const review = modelReviewer(config);
   const plan = await run(submission(), deps({}, review));
@@ -355,4 +360,25 @@ test("invalid Gomsoon ranges never reach review or replace an approved release",
     const plan = await run(submission(), deps({ manifest: { requirements: { gomsoon } } }));
     assert.equal(plan.action, "approve", gomsoon);
   }
+});
+
+test("all model calls including a second verdict must reserve their own slot", async t => {
+  let slots = 0, calls = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "https://gomsoon.com/api/marketplace/review-slot") {
+      slots++;
+      return slots === 1 ? Response.json({ granted:true }) : new Response(null, { status:429 });
+    }
+    calls++;
+    return Response.json({choices:[{finish_reason:"stop", message:{content:JSON.stringify(malicious({commit:first}))}}]});
+  });
+  const config = { MARKET_REVIEW_URL:"https://review.example.invalid", MARKET_REVIEW_MODEL:"fixture",
+    MARKET_REVIEW_KEY:"fixture", MARKET_QUOTA_KEY:"quota" };
+  const plan = await run(submission(), deps({},modelReviewer(config)));
+  assert.equal(plan.action,"hold");
+  assert.equal(plan.stage,"quota");
+  assert.equal(calls,1);
+  assert.equal(slots,2);
+  await assert.rejects(modelReviewer({...config, MARKET_QUOTA_KEY:undefined})({ images:{} }));
+  assert.equal(calls,1);
 });
