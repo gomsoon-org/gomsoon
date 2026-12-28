@@ -82,6 +82,7 @@ export interface ProviderCallbacks {
 export interface ProviderAdapter {
   runTurn?(prompt: ProviderPrompt, callbacks: ProviderCallbacks): Promise<void>;
   readonly id: ChatSessionProvider;
+  readonly displayName?: string;
   discoverModels(options: ProviderDiscoveryOptions): Promise<ProviderDiscoveryResult>;
   buildLaunchSpec(options: BuildProviderLaunchOptions): ProviderLaunchSpec;
   dispose?(): Promise<void>;

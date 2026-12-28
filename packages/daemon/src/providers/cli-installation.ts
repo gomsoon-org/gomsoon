@@ -7,6 +7,7 @@ import { valid } from "semver";
 import type { DaemonConfig } from "@gomsoon/protocol";
 import type { Agent, Installation } from "./cli-updates.js";
 import { createProviderEnv, resolveExecutablePath, resolveProviderCommand } from "./launch-config.js";
+import { MISTRAL_VIBE_ID, withLocalBin } from "./mistral-vibe.js";
 
 const execute = promisify(execFile);
 // An executable name alone is ambiguous (for example, multiple packages provide goose).
@@ -16,6 +17,7 @@ const brewPackages = new Map<string, string[]>([
   ["antigravity", ["antigravity-cli"]],
   ["gemini", ["gemini-cli"]],
   ["muse", ["muse-code"]],
+  ["mistral-vibe", ["mistral-vibe"]],
   ["grok", ["grok-build"]],
   ["goose", ["block-goose-cli"]],
   ["cursor", ["cursor-cli"]],
@@ -48,7 +50,15 @@ export async function inspectCli(
     ? { binary: agent.binary, prefixArgs: [] }
     : resolveProviderCommand(agent.provider, config);
   if (prefixArgs.length) return "This command uses a custom launcher.";
-  const env = catalog ? baseEnv : createProviderEnv(agent.provider, config, { baseEnv });
+  const rawEnv = catalog ? baseEnv : createProviderEnv(agent.provider, config, { baseEnv });
+  const env =
+    agent.provider === MISTRAL_VIBE_ID
+      ? withLocalBin(
+          Object.fromEntries(
+            Object.entries(rawEnv).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+          ),
+        )
+      : rawEnv;
   const file = await resolveExecutablePath(binary, env);
   if (!file) return null;
   const identity = await realpath(file);

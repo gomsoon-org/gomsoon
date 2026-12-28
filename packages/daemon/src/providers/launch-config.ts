@@ -18,6 +18,7 @@ export const DEFAULT_PROVIDER_BINARIES: Readonly<Record<ChatSessionProvider, str
   gemini: "gemini",
   antigravity: "agy",
   muse: "muse",
+  "mistral-vibe": "vibe-acp",
 };
 
 // Parent session identifiers that must not leak into spawned provider CLIs.

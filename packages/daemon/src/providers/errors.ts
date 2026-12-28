@@ -10,6 +10,7 @@ export interface ProviderAdapterErrorOptions {
   message: string;
   exitCode?: number | null;
   stderr?: string;
+  rpcCode?: number;
   cause?: unknown;
 }
 
@@ -18,6 +19,7 @@ export class ProviderAdapterError extends Error {
   readonly provider: ChatSessionProvider;
   readonly exitCode: number | null | undefined;
   readonly stderr: string | undefined;
+  readonly rpcCode: number | undefined;
 
   constructor(options: ProviderAdapterErrorOptions) {
     super(options.message, options.cause !== undefined ? { cause: options.cause } : undefined);
@@ -26,6 +28,7 @@ export class ProviderAdapterError extends Error {
     this.provider = options.provider;
     this.exitCode = options.exitCode;
     this.stderr = options.stderr;
+    this.rpcCode = options.rpcCode;
   }
 
   toStatusError(): ProviderStatusError {
