@@ -20,11 +20,11 @@
 </p>
 
 <p align="center">
-  <strong>Go to bed. The work goes on.</strong>
+  <strong>One project. Separate logins.</strong>
 </p>
 
 <p align="center">
-  Run Claude Code, Codex, Antigravity, and Gemini CLI side by side on your Mac. When you hit a quota limit, Gomsoon tries your next account or waits for the reset. You can follow the chat and approve commands from your Android phone.
+  Run Claude Code, Codex, Antigravity and Gemini CLI on your Mac. Set account priorities for each project, review changes from Android and try shared projects with a teammate.
 </p>
 
 <p align="center">
@@ -32,30 +32,35 @@
   <a href="https://gomsoon.com/download/#android">Android APK</a> ·
   <a href="https://github.com/gomsoon-org/gomsoon/releases/latest">GitHub Releases</a> ·
   <a href="https://gomsoon.com/">Website</a> ·
+  <a href="https://gomsoon.com/docs/">Docs</a> ·
   <a href="https://gomsoon.com/features/">Features</a>
 </p>
 
-<p align="center">
-  <img src="packages/website/src/assets/screens/d-seat.webp" alt="Gomsoon desktop app showing a Claude Code chat that switched from the Work account to the Personal account at a quota limit, next to a workspace diff" width="100%">
-</p>
+## Share a project between Macs · Experimental
 
-## What Gomsoon does
+Invite a teammate to read the project history and continue a shared chat. Each person can run Codex with their own sign-in. Tasks run in separate Linux environments on the host Mac. If changes conflict, review them together before applying them.
+
+Both Macs need a configured signaling server and a direct connection. Keep the host awake and online. **Only use a trusted host. Its administrator can access your sign-in.** Review files, past chats, attachments and command output before inviting anyone.
+
+[Set up a shared project](https://gomsoon.com/docs/shared-projects/)
+
+## Make the most of every account
+
+For private chats, set the order for each provider in **Settings → Providers & Accounts**. Override it for a repository or workspace. If one account reaches its limit, Gomsoon tries the next. When all usable accounts run out, it waits for the earliest reset and resumes. You can turn switching and waiting off separately.
+
+Open **Usage** to pin limits and compare history. If recent readings suggest you’ll run out before reset, Gomsoon estimates how long you have left. Changing the display order here leaves routing unchanged.
+
+![Claude Code accounts in priority order with Work on cooldown and Personal active](packages/website/src/assets/screens/d-accounts.webp)
+
+Antigravity can start a new session with recent context and partial progress. If the selected model is unavailable, the task can stop. [Account order](https://gomsoon.com/docs/accounts/) · [Usage history](https://gomsoon.com/docs/usage/)
+
+## Work across agents and devices
+
+Ask one agent to have another review a diff. The result comes back to the original chat. To hand off an idle project chat, send `/handoff`. The new chat keeps the checkout and gets a numbered title.
+
+![An agent reports back to the chat that started it](packages/website/src/assets/screens/d-agents.webp)
 
 <table>
-  <tr>
-    <td width="45%" valign="middle">
-      <h3>Accounts and quota limits</h3>
-      <p>
-        Set the account order for each provider. You can override that order for a repository or workspace. If an account hits its limit or its login expires, Gomsoon tries the next one. If all usable accounts are out of quota, Gomsoon waits for the earliest reset and resumes the chat.
-      </p>
-      <p>
-        You can disable switching or waiting for each provider. For Antigravity, you can add personal Google accounts alongside your default <code>agy</code> login. Switching accounts in Antigravity starts a new session with your recent messages and work in progress. If the next account lacks your chosen model, Gomsoon stops the turn and tells you why without changing models.
-      </p>
-    </td>
-    <td width="55%" align="center">
-      <img src="packages/website/src/assets/screens/d-accounts.webp" alt="Providers and Accounts settings showing three Claude Code accounts in priority order: Work on cooldown, Personal active, and Studio ready" width="100%">
-    </td>
-  </tr>
   <tr>
     <td width="45%" valign="middle">
       <h3>A folder for every branch</h3>
@@ -100,7 +105,9 @@
   </tr>
 </table>
 
-### Also included
+### Manage active work
+
+- Use **Steer** to redirect a running task or **Queue** to save a follow-up. Archive completed chats and reopen them from **Show archived**.
 
 - Read uncommitted or full-branch diffs and use a PTY terminal in the same view as the chat. Terminals keep running when you move between Mac and Android.
 - Attach files and images in the composer. Pick the AI, its model and effort in one panel, and switch to another AI in the middle of a chat: it gets the conversation so far.
@@ -109,7 +116,7 @@
 - Check the sidebar for **Running**, **Waiting** (background work or quota), **Needs you** (approval or a likely question), and **Failed**. Opening a **Done** chat clears its unread result across connected devices. Chats you have read or stopped show **Idle**.
 - Get notifications on macOS and paired Android phones when an agent fails, waits for permission, finishes (optional), or calls `notify_user`.
 - Import open sessions from Claude Code, Codex, and Antigravity in one step and continue them under their project folders.
-- Press `Command+K` to find chats, actions, and settings. Pinned chats and project order stay synced between Mac and Android.
+- Press `Command+K` to find projects, chats, messages, actions and settings. Pinned chats and project order stay synced between Mac and Android.
 
 See [gomsoon.com/features](https://gomsoon.com/features/) for the full list and [gomsoon.com/faq](https://gomsoon.com/faq/) for common questions.
 
@@ -192,6 +199,7 @@ pnpm test
 
 ## Documentation
 
+- [User guides and troubleshooting](https://gomsoon.com/docs/)
 - [v0.1 spec](docs/SPEC.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Writing a plugin](packages/plugin-sdk/README.md)

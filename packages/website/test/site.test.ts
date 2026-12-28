@@ -82,3 +82,23 @@ describe("the built site", () => {
     }
   });
 });
+
+describe("homepage and documentation", () => {
+  test("identifies the experimental feature and links setup and private account guides", () => {
+    const home = read("index.html");
+    expect(home).toContain("Experimental");
+    expect(home).toContain("signaling server");
+    expect(home).toContain('href="/docs/shared-projects/"');
+    expect(home).toContain('href="/docs/accounts/"');
+    expect(home).not.toContain("Go to bed");
+    expect(read("docs/shared-projects/index.html")).toContain("administrator can access this sign-in");
+  });
+
+  test("every guide is reachable from the documentation menu", () => {
+    const menu = read("docs/index.html");
+    for (const file of pages.filter(path => path.startsWith("docs/"))) {
+      expect(menu).toContain(`href="/${file.replace(/index\.html$/, "")}"`);
+    }
+    expect(read("llms.txt")).toContain("https://gomsoon.com/docs/");
+  });
+});

@@ -12,6 +12,8 @@ export const FEATURES: Feature[] = [
     title: "Accounts and limits",
     text: "Add accounts for Claude Code, Codex, Antigravity or Gemini CLI and choose their order. When one runs out of quota, the chat continues on the next.",
     points: [
+      "Set a different order for each workspace. Worktrees share their repository’s order.",
+      "Pin limits to the sidebar and check Usage history for a forecast when recent readings show you may run out before reset.",
       "An expired sign-in moves the chat on too.",
       "When every account is used up, the chat waits for the first reset and then continues.",
       "You can turn off switching or waiting for each provider.",
@@ -28,7 +30,7 @@ export const FEATURES: Feature[] = [
       "Answer permission requests, read diffs and use a terminal.",
       "Schedules, worktrees and plugins work from the phone as well.",
       "Accounts, API keys and pairing stay on the Mac.",
-      "The phone does not get notifications yet.",
+      "Opt in to notifications on supported Android phones. Tap an alert to open its chat.",
     ],
   },
   {
@@ -45,10 +47,10 @@ export const FEATURES: Feature[] = [
   {
     id: "agents",
     title: "Agents that start agents",
-    text: "Every agent gets tools to start and follow other agents, even on another provider. It hears back when one finishes, fails or needs an answer.",
+    text: "In private chats, agents get tools to start and follow other agents, even on another provider. It hears back when one finishes, fails or needs an answer.",
     points: [
-      "A new agent gets the same access mode as the one that started it, or a stricter one. Only Codex runs Auto mode in a sandbox, so a Codex chat in Auto can start an agent that has none.",
-      "In a chat that asks first, you approve each change these tools make.",
+      "A new agent gets the same access mode as the one that started it, or a stricter one. Agent tools run outside the Codex sandbox.",
+      "In Codex, Gomsoon asks before these tools make changes unless the chat has Full access.",
       "In the same workspace, the sidebar shows the new chat under the one that started it.",
       "You can turn the tools off.",
     ],
@@ -79,6 +81,7 @@ export const FEATURES: Feature[] = [
     title: "Switch AI in the middle of a chat",
     text: "Pick another AI under the message box and keep going. It gets the conversation so far.",
     points: [
+      "Steer a running task or queue the next request. Use /handoff in an idle, independent project chat to start a new chat in the same checkout.",
       "Choose the AI, its model and the effort in one panel.",
       "Switch while a reply is running, and the next message goes to the new AI.",
       "A new chat starts with the model you used last.",
@@ -86,7 +89,7 @@ export const FEATURES: Feature[] = [
   },
   {
     id: "notifications",
-    title: "Notifications on the Mac",
+    title: "Notifications on Mac and Android",
     text: "The Mac tells you when an agent fails or waits for permission. Pick the notification to open its chat.",
     points: [
       "You can add one for finished work.",
@@ -107,7 +110,7 @@ export const FEATURES: Feature[] = [
   {
     id: "find",
     title: "Finding things",
-    text: "Press Command K to find a chat by its title, run an action or open a setting.",
+    text: "Press Command K to find projects, chats and messages, run an action or open a setting.",
     points: [
       "Pin the chats you use most, and put projects in your own order.",
       "The sidebar has the same order on the Mac and the phone.",

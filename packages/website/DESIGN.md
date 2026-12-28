@@ -1,6 +1,6 @@
 ---
 name: Gomsoon
-description: A paper-cut forest under a bear moon, from night to morning.
+description: Indigo surfaces, moon-yellow actions and the Gomsoon bear.
 colors:
   moon: "#ffd58a"
   bear: "#e9b14f"
@@ -115,20 +115,9 @@ components:
 
 ## Overview
 
-**Creative North Star: "The Forest Night Watch"**
+The homepage and documentation use the dark palette throughout. The homepage pairs an invitation with an arched example roster, then shows real product screens. Use gold for actions and emphasis. Docs use a left topic list with a gold active item, a single reading column and indigo notes. Below 821px, put the topic list in a disclosure above the article.
 
-The site is a forest made of flat cut paper. A full moon with the Gomsoon bear in it hangs behind four ridges of pine trees, and the sky moves from night toward morning. The scene carries the brand, so the interface on top of it stays plain: large type, one pill button, thin rules and real screens of the app.
-
-Every page opens in the forest at night and lands on warm sand, where the reading happens. The homepage stretches that change across its full length, through indigo, plum, berry, ember and amber. The other pages make it in one step, with a short night band and a hill in the color of the page below.
-
-Motion belongs to the landscape. Ridges drift at different speeds and the moon and sun travel with the scroll. All of it stops when the visitor asks for reduced motion.
-
-**Key Characteristics:**
-- Flat ridges and trees, drawn from one shared set of shapes.
-- Night at the top of every page, sand under long text.
-- One typeface, bold and tight in headings.
-- Moon-yellow pills on the night, ink pills on the morning.
-- Real app screens as the only pictures besides the scene.
+Use Bricolage Grotesque headings, system body text and compact monospaced labels on the homepage. Reserve Georgia for the example roster. The primary homepage action has an 8px radius. The remaining sections below describe the illustrated secondary pages.
 
 ## Colors
 
@@ -188,7 +177,7 @@ Content sits in one centered column, at most 1200px wide, with a 1.25rem gutter 
 
 A section that pairs text with an app screen uses two columns with a 4rem gap, and the screen gets the larger share (about 1 to 1.4). Long lists on inner pages use a narrow column for the name or date and a wide one for the text. Sections have generous space that grows with the window, while rows inside a list stay close and are divided by thin rules.
 
-At 820px and below, every pair becomes one column with the text first. The header keeps the logo and Download, and moves the other links into a menu. Landscape app screens switch to the phone version where one exists. Two phone screens side by side become a row that scrolls sideways and snaps. At 360px and below, the header shows the bear without the name.
+At 820px and below, every pair becomes one column with the text first. The header keeps the logo, Docs and Download, and moves the other links into a menu. Landscape app screens switch to the phone version where one exists. Two phone screens side by side become a row that scrolls sideways and snaps. At 360px and below, the header shows the bear without the name.
 
 ### Named Rules
 **The Hill Between Rule.** Where the ground changes from sky to a flat color, or from amber to sand, a hill in the next color forms the edge. Between two sections on the same ground, use space or a thin rule.
@@ -239,13 +228,10 @@ Real screens of the app with a sample project. Landscape screens have no frame. 
 ### Night Band
 The top of every inner page: evening sky, the two nearest ridges, a page title, a lede, and a hill in the color of what follows.
 
-### Bear Moon
-The bear in gold on a moon-yellow circle, filling 68 percent of its width, partly hidden by the far ridge. On the homepage it sets behind the ridges on the first scroll, and the bear returns in a paler sun that rises at the end. The ridges drift by up to 110px, the far one most and the nearest not at all. This movement follows the scroll position and has no timing of its own. With reduced motion, or where scroll animation is not supported, the scene stands still and complete.
-
 ## Do's and Don'ts
 
 ### Do:
-- **Do** open every page in the forest at night, and put long text on sand.
+- **Do** open illustrated secondary pages in the forest, and put long text on sand.
 - **Do** match the button to the ground: moon yellow on night, ink on sand and amber.
 - **Do** reuse the shared ridges, the hill edge and the bear mark for new scenes.
 - **Do** make nearer ridges darker than the ones behind them.

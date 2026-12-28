@@ -1,0 +1,84 @@
+---
+import Base from "../../layouts/Base.astro";
+import { guides, guidePath } from "../../data/guides";
+import { REPO } from "../../data/site";
+
+export function getStaticPaths() {
+  return guides.map(({slug}, index) => ({params: {slug: slug || undefined}, props: {index}}));
+}
+const { index } = Astro.props;
+const guide = guides[index]!;
+const next = guides[index + 1];
+const previous = guides[index - 1];
+const data = [{"@type":"TechArticle", headline:guide.title, description:guide.intro}];
+---
+<Base title={`${guide.title} | Gomsoon Docs`} description={guide.intro} data={data}>
+  <div class="docs">
+    <div class="wrap layout">
+      <nav aria-label="Documentation">
+        {(["details", "div"] as const).map(Container => (
+          <Container class={Container === "div" ? "desktop" : "mobile"}>
+            {Container === "details" && <summary>Docs menu</summary>}
+          <div class="topics">
+            <strong>Documentation</strong>
+            {guides.map(({group, title, slug}, i) => <>
+              {group !== guides[i-1]?.group && <h2>{group}</h2>}
+              <a href={guidePath(slug)} aria-current={index === i ? "page" : undefined}>{title}</a>
+            </>)}
+          </div>
+          </Container>
+        ))}
+      </nav>
+      <article>
+        <small><a href="/docs/">Docs</a>　 /　 {guide.group}</small>
+        <h1>{guide.title}</h1>
+        <p>{guide.intro}</p>
+        {index === 0 && <a href="/download/">Download Gomsoon →</a>}
+        {guide.sections.map(({title, steps, note}, i) => <section id={`step-${i+1}`}>
+          <h2>{title}</h2>
+          <ol>{steps.map(step => <li>{step}</li>)}</ol>
+          {note && <aside>{note}</aside>}
+        </section>)}
+        {guide.slug === "plugins" && <a href={`${REPO}/tree/main/packages/plugin-sdk`}>Write your own plugin →</a>}
+        {guide.slug === "help" && <a href={`${REPO}/issues`}>Report a problem →</a>}
+        <footer>
+          {previous && <a href={guidePath(previous.slug)}>← {previous.title}</a>}
+          {next && <a href={guidePath(next.slug)}>{next.title} →</a>}
+        </footer>
+      </article>
+    </div>
+  </div>
+</Base>
+<style>
+  .docs {background:var(--night);color:var(--pale);padding:5.6rem 0 4rem;min-height:100vh}
+  .layout {display:grid;grid-template-columns:235px minmax(0,760px);gap:5vw;justify-content:center;border-top:1px solid #ffffff30;padding-top:3rem}
+  .topics {display:grid;gap:.15rem}
+  strong {font-size:1.4rem}
+  nav h2,small {font:600 .85rem/1.5 system-ui;color:var(--moon);letter-spacing:.05em}
+  nav h2 {margin-top:1rem;text-transform:uppercase}
+  nav a {text-decoration:none;font:1rem/1.5 system-ui;padding:.3rem .5rem;margin-left:-.5rem;border-radius:.3rem}
+  nav a:hover {text-decoration:underline}
+  [aria-current] {background:var(--moon);color:var(--ink)}
+  h1 {font-size:clamp(2.3rem,5vw,3.4rem);margin:1rem 0}
+  article {font:1.1rem/1.6 system-ui;overflow-wrap:anywhere}
+  article :is(h1,h2) {font-family:"Bricolage Grotesque",sans-serif}
+  article h2 {font-size:clamp(1.5rem,3vw,2rem);margin:2rem 0 1rem}
+  article a,li::marker {color:var(--moon)}
+  p {font-size:1.15em;margin-bottom:1rem}
+  ol {padding-left:1.5rem}
+  li {padding:.35rem 0 .35rem .3rem}
+  aside {background:var(--indigo);border-left:4px solid var(--moon);padding:1rem 1.3rem;margin:1.4rem 0}
+  footer {border-top:1px solid #ffffff40;padding-top:1.5rem;margin-top:3rem;display:flex;flex-wrap:wrap;gap:1rem;justify-content:space-between}
+  summary {cursor:pointer;color:var(--moon)}
+  @media(min-width:821px) {
+    nav {position:sticky;top:1rem;align-self:start;max-height:calc(100vh - 2rem);overflow:auto;padding:0 .65rem 1rem}
+    details {display:none}
+  }
+  @media(max-width:820px){
+    .desktop {display:none}
+    .layout {display:block;padding-top:1rem}
+    nav {margin-bottom:1.5rem}
+    .topics {padding:.8rem}
+    article {font-size:1rem}
+  }
+</style>

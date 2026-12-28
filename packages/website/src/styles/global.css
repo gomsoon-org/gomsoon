@@ -150,6 +150,7 @@ dd {
   position: relative;
 }
 .menu summary {
+  white-space: nowrap;
   padding: 0.35rem 0;
   cursor: pointer;
 }
@@ -231,7 +232,8 @@ dd {
 
 @media (max-width: 820px) {
   .site nav {
-    gap: 1.1rem;
+    gap: clamp(.55rem, 2.5vw, 1.1rem);
+    font-size: 1rem;
   }
   .site .wide {
     display: none;
