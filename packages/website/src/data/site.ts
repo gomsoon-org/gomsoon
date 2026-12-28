@@ -13,6 +13,17 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.81",
+    date: "2026-12-29",
+    summary: "Persist unsent prompt drafts across restarts, show live thoughts and plans in the chat timeline, and share home with extra Antigravity logins.",
+    changes: [
+      "Share the user home directory with additional Antigravity account logins.",
+      "Keep unsent prompt drafts across app restarts and give composer siblings unique React keys.",
+      "Display live status banners, thoughts, and plans directly in the chat timeline.",
+      "Integrate GitHub Copilot and Mistral Vibe providers over ACP.",
+    ],
+  },
+  {
     version: "0.1.61",
     date: "2026-12-28",
     summary: "Check the identity of shared worktrees before reusing an approval.",
