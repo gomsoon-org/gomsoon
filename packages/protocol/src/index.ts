@@ -1776,3 +1776,4 @@ export const UsageSnapshotSchema = z.object({
 });
 export type UsageSnapshot = z.infer<typeof UsageSnapshotSchema>;
 export * from "./search.js";
+export * from "./agent-catalog.js";

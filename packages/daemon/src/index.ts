@@ -1697,6 +1697,18 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     return { status: 405, body: { error: "method_not_allowed" } };
   };
 
+  const agentCatalog = async (method: string, body: unknown) => {
+    if (method === "POST") {
+      const result = customAgents.changeCatalog(body, providerRegistry);
+      if (result.status !== 200)
+        return { status: result.status, body: { error: "invalid_catalog_change", message: result.message } };
+      if (!result.agent.enabled) await chatRuntime.stopProvider(result.agent.id);
+    } else if (method !== "GET") {
+      return { status: 405, body: { error: "method_not_allowed" } };
+    }
+    return { status: 200, body: { agents: await customAgents.catalog(providerRegistry) } };
+  };
+
   const handleRemoteRpc = async (
     deviceId: string,
     method: string,
@@ -1705,6 +1717,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   ): Promise<{ status: number; body: unknown }> => {
     const url = new URL(rawPath, "http://127.0.0.1");
     const pathname = url.pathname;
+
+    if (pathname === "/api/agent-catalog") {
+      if (!pairingStore.hasDevice(deviceId)) return { status: 403, body: { error: "forbidden" } };
+      return agentCatalog(method, body);
+    }
 
     // Config, secrets, agent profiles, provider accounts, and relay/pairing admin stay on the Mac.
     if (
@@ -3031,6 +3048,16 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
       const updated = await upsertWorkspace(parsed.data);
       sendJson(req, res, 200, updated);
+      return;
+    }
+
+    if (pathname === "/api/agent-catalog") {
+      if (method === "POST" && !isExactJsonContentType(req.headers["content-type"])) {
+        sendJson(req, res, 415, { error: "expected_json" });
+        return;
+      }
+      const result = await agentCatalog(method, method === "POST" ? await readJsonBody(req) : undefined);
+      sendJson(req, res, result.status, result.body);
       return;
     }
 

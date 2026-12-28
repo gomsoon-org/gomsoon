@@ -1,5 +1,6 @@
-import { ProviderCatalogSnapshotSchema } from "@gomsoon/protocol";
+import { CatalogStatusSchema, ProviderCatalogSnapshotSchema } from "@gomsoon/protocol";
 import type {
+  CatalogStatus,
   UsageAccount,
   FolderListing, PromptSuggestion,
   NotificationDelivery,
@@ -331,6 +332,25 @@ async function requestProviders(path: string, init?: RequestInit): Promise<Provi
 
 export function fetchProviderCatalogs(): Promise<ProviderCatalogSnapshot[]> {
   return requestProviders("/api/providers");
+}
+
+async function requestAgentCatalog(init?: RequestInit): Promise<CatalogStatus[]> {
+  const { agents } = await requestJson<{ agents: unknown[] }>("/api/agent-catalog", init);
+  return agents.flatMap((entry) => {
+    const parsed = CatalogStatusSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+export function fetchAgentCatalog(): Promise<CatalogStatus[]> {
+  return requestAgentCatalog();
+}
+
+export function updateAgentCatalog(id: string, enabled?: boolean): Promise<CatalogStatus[]> {
+  return requestAgentCatalog({
+    method: "POST",
+    body: JSON.stringify({ id, enabled }),
+  });
 }
 
 async function requestCustomAgents(init?: RequestInit): Promise<CustomAgent[]> {

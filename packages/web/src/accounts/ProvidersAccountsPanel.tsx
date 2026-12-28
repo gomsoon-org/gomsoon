@@ -63,6 +63,9 @@ const LOGIN_MODE_LABELS: Record<OAuthLoginMode, string> = {
 /** Resolves to whether the daemon accepted the action. */
 type Result = Promise<boolean>;
 
+type AgentTab = { selected: boolean; content: ReactNode; onSelect: () => void };
+type TabId = ProviderId | "custom" | "catalog";
+
 export interface ProvidersAccountsPanelProps {
   accountsState: AccountsState;
   onboardingSessions: readonly AccountOnboardingSession[];
@@ -82,7 +85,8 @@ export interface ProvidersAccountsPanelProps {
   onCliOpenChange: (open: boolean) => void;
   onSelectProvider: (provider: ProviderId) => void;
   /** The tab for the user's own agents. Never shown away from this Mac. */
-  custom?: { selected: boolean; content: ReactNode; onSelect: () => void };
+  custom?: AgentTab;
+  catalog?: AgentTab;
   onUpdatePolicy: (provider: ProviderId, patch: Partial<ProviderAccountPolicy>) => Result;
   onReorder: (provider: ProviderId, orderedIds: string[]) => Result;
   onToggleEnabled: (provider: ProviderId, accountId: string, enabled: boolean) => Result;
@@ -162,12 +166,25 @@ export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
     </div>
   );
 
-  if (props.custom?.selected && props.unavailableReason === null) {
+  if (props.catalog?.selected && props.unavailableReason !== null) {
+    return (
+      <>
+        {props.catalog.content}
+        <button type="button" className="gm-ghost-btn" onClick={() => props.onSelectProvider(activeProvider)}>
+          Provider settings
+        </button>
+      </>
+    );
+  }
+
+  const extraTab = props.catalog?.selected ? "catalog"
+    : props.custom?.selected && props.unavailableReason === null ? "custom" : null;
+  if (extraTab) {
     return (
       <div>
         <ProviderTabs {...props} />
-        <div role="tabpanel" id="pa-tabpanel" aria-labelledby="pa-tab-custom">
-          {props.custom.content}
+        <div role="tabpanel" id="pa-tabpanel" aria-labelledby={`pa-tab-${extraTab}`}>
+          {props[extraTab]?.content}
         </div>
       </div>
     );
@@ -363,14 +380,18 @@ function ProviderTabs({
   nowMs,
   onSelectProvider,
   custom,
+  catalog,
 }: ProvidersAccountsPanelProps) {
-  const tabRefs = useRef<Partial<Record<ProviderId | "custom", HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
   const own = unavailableReason === null ? custom : undefined;
-  const ids: (ProviderId | "custom")[] = own ? [...CHAT_PROVIDER_IDS, "custom"] : [...CHAT_PROVIDER_IDS];
-  const selectedId = own?.selected ? "custom" : activeProvider;
+  const ids: TabId[] = [...CHAT_PROVIDER_IDS];
+  if (own) ids.push("custom");
+  if (catalog) ids.push("catalog");
+  const selectedId = catalog?.selected ? "catalog" : own?.selected ? "custom" : activeProvider;
 
-  const select = (id: ProviderId | "custom") => {
+  const select = (id: TabId) => {
     if (id === "custom") own?.onSelect();
+    else if (id === "catalog") catalog?.onSelect();
     else onSelectProvider(id);
   };
 
@@ -430,23 +451,26 @@ function ProviderTabs({
           </button>
         );
       })}
-      {own && (
-        <button
-          ref={(node) => {
-            tabRefs.current.custom = node;
-          }}
-          type="button"
-          role="tab"
-          id="pa-tab-custom"
-          aria-selected={own.selected}
-          aria-controls="pa-tabpanel"
-          tabIndex={own.selected ? 0 : -1}
-          className="pa-tab"
-          onClick={own.onSelect}
-        >
-          <span>Custom</span>
-        </button>
-      )}
+      {(["custom", "catalog"] as const).map((id) => {
+        const tab = id === "custom" ? own : catalog;
+        if (!tab) return null;
+        return (
+          <button
+            key={id}
+            ref={(node) => { tabRefs.current[id] = node; }}
+            type="button"
+            role="tab"
+            id={`pa-tab-${id}`}
+            aria-selected={selectedId === id}
+            aria-controls="pa-tabpanel"
+            tabIndex={selectedId === id ? 0 : -1}
+            className="pa-tab"
+            onClick={tab.onSelect}
+          >
+            <span>{id === "custom" ? "Custom" : "Catalog"}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }

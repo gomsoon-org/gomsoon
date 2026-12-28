@@ -36,6 +36,7 @@ import {
 import { providerName } from "../lib/provider-labels";
 import { catalogProviders } from "../lib/providers";
 import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
+import { AgentCatalogPanel } from "./AgentCatalogPanel";
 import { CustomAgentsPanel } from "./CustomAgentsPanel";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { LoginItemRow } from "./LoginItemRow";
@@ -171,10 +172,12 @@ export function SettingsScreen({
     jumpTarget || (nativeMobile && !getActiveRemoteHost()) ? "detail" : "list",
   );
   const [activeProvider, setActiveProvider] = useState<ProviderId>("claude");
-  const [customTab, setCustomTab] = useState(false);
+  const [agentTab, setAgentTab] = useState<"custom" | "catalog" | null>(
+    getActiveRemoteHost() ? "catalog" : null,
+  );
   const [cliOpen, setCliOpen] = useState(false);
   // The accounts store only ever holds this machine's accounts, so never show it as a remote host's.
-  const remoteHost = getActiveRemoteHost();
+  const remoteHost = useSyncExternalStore(subscribeRemoteHost, getActiveRemoteHost, getActiveRemoteHost);
   // Each device has its own notifications: a Mac's are set on that Mac, a paired phone's here.
   const phone = remoteHost ? thisPhone : null;
   const noNotifications = !phone && (remoteHost !== null || nativeMobile);
@@ -443,6 +446,7 @@ export function SettingsScreen({
         first = false;
         return;
       }
+      setAgentTab(host ? "catalog" : null);
       if (host) {
         resetLocalConfigFormState();
       } else {
@@ -512,8 +516,8 @@ export function SettingsScreen({
       setSection(target.section);
       setMobilePane("detail");
       if (target.providerId) setActiveProvider(target.providerId);
-      // Search results and jumps all point at controls outside the Custom tab.
-      if (target.providerId || target.controlId) setCustomTab(false);
+      // Search results and jumps all point at controls outside the Custom and Catalog tabs.
+      if (target.providerId || target.controlId) setAgentTab(null);
       if (!target.controlId) return;
       if (isCliControl(target.controlId)) setCliOpen(true);
       // Revealed by an effect, once the section, tab, and disclosure above are in the DOM.
@@ -1350,8 +1354,13 @@ export function SettingsScreen({
           </div>
         )}
 
-        {loading ? (
+        {loading && !(section === "providers" && agentTab === "catalog" && (remoteHost || !nativeMobile)) ? (
           <div className="gm-setting-stack" aria-busy="true" aria-label="Loading settings">
+            {section === "providers" && !nativeMobile && (
+              <button type="button" className="gm-ghost-btn" onClick={() => setAgentTab("catalog")}>
+                Catalog
+              </button>
+            )}
             <div className="gm-skeleton-row" />
             <div className="gm-skeleton-row" />
             <div className="gm-skeleton-row" />
@@ -1443,13 +1452,25 @@ export function SettingsScreen({
                 unavailableReason={accountsUnavailableReason}
                 activeProvider={activeProvider}
                 onSelectProvider={(provider) => {
-                  setCustomTab(false);
+                  setAgentTab(null);
                   setActiveProvider(provider);
                 }}
                 custom={{
-                  selected: customTab,
+                  selected: agentTab === "custom",
                   content: <CustomAgentsPanel onChanged={refreshProviderList} />,
-                  onSelect: () => setCustomTab(true),
+                  onSelect: () => setAgentTab("custom"),
+                }}
+                catalog={nativeMobile && !remoteHost ? undefined : {
+                  selected: agentTab === "catalog",
+                  content: (
+                    <AgentCatalogPanel
+                      key={catalogHost ?? "local"}
+                      hostId={catalogHost}
+                      hostName={remoteHost?.hostName ?? "This Mac"}
+                      onChanged={refreshProviderList}
+                    />
+                  ),
+                  onSelect: () => setAgentTab("catalog"),
                 }}
                 highlightedControlId={highlightedControlId}
                 cliSettingsNode={renderCliSettings(activeProvider)}

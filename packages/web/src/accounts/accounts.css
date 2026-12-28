@@ -9,13 +9,17 @@
   scrollbar-width: none;
 }
 
+.pa-tabs:has(#pa-tab-catalog) {
+  flex-wrap: wrap;
+}
+
 .pa-tab {
   position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 10px;
   border: none;
   border-radius: 6px 6px 0 0;
   background: transparent;

@@ -253,3 +253,28 @@ describe("resuming a chat after a command change", () => {
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("agent catalog", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("drops malformed paired-host statuses without losing valid entries", async () => {
+    const { fetchAgentCatalog } = await import("./api");
+    const valid = { id: "cursor", provider: "acp-1", enabled: true, available: false, builtin: false };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ agents: [null, valid] })));
+    expect(await fetchAgentCatalog()).toEqual([valid]);
+  });
+
+  it("sends only a catalog id and an optional enabled flag", async () => {
+    const { fetchAgentCatalog, updateAgentCatalog } = await import("./api");
+    const fetch = vi.fn().mockImplementation(() => Response.json({ agents: [] }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await fetchAgentCatalog()).toEqual([]);
+    await updateAgentCatalog("cursor");
+    await updateAgentCatalog("cursor", false);
+    expect(fetch.mock.calls.map(([url, init]) => [url, init.method ?? "GET", init.body])).toEqual([
+      ["/api/agent-catalog", "GET", undefined],
+      ["/api/agent-catalog", "POST", '{"id":"cursor"}'],
+      ["/api/agent-catalog", "POST", '{"id":"cursor","enabled":false}'],
+    ]);
+  });
+});
