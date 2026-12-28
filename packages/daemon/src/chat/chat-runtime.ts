@@ -1,4 +1,4 @@
-import { acpUsage, claudeUsage, codexUsage, supportsAgyWindow } from "./context.js";
+import { acpUsage, claudeUsage, codexUsage, ContextDefaultSchema, supportsAgyWindow, type ContextDefault } from "./context.js";
 import { legacyHandoff, nextChatTitle, transferPrefix } from "./handoff.js";
 import { applyRewind, journal, prepareRewind, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
 import { asksForReply } from "./reply-status.js";
@@ -1181,7 +1181,8 @@ export class ChatRuntimeManager {
         const defaults: unknown = JSON.parse(limits);
         if (isRecord(defaults)) {
           for (const [key, value] of Object.entries(defaults)) {
-            if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) runtime.contextDefaults.set(key, value);
+            const setting = ContextDefaultSchema.safeParse(value);
+            if (setting.success) runtime.contextDefaults.set(key, setting.data);
           }
         }
       } catch {
@@ -1475,7 +1476,7 @@ export class ChatRuntimeManager {
     }
   }
 
-  private readonly contextDefaults = new Map<string, number>();
+  private contextDefaults = new Map<string, ContextDefault>();
 
   private contextKey(state: ChatSessionState, model = state.model): string {
     return JSON.stringify([state.provider, state.provider === "antigravity" ? agyBaseModel(model) : model]);
@@ -1485,7 +1486,7 @@ export class ChatRuntimeManager {
     if (run.cancelled || state.activeTurnId !== run.turnId || this.contextKey(state) !== run.contextKey) return;
     if (usage) {
       usage.applied = run.contextLimit ?? null;
-      usage.autoWindow = run.contextLimit ? state.contextUsage?.autoWindow : usage.window;
+      if (!run.contextLimit || state.provider !== "claude") usage.autoWindow = usage.window;
       if (run.contextLimit && state.provider !== "claude") {
         usage.window = Math.min(usage.window, run.contextLimit);
       }
@@ -1517,10 +1518,17 @@ export class ChatRuntimeManager {
     const key = this.contextKey(state);
     const updated = new Map(this.contextDefaults);
     if (value === null) updated.delete(key);
-    else updated.set(key, value);
+    else updated.set(key, {
+      limit: value,
+      measured: usage.sourceModel ? {
+        model: usage.sourceModel,
+        account: state.nativeAccountId ?? null,
+        capacity: Math.max(usage.window, ...usage.choices),
+        autoWindow: usage.autoWindow,
+      } : undefined,
+    });
     await writeJsonAtomic0600(join(this.options.homeDir, "context-limits.json"), Object.fromEntries(updated));
-    if (value === null) this.contextDefaults.delete(key);
-    else this.contextDefaults.set(key, value);
+    this.contextDefaults = updated;
     if (this.contextKey(state) === key && this.sessions.get(sessionId) === state) {
       state.contextLimit = value;
       await this.publishQueue(state);
@@ -2693,7 +2701,7 @@ export class ChatRuntimeManager {
       resolveRunDeferred = resolve;
     });
     let saved!: () => void;
-    if (state.contextLimit === undefined) state.contextLimit = this.contextDefaults.get(this.contextKey(state)) ?? null;
+    if (state.contextLimit === undefined) state.contextLimit = this.contextDefaults.get(this.contextKey(state))?.limit ?? null;
     const run: ActiveTurnRun = {
       turnId,
       compact: options.compact,
@@ -4157,7 +4165,9 @@ export class ChatRuntimeManager {
           if (!inputClosed && contextRequest && msg.type === "control_response" &&
               isRecord(msg.response) && msg.response.request_id === contextRequest) {
             contextRequest = undefined;
-            const usage = claudeUsage(msg.response.response, canCompact, capacity ?? state.contextUsage?.autoWindow);
+            const measured = run.contextLimit ? this.contextDefaults.get(run.contextKey)?.measured : undefined;
+            const usage = claudeUsage(msg.response.response, canCompact, capacity,
+              measured?.account === (execOpts.accountId ?? null) ? measured : undefined);
             this.recordUsage(state, run, usage);
             if (!contextAvailable) closeInput();
             return;
@@ -4443,7 +4453,7 @@ export class ChatRuntimeManager {
               contextAvailable = false;
               const modelUsage = claudeModel && isRecord(msg.modelUsage) ? msg.modelUsage[claudeModel] : undefined;
               const max = isRecord(modelUsage) ? modelUsage.contextWindow : undefined;
-              capacity = typeof max === "number" && Number.isSafeInteger(max) ? max : state.contextUsage?.autoWindow;
+              capacity = typeof max === "number" && Number.isSafeInteger(max) ? max : undefined;
               followUpTimer = setTimeout(() => {
                 this.recordUsage(state, run, undefined);
                 closeInput();
@@ -4995,7 +5005,7 @@ export class ChatRuntimeManager {
           new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 1000).unref()),
         ]);
         if (isRecord(resolved) && isRecord(resolved.config) && typeof resolved.config.model === "string") {
-          run.contextLimit = this.contextDefaults.get(this.contextKey(state, resolved.config.model)) ?? null;
+          run.contextLimit = this.contextDefaults.get(this.contextKey(state, resolved.config.model))?.limit ?? null;
         }
       }
       const threadConfig = {
@@ -5121,7 +5131,7 @@ export class ChatRuntimeManager {
     if (state.model) return;
     state.model = thread["model"];
     run.contextKey = this.contextKey(state);
-    state.contextLimit = this.contextDefaults.get(run.contextKey) ?? null;
+    state.contextLimit = this.contextDefaults.get(run.contextKey)?.limit ?? null;
     state.reasoningEffort ??= input.reasoningEffort ?? effort;
     this.bumpRevision(state);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });

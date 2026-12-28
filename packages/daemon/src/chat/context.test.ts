@@ -22,6 +22,9 @@ describe("active context", () => {
       categories: [{ name: "Messages", tokens: 47600 }] });
     expect(JSON.stringify(c)).not.toContain("private-path");
     expect(c.choices).not.toContain(1000000);
+    const measured = { model: report.model, capacity: 1000000, autoWindow: 1000000, account: null };
+    expect(claudeUsage(report, true, undefined, measured)?.choices).toContain(1000000);
+    expect(claudeUsage({ ...report, model: "other" }, true, undefined, measured)?.choices).not.toContain(1000000);
     expect(claudeUsage(report, true, 1000000)?.choices).toContain(1000000);
     expect(claudeUsage({ ...report, autocompactSource: "env" }, false)?.choices).toEqual([]);
   });

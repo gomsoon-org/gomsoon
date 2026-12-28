@@ -39,7 +39,7 @@ lines.on("line", (line) => {
   log(msg);
   if (msg.request?.subtype === "get_context_usage") {
     return say({ type: "control_response", response: { subtype: "success", request_id: msg.request_id,
-      response: { rawMaxTokens: 400000, totalTokens: 120100, isAutoCompactEnabled: true, autocompactSource: "auto" } } });
+      response: { model: "opus", rawMaxTokens: 400000, totalTokens: 120100, isAutoCompactEnabled: true, autocompactSource: "auto" } } });
   }
   if (msg.type !== "user") return;
   if (!first) {
@@ -47,6 +47,7 @@ lines.on("line", (line) => {
     say({ type: "system", subtype: "init", session_id: "claude-1", permissionMode: "bypassPermissions",
       model: "opus", claude_code_version: "2.1.354", slash_commands: ["compact"] });
     replay({ message: msg.message });
+    if (JSON.stringify(msg.message).includes("new chat")) return result();
     text("Working.");
     return;
   }
@@ -199,7 +200,10 @@ describe("steering a running Claude turn", () => {
     expect(usage).toMatchObject({ used: 120100, window: 400000, compact: true });
     expect(usage.choices).toContain(1000000);
     await t.runtime.updateSettings(t.sessionId, { contextChange: { id: usage.id, value: 500000 } });
-    await t.runtime.sendTurn(t.sessionId, SendTurnRequestSchema.parse({ prompt: "go again" }));
+    const next = await t.runtime.createSession({ workspaceId: "ws-1", provider: "claude", mode: "full" });
+    await t.runtime.sendTurn(next.sessionId, SendTurnRequestSchema.parse({ prompt: "new chat" }));
+    await t.runtime.waitForIdle(next.sessionId);
+    expect(t.runtime.peekSession(next.sessionId)?.contextUsage?.choices).toContain(1000000);
     await vi.waitFor(async () => {
       const launches = (await t.logged()).filter(m => m.argv);
       expect(launches[0].argv).not.toContain("--autocompact");

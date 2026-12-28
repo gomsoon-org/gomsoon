@@ -763,6 +763,7 @@ export const ContextUsageSchema = z.object({
   applied: contextLimit.nullable().optional(),
   autoWindow: contextLimit.optional(),
   threshold: contextLimit.optional(),
+  sourceModel: z.string().min(1).max(256).optional(),
 });
 export type ContextUsage = z.infer<typeof ContextUsageSchema>;
 

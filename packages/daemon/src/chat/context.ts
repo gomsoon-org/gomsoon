@@ -1,5 +1,18 @@
 import { randomUUID } from "node:crypto";
 import type { ContextUsage } from "@gomsoon/protocol";
+import { z } from "zod";
+
+export const ContextDefaultSchema = z.object({
+  limit: z.number().int().positive(),
+  // Claude can report only the requested window on the next launch.
+  measured: z.object({
+    model: z.string(),
+    account: z.string().nullable(),
+    capacity: z.number().int().positive(),
+    autoWindow: z.number().int().positive().optional(),
+  }).optional(),
+});
+export type ContextDefault = z.infer<typeof ContextDefaultSchema>;
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -26,10 +39,15 @@ function thresholds(window: number) {
   return [1000000, 500000, 400000, 300000, 200000, 100000].filter(n => n <= window).slice(0, 4);
 }
 
-export function claudeUsage(data: unknown, compact: boolean, capacity?: number) {
+export function claudeUsage(data: unknown, compact: boolean, capacity?: number, measured?: ContextDefault["measured"]) {
   if (!record(data)) return;
   const result = reading(data.totalTokens, data.rawMaxTokens ?? data.maxTokens, compact);
   if (!result) return;
+  if (typeof data.model === "string" && data.model.length && data.model.length <= 256) result.sourceModel = data.model;
+  if (measured && measured.model === result.sourceModel) {
+    capacity = Math.max(capacity ?? 0, measured.capacity);
+    result.autoWindow = measured.autoWindow;
+  }
   const categories = Array.isArray(data.categories) ? data.categories : [];
   // Never relay the raw report. It includes memory paths, tool names and agent definitions.
   result.categories = categories.flatMap(item =>
