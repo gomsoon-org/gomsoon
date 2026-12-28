@@ -8,7 +8,8 @@
  */
 import { Socket } from "node:net";
 import { pathToFileURL } from "node:url";
-import type { CallingAgent, DaemonMessage, HostMessage, ToolSpec } from "./messages.js";
+import type { ProviderCallbacks, ProviderPrompt } from "../../providers/types.js";
+import type { ProviderSpec, CallingAgent, DaemonMessage, HostMessage, ToolSpec } from "./messages.js";
 
 /** Where the compiled plugin finds the daemon's zod; see compile.ts. */
 const HOST_ZOD = Symbol.for("gomsoon.host.zod");
@@ -41,6 +42,8 @@ interface Tool {
   run: (input: unknown, call: { agent: CallingAgent; signal: AbortSignal }) => unknown;
 }
 
+type Provider = ProviderSpec & { run(turn: ProviderPrompt & ProviderCallbacks): Promise<void> };
+const providers = new Map<string, Provider>();
 const tools = new Map<string, Tool>();
 const handlers = new Map<string, (input: unknown) => unknown>();
 const listeners = new Map<string, Set<Listener>>();
@@ -187,7 +190,14 @@ function gomsoonFor(plugin: { id: string; directory: string }, z: Parameters<typ
       list: () => call("workspaces.list", {}),
       add: (input: unknown) => call("workspaces.add", input),
     }),
-    providers: Object.freeze({ list: () => call("providers.list", {}) }),
+    providers: Object.freeze({
+      list: () => call("providers.list", {}),
+      add(provider: Provider) {
+        if (!loading || typeof provider.run !== "function") throw new Error("Register a provider with run during startup");
+        if (providers.has(provider.id)) throw new Error("Duplicate provider " + provider.id);
+        providers.set(provider.id, { ...provider, run: provider.run.bind(provider) });
+      },
+    }),
     notify: (notification: unknown) => call("notify", notification),
   });
 }
@@ -203,6 +213,7 @@ async function start(plugin: { id: string; directory: string }, bundle: string):
   loading = false;
   send({
     type: "ready",
+    providers: [...providers.values()].map(({ run, ...spec }) => spec),
     tools: [...tools.values()].map((tool) => tool.spec),
     requests: [...handlers.keys()],
   });
@@ -263,6 +274,44 @@ function onMessage(data: DaemonMessage): void {
       start(data.plugin, data.bundle).catch((error: unknown) => {
         if (error instanceof Error && error.stack) console.error(error.stack);
         send({ type: "failed", error: message(error) || "The plugin failed to start" });
+      });
+      return;
+    case "turn":
+      void answer(data.id, async (signal) => {
+        const provider = providers.get(data.provider);
+        if (!provider) throw new Error("Unknown provider");
+        const pending = new Set<number>();
+        const clear = () => {
+          for (const id of pending) {
+            waiting.get(id)?.resolve(false);
+            waiting.delete(id);
+          }
+          pending.clear();
+        };
+        signal.addEventListener("abort", clear, { once: true });
+        try {
+          await provider.run({
+            ...data.prompt, signal,
+            write(text) {
+              if (!signal.aborted) send({ type: "delta", id: data.id, text });
+            },
+            requestPermission(tool, input) {
+              if (signal.aborted || !running.has(data.id)) return Promise.resolve(false);
+              const args = asJson(input, "Permission input");
+              if (!tool?.trim() || tool.length > 128 || !args || typeof args !== "object" || Array.isArray(args)) {
+                throw new Error("A permission needs a tool name and a JSON input object");
+              }
+              const id = nextId++;
+              return new Promise<boolean>((resolve, reject) => {
+                pending.add(id);
+                waiting.set(id, { resolve(value) { pending.delete(id); resolve(value === true); }, reject });
+                send({ type: "permission", id, turn: data.id, tool, input: args as Record<string, unknown> });
+              });
+            },
+          });
+        } finally {
+          clear();
+        }
       });
       return;
     case "call":

@@ -2,12 +2,15 @@
  * One running plugin: its own process, in its own process group, so that stopping it also stops
  * whatever it started. Every message from it is checked before use.
  */
+import { z } from "zod";
+import { ChatSessionProviderSchema } from "@gomsoon/protocol";
+import type { ProviderCallbacks, ProviderPrompt } from "../providers/types.js";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { trackChildGroup, untrackChildGroup } from "../chat/chat-runtime.js";
 import { PluginError } from "./errors.js";
-import type { CallingAgent, DaemonMessage, HostMessage, ToolSpec } from "./host/messages.js";
+import type { CallingAgent, DaemonMessage, HostMessage, ProviderSpec, ToolSpec } from "./host/messages.js";
 import type { PluginLog } from "./logs.js";
 
 export const TOOL_CALL_CEILING_MS = 10 * 60_000;
@@ -80,7 +83,15 @@ interface Lane {
   readonly most: number;
 }
 
+const providerSpecs = z.array(z.object({
+  version: z.literal(1),
+  id: z.string().refine(id => ChatSessionProviderSchema.safeParse(id).success),
+  capabilities: z.object({ stream: z.literal(true), permission: z.literal(true), cancel: z.literal(true) }).strict(),
+  models: z.array(z.object({ id: z.string().min(1), label: z.string().min(1) })).optional(),
+}).strict()) satisfies z.ZodType<ProviderSpec[]>;
+
 export interface LoadedPlugin {
+  providers?: z.infer<typeof providerSpecs>;
   tools: ToolSpec[];
   requests: string[];
 }
@@ -165,9 +176,10 @@ export class PluginProcess {
   private readonly timing: PluginTiming;
   // A timeout rejects the caller but cannot prove the plugin stopped writing.
   private readonly toolReleases = new Map<number, () => void>();
+  private readonly turns = new Map<number, ProviderCallbacks>();
   private readonly calls = new Map<
     number,
-    { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
+    { resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }
   >();
   private listened = new Set<string>();
   private nextId = 1;
@@ -274,6 +286,34 @@ export class PluginProcess {
       if (release) this.toolReleases.set(id, release);
       return { type: "call", id, tool, input, agent };
     }, `${tool} took longer than 10 minutes`);
+  }
+
+  async runTurn(provider: string, prompt: ProviderPrompt, callbacks: ProviderCallbacks): Promise<void> {
+    const { signal } = callbacks;
+    signal.throwIfAborted();
+    if (this.ended) throw new Error("The plugin is not running");
+    const id = this.nextId++;
+    const cancel = () => {
+      this.turns.delete(id);
+      this.send({ type: "cancel", id });
+      // Discard late events, but hold the chat until run() has finished its cleanup.
+      const pending = this.calls.get(id);
+      if (pending) {
+        pending.timer = setTimeout(() => this.end("The plugin did not stop a cancelled turn"), this.timing.stopStepMs);
+      }
+    };
+    this.turns.set(id, callbacks);
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      await new Promise<unknown>((resolve, reject) => {
+        this.calls.set(id, { resolve, reject });
+        this.send({ type: "turn", id, provider, prompt });
+      });
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      this.turns.delete(id);
+      this.calls.delete(id);
+    }
   }
 
   request(name: string, input: unknown): Promise<unknown> {
@@ -430,7 +470,7 @@ export class PluginProcess {
     if (!message) {
       // Junk is no sign of life, and a stream of it would keep the daemon busy.
       if ((data as { type?: unknown } | undefined)?.type === "ready") {
-        this.failedToLoad?.(new PluginError("The plugin declared tools or requests Gomsoon cannot accept"));
+        this.failedToLoad?.(new PluginError("The plugin declared providers, tools or requests Gomsoon cannot accept"));
       }
       this.unknown += 1;
       if (this.unknown > MAX_UNKNOWN_MESSAGES) {
@@ -448,12 +488,23 @@ export class PluginProcess {
           this.failedToLoad?.(new PluginError(problem));
           return;
         }
-        this.loaded?.({ tools: message.tools, requests: message.requests });
+        this.loaded?.({ tools: message.tools, requests: message.requests, providers: message.providers });
         return;
       }
       case "failed":
         this.failedToLoad?.(new PluginError(message.error));
         return;
+      case "delta":
+        if (this.calls.has(message.id)) this.turns.get(message.id)?.write(message.text);
+        return;
+      case "permission": {
+        const turn = this.turns.get(message.turn);
+        if (!turn || !this.calls.has(message.turn)) return;
+        void turn.requestPermission(message.tool, message.input).catch(() => false).then(value => {
+          if (this.calls.has(message.turn)) this.send({ type: "reply", id: message.id, ok: true, value });
+        });
+        return;
+      }
       case "result": {
         this.toolReleases.get(message.id)?.();
         this.toolReleases.delete(message.id);
@@ -572,7 +623,17 @@ function parseTool(value: unknown): ToolSpec | null {
 export function parseHostMessage(data: unknown): HostMessage | null {
   if (!isRecord(data)) return null;
   switch (data["type"]) {
+    case "delta":
+      return isId(data["id"]) && typeof data["text"] === "string"
+        ? { type: "delta", id: data["id"], text: data["text"] } : null;
+    case "permission": {
+      const { id, turn, tool, input } = data;
+      return isId(id) && isId(turn) && isText(tool, 128) && tool.trim() && isRecord(input)
+        ? { type: "permission", id, turn, tool, input } : null;
+    }
     case "ready": {
+      const specs = providerSpecs.optional().safeParse(data["providers"]);
+      if (!specs.success) return null;
       const { tools, requests } = data;
       if (!Array.isArray(tools) || tools.length > MAX_TOOLS * 2 || !Array.isArray(requests)) return null;
       const parsed = tools.map(parseTool);
@@ -580,7 +641,7 @@ export function parseHostMessage(data: unknown): HostMessage | null {
       if (requests.length > 1_000 || !requests.every((name) => isText(name, 64) && NAME.test(name))) {
         return null;
       }
-      return { type: "ready", tools: parsed as ToolSpec[], requests: requests as string[] };
+      return { type: "ready", providers: specs.data, tools: parsed as ToolSpec[], requests: requests as string[] };
     }
     case "failed":
       return typeof data["error"] === "string"

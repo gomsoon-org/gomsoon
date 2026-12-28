@@ -118,7 +118,7 @@ async function start(options: Partial<DaemonOptions> = {}, env: NodeJS.ProcessEn
     return dir;
   };
 
-  return { daemon, root, api, install, plugin, ask, callTool, write };
+  return { daemon, root, workspaceId, api, install, plugin, ask, callTool, write };
 }
 
 async function eventually<T>(probe: () => Promise<T | undefined | false>): Promise<T> {
@@ -371,4 +371,92 @@ describe("what a plugin can do", () => {
     await expect.poll(() => types).toContain("plugins_updated");
     ws.close();
   });
+});
+
+const registration = `let cleaning = false;
+export default g => g.providers.add({
+  version: 1, id: "sample-agent", capabilities: { stream: true, permission: true, cancel: true },
+  async run(turn) {
+    if (process.env.INHERITED !== "yes" || process.env.UNRELATED || JSON.stringify(turn).includes("other-secret")) throw Error("environment");
+    turn.write("start " + turn.prompt);
+    if (turn.prompt === "stuck") return new Promise(() => {});
+    if (turn.prompt === "crash") process.exit(1);
+    if (cleaning) throw Error("overlapping turns");
+    if (turn.prompt === "wait") {
+      cleaning = true;
+      await new Promise(resolve => turn.signal.addEventListener("abort", () => setTimeout(resolve, 150)));
+      cleaning = false;
+      return;
+    }
+    turn.write(await turn.requestPermission("edit", { file: turn.prompt }) ? " allowed" : " denied");
+  }
+})`;
+
+it("streams plugin turns, asks, cancels and recovers history after failure and removal", async () => {
+  const h = await start({ config: { port: 0, providers: {
+    claude: ProviderConfigSchema.parse({ env: { UNRELATED: "other-secret" } }),
+  } } }, { INHERITED: "yes" });
+  const dir = await h.write("sample", registration);
+  const installed = (await h.install(dir)).body.plugin;
+  expect(installed.status, installed.error ?? "").toBe("running");
+  const provider = "sample-agent";
+  const made = await h.api("POST", "/api/chat/sessions", { workspaceId: h.workspaceId, provider });
+  const path = "/api/chat/sessions/" + made.body.session.sessionId;
+  const state = async () => (await h.api("GET", path)).body.session as ChatSessionState;
+  const send = async (prompt: string) => (await h.api("POST", path + "/turns", { prompt })).status;
+  const idle = () => eventually(async () => !(await state()).activeTurnId);
+  for (const decision of ["allow_once", "deny"]) {
+    expect(await send(decision)).toBe(202);
+    const req = await eventually(async () => (await state()).pendingPermissions[0]);
+    expect((await state()).messages.at(-1)?.text).toBe("start " + decision);
+    await h.api("POST", path + "/permissions/" + req.id, { decision });
+    await idle();
+    expect((await state()).messages.at(-1)?.text).toContain(decision === "deny" ? "denied" : "allowed");
+  }
+  expect(await send("wait")).toBe(202);
+  await eventually(async () => (await state()).messages.at(-1)?.text === "start wait");
+  await h.api("POST", path + "/cancel");
+  await idle();
+  expect(await send("after-stop")).toBe(202);
+  const follow = await eventually(async () => {
+    const chat = await state();
+    if (chat.status === "error") throw Error(chat.messages.at(-1)?.text);
+    return chat.pendingPermissions[0];
+  });
+  await h.api("POST", path + "/permissions/" + follow.id, { decision: "allow_once" });
+  await idle();
+  expect(await send("crash")).toBe(202);
+  await eventually(async () => (await h.plugin("sample")).status === "failed");
+  await idle();
+  await h.api("POST", "/api/plugins/sample/reload");
+  for (const action of ["disable", "remove"]) {
+    expect(await send(action)).toBe(202);
+    await eventually(async () => (await state()).pendingPermissions[0]);
+    if (action === "disable") await h.api("POST", "/api/plugins/sample/disable");
+    else await h.api("DELETE", "/api/plugins/sample");
+    await idle();
+    expect((await state()).pendingPermissions).toEqual([]);
+    expect(await send("blocked")).not.toBe(202);
+    if (action === "disable") await h.api("POST", "/api/plugins/sample/enable");
+  }
+  expect((await h.install(await h.write("different", registration))).body.plugin.status).toBe("failed");
+  expect((await h.install(dir)).body.plugin.status).toBe("running");
+  expect((await state()).messages.some(m => m.text === "start allow_once allowed")).toBe(true);
+  expect(await send("back")).toBe(202);
+  const back = await eventually(async () => (await state()).pendingPermissions[0]);
+  await h.api("POST", path + "/permissions/" + back.id, { decision: "allow_once" });
+  await idle();
+  expect((await state()).messages.at(-1)?.text).toBe("start back allowed");
+  expect(await send("stuck")).toBe(202);
+  await eventually(async () => (await state()).messages.at(-1)?.text === "start stuck");
+  await h.api("POST", path + "/cancel");
+  await eventually(async () => (await h.plugin("sample")).status === "failed");
+  await idle();
+}, 30000);
+
+it.each(['id: "codex"', 'version: 2'])("rejects incompatible plugin registrations: %s", async (field) => {
+  const h = await start();
+  const source = registration.replace('version: 1, id: "sample-agent"', field.startsWith("id")
+    ? "version: 1, " + field : field + ', id: "sample-agent"');
+  expect((await h.install(await h.write("invalid", source))).body.plugin.status).toBe("failed");
 });

@@ -5,7 +5,7 @@
 import type { z } from "zod";
 
 /** The version of this contract. A new method raises the minor version. */
-export type SdkVersion = "0.2.0";
+export type SdkVersion = "0.3.0";
 
 /**
  * `edits` changes files without asking, `review` leaves decisions to the provider's own reviewer,
@@ -71,6 +71,7 @@ export interface Gomsoon {
     add(input: { directory: string; name?: string }): Promise<Workspace>;
   };
   providers: {
+    add(provider: CodingProvider): void;
     list(): Promise<ProviderInfo[]>;
   };
   /** Shows the user a notification. */
@@ -150,6 +151,24 @@ export interface AccessModeInfo {
   detail: string;
   /** Whether nothing holds the agent back: no questions, no reviewer and no sandbox. */
   unrestricted: boolean;
+}
+
+export interface CodingTurn {
+  sessionId: string;
+  directory: string;
+  prompt: string;
+  model?: string;
+  signal: AbortSignal;
+  write(text: string): void;
+  requestPermission(tool: string, input: Record<string, unknown>): Promise<boolean>;
+}
+
+export interface CodingProvider {
+  version: 1;
+  id: string;
+  capabilities: { stream: true; permission: true; cancel: true };
+  models?: { id: string; label: string }[];
+  run(turn: CodingTurn): Promise<void>;
 }
 
 export interface ProviderInfo {
