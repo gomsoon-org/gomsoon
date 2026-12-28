@@ -2,18 +2,32 @@ import {filterChat,inPeriod,parseQuery,textRank,tokenPattern,type FilterKey,type
 import {buildCommandCenterSections,type BuildCommandCenterSectionsInput,type CommandCenterItem,type CommandCenterSessionSummary} from "./search";
 export const tabs=["all","sessions","messages","actions","settings"] as const;
 export type Tab=typeof tabs[number];
-export type Result=CommandCenterItem|{kind:"message"; id:string; hit:MessageHit; session:CommandCenterSessionSummary};
-interface Group{id:Tab;title:string;items:Result[];totalCount:number}
+export type SearchProject = { id: string; name: string };
+export type Result={kind:"project"; id:string; project:SearchProject}|CommandCenterItem|{kind:"message"; id:string; hit:MessageHit; session:CommandCenterSessionSummary};
+interface Group{id:Tab|"projects";title:string;items:Result[];totalCount:number}
 export function withFilter(raw:string,key:FilterKey,value:string){
  const words=(raw.match(tokenPattern)??[]).filter(t=>!t.toLowerCase().startsWith(key+":"));
  if(value)words.push(key+":"+(/\s/.test(value)?'"'+value.replaceAll('"','')+'"':value));
  return words.join(" ");
 }
-export function unifiedResults(input:BuildCommandCenterSectionsInput,hits:MessageHit[],tab:Tab,order:SearchOrder,project:string):Group[]{
+export function unifiedResults(input:BuildCommandCenterSectionsInput & {projects?: readonly SearchProject[]},hits:MessageHit[],tab:Tab,order:SearchOrder,project:string):Group[]{
  const q=parseQuery(input.query);
  const groups:Group[]=[];
  const show=(t:Tab)=>tab==="all"||tab===t;
  const query=[...q.terms,...q.phrases].join(" ");
+ if (tab === "all" && query && !Object.keys(q.filters).length) {
+   const matches = (input.projects ?? []).flatMap(project => {
+     const name = project.name.normalize().toLowerCase();
+     if (textRank(name, q) < 3) return [];
+     const rank = name === query ? 2 : name.startsWith(query) ? 1 : 0;
+     return [{project, rank}];
+   });
+   matches.sort((a, b) => b.rank - a.rank);
+   if (matches.length) groups.push({
+     id: "projects", title: "Projects", totalCount: matches.length,
+     items: matches.map(({project}) => ({kind: "project", id: "project:" + project.id, project})),
+   });
+ }
  if(show("sessions")&&!q.filters.from){
   const scored=input.sessions.flatMap(session=>{
     if(!filterChat(q,session)||!inPeriod(q,session.updatedAt))return [];

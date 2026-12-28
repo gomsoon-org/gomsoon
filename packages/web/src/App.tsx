@@ -117,6 +117,7 @@ import {
   type SettingsSearchItem,
   forPhone,
 } from "./settings/search";
+import { repositoryBlocks } from "./sidebar/repoBlocks";
 import { Sidebar } from "./sidebar/Sidebar";
 import { DesktopSidebar } from "./sidebar/DesktopSidebar";
 import { MenuIcon } from "./sidebar/SidebarIcons";
@@ -200,6 +201,7 @@ const CONNECTION_STATUS_VIEW: Record<RemoteConnectionPhase, { dotClass: string; 
 };
 
 export function App() {
+  const [revealProject, setRevealProject] = useState<string | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveGroups, setArchiveGroups] = useState<ArchivedWorkspace[]>([]);
   const [activeView, setActiveView] = useState<"workspace" | "settings" | "schedules" | "plugin">("workspace");
@@ -1649,6 +1651,8 @@ export function App() {
 
   const sidebarNode = (
     <Sidebar
+      revealProject={revealProject}
+      onProjectRevealed={() => setRevealProject(null)}
       controller={sidebarController}
       onToggleArchive={() => setArchiveOpen(value => !value)}
       archivePanel={archiveOpen ? <ArchivedTasks rows={archiveRows} busy={restoring}
@@ -2211,6 +2215,15 @@ export function App() {
         open={commandCenterOpen}
         resume={resumeSearch}
         project={selectedWorkspace?.name??""}
+        projects={commandCenterOpen ? repositoryBlocks(sidebarController.projected.projectGroups, worktrees.places)
+          .map(block => ({id: block.id, name: block.kind === "repository" ? block.name : block.group.project.name})) : []}
+        onSelectProject={id => {
+          if (activeView === "settings") setActiveView("workspace");
+          setArchiveOpen(false);
+          if (isMobileViewport) setMobileOpen(true);
+          else setDesktopSidebarCollapsed(false);
+          setRevealProject(id);
+        }}
         sessions={commandCenterSessions}
         settingsItems={settingsItems}
         extra={[

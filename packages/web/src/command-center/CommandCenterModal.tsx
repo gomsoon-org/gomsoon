@@ -1,8 +1,9 @@
 import "./unified.css";
+import { FolderIcon } from "../sidebar/SidebarIcons";
 import { filterKeys,parseQuery,type MessageResults,type SearchOrder } from "@gomsoon/protocol";
 import { searchMessages } from "../api";
 import { useNotificationSound } from "../notifications/sound";
-import { tabs,unifiedResults,withFilter,type Result,type Tab } from "./unified";
+import { tabs,unifiedResults,withFilter,type Result,type SearchProject,type Tab } from "./unified";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScreenRef } from "../plugins/app/surfaces";
 import { BoltIcon, MessageIcon, SearchIcon, SectionIcon } from "../settings/icons";
@@ -18,6 +19,8 @@ import {
 interface CommandCenterModalProps {
   open: boolean;
   project:string;
+  projects: readonly SearchProject[];
+  onSelectProject: (id: string) => void;
   resume:boolean;
   onMessage:(id:string,messageId:string,query:string)=>void;
   toggles:Record<string,{enabled:boolean;toggle:()=>void}>;
@@ -38,6 +41,8 @@ function describeEntry(entry: Result): {
   badge: string | null;
 } {
   switch (entry.kind) {
+    case "project":
+      return {title:entry.project.name, subtitle:"Show in sidebar", badge:null};
     case "message":
       return {title:entry.hit.text,subtitle:[entry.hit.role==="user"?"You":"AI",entry.session.title,entry.session.workspaceName,entry.hit.timestamp.slice(0,10)].join(" · "),badge:entry.session.archived?"Archived":null};
     case "command":
@@ -61,7 +66,7 @@ function describeEntry(entry: Result): {
 
 export function CommandCenterModal({
   open,
-  sessions,
+  sessions, projects, onSelectProject,
   settingsItems,
   onClose,
   onSelectSession,
@@ -121,9 +126,9 @@ export function CommandCenterModal({
     let timer=setTimeout(run,140);
     return ()=>{stale=true;clearTimeout(timer)};
   },[open,searching,key]);
-  const sections=useMemo(()=>unifiedResults({query,sessions,settingsItems,maxSessions:limit,
+  const sections=useMemo(()=>unifiedResults({query,sessions,projects,settingsItems,maxSessions:limit,
     commands:[...extra.map(({title,run})=>({kind:"command" as const,title,id:title,run,subtitle:"Gomsoon",shortcut:null})),...commands]},response?.data?.hits??[],tab,order,project),
-    [query,sessions,settingsItems,commands,extra,response,tab,order,project,limit]);
+    [query,sessions,projects,settingsItems,commands,extra,response,tab,order,project,limit]);
   const items=sections.flatMap(s=>s.items);
   const active=items[activeIndex]??items[0];
   const selected=active?.kind==="setting"?controls[active.item.controlId??""]:undefined;
@@ -152,6 +157,11 @@ export function CommandCenterModal({
     scroll.current=list.current?.scrollTop??0;
     onClose();
     switch(entry.kind){
+      case "project":
+        // Release the modal focus trap before the sidebar focuses its target.
+        dialogRef.current?.close();
+        onSelectProject(entry.project.id);
+        break;
       case "message":onMessage(entry.session.id,entry.hit.messageId,[...q.phrases,...q.terms].join(" "));break;
       case "session":onSelectSession(entry.session.id);break;
       case "command":entry.run();break;
@@ -214,14 +224,14 @@ export function CommandCenterModal({
           {!items.length&&(!searching||response?.data&&!response.data.indexing)&&<div className="us-info">{tab==="messages"&&!query?"Type to search messages":"No matches"}</div>}
           {sections.map(g=><div key={g.id}>
             <div className="gm-cmdk-section-head">{g.title}
-              {g.totalCount>g.items.length&&<button className="us-link" onClick={()=>tab==="all"?choose(g.id):setLimit(g.totalCount)}>Show all ({g.totalCount})</button>}
+              {g.totalCount>g.items.length&&<button className="us-link" onClick={()=>tab==="all" && g.id !== "projects" ? choose(g.id) : setLimit(g.totalCount)}>Show all ({g.totalCount})</button>}
             </div>
             {g.items.map(entry=>{
               const i=index++,meta=describeEntry(entry);
               const toggle=entry.kind==="setting"?controls[entry.item.controlId??""]:undefined;
               return <button key={entry.id} id={"gm-cmdk-opt-"+i} role="option" aria-selected={active===entry}
                 className={"gm-cmdk-item"+(active===entry?" active":"")} onMouseMove={()=>{if(i!==activeIndex)setActiveIndex(i)}} onClick={()=>{setActiveIndex(i);executeItem(entry)}}>
-                <span className="gm-cmdk-item-left">{entry.kind==="setting"?<SectionIcon id={entry.item.section} size={16}/>:entry.kind==="session"||entry.kind==="message"?<MessageIcon size={16}/>:<BoltIcon size={16}/>}
+                <span className="gm-cmdk-item-left">{entry.kind==="project"?<FolderIcon size={16}/>:entry.kind==="setting"?<SectionIcon id={entry.item.section} size={16}/>:entry.kind==="session"||entry.kind==="message"?<MessageIcon size={16}/>:<BoltIcon size={16}/>}
                   <span className="gm-cmdk-item-text"><span className="gm-cmdk-item-title">{highlight(meta.title)}</span><span className="gm-cmdk-item-sub">{meta.subtitle}</span></span>
                 </span><small>{toggle?toggle.enabled?"● On":"○ Off":meta.badge}</small>
               </button>
@@ -241,7 +251,7 @@ export function CommandCenterModal({
         </div>}
       </div>
       <div className="gm-cmdk-footer"><span>↑ ↓ Navigate　 Tab Switch</span>
-        {active&&<button className="us-link" onClick={()=>executeItem(active)}>{selected?selected.enabled?"Turn off":"Turn on":active.kind==="message"?"Go to message":active.kind==="action"||active.kind==="command"?"Run":"Open"} ↵</button>}</div>
+        {active&&<button className="us-link" onClick={()=>executeItem(active)}>{selected?selected.enabled?"Turn off":"Turn on":active.kind==="project"?"Show in sidebar":active.kind==="message"?"Go to message":active.kind==="action"||active.kind==="command"?"Run":"Open"} ↵</button>}</div>
     </div>
   </dialog>
 }
