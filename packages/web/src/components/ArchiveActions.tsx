@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { archiveChat, previewRemoval, removeProject, restoreArchivedChat, type RemovalPreview } from "../api";
+import { CloseIcon } from "../sidebar/SidebarIcons";
 import { ModalDialog } from "./worktrees/ModalDialog";
 
 type Confirmation =
@@ -122,29 +123,30 @@ export function useArchiveActions(reload: () => void, title: (id: string) => str
     return run(async () => ({ kind: "project", name, ids, preview: await previewRemoval(ids) }));
   }
 
-  const dialogs = (
-    <>
-      {action && (
-        <ArchiveDialog action={action} busy={busy} close={() => setAction(null)}
-          confirm={() => action.kind === "chat" ? archive(action.id, true) : run(async () => {
-            await removeProject(action.ids, action.preview.token);
-            return null;
-          })} />
-      )}
-      {error ? (
-        <div className="gm-archive-toast" role="alert">
-          <span>{error}</span>
-          <button type="button" onClick={() => setError("")}>Dismiss</button>
-        </div>
-      ) : undo && (
-        <div className="gm-archive-toast" role="status">
-          <span>Chat archived</span>
-          <button type="button" disabled={busy} onClick={() => Date.now() < undo.until && restore(undo.id)}>
-            Undo <span aria-hidden="true">{seconds}s</span>
-          </button>
-        </div>
-      )}
-    </>
+  const notice = error ? (
+    <div className="gm-archive-notice" role="alert">
+      <span>{error}</span>
+      <button type="button" onClick={() => setError("")}>Dismiss</button>
+    </div>
+  ) : undo && (
+    <div className="gm-archive-notice" role="status">
+      <span>Chat archived</span>
+      <button type="button" disabled={busy} onClick={() => Date.now() < undo.until && restore(undo.id)}>
+        Undo <span aria-hidden="true">{seconds}s</span>
+      </button>
+      <button type="button" aria-label="Dismiss archive notification" title="Dismiss"
+        onMouseDown={event => event.preventDefault()} onClick={() => setUndo(null)}>
+        <CloseIcon size={16} />
+      </button>
+    </div>
   );
-  return { archive, restore, preview, dialogs, reset, forget: (id: string) => setUndo(prev => prev?.id === id ? null : prev) };
+
+  const dialogs = action && (
+    <ArchiveDialog action={action} busy={busy} close={() => setAction(null)}
+      confirm={() => action.kind === "chat" ? archive(action.id, true) : run(async () => {
+        await removeProject(action.ids, action.preview.token);
+        return null;
+      })} />
+  );
+  return { archive, restore, preview, dialogs, notice, reset, forget: (id: string) => setUndo(prev => prev?.id === id ? null : prev) };
 }

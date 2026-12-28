@@ -1724,6 +1724,14 @@ export function App() {
     />
   );
 
+  const drawerOpen = isMobileViewport && mobileOpen;
+  const archiveNotice = drawerOpen ? null : archives.notice;
+  const showPlugin = activeView === "plugin" && !!pluginScreen;
+  const showDraft = !!draftWorkspace && !!draftSession;
+  const showArchived = !!archivedAt && !!selectedLiveSession;
+  const hasWorkbench = !team.chat && !showPlugin && activeView !== "schedules" &&
+    (showDraft || (!showArchived && selectedWorkspace && selectedLiveSession));
+
   return (
     <UsageProvider host={activeRemoteHost?.deviceId ?? "local"} connected={wsConnected}>
       {!resumeLater && recoverable.length > 0 && (
@@ -1749,6 +1757,7 @@ export function App() {
           }}
         />
       )}
+      {activeView === "settings" && archives.notice}
       {activeView === "settings" && banner && (
         <div
           className={`gm-banner ${banner.kind}`}
@@ -1813,7 +1822,7 @@ export function App() {
 
           {!isMobileViewport && <DesktopSidebar>{sidebarNode}</DesktopSidebar>}
 
-          {isMobileViewport && mobileOpen && (
+          {drawerOpen && (
             <div
               className="app-drawer-backdrop"
               role="presentation"
@@ -1826,12 +1835,14 @@ export function App() {
                 aria-label="Workspaces navigation"
                 onClick={(e) => e.stopPropagation()}
               >
+                {archives.notice}
                 {sidebarNode}
               </div>
             </div>
           )}
 
           <main className="app-main">
+            {!hasWorkbench && archiveNotice}
             {team.panel}
             {team.chat ?? (<>
             {team.trigger && !((draftWorkspace && draftSession) || (selectedWorkspace && selectedLiveSession)) && (
@@ -1870,7 +1881,7 @@ export function App() {
               </div>
             )}
 
-            {activeView === "plugin" && pluginScreen ? (
+            {showPlugin ? (
               <PluginScreen
                 key={`${pluginScreen.pluginId}/${pluginScreen.screenId}`}
                 {...pluginScreen}
@@ -1896,11 +1907,12 @@ export function App() {
                 chats={chatSessionsMap}
                 onOpenChat={handleOpenRunChat}
               />
-            ) : draftWorkspace && draftSession ? (
+            ) : showDraft ? (
               <WorkspaceWorkbench
                 key={JSON.stringify([hostKey, draftSession.sessionId])}
                 hostKey={hostKey}
                 teamAction={team.trigger}
+                archiveNotice={archiveNotice}
                 workspace={draftWorkspace}
                 privateFolder={pendingDraft?.workspaceId === null}
                 isMobileViewport={isMobileViewport}
@@ -1937,7 +1949,7 @@ export function App() {
                 sidebarCollapsed={desktopSidebarCollapsed}
                 onToggleSidebar={() => setDesktopSidebarCollapsed((v) => !v)}
               />
-            ) : archivedAt && selectedLiveSession ? (
+            ) : showArchived ? (
               <ChatTimeline key={selectedLiveSession.sessionId} session={{ ...selectedLiveSession, archivedAt }}
                 catalogs={providerCatalogs} draft="" onDraftChange={() => {}} loading={sessionLoading}
                 sendError={sendError} onLoadOlder={handleLoadOlder} onFollowUp={async () => false} onSendTurn={async () => {}}
@@ -1948,6 +1960,7 @@ export function App() {
                 key={JSON.stringify([hostKey, selectedLiveSession.sessionId])}
                 hostKey={hostKey}
                 teamAction={team.trigger}
+                archiveNotice={archiveNotice}
                 workspace={selectedWorkspace}
                 privateFolder={!workspaces.some(w => w.id === selectedWorkspace.id)}
                 isMobileViewport={isMobileViewport}

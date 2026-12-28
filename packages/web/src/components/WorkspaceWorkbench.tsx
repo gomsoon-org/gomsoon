@@ -41,6 +41,7 @@ import { SetupCard } from "./worktrees/SetupCard";
 
 export interface WorkspaceWorkbenchProps {
   hostKey?: string | null;
+  archiveNotice?: React.ReactNode;
   teamAction?: React.ReactNode;
   workspace: WorkspaceRecord;
   isMobileViewport: boolean;
@@ -79,6 +80,7 @@ export interface WorkspaceWorkbenchProps {
 
 export function WorkspaceWorkbench({
   hostKey = null,
+  archiveNotice,
   teamAction,
   workspace,
   isMobileViewport,
@@ -377,6 +379,7 @@ export function WorkspaceWorkbench({
           )}
         </div>
       </header>
+      {archiveNotice}
 
       {!privateFolder && (
         <div className="va-mobile-tabs" role="tablist" aria-label="Mobile workspace view">

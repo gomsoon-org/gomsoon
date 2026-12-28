@@ -799,6 +799,8 @@ input:focus-visible {
 }
 
 .app-drawer-panel {
+  display: flex;
+  flex-direction: column;
   width: min(86vw, 304px);
   height: 100%;
 }
