@@ -761,7 +761,7 @@ export function ChatTimeline({
 
       {!session.archivedAt && <div className={`ws-composer-wrap${listOpen ? " att-open" : ""}`}>
         {!loading && unanswered.size > 0 && (
-          <QuestionJump key={session.sessionId + pendingKey} scroll={scrollRef} />
+          <QuestionJump key={`question-jump:${session.sessionId}:${pendingKey}`} scroll={scrollRef} />
         )}
         {session.pendingPermissions.length > 0 && (
           <div className="ws-perm-stack">
@@ -830,7 +830,7 @@ export function ChatTimeline({
 
         {queue.length > 0 && (
           <FollowUpQueue
-            key={session.sessionId}
+            key={`queue:${session.sessionId}`}
             queue={queue}
             paused={session.queuePaused === true}
             busy={busy}
@@ -858,7 +858,7 @@ export function ChatTimeline({
           : !session.contextUsage ? isRunning && (provider === "claude" || provider === "codex") &&
             <div className="context-meter">Waiting for context usage…</div>
           : <ContextMeter
-            key={session.sessionId}
+            key={`context:${session.sessionId}`}
             usage={session.contextUsage}
             limit={session.contextLimit}
             model={pickedModel(provider, models, choice).label}
@@ -869,7 +869,7 @@ export function ChatTimeline({
         )}
         <div className={`ws-composer-box${mode === "full" ? " full-access" : ""}`}>
           <ComposerAttachments
-            key={session.sessionId}
+            key={`attachments:${session.sessionId}`}
             items={attachments}
             open={listOpen}
             onOpenChange={(open) => setListOpenFor(open ? session.sessionId : null)}
@@ -883,7 +883,7 @@ export function ChatTimeline({
             </div>
           )}
           <PromptInput
-            key={session.sessionId}
+            key={`prompt:${session.sessionId}`}
             sessionId={session.sessionId}
             suggestionTarget={isDraft ? { workspaceId: session.projectId ?? null } : session.sessionId}
             wsConnected={wsConnected}
