@@ -17,6 +17,7 @@ export const DEFAULT_PROVIDER_BINARIES: Readonly<Record<ChatSessionProvider, str
   codex: "codex",
   gemini: "gemini",
   antigravity: "agy",
+  muse: "muse",
 };
 
 // Parent session identifiers that must not leak into spawned provider CLIs.

@@ -1,3 +1,4 @@
+import { withMuse } from "./providers/muse.js";
 import { handoffCommand, handoffs, HandoffError } from "./chat/handoff.js";
 import { SearchRequestSchema } from "@gomsoon/protocol";
 import { UsageService } from "./usage/service.js";
@@ -938,7 +939,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     },
     adapters: options.providerAdapters,
-    registrations: options.providerRegistrations,
+    registrations: withMuse(options.providerRegistrations),
     identityDirectory: join(homeDir, "provider-identities"),
     baseEnv: options.baseEnv,
   });

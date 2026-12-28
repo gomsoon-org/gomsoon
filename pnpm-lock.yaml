@@ -193,6 +193,9 @@ importers:
       '@gomsoon/relay':
         specifier: workspace:*
         version: link:../relay
+      '@muse-code/sdk':
+        specifier: 1.5.5
+        version: 1.5.5(@types/node@22.20.8)
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -1353,6 +1356,16 @@ packages:
   '@malept/flatpak-bundler@0.4.0':
     resolution: {integrity: sha512-9QOtNffcOF/c1seMCDnjckb3R9WHcG34tky+FHpNKKCW0wc/scYLwMtO+ptyGUfMW0/b/n4qRiALlaFHc9Oj7Q==}
     engines: {node: '>= 10.0.0'}
+
+  '@muse-code/sdk@1.5.5':
+    resolution: {integrity: sha512-NLi5Cf3sI//yxVWNaxdulez5yGKJLEq0IN0rvJd8JPKZMuGMGK4i8SQg2V3/4j4UD4QODOcPbnJtuoK1CUdhGw==}
+    engines: {node: '>=20'}
+    hasBin: true
+    peerDependencies:
+      '@types/node': '>=20'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
 
   '@napi-rs/canvas-android-arm64@0.1.100':
     resolution: {integrity: sha512-hjhCKhntPv9+t4ckHymdx0phYNcVW+GKQR6Lzw2zE+pOVjOplSmtx9nNNknTjbEDLcuLZqA1y8ufKg1XfgftzQ==}
@@ -5368,6 +5381,12 @@ snapshots:
       tmp-promise: 3.0.3
     transitivePeerDependencies:
       - supports-color
+
+  '@muse-code/sdk@1.5.5(@types/node@22.20.8)':
+    dependencies:
+      esbuild: 0.28.2
+    optionalDependencies:
+      '@types/node': 22.20.8
 
   '@napi-rs/canvas-android-arm64@0.1.100':
     optional: true
