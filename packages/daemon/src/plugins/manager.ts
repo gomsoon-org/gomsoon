@@ -14,6 +14,8 @@ import {
   type PluginSummary,
   type PluginUpdateCheck,
 } from "@gomsoon/protocol";
+import { ModelDescriptorSchema } from "@gomsoon/protocol";
+import type { ProviderRegistry } from "../providers/registry.js";
 import type { AgentToolRegistry } from "../agent-tools/registry.js";
 import { trackChildGroup, untrackChildGroup } from "../chat/chat-runtime.js";
 import { compileApp, compilePlugin } from "./compile.js";
@@ -32,6 +34,7 @@ export interface PluginManagerOptions {
   /** `<home>/plugins`. */
   dir: string;
   appVersion: string;
+  providers?: Pick<ProviderRegistry, "register">;
   registry: Pick<AgentToolRegistry, "register" | "has">;
   /** The environment plugins and their build commands run with. */
   env: NodeJS.ProcessEnv;
@@ -98,12 +101,15 @@ export class PluginManager {
     await rm(this.staging(), { recursive: true, force: true }).catch((error: unknown) =>
       console.warn("[gomsoon] old plugin downloads could not be deleted:", error),
     );
+    const starting: Promise<void>[] = [];
     for (const plugin of this.store.list()) {
       // Read for the list's names; a broken manifest shows when the plugin starts.
       this.runtime(plugin.id).manifest = await readManifest(plugin.directory).catch(() => null);
-      void this.queue(plugin.id, () => this.sync(plugin.id));
+      starting.push(this.queue(plugin.id, () => this.sync(plugin.id)));
     }
     this.options.onChange();
+    // Restore provider identities before the daemon resumes interrupted chats.
+    await Promise.all(starting);
   }
 
   async close(): Promise<void> {
@@ -585,7 +591,28 @@ export class PluginManager {
       runtime.process = started.process;
       try {
         this.register(id, runtime, started.tools);
+        if (started.providers?.length) {
+          if (!this.options.providers) throw new PluginError("Provider registration is unavailable");
+          const source = JSON.stringify(["plugin", id, plugin.source.kind,
+            plugin.source.kind === "folder" ? plugin.source.path : plugin.source.repository]);
+          const worker = started.process;
+          runtime.unregister.push(this.options.providers.register(started.providers.map(spec => ({
+            source,
+            adapter: {
+              id: spec.id,
+              async discoverModels() {
+                return {
+                  binaryPath: plugin.directory,
+                  models: (spec.models ?? []).map(model => ModelDescriptorSchema.parse({ ...model, provider: spec.id })),
+                };
+              },
+              buildLaunchSpec() { throw new Error("Plugin providers run in their plugin process"); },
+              runTurn: (prompt, callbacks) => worker.runTurn(spec.id, prompt, callbacks),
+            },
+          }))));
+        }
       } catch (error) {
+        this.unregister(runtime);
         runtime.process = null;
         await started.process.stop();
         throw error;

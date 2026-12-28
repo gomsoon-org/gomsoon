@@ -46,6 +46,7 @@ export function createPlugins(options: PluginsOptions) {
     dir,
     appVersion: options.appVersion,
     registry: options.registry,
+    providers: options.providers,
     env: options.env,
     agentToolsEnabled: () => options.getConfig().agentTools.enabled,
     beginTool: options.beginTool,

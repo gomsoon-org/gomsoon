@@ -65,7 +65,21 @@ export interface ProviderLaunchSpec {
   protocolParams?: Record<string, unknown>;
 }
 
+export interface ProviderPrompt {
+  sessionId: string;
+  directory: string;
+  prompt: string;
+  model?: string;
+}
+
+export interface ProviderCallbacks {
+  signal: AbortSignal;
+  write(text: string): void;
+  requestPermission(tool: string, input: Record<string, unknown>): Promise<boolean>;
+}
+
 export interface ProviderAdapter {
+  runTurn?(prompt: ProviderPrompt, callbacks: ProviderCallbacks): Promise<void>;
   readonly id: ChatSessionProvider;
   discoverModels(options: ProviderDiscoveryOptions): Promise<ProviderDiscoveryResult>;
   buildLaunchSpec(options: BuildProviderLaunchOptions): ProviderLaunchSpec;

@@ -69,6 +69,8 @@ export class ProviderRegistry {
   private readonly sources = new Map<string, string>();
   private disposed = false;
 
+  private readonly identityDirectory?: string;
+
   constructor(
     getConfig: () => DaemonConfig,
     options: ProviderRegistryOptions = {},
@@ -88,16 +90,20 @@ export class ProviderRegistry {
       gemini: options.adapters?.gemini ?? new GeminiProviderAdapter(),
       antigravity: options.adapters?.antigravity ?? new AntigravityProviderAdapter(),
     };
-    const registrations = options.registrations ?? [];
+    this.identityDirectory = options.identityDirectory;
+    this.register(options.registrations ?? []);
+  }
+
+  register(registrations: NonNullable<ProviderRegistryOptions["registrations"]>): () => void {
+    const claims = new Map<string, string>();
     for (const { adapter, source } of registrations) {
       const id = ChatSessionProviderSchema.parse(adapter.id);
-      if (this.has(id)) throw new Error(`Provider '${id}' is already registered`);
+      if (this.has(id) || claims.has(id)) throw new Error(`Provider '${id}' is already registered`);
       if (!source.trim()) throw new Error(`Missing source for provider '${id}'`);
-      this.adapters[id] = adapter;
-      this.sources.set(id, createHash("sha256").update(source).digest("hex"));
+      claims.set(id, createHash("sha256").update(source).digest("hex"));
     }
     if (registrations.length) {
-      const directory = options.identityDirectory;
+      const directory = this.identityDirectory;
       if (!directory) throw new Error("Provider registrations require an identity directory");
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       // The daemon holds the home lock. Validate the whole batch before publishing any claim.
@@ -112,7 +118,7 @@ export class ProviderRegistry {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       }
       let changed = false;
-      for (const [id, fingerprint] of this.sources) {
+      for (const [id, fingerprint] of claims) {
         if (Object.hasOwn(owners, id)) {
           if (owners[id] !== fingerprint) throw new Error(`Provider '${id}' belongs to another source`);
         } else {
@@ -130,6 +136,22 @@ export class ProviderRegistry {
         }
       }
     }
+    for (const { adapter } of registrations) {
+      this.adapters[adapter.id] = adapter;
+      this.sources.set(adapter.id, claims.get(adapter.id)!);
+    }
+    return () => {
+      for (const { adapter } of registrations) {
+        if (this.adapters[adapter.id] !== adapter) continue;
+        this.invalidateCache(adapter.id);
+        this.sources.delete(adapter.id);
+        delete this.adapters[adapter.id];
+      }
+    };
+  }
+
+  turnHandler(provider: string) {
+    return this.adapter(provider).runTurn;
   }
 
   source(provider: string): string | undefined {

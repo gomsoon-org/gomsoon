@@ -4,6 +4,8 @@
  * the plugin may send anything.
  */
 
+import type { ProviderPrompt } from "../../providers/types.js";
+
 export interface ToolSpec {
   name: string;
   description: string;
@@ -20,7 +22,15 @@ export interface CallingAgent {
   title: string;
 }
 
+export interface ProviderSpec {
+  version: 1;
+  id: string;
+  capabilities: { stream: true; permission: true; cancel: true };
+  models?: { id: string; label: string }[];
+}
+
 export type DaemonMessage =
+  | { type: "turn"; id: number; provider: string; prompt: ProviderPrompt }
   | {
       type: "start";
       plugin: { id: string; directory: string };
@@ -37,7 +47,9 @@ export type DaemonMessage =
   | { type: "stop" };
 
 export type HostMessage =
-  | { type: "ready"; tools: ToolSpec[]; requests: string[] }
+  | { type: "delta"; id: number; text: string }
+  | { type: "permission"; id: number; turn: number; tool: string; input: Record<string, unknown> }
+  | { type: "ready"; providers?: ProviderSpec[]; tools: ToolSpec[]; requests: string[] }
   | { type: "failed"; error: string }
   | { type: "result"; id: number; ok: true; value: unknown }
   | { type: "result"; id: number; ok: false; error: string }

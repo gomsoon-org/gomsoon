@@ -300,7 +300,7 @@ export interface ChatRuntimeOptions {
   getConfig: () => DaemonConfig;
   baseEnv?: NodeJS.ProcessEnv;
   accountManager?: AccountManager;
-  providerRegistry?: Pick<ProviderRegistry, "has" | "source" | "buildLaunchSpec">;
+  providerRegistry?: Pick<ProviderRegistry, "has" | "source" | "buildLaunchSpec" | "turnHandler">;
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   /** See `ProviderRegistry.modelsWithout`. Without it no account is checked. */
   modelsWithout?: ProviderRegistry["modelsWithout"];
@@ -3069,7 +3069,29 @@ export class ChatRuntimeManager {
       }
       run.input = input;
       if (!isBuiltinProvider(provider)) {
-        await this.runAcpTurn(provider, state, assistantMessage, run, input);
+        this.requireProvider(provider, input.mode, state);
+        const handle = this.options.providerRegistry?.turnHandler(provider);
+        if (handle) {
+          await handle({
+            sessionId: state.sessionId,
+            directory: this.launchDirectory(state),
+            prompt: input.prompt,
+            model: input.model,
+          }, {
+            signal: run.abortController.signal,
+            write: text => this.appendDelta(state, assistantMessage, run.turnId, text),
+            requestPermission: async (toolName, rawInput) => {
+              const info = summarizeInput(rawInput);
+              const decision = await this.requestPermissionFromUser(state, run.turnId, input.mode, {
+                toolName, summary: info.summary || toolName, input: info.formatted, rawInput,
+                command: info.command, filePath: info.filePath, cwd: info.cwd,
+              });
+              return decision === "allow_once" || decision === "allow_session";
+            },
+          });
+        } else {
+          await this.runAcpTurn(provider, state, assistantMessage, run, input);
+        }
       } else if (this.turnRouter && this.accountManager &&
           this.accountManager.getState().providers[provider].accounts.length > 0) {
         await this.executeRoutedTurn(provider, state, assistantMessage, run, input);

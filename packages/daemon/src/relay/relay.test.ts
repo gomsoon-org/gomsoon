@@ -192,6 +192,72 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     }
   });
 
+  it("streams the example plugin on a paired phone and follows up after host restart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-phone-plugin-"));
+    tempDirs.push(root);
+    relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    const relayUrl = `ws://${relay.host}:${relay.port}/relay`;
+    const start = () => startDaemon({
+      homeDir: join(root, "home"), appVersion: "0.1.63", config: { host: "127.0.0.1", port: 0, relayUrl },
+      autoDiscoverDefaultAccounts: false,
+    });
+    daemon = await start();
+    const source = fileURLToPath(new URL("../../../plugin-sdk/examples/folder-agent/", import.meta.url));
+    const installed = await fetch(`http://127.0.0.1:${daemon.port}/api/plugins`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ source, turnOn: true }),
+    });
+    expect(await installed.json()).toMatchObject({ plugin: { status: "running" } });
+    const offer = parsePairingUri(daemon.createPairingOffer().uri);
+    await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+    let client = await connectEncryptedClient(offer);
+    const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+    await send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+    const { deviceToken } = await client.waitForMessage(m => m.type === "auth_ok");
+    let seq = 0;
+    const rpc = async (method: string, path: string, body?: unknown) => {
+      const id = String(++seq);
+      await send({ type: "rpc_request", id, method, path, body });
+      return client.waitForMessage(m => m.type === "rpc_response" && m.id === id);
+    };
+    const provider = "folder-agent";
+    const work = await rpc("POST", "/api/workspaces", { cwd: root });
+    const workspaceId = (work.body as { workspace: { id: string } }).workspace.id;
+    const made = await rpc("POST", "/api/chat/sessions", { workspaceId, provider });
+    const chat = "/api/chat/sessions/" + (made.body as { session: { sessionId: string } }).session.sessionId;
+    for (const prompt of ["list", "interrupt", "again", "cancel"]) {
+      expect((await rpc("GET", "/api/providers/folder-agent/models")).body).toMatchObject({ available: true });
+      const sent = await rpc("POST", chat + "/turns", { prompt });
+      const { turnId } = sent.body as { turnId: string };
+      const asked = await client.waitForMessage(m => m.type === "chat_permission_requested" &&
+        (m.permission as { turnId: string }).turnId === turnId);
+      expect(client.messages.some(m => m.includes("chat_turn_delta") && m.includes(turnId))).toBe(true);
+      if (prompt === "interrupt") {
+        client.channel.close();
+        await daemon.close();
+        daemon = await start();
+        await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+        client = await connectEncryptedClient(offer);
+        await send({ type: "device_auth", deviceToken });
+        await client.waitForMessage(m => m.type === "auth_ok");
+        const restored = await rpc("GET", chat);
+        expect(restored.body).toMatchObject({ session: { status: "idle", pendingPermissions: [], activeTurnId: null } });
+        expect(JSON.stringify(restored.body)).toContain("Contents of this folder");
+        continue;
+      }
+      if (prompt === "cancel") await rpc("POST", chat + "/cancel");
+      else {
+        const { id } = asked.permission as { id: string };
+        expect((await rpc("POST", chat + "/permissions/" + id, { decision: "allow_once" })).status).toBe(200);
+      }
+      const done = await client.waitForMessage(m => m.type === "chat_turn_finished" && m.turnId === turnId);
+      expect(done.status).toBe(prompt === "cancel" ? "cancelled" : "completed");
+    }
+    const desktop = await fetch(`http://127.0.0.1:${daemon.port}${chat}`);
+    expect((await desktop.text()).match(/Contents of this folder/g)).toHaveLength(2);
+    client.channel.close();
+  });
+
   it("runs a discovered provider on a paired phone and reopens it after reconnect", async () => {
     const root = await mkdtemp(join(tmpdir(), "gomsoon-dynamic-"));
     tempDirs.push(root);
