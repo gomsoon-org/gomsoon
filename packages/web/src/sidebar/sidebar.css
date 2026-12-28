@@ -1138,3 +1138,22 @@ input:focus-visible {
     .ws-composer-box { gap: 4px; padding-block: 6px; }
   }
 }
+
+/* Keep the normal sidebar in place while moving a chat across lists. */
+.sb-aside[data-moving] :is(.sb-row, .sb-project-header > *) {
+  pointer-events: none;
+}
+
+.sb-aside[data-moving] [data-over] {
+  background: var(--bg-selected);
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.sb-aside[data-moving] :is(.sb-grip, .sb-more-btn, .sb-archive-btn) {
+  opacity: 0;
+}
+
+.sb-aside[data-moving] .sb-row .sb-session-status {
+  margin-right: 0;
+}

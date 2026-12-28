@@ -132,7 +132,8 @@ export function Sidebar({
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
-  const moveChat = useChatDestinations(onMoveChat);
+  const moveChat = useChatDestinations(onMoveChat, controller.isPinned);
+  const menuChat = moveChat.dragging ? null : moveChat.chat;
   useEffect(() => {
     const chat = moveChat.chat;
     if (chat && !controller.catalog.workspaces.some(ws =>
@@ -546,7 +547,7 @@ export function Sidebar({
         getKey={(row) => row.ws.id}
         enabled={isManualSort}
         destinations={onMoveChat ? {
-          open: !!moveChat.chat,
+          open: moveChat.dragging,
           start: (row, event, list) => moveChat.start(row.ws, event, list, isManualSort),
           end: moveChat.end,
         } : undefined}
@@ -576,13 +577,15 @@ export function Sidebar({
     const collapsed = collapsedProjects.has(id);
     // The main checkout sorts first; without one, any folder of the repository will do.
     const home = groups[0]!.project.id;
+    // Dropping back on the same repository must not switch worktrees.
+    const destination = groups.find(g => g.project.id === moveChat.chat?.projectId)?.project.id ?? home;
     const menuKey = `proj:${id}`;
     const moveBy = (delta: number) => moveBlockTo(arrayMove(blockIds, index, index + delta));
     const scopeKey = places.get(home)?.orderScopeId ?? id;
     const workspaces = repositoryWorkspaces(id, groups);
     return (
       <section aria-label={name}>
-        <div className="sb-project-header" onContextMenu={showActions(menuKey)} data-menu-open={openRowMenu === menuKey ? "true" : undefined}>
+        <div className="sb-project-header" data-chat-project={destination} onContextMenu={showActions(menuKey)} data-menu-open={openRowMenu === menuKey ? "true" : undefined}>
           <SortableDragHandle ariaLabel={`Reorder project ${name}`} />
           <button
             type="button"
@@ -658,7 +661,7 @@ export function Sidebar({
   const pinnedRows = nestByParent(projected.pinnedWorkspaces);
 
   return (
-    <aside aria-label="Workspaces sidebar" className="sb-aside">
+    <aside ref={moveChat.sidebar} data-moving={moveChat.dragging || undefined} aria-label="Workspaces sidebar" className="sb-aside">
       {/* Header */}
       <div ref={headerRef} className="sb-header">
         <span className="sb-brand">Gomsoon</span>
@@ -819,14 +822,12 @@ export function Sidebar({
       )}
 
       {archivePanel ?? <>
-      {(projected.pinnedWorkspaces.length > 0 || (moveChat.chat && !controller.isPinned(moveChat.chat.id))) && (
+      {(projected.pinnedWorkspaces.length > 0 || (menuChat && !controller.isPinned(menuChat.id))) && (
         <section aria-label="Pinned" className="sb-pinned-section">
-          <div className="sb-section-label">Pinned</div>
-          {moveChat.chat && !controller.isPinned(moveChat.chat.id) && (
+          <div className="sb-section-label" data-chat-pin="true">Pinned</div>
+          {menuChat && !controller.isPinned(menuChat.id) && (
             <button
               type="button"
-              ref={moveChat.pinDrop}
-              data-pin="true"
               className="sb-pin-drop"
               onClick={() => moveChat.choose({ pin: true })}
             >
@@ -840,7 +841,7 @@ export function Sidebar({
               getKey={(row) => row.ws.id}
               enabled
               destinations={onMoveChat ? {
-                open: !!moveChat.chat,
+                open: moveChat.dragging,
                 start: (row, event, list) => moveChat.start(row.ws, event, list, true),
                 end: moveChat.end,
               } : undefined}
@@ -854,7 +855,7 @@ export function Sidebar({
 
       {/* Scrollable Navigation Rail */}
       <div className="sb-navigation">
-      <nav aria-label="Projects and chats" className="sb-scroll" inert={!!moveChat.chat}>
+      <nav aria-label="Projects and chats" className="sb-scroll" ref={moveChat.scroll} inert={!!menuChat}>
         <UsageStrip />
         <div className="sb-section-label">Projects</div>
         {controller.catalog.projects.length === 0 ? (
@@ -926,6 +927,7 @@ export function Sidebar({
                     <section aria-label={project.name}>
                       <div
                         className="sb-project-header"
+                        data-chat-project={project.id}
                         onContextMenu={showActions(projMenuKey)}
                         data-menu-open={openRowMenu === projMenuKey ? "true" : undefined}
                       >
@@ -974,10 +976,10 @@ export function Sidebar({
             )}
           </>
         )}
-        <div className="sb-section-label sb-recents-label">Recents</div>
+        <div className="sb-section-label sb-recents-label" data-chat-project="">Recents</div>
         {renderChats(RECENTS_ORDER_KEY, projected.recents)}
       </nav>
-      <ChatDestinations move={moveChat} controller={controller} places={places} />
+      {menuChat && <ChatDestinations move={moveChat} controller={controller} places={places} />}
       </div>
 
       </>}

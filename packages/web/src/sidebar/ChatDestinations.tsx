@@ -9,12 +9,14 @@ import { useBackHandler } from "../lib/back-stack";
 export type Destination = { projectId: string | null } | { create: true } | { pin: true };
 export type MoveChat = (chat: WorkspaceSummary, target: Destination) => void;
 
-export function useChatDestinations(onMove: MoveChat | undefined) {
+export function useChatDestinations(onMove: MoveChat | undefined, isPinned: (id: string) => boolean) {
   const [chat, setChat] = useState<WorkspaceSummary | null>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const pinDrop = useRef<HTMLButtonElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
+  const scroll = useRef<HTMLElement>(null);
+  const [dragging, setDragging] = useState(false);
   const sensor = useRef<AbortController | null>(null);
-  const hovered = useRef<HTMLButtonElement | null>(null);
+  const hovered = useRef<HTMLElement | null>(null);
   const point = useRef<{ x: number; y: number } | null>(null);
   useEffect(() => () => sensor.current?.abort(), []);
 
@@ -24,27 +26,30 @@ export function useChatDestinations(onMove: MoveChat | undefined) {
     point.current = null;
     hovered.current?.removeAttribute("data-over");
     hovered.current = null;
+    setDragging(false);
     setChat(null);
   }
   useBackHandler(!!chat, cancel);
 
-  function targetAt(x: number, y: number) {
-    const button = document.elementFromPoint(x, y)?.closest("button");
-    if (!button || button.disabled) return null;
-    return panel.current?.contains(button) || pinDrop.current === button ? button : null;
+  function targetAt(ws: WorkspaceSummary, x: number, y: number) {
+    const target = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-chat-project], [data-chat-pin]");
+    if (!target || !sidebar.current?.contains(target)) return null;
+    if (target.hasAttribute("data-chat-pin")) return isPinned(ws.id) ? null : target;
+    const projectId = target.dataset.chatProject || null;
+    return projectId === ws.projectId && !isPinned(ws.id) ? null : target;
   }
 
   useEffect(() => {
-    if (!chat || !panel.current) return;
-    if (!sensor.current) {
-      panel.current.querySelector("button")?.focus();
+    if (!chat) return;
+    if (!dragging) {
+      panel.current?.querySelector("button")?.focus();
       return;
     }
-    // The original list stays mounted for the sensor. Scroll the shorter destination
-    // list independently, including while the user holds still at either edge.
+    const source = chat;
+    // Keep hit testing during edge scrolling even when the pointer is still.
     let frame: number;
     function track() {
-      const node = panel.current;
+      const node = scroll.current;
       if (!node) return;
       if (!point.current) {
         frame = requestAnimationFrame(track);
@@ -56,7 +61,7 @@ export function useChatDestinations(onMove: MoveChat | undefined) {
         if (y < rect.top + 24) node.scrollTop -= 6;
         if (y > rect.bottom - 24) node.scrollTop += 6;
       }
-      const next = targetAt(x, y);
+      const next = targetAt(source, x, y);
       if (hovered.current !== next) {
         hovered.current?.removeAttribute("data-over");
         next?.setAttribute("data-over", "true");
@@ -66,10 +71,10 @@ export function useChatDestinations(onMove: MoveChat | undefined) {
     }
     track();
     return () => cancelAnimationFrame(frame);
-  }, [chat]);
+  }, [chat, dragging, isPinned]);
 
   return {
-    chat, panel, pinDrop, cancel, open: setChat,
+    chat, panel, sidebar, scroll, dragging, cancel, open: setChat,
     choose(target: Destination) {
       if (chat) onMove?.(chat, target);
       cancel();
@@ -87,23 +92,31 @@ export function useChatDestinations(onMove: MoveChat | undefined) {
         if (!point.current) {
           const rect = list.getBoundingClientRect();
           if (manual && pos.y >= rect.top && pos.y <= rect.bottom) return;
-          if (manual) setChat(ws);
+          if (manual) {
+            setDragging(true);
+            setChat(ws);
+          }
         }
         point.current = pos;
       }
       window.addEventListener("mousemove", trackPointer, { capture: true, signal });
       window.addEventListener("touchmove", trackPointer, { capture: true, signal });
       // A long press alone must never drop a chat on a newly exposed row.
-      if (!manual) setChat(ws);
+      if (!manual) {
+        setDragging(true);
+        setChat(ws);
+      }
     },
     end(cancelled: boolean) {
       if (!sensor.current) return false;
       const moving = !!point.current;
       if (!cancelled && chat && point.current) {
-        const button = targetAt(point.current.x, point.current.y);
-        if (button?.hasAttribute("data-pin")) onMove?.(chat, { pin: true });
-        if (button?.hasAttribute("data-create")) onMove?.(chat, { create: true });
-        if (button?.dataset.project !== undefined) onMove?.(chat, { projectId: button.dataset.project || null });
+        const target = targetAt(chat, point.current.x, point.current.y);
+        if (target) {
+          onMove?.(chat, target.hasAttribute("data-chat-pin")
+            ? { pin: true }
+            : { projectId: target.dataset.chatProject || null });
+        }
       }
       cancel();
       return moving;
