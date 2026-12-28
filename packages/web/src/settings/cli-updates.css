@@ -1,0 +1,62 @@
+.gm-cli-updates {
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+
+.gm-cli-update-head,
+.gm-cli-update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+
+.gm-cli-update-row {
+  border-top: 1px solid var(--gm-border-strong);
+  padding-top: 12px;
+}
+
+.gm-cli-updates button {
+  flex: none;
+}
+
+.gm-cli-update-row .gm-primary-btn {
+  min-height: 36px;
+  color: #062c25;
+  background: #82e3c6;
+}
+
+.gm-cli-update-row .gm-primary-btn:hover:not(:disabled) {
+  background: var(--gm-accent-ink);
+}
+
+.gm-cli-version {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--gm-ink-soft);
+}
+
+.gm-cli-version span,
+.gm-cli-expand {
+  color: var(--gm-accent-ink);
+}
+
+.gm-cli-expand {
+  display: block;
+  padding: 12px 0;
+  background: transparent;
+  border: 0;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.gm-cli-expand:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 700px), (pointer: coarse) {
+  .gm-cli-update-row .gm-primary-btn {
+    min-height: 44px;
+  }
+}

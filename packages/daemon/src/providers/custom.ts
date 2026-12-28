@@ -230,6 +230,14 @@ export class CustomAdapter implements ProviderAdapter {
           .sort((a, b) => b.length - a.length);
   }
 
+  get catalogId() {
+    return this.agent.catalogId;
+  }
+
+  get catalogBinary() {
+    return this.agent.catalogId ? this.agent.executable : undefined;
+  }
+
   get commandVersion() {
     return this.agent.commandVersion;
   }

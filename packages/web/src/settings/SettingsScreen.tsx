@@ -37,6 +37,7 @@ import { providerName } from "../lib/provider-labels";
 import { catalogProviders } from "../lib/providers";
 import { ProvidersAccounts } from "../accounts/ProvidersAccounts";
 import { AgentCatalogPanel } from "./AgentCatalogPanel";
+import { CliUpdatesSection } from "./CliUpdatesSection";
 import { CustomAgentsPanel } from "./CustomAgentsPanel";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { LoginItemRow } from "./LoginItemRow";
@@ -1362,6 +1363,14 @@ export function SettingsScreen({
               Dismiss
             </button>
           </div>
+        )}
+
+        {section === "providers" && (remoteHost || !nativeMobile) && (
+          <CliUpdatesSection
+            key={catalogHost ?? "local"}
+            hostId={catalogHost}
+            hostName={remoteHost?.hostName ?? "This Mac"}
+          />
         )}
 
         {loading && !(section === "providers" && agentTab === "catalog" && (remoteHost || !nativeMobile)) ? (

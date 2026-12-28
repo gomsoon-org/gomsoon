@@ -1,4 +1,4 @@
-import { CatalogStatusSchema, MarketCatalogSchema, ProviderCatalogSnapshotSchema } from "@gomsoon/protocol";
+import { CliUpdatesSchema, CatalogStatusSchema, MarketCatalogSchema, ProviderCatalogSnapshotSchema } from "@gomsoon/protocol";
 import type {
   CatalogStatus,
   UsageAccount,
@@ -111,6 +111,18 @@ export async function pairWithRemoteOffer(uri: string, deviceName?: string): Pro
 
 export function disconnectRemoteHost(): void {
   sharedRemoteClient.disconnectAndForget();
+}
+
+export async function fetchCliUpdates(refresh = false) {
+  return CliUpdatesSchema.parse(await requestJson(
+    `/api/cli-updates${refresh ? "?refresh=1" : ""}`,
+  ));
+}
+
+export async function updateCli(provider: string, version: string) {
+  return CliUpdatesSchema.parse(await requestJson(
+    `/api/cli-updates/${encodeURIComponent(provider)}`, sending("POST", { version }),
+  ));
 }
 
 export async function fetchUsage(refresh: boolean | UsageAccount = false) {

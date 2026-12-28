@@ -21,6 +21,7 @@ import { CodexProviderAdapter } from "./codex.js";
 import { toProviderStatusError } from "./errors.js";
 import { GeminiProviderAdapter } from "./gemini.js";
 import {
+  DEFAULT_PROVIDER_BINARIES,
   applyConfiguredModels,
   collectProviderSecretValues,
 } from "./launch-config.js";
@@ -365,6 +366,20 @@ export class ProviderRegistry {
       }
     }
     return listed.ids.length === 0 || listed.ids.includes(model) ? null : listed.ids;
+  }
+
+  cliAgents() {
+    const names: Record<string, string> = {
+      claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI", antigravity: "Antigravity", muse: "Muse Code",
+    };
+    return Object.entries(this.adapters).map(([provider, adapter]) => {
+      if (adapter instanceof CustomAdapter) {
+        return { provider, name: adapter.displayName, catalogId: adapter.catalogId, binary: adapter.catalogBinary };
+      }
+      const managed = isBuiltinProvider(provider) || provider === "muse";
+      return { provider, name: managed ? names[provider] ?? provider : provider,
+        binary: managed ? DEFAULT_PROVIDER_BINARIES[provider] : undefined };
+    });
   }
 
   async discoverAll(
