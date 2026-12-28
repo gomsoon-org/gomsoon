@@ -250,3 +250,17 @@ it("does not publish archived chats when follow-up settings change", async () =>
   expect(events).toEqual([]);
   expect(runtime.peekSession("chat-old")?.followUpSettings?.behavior).toBe("queue");
 });
+
+it("rejects a stale handoff without archiving or revoking the source", async () => {
+  await seed("chat-live", { archivedAt: undefined });
+  const runtime = await boot();
+  const revision = runtime.peekSession("chat-live")!.revision;
+  await runtime.setSessionTitle("chat-live", "New input", false);
+  const revoke = vi.fn();
+  await expect(runtime.archiveSession("chat-live", { revision, revoke })).rejects.toThrow();
+  expect(runtime.isArchived("chat-live")).toBe(false);
+  expect(revoke).not.toHaveBeenCalled();
+  await runtime.archiveSession("chat-live", { revision: revision + 1, revoke });
+  expect(revoke).toHaveBeenCalledOnce();
+  expect(runtime.isArchived("chat-live")).toBe(true);
+});

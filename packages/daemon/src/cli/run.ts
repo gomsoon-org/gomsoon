@@ -26,6 +26,7 @@ const USAGE = [
   "  gomsoon chat list [--json]",
   "  gomsoon chat inspect <id> [--json]",
   "  gomsoon chat run --workspace <id> --provider <provider> [--model <id>] [--effort <level>] [--mode <mode>] [--title <title>] [--prompt-stdin | <prompt>] [--json]",
+  "  gomsoon chat archive <id> [--if-revision <n>] [--json]",
   "  gomsoon chat rename <id> <title> [--json]",
   "  gomsoon provider models [<provider>] [--json]",
   "  gomsoon schedule list",
@@ -178,6 +179,12 @@ async function runChatCli(argv: string[], io: CliIo): Promise<number> {
   };
   try {
     if (command === "run") return await runChatCreate(rest, io, usage);
+    let archivePath = "archive";
+    if (command === "archive" && rest.includes("--if-revision")) {
+      const [, revision] = rest.splice(rest.indexOf("--if-revision"), 2);
+      if (!revision || !/^\d+$/.test(revision) || !Number.isSafeInteger(Number(revision))) return usage();
+      archivePath = `archive-if-idle?revision=${revision}`;
+    }
     const parsed = parseJsonArgs(rest);
     if (!parsed) return usage();
 
@@ -201,6 +208,17 @@ async function runChatCli(argv: string[], io: CliIo): Promise<number> {
         `/api/chat/sessions/${encodeURIComponent(parsed.positional[0]!)}`,
       );
       io.out(parsed.json ? JSON.stringify(session) : chatLine(session));
+      return 0;
+    }
+
+    if (command === "archive") {
+      if (parsed.positional.length !== 1) return usage();
+      const { session } = await call<{ session: ChatSessionState }>(
+        io,
+        `/api/chat/sessions/${encodeURIComponent(parsed.positional[0]!)}/${archivePath}`,
+        "POST",
+      );
+      io.out(parsed.json ? JSON.stringify(session) : `Archived ${oneLine(session.sessionId)}`);
       return 0;
     }
 

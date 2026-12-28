@@ -1814,11 +1814,19 @@ export class ChatRuntimeManager {
     if (this.options.sharing?.blocks(folder)) throw new ChatSharedError();
   }
 
-  async archiveSession(sessionId: string): Promise<void> {
+  async archiveSession(sessionId: string, guard?: { revision: number; revoke: () => void }): Promise<void> {
     while (this.moving.has(sessionId)) await this.moving.get(sessionId);
     if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state) throw new ChatSessionNotFoundError(sessionId);
+    if (guard) {
+      if (state.revision !== guard.revision) throw new ChatRevisionConflictError(sessionId);
+      if (this.isBusy(sessionId) || state.activeTurnId || state.pendingPermissions.length ||
+          !["idle", "error", "failed", "closed"].includes(state.status) || state.queue?.length ||
+          state.pendingSteers?.length || state.restartRecovery || state.quotaWait || state.deliveryUnknown ||
+          state.pendingDirectoryChange || state.pendingProviderHandoff) throw new ChatTurnConflictError(sessionId);
+      guard.revoke();
+    }
     // Marked first, so that nothing can start a turn while the current one stops.
     state.archivedAt = new Date().toISOString();
     this.titleJobs.get(sessionId)?.abort();
