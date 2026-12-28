@@ -109,10 +109,12 @@ function renderPanel(overrides?: {
   error?: string | null;
   unavailableReason?: string | null;
   cliSettingsNode?: ReactNode;
+  catalog?: { selected: boolean; content: ReactNode; onSelect: () => void };
   custom?: { selected: boolean; content: ReactNode; onSelect: () => void };
 }) {
   return renderToStaticMarkup(
     <ProvidersAccountsPanel
+      catalog={overrides?.catalog}
       custom={overrides?.custom}
       accountsState={buildSampleState()}
       onboardingSessions={overrides?.onboardingSessions ?? []}
@@ -272,6 +274,18 @@ describe("Custom agents tab", () => {
     expect(html.match(/<button[^>]*aria-selected="true"[^>]*>/g)).toEqual([
       expect.stringContaining('id="pa-tab-custom"'),
     ]);
+  });
+
+  it("offers Catalog next to Custom and keeps the local editor off paired devices", () => {
+    const catalog = { selected: true, content: <p>agent catalog here</p>, onSelect: vi.fn() };
+    const local = renderPanel({ custom, catalog });
+    expect(tabs(local).slice(-2)).toEqual(["custom", "catalog"]);
+    expect(local).toContain('aria-labelledby="pa-tab-catalog"');
+    expect(local).not.toContain("CLI slot");
+    const paired = renderPanel({ custom, catalog, unavailableReason: "Managed on your Mac." });
+    expect(paired).toContain("agent catalog here");
+    expect(paired).not.toContain("custom agents here");
+    expect(tabs(paired)).not.toContain("custom");
   });
 
   it("is absent away from the host", () => {

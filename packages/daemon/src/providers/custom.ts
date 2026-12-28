@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { isSensitiveEnvEntry } from "@gomsoon/protocol";
+import { AGENT_CATALOG, type CatalogStatus, isSensitiveEnvEntry } from "@gomsoon/protocol";
+import { commands } from "./catalog-commands.js";
 import { z } from "zod";
 import { acpAcceptsDirectories } from "../attachments/prompt.js";
 import { ProviderAdapterError } from "./errors.js";
@@ -23,6 +25,7 @@ const key = z
   .refine((k) => !Object.hasOwn(Object.prototype, k));
 const agentSchema = z.strictObject({
   id: z.string().regex(/^acp-[a-f0-9-]{36}$/),
+  catalogId: z.string().optional(),
   commandVersion: z.string().uuid(),
   revision: z.number().int().positive(),
   name: z
@@ -39,8 +42,9 @@ const agentSchema = z.strictObject({
   env: z.record(key, value),
   enabled: z.boolean(),
 });
+const catalogChange = z.strictObject({ id: z.string(), enabled: z.boolean().optional() });
 const change = agentSchema
-  .omit({ commandVersion: true })
+  .omit({ commandVersion: true, catalogId: true })
   .partial({ id: true, revision: true })
   .extend({
     env: z.record(key, value.nullable()),
@@ -55,6 +59,11 @@ export class CustomAgents {
     this.file = join(home, "custom-agents.json");
     try {
       this.agents = agentSchema.array().parse(JSON.parse(readFileSync(this.file, "utf8")));
+      // A retired entry remains manageable locally with its original identity and launch settings.
+      for (const agent of this.agents) {
+        if (agent.catalogId && !AGENT_CATALOG.some((entry) => entry.id === agent.catalogId))
+          delete agent.catalogId;
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Cannot read custom agents");
       this.agents = [];
@@ -66,10 +75,89 @@ export class CustomAgents {
   }
 
   list() {
-    return this.agents.map(({ commandVersion: _version, ...agent }) => ({
-      ...agent,
-      env: Object.fromEntries(Object.keys(agent.env).map((k) => [k, null])),
-    }));
+    return this.agents
+      .filter((a) => !a.catalogId)
+      .map(({ commandVersion: _version, ...agent }) => ({
+        ...agent,
+        env: Object.fromEntries(Object.keys(agent.env).map((k) => [k, null])),
+      }));
+  }
+
+  private manualMatch(entry: (typeof AGENT_CATALOG)[number]) {
+    if (entry.kind === "builtin") return undefined;
+    const { command, env } = commands[entry.id];
+    return this.agents.find(
+      (a) =>
+        !a.catalogId &&
+        isDeepStrictEqual([a.executable, ...a.args], command) &&
+        isDeepStrictEqual(a.env, env ?? {}),
+    );
+  }
+
+  async catalog(registry: ProviderRegistry): Promise<CatalogStatus[]> {
+    const rows: Promise<CatalogStatus>[] = [];
+    for (const entry of AGENT_CATALOG) {
+      const agent = this.agents.find((a) => a.catalogId === entry.id) ?? this.manualMatch(entry);
+      if (agent) {
+        rows.push(
+          resolveExecutablePath(agent.executable).then((path) => ({
+            id: entry.id,
+            provider: agent.id,
+            enabled: agent.enabled,
+            available: !!path,
+            builtin: !agent.catalogId,
+          })),
+        );
+      } else if (registry.has(entry.id)) {
+        rows.push(
+          Promise.resolve({
+            id: entry.id,
+            provider: entry.id,
+            enabled: true,
+            available: true,
+            builtin: true,
+          }),
+        );
+      }
+    }
+    return Promise.all(rows);
+  }
+
+  changeCatalog(body: unknown, registry: ProviderRegistry) {
+    const parsed = catalogChange.safeParse(body);
+    if (!parsed.success)
+      return { status: 400, message: "Expected a catalog ID and optional enabled flag." } as const;
+    const { id, enabled } = parsed.data;
+    const entry = AGENT_CATALOG.find((e) => e.id === id);
+    if (!entry) return { status: 404, message: "Unknown catalog entry." } as const;
+    const old = this.agents.find((a) => a.catalogId === id);
+    if (old) {
+      if (enabled === undefined) return { status: 409, message: "Already added." } as const;
+      if (enabled === old.enabled) return { status: 200, agent: old } as const;
+      return this.publish({ ...old, enabled, revision: old.revision + 1 }, old, registry);
+    }
+    if (entry.kind === "builtin" || registry.has(id) || this.manualMatch(entry))
+      return { status: 409, message: "Already integrated on this host." } as const;
+    if (enabled !== undefined) return { status: 404, message: "Add this agent first." } as const;
+    const {
+      command: [executable, ...args],
+      env,
+    } = commands[entry.id];
+    return this.publish(
+      agentSchema.parse({
+        id: "acp-" + randomUUID(),
+        catalogId: id,
+        commandVersion: randomUUID(),
+        revision: 1,
+        enabled: true,
+        name: entry.title,
+        executable,
+        args,
+        env: env ?? {},
+      }),
+      undefined,
+      registry,
+    );
   }
 
   // A single daemon owns the home. Do not yield between revision check and publication.
@@ -82,7 +170,7 @@ export class CustomAgents {
       } as const;
     const { id, revision, env, ...fields } = parsed.data;
     const old = this.agents.find((a) => a.id === id);
-    if ((id && !old) || revision !== old?.revision)
+    if (old?.catalogId || (id && !old) || revision !== old?.revision)
       return { status: 409, message: "Agent changed. Reload settings and try again." } as const;
     const resolved = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v ?? old?.env[k]]));
     // PATH and other launch variables can select a different program or account.
@@ -100,7 +188,10 @@ export class CustomAgents {
       env: resolved,
     });
     if (!next.success) return { status: 400, message: "Enter values for new variables." } as const;
-    const agent = next.data;
+    return this.publish(next.data, old, registry);
+  }
+
+  private publish(agent: Agent, old: Agent | undefined, registry: ProviderRegistry) {
     const agents = old ? this.agents.map((a) => (a === old ? agent : a)) : [...this.agents, agent];
     const registration = registry.prepareCustom(new CustomAdapter(agent), !!old);
     const temp = this.file + "." + randomUUID();
@@ -130,10 +221,13 @@ export class CustomAdapter implements ProviderAdapter {
     this.id = agent.id;
     this.displayName = agent.name;
     this.enabled = agent.enabled;
-    this.secrets = Object.entries(agent.env)
-      .filter(([key, value]) => value && (value.length >= 4 || isSensitiveEnvEntry(key, value)))
-      .map(([, value]) => value)
-      .sort((a, b) => b.length - a.length);
+    // Bundled launch flags are public constants, not user credentials.
+    this.secrets = agent.catalogId
+      ? []
+      : Object.entries(agent.env)
+          .filter(([key, value]) => value && (value.length >= 4 || isSensitiveEnvEntry(key, value)))
+          .map(([, value]) => value)
+          .sort((a, b) => b.length - a.length);
   }
 
   get commandVersion() {

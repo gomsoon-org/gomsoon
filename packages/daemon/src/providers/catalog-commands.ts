@@ -1,0 +1,50 @@
+// Launch metadata from the reference v0.22.4 ACP catalog. Existing registrations keep their saved version.
+import type { AGENT_CATALOG } from "@gomsoon/protocol";
+
+type Entry = Exclude<(typeof AGENT_CATALOG)[number], { kind: "builtin" }>;
+export const commands: Record<Entry["id"], { command: [string, ...string[]]; env?: Record<string, string> }> =
+  {
+    "amp-acp": { command: ["amp-acp"] },
+    auggie: {
+      command: ["npx", "-y", "@augmentcode/auggie@0.36.0", "--acp"],
+      env: { AUGMENT_DISABLE_AUTO_UPDATE: "1" },
+    },
+    autohand: { command: ["npx", "-y", "@autohandai/autohand-acp@0.2.1"] },
+    cline: { command: ["npx", "-y", "cline@3.0.73", "--acp"] },
+    "codebuddy-code": { command: ["codebuddy", "--acp"] },
+    codewhale: { command: ["codewhale", "serve", "--acp"] },
+    "cortex-code": { command: ["cortex", "acp", "serve"] },
+    "corust-agent": { command: ["corust-agent-acp"] },
+    "crow-cli": { command: ["crow-cli", "acp"] },
+    cursor: { command: ["cursor-agent", "acp"] },
+    deepagents: { command: ["npx", "-y", "deepagents-acp@0.1.36"] },
+    devin: { command: ["devin", "acp"] },
+    dimcode: { command: ["npx", "-y", "dimcode@0.5.21", "acp"] },
+    dirac: { command: ["npx", "-y", "dirac-cli@0.5.23", "--acp"] },
+    "factory-droid": {
+      command: ["npx", "-y", "droid@1.20.0", "exec", "--output-format", "acp-daemon"],
+      env: { DROID_DISABLE_AUTO_UPDATE: "true", FACTORY_DROID_AUTO_UPDATE_ENABLED: "false" },
+    },
+    "fast-agent": { command: ["uvx", "--from", "fast-agent-acp==0.10.47", "fast-agent-acp", "-x"] },
+    fx: { command: ["fx", "acp"] },
+    gjc: { command: ["gjc", "acp"], env: { GJC_ACP_PERMISSION_MODE: "prompt" } },
+    "glm-acp-agent": { command: ["npx", "-y", "glm-acp-agent@1.15.0"] },
+    goose: { command: ["goose", "acp"] },
+    grok: { command: ["grok", "agent", "stdio"] },
+    hermes: { command: ["hermes", "acp"] },
+    hoplite: { command: ["hoplite", "acp"] },
+    junie: { command: ["junie", "--acp", "true"] },
+    kilo: { command: ["kilo", "acp"] },
+    kiro: { command: ["kiro-cli", "acp"] },
+    kimi: { command: ["kimi", "acp"] },
+    "minimax-code": { command: ["npx", "-y", "-p", "@minimax-ai/code@0.6.13", "mcode", "acp"] },
+    "minion-code": { command: ["uvx", "--from", "minion-code==0.1.45", "minion-code", "acp"] },
+    nova: { command: ["npx", "-y", "@compass-ai/nova@1.1.59", "acp"] },
+    poolside: { command: ["pool", "acp"] },
+    qoder: { command: ["npx", "-y", "@qoder-ai/qodercli@1.1.78", "--acp"] },
+    "qwen-code": { command: ["npx", "-y", "@qwen-code/qwen-code@0.26.0", "--acp", "--experimental-skills"] },
+    sigit: { command: ["sigit"] },
+    stakpak: { command: ["stakpak", "acp"] },
+    traecli: { command: ["traecli", "acp", "serve"] },
+    vtcode: { command: ["vtcode", "acp"], env: { VT_ACP_ENABLED: "1", VT_ACP_ZED_ENABLED: "1" } },
+  };

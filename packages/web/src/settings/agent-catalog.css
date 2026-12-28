@@ -1,0 +1,77 @@
+.agent-catalog {
+  color: var(--gm-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.catalog-heading,
+.catalog-row,
+.catalog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.catalog-heading h2 {
+  flex: none;
+  margin: 0;
+  font-size: 17px;
+  color: var(--gm-ink);
+}
+
+.catalog-heading span {
+  text-align: right;
+}
+
+.agent-catalog .gm-input {
+  margin: 14px 0 8px;
+  min-height: 42px;
+  padding-inline: 13px;
+  font-size: 14px;
+}
+
+.agent-catalog h3,
+.agent-catalog a,
+.catalog-row > span {
+  color: var(--gm-accent-ink);
+}
+
+.agent-catalog h3 {
+  margin: 18px 0 0;
+  font-size: 13px;
+}
+
+.catalog-row {
+  min-height: 66px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--gm-border);
+}
+
+.catalog-row strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--gm-ink);
+  font-size: 14px;
+}
+
+.catalog-row > :last-child {
+  flex: none;
+  white-space: nowrap;
+}
+
+.catalog-row .gm-ghost-btn {
+  min-width: 65px;
+  min-height: 36px;
+}
+
+@media (max-width: 600px) {
+  .catalog-actions {
+    flex-direction: column;
+    align-items: end;
+  }
+
+  .agent-catalog .gm-ghost-btn {
+    min-height: 44px;
+  }
+}

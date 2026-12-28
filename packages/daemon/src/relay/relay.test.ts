@@ -1,6 +1,6 @@
-import { ProviderConfigSchema } from "@gomsoon/protocol";
+import { type CatalogStatus, ProviderConfigSchema } from "@gomsoon/protocol";
 import { museFixture } from "../chat/muse-fixture.js";
-import { registeredFixture } from "../chat/registered-fixture.js";
+import { cursorFixture, registeredFixture } from "../chat/registered-fixture.js";
 import { execFileSync } from "node:child_process";
 import { createDecipheriv, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   ATTACHMENT_CHUNK_BYTES,
@@ -351,6 +351,79 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     expect((await desktop.text()).match(/Contents of this folder/g)).toHaveLength(2);
     client.channel.close();
   });
+
+  it("adds a catalog ID once across desktop and phone, launches and reconnects disabled", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-catalog-"));
+    tempDirs.push(root);
+    await writeFile(
+      join(root, "cursor-agent"),
+      cursorFixture, { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", root + ":" + process.env.PATH);
+    try {
+      relay = await startRelay({ host: "127.0.0.1", port: 0 });
+      daemon = await startDaemon({
+        homeDir: join(root, "home"),
+        config: { host: "127.0.0.1", port: 0, relayUrl: `ws://${relay.host}:${relay.port}/relay` },
+        autoDiscoverDefaultAccounts: false,
+      });
+      const offer = parsePairingUri(daemon.createPairingOffer().uri);
+      await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+      const path = "/api/agent-catalog";
+      let client = await connectEncryptedClient(offer);
+      const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+      await send({ type: "rpc_request", id: "early", method: "POST", path, body: { id: "cursor" } });
+      await client.waitForMessage((m) => m.type === "auth_error");
+      client.channel.close();
+      client = await connectEncryptedClient(offer);
+      await send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+      const { deviceToken } = await client.waitForMessage((m) => m.type === "auth_ok");
+      let seq = 0;
+      const rpc = async (method: string, path: string, body?: unknown) => {
+        const id = String(++seq);
+        await send({ type: "rpc_request", id, method, path, body });
+        return client.waitForMessage((m) => m.type === "rpc_response" && m.id === id);
+      };
+      for (const field of ["args", "env", "executable", "config"]) {
+        expect((await rpc("POST", path, { id: "cursor", [field]: "invalid" })).status).toBe(400);
+      }
+      expect((await rpc("POST", path, { id: "unknown" })).status).toBe(404);
+      const added = await rpc("POST", path, { id: "cursor" });
+      expect(added.status).toBe(200);
+      const { agents } = added.body as { agents: CatalogStatus[] };
+      const provider = agents.find((a) => a.id === "cursor")!.provider;
+      expect(JSON.stringify(agents)).not.toContain("cursor-agent");
+      const made = await rpc("POST", "/api/chat/sessions", { workspaceId: null, provider });
+      const { sessionId } = (made.body as { session: { sessionId: string } }).session;
+      const chat = "/api/chat/sessions/" + sessionId;
+      expect((await rpc("POST", chat + "/turns", { prompt: "hello" })).status).toBe(202);
+      const finished = await client.waitForMessage(
+        (m) => m.type === "chat_turn_finished" && m.sessionId === sessionId,
+      );
+      expect(finished.status).toBe("completed");
+      expect((await rpc("POST", path, { id: "cursor", enabled: false })).status).toBe(200);
+      client.channel.close();
+      client = await connectEncryptedClient(offer);
+      await send({ type: "device_auth", deviceToken });
+      await client.waitForMessage((m) => m.type === "auth_ok");
+      expect((await rpc("GET", path)).body).toMatchObject({
+        agents: expect.arrayContaining([expect.objectContaining({ id: "cursor", provider, enabled: false })]),
+      });
+      expect((await rpc("POST", chat + "/turns", { prompt: "again" })).status).not.toBe(202);
+      const pair = await Promise.all([
+        rpc("POST", path, { id: "amp-acp" }),
+        fetch(`http://127.0.0.1:${daemon.port}${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id: "amp-acp" }),
+        }),
+      ]);
+      expect(pair.map((r) => r.status).sort()).toEqual([200, 409]);
+      client.channel.close();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 20000);
 
   it("allows paired chat but keeps custom commands and credentials on the host", async () => {
     const root = await mkdtemp(join(tmpdir(), "gomsoon-dynamic-"));

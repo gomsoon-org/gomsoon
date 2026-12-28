@@ -26,3 +26,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   send({ id, error: { code: -32602, message: "unexpected " + method } });
 });
 `;
+
+export const cursorFixture = `#!${process.execPath}\n${registeredFixture
+  .replace(/^if .*process.exit.*$/m, 'if (process.argv[2] !== "acp") process.exit(1);')
+  .replace('"confirm"', '"ask"')}`;

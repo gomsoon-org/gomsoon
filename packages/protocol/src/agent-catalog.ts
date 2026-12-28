@@ -1,0 +1,132 @@
+import { z } from "zod";
+
+// Launch metadata from the reference v0.22.4 ACP catalog. Existing registrations keep their saved version.
+export const AGENT_CATALOG = [
+  {
+    id: "amp-acp",
+    title: "Amp",
+    installLink: "https://github.com/tao12345666333/amp-acp",
+    kind: "standalone",
+  },
+  { id: "auggie", title: "Auggie CLI", installLink: "https://www.augmentcode.com/", kind: "npx" },
+  { id: "autohand", title: "Autohand Code", installLink: "https://www.autohand.ai/cli/", kind: "npx" },
+  { id: "cline", title: "Cline", installLink: "https://cline.bot/cli", kind: "npx" },
+  {
+    id: "codebuddy-code",
+    title: "Codebuddy Code",
+    installLink: "https://www.codebuddy.cn/cli/",
+    kind: "standalone",
+  },
+  { id: "codewhale", title: "CodeWhale", installLink: "https://codewhale.net/", kind: "standalone" },
+  {
+    id: "cortex-code",
+    title: "Cortex Code",
+    installLink: "https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code-cli",
+    kind: "standalone",
+  },
+  {
+    id: "corust-agent",
+    title: "Corust Agent",
+    installLink: "https://github.com/Corust-ai/corust-agent-release/releases",
+    kind: "standalone",
+  },
+  { id: "crow-cli", title: "crow-cli", installLink: "https://crow-ai.dev/", kind: "standalone" },
+  {
+    id: "cursor",
+    title: "Cursor",
+    installLink: "https://docs.cursor.com/en/cli/overview",
+    kind: "standalone",
+  },
+  {
+    id: "deepagents",
+    title: "DeepAgents",
+    installLink: "https://docs.langchain.com/oss/javascript/deepagents/overview",
+    kind: "npx",
+  },
+  { id: "devin", title: "Devin CLI", installLink: "https://cli.devin.ai/docs", kind: "standalone" },
+  { id: "dimcode", title: "DimCode", installLink: "https://dimcode.dev/docs/acp.html", kind: "npx" },
+  { id: "dirac", title: "Dirac", installLink: "https://dirac.run", kind: "npx" },
+  { id: "factory-droid", title: "Factory Droid", installLink: "https://factory.ai/product/cli", kind: "npx" },
+  { id: "fast-agent", title: "fast-agent", installLink: "https://fast-agent.ai/acp/", kind: "uvx" },
+  {
+    id: "fx",
+    title: "fx",
+    installLink: "https://fx.sh/docs/getting-started/installation",
+    kind: "standalone",
+  },
+  { id: "gemini", title: "Gemini CLI", installLink: "https://geminicli.com", kind: "builtin" },
+  { id: "gjc", title: "Gajae Code", installLink: "https://gajae-code.com", kind: "standalone" },
+  {
+    id: "glm-acp-agent",
+    title: "GLM Agent",
+    installLink: "https://github.com/stefandevo/glm-acp-agent",
+    kind: "npx",
+  },
+  { id: "goose", title: "goose", installLink: "https://block.github.io/goose/", kind: "standalone" },
+  { id: "grok", title: "Grok", installLink: "https://docs.x.ai/build/overview", kind: "standalone" },
+  {
+    id: "hermes",
+    title: "Hermes",
+    installLink: "https://hermes-agent.nousresearch.com/docs/user-guide/features/acp",
+    kind: "standalone",
+  },
+  { id: "hoplite", title: "Hoplite", installLink: "https://hoplite.sh/docs/cli#install", kind: "standalone" },
+  {
+    id: "junie",
+    title: "Junie",
+    installLink: "https://junie.jetbrains.com/docs/junie-cli-acp.html",
+    kind: "standalone",
+  },
+  {
+    id: "kilo",
+    title: "Kilo",
+    installLink: "https://kilo.ai/docs/code-with-ai/platforms/cli",
+    kind: "standalone",
+  },
+  { id: "kiro", title: "Kiro CLI", installLink: "https://kiro.dev/docs/cli/acp/", kind: "standalone" },
+  {
+    id: "kimi",
+    title: "Kimi Code CLI",
+    installLink: "https://github.com/MoonshotAI/kimi-code",
+    kind: "standalone",
+  },
+  { id: "minimax-code", title: "MiniMax Code", installLink: "https://agent.minimax.io", kind: "npx" },
+  {
+    id: "minion-code",
+    title: "Minion Code",
+    installLink: "https://github.com/femto/minion-code",
+    kind: "uvx",
+  },
+  { id: "nova", title: "Nova", installLink: "https://www.compassap.ai/portfolio/nova.html", kind: "npx" },
+  { id: "poolside", title: "Poolside", installLink: "https://docs.poolside.ai/cli/pool", kind: "standalone" },
+  { id: "qoder", title: "Qoder CLI", installLink: "https://qoder.com", kind: "npx" },
+  {
+    id: "qwen-code",
+    title: "Qwen Code",
+    installLink: "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
+    kind: "npx",
+  },
+  { id: "sigit", title: "siGit Code", installLink: "https://github.com/getsigit/sigit", kind: "standalone" },
+  { id: "stakpak", title: "Stakpak", installLink: "https://stakpak.dev/", kind: "standalone" },
+  {
+    id: "traecli",
+    title: "TRAE CLI",
+    installLink: "https://docs.trae.cn/cli_get-started-with-trae-cli",
+    kind: "standalone",
+  },
+  {
+    id: "vtcode",
+    title: "VT Code",
+    installLink: "https://github.com/vinhnx/VTCode/blob/main/docs/guides/zed-acp.md",
+    kind: "standalone",
+  },
+] as const;
+
+export const CatalogStatusSchema = z.object({
+  id: z.string().min(1),
+  provider: z.string().min(1),
+  enabled: z.boolean(),
+  available: z.boolean(),
+  builtin: z.boolean(),
+});
+export type CatalogStatus = z.infer<typeof CatalogStatusSchema>;
