@@ -292,7 +292,7 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     relay = await startRelay({ host: "127.0.0.1", port: 0 });
     const relayUrl = `ws://${relay.host}:${relay.port}/relay`;
     const start = () => startDaemon({
-      homeDir: join(root, "home"), appVersion: "0.1.63", config: { host: "127.0.0.1", port: 0, relayUrl },
+      homeDir: join(root, "home"), appVersion: "0.1.64", config: { host: "127.0.0.1", port: 0, relayUrl },
       autoDiscoverDefaultAccounts: false,
     });
     daemon = await start();
