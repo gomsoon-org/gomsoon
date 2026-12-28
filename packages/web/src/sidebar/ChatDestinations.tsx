@@ -2,7 +2,8 @@ import { getEventCoordinates } from "@dnd-kit/utilities";
 import { applyStoredOrdering, type WorkspaceSummary } from "@gomsoon/protocol";
 import { useEffect, useRef, useState } from "react";
 import { branchLabel, type GitPlace } from "./repoBlocks";
-import { FolderIcon } from "./SidebarIcons";
+import { createPortal } from "react-dom";
+import { FolderIcon, GripIcon } from "./SidebarIcons";
 import type { SidebarSyncController } from "./useDaemonSidebarSync";
 import { useBackHandler } from "../lib/back-stack";
 
@@ -16,6 +17,8 @@ export function useChatDestinations(onMove: MoveChat | undefined, isPinned: (id:
   const scroll = useRef<HTMLElement>(null);
   const [dragging, setDragging] = useState(false);
   const sensor = useRef<{ controller: AbortController; source: WorkspaceSummary } | null>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const hint = useRef<HTMLSpanElement>(null);
   const hovered = useRef<HTMLElement | null>(null);
   const point = useRef<{ x: number; y: number } | null>(null);
   useEffect(() => () => sensor.current?.controller.abort(), []);
@@ -66,6 +69,22 @@ export function useChatDestinations(onMove: MoveChat | undefined, isPinned: (id:
         hovered.current?.removeAttribute("data-over");
         next?.setAttribute("data-over", "true");
         hovered.current = next;
+        if (hint.current) {
+          const action = isPinned(source.id) ? "Unpin & move to" : "Move to";
+          hint.current.textContent = !next ? "Drag to a project"
+            : next.hasAttribute("data-chat-pin") ? "Pin chat"
+            : source.projectId === (next.dataset.chatProject || null) ? "Unpin chat"
+            : `↳ ${action} ${next.getAttribute("aria-label") ?? "Recents"}`;
+        }
+      }
+      // Keep the overlay outside the scrolling sidebar and out of hit testing.
+      const preview = card.current;
+      if (preview) {
+        const left = Math.max(6, Math.min(x + 14, window.innerWidth - preview.offsetWidth - 6));
+        const top = y + 16 + preview.offsetHeight > window.innerHeight - 6
+          ? Math.max(6, y - preview.offsetHeight - 10) : y + 16;
+        preview.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+        preview.style.visibility = "visible";
       }
       frame = requestAnimationFrame(track);
     }
@@ -75,6 +94,14 @@ export function useChatDestinations(onMove: MoveChat | undefined, isPinned: (id:
 
   return {
     chat, panel, sidebar, scroll, dragging, cancel, open: setChat,
+    preview: dragging && chat ? createPortal(
+      <div ref={card} className="sb-drag-card" aria-hidden="true">
+        <GripIcon size={14} />
+        <strong>{chat.name}</strong>
+        <span ref={hint}>Drag to a project</span>
+      </div>,
+      document.body,
+    ) : null,
     choose(target: Destination) {
       if (chat) onMove?.(chat, target);
       cancel();

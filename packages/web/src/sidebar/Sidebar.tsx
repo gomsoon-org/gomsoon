@@ -609,8 +609,8 @@ export function Sidebar({
     const scopeKey = places.get(home)?.orderScopeId ?? id;
     const workspaces = repositoryWorkspaces(id, groups);
     return (
-      <section aria-label={name}>
-        <div className="sb-project-header" data-chat-project={destination} onContextMenu={showActions(menuKey)} data-menu-open={openRowMenu === menuKey ? "true" : undefined}>
+      <section aria-label={name} data-chat-project={destination}>
+        <div className="sb-project-header" onContextMenu={showActions(menuKey)} data-menu-open={openRowMenu === menuKey ? "true" : undefined}>
           <SortableDragHandle ariaLabel={`Reorder project ${name}`} />
           <button
             type="button"
@@ -950,10 +950,9 @@ export function Sidebar({
 
                   const scopeKey = places.get(project.id)?.orderScopeId ?? project.id;
                   return (
-                    <section aria-label={project.name}>
+                    <section aria-label={project.name} data-chat-project={project.id}>
                       <div
                         className="sb-project-header"
-                        data-chat-project={project.id}
                         onContextMenu={showActions(projMenuKey)}
                         data-menu-open={openRowMenu === projMenuKey ? "true" : undefined}
                       >
@@ -1006,6 +1005,7 @@ export function Sidebar({
         <div className="sb-section-label sb-recents-label" data-chat-project="">Recents</div>
         {renderChats(RECENTS_ORDER_KEY, projected.recents)}
       </nav>
+      {moveChat.preview}
       {menuChat && <ChatDestinations move={moveChat} controller={controller} places={places} />}
       </div>
 
