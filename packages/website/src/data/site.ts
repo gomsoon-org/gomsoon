@@ -1,7 +1,7 @@
 export const REPO = "https://github.com/gomsoon-org/gomsoon";
 
 export const DESCRIPTION =
-  "Gomsoon runs Claude Code, Codex, Antigravity and Gemini CLI side by side on your Mac, moves to your next account at a limit, and lets you answer from your phone.";
+  "Manage AI coding accounts on your Mac, review changes from Android and try experimental shared projects with separate Codex logins.";
 
 export interface Release {
   version: string;
@@ -12,6 +12,96 @@ export interface Release {
 
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
+  {
+    version: "0.1.61",
+    date: "2026-12-28",
+    summary: "Check the identity of shared worktrees before reusing an approval.",
+    changes: ["Route shared tasks to a registered runner. Shared projects continue to use Codex."],
+  },
+  {
+    version: "0.1.60",
+    date: "2026-12-28",
+    summary: "See the chat title and destination as you drag between projects.",
+    changes: [],
+  },
+  {
+    version: "0.1.59",
+    date: "2026-12-28",
+    summary: "Find projects in search and prevent duplicate archive previews.",
+    changes: [],
+  },
+  {
+    version: "0.1.57",
+    date: "2026-12-28",
+    summary: "Hand off an idle project chat to a new conversation in the same checkout. Keep shared projects online with the background daemon.",
+    changes: [],
+  },
+  {
+    version: "0.1.55",
+    date: "2026-12-28",
+    summary: "Keep a Codex child task from ending its parent’s turn.",
+    changes: [],
+  },
+  {
+    version: "0.1.53",
+    date: "2026-12-28",
+    summary: "Keep project destinations visible while dragging chats.",
+    changes: [],
+  },
+  {
+    version: "0.1.52",
+    date: "2026-12-28",
+    summary: "Refresh one usage card at a time and open links across agent reply formats.",
+    changes: [],
+  },
+  {
+    version: "0.1.50",
+    date: "2026-12-27",
+    summary: "Recognize Antigravity account verification errors and run the daemon separately from the desktop window.",
+    changes: [],
+  },
+  {
+    version: "0.1.47",
+    date: "2026-12-27",
+    summary: "Scroll to the latest message when sending a prompt.",
+    changes: [],
+  },
+  {
+    version: "0.1.46",
+    date: "2026-12-27",
+    summary: "Restart Gomsoon from the Mac app menu.",
+    changes: [],
+  },
+  {
+    version: "0.1.45",
+    date: "2026-12-27",
+    summary: "Open local file links in Markdown replies.",
+    changes: [],
+  },
+  {
+    version: "0.1.43",
+    date: "2026-12-27",
+    summary: "Import CLI sessions from Settings and expose provider modes to plugins.",
+    changes: [],
+  },
+  {
+    version: "0.1.41",
+    date: "2026-12-27",
+    summary: "Search across chats and find text within a conversation.",
+    changes: [],
+  },
+  {
+    version: "0.1.39",
+    date: "2026-12-27",
+    summary: "Open supported files from private replies on paired devices.",
+    changes: [],
+  },
+  {
+    version: "0.1.38",
+    date: "2026-12-27",
+    summary: "Improve suggestions and reduce flashing at startup on Android.",
+    changes: [],
+  },
   {
     version: "0.1.37",
     date: "2026-12-27",
@@ -253,16 +343,20 @@ export const FAQ: { q: string; a: string }[] = [
     a: "Gomsoon is a free, open source app for Mac and Android that runs AI coding agents. Claude Code, Codex, Antigravity and Gemini CLI work side by side on your Mac, and you follow and answer them from the Mac or from your phone.",
   },
   {
+    q: "Can I share a project with a teammate?",
+    a: "Experimental sharing connects two Macs directly through a setup process that requires a signaling server. Shared tasks use Codex on Linux. Only join a trusted host because its administrator can access your sign-in.",
+  },
+  {
     q: "What happens when an account reaches its limit?",
-    a: "The chat continues on the next account in the order you set. When every account is used up, Gomsoon waits for the first one to reset and then continues. You can turn switching and waiting on or off separately for each provider.",
+    a: "In private chats, Gomsoon tries the next account in the order you set. When every account is used up, Gomsoon waits for the first one to reset and then continues. You can turn switching and waiting on or off separately for each provider. Shared tasks need a manual retry after reset.",
   },
   {
     q: "Do I need new accounts or API keys?",
     a: "No. Gomsoon uses the command line tools you already have, with the accounts you signed in to there. Install and sign in to the ones you want first. If you plan to use several accounts with one provider, check that its terms allow it.",
   },
   {
-    q: "Can it work while I sleep?",
-    a: "Yes, as long as the Mac stays awake. Agents run on your Mac, so they stop when it sleeps. Keep it plugged in and set it not to sleep.",
+    q: "Does my Mac need to stay awake?",
+    a: "Yes. Keep your Mac awake and connected while agents run, including when you use Android.",
   },
   {
     q: "Is there an iPhone, Windows or Linux app?",
@@ -270,11 +364,11 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: "Where does my code go?",
-    a: "Your projects stay on your Mac, and the agents run there. Each agent talks to its own AI provider, just as it does in a terminal. What passes between the Mac and the phone is end-to-end encrypted, and the relay in between cannot read it.",
+    a: "Private work runs on your Mac. If you share a project, members can read history and save permitted files. Each agent talks to its own AI provider, just as it does in a terminal. What passes between the Mac and the phone is end-to-end encrypted, and the relay in between cannot read it.",
   },
   {
     q: "Does my phone get notifications?",
-    a: "Not yet. The Mac tells you when an agent fails or waits for permission, and can tell you when one finishes. On the phone, open the app to see what is waiting.",
+    a: "Yes, on supported Android builds with Google Play services. Opt in after pairing and allow notifications on the phone. Turn on Finished separately for completion alerts.",
   },
   {
     q: "Is it safe to install a plugin?",

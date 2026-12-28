@@ -15,6 +15,7 @@ Current version: ${LATEST.version} (${LATEST.date})
 
 - [Home](https://gomsoon.com/)
 - [Features](https://gomsoon.com/features/)
+- [Documentation](https://gomsoon.com/docs/)
 - [Download](https://gomsoon.com/download/)
 - [FAQ](https://gomsoon.com/faq/)
 - [Changelog](https://gomsoon.com/changelog/)

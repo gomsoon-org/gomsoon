@@ -57,6 +57,7 @@ const screens: Record<string, Screen[]> = {
   <div class="wrap">
     <nav class="jump" aria-label="Features on this page">
       {FEATURES.map((feature) => <a href={`#${feature.id}`}>{feature.title}</a>)}
+      <a href="#team">Shared projects</a>
       <a href="#specs">Specs</a>
     </nav>
 
@@ -89,6 +90,18 @@ const screens: Record<string, Screen[]> = {
       ))
     }
 
+    <section id="team">
+      <div class="text">
+        <h2>Shared projects</h2>
+        <p>Experimental · Invite another Mac user to read shared chats and run tasks with their own Codex login. Both Macs need a signaling server and a direct connection.</p>
+        <p><a href="/docs/shared-projects/">Review the trust requirements and setup steps</a></p>
+      </div>
+      <div class="text">
+        <h2>Revisit earlier work</h2>
+        <p>Restore archived chats or rewind supported messages. Check the confirmation first. Claude Code can overwrite manual edits when it restores a checkpoint.</p>
+        <p><a href="/docs/chats/">Learn how chat recovery works</a></p>
+      </div>
+    </section>
     <section id="specs" class="table">
       <h2>Specs</h2>
       <dl class="specs">
