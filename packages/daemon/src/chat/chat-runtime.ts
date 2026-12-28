@@ -125,6 +125,7 @@ import {
   hopliteThread,
   watchHopliteSignIn,
 } from "../providers/hoplite.js";
+import { FX_AUTH_REQUIRED, FX_ID, findFxAgent, isFxSessionBusy } from "../providers/fx.js";
 import { agyAcpArgs, agyBaseModel, agyModelId, agyTurnEnv } from "../providers/antigravity.js";
 import { stripUserRequestWrapper } from "../sessions/antigravity-scanner.js";
 import {
@@ -5750,7 +5751,9 @@ export class ChatRuntimeManager {
       }
       ({ command: binaryPath, args, env } = launch);
       hoplite = launch.protocolParams?.transport === HOPLITE_TRANSPORT;
-      const resolvedBinary = await resolveExecutablePath(binaryPath, env);
+      const resolvedBinary = provider === FX_ID
+        ? await findFxAgent(binaryPath, args, env, run.abortController.signal)
+        : await resolveExecutablePath(binaryPath, env);
       if (this.disposed || run.cancelled) return;
       if (!resolvedBinary && provider === MISTRAL_VIBE_ID) {
         throw new Error(MISTRAL_VIBE_INSTALL_HINT);
@@ -5800,7 +5803,7 @@ export class ChatRuntimeManager {
       child.stderr.on("data", watchHopliteSignIn(() => failProcess(new Error(HOPLITE_SIGN_IN_HINT))));
     }
     child.stderr.on("data", (chunk: string) => {
-      if (!isBuiltinProvider(provider) && provider !== MISTRAL_VIBE_ID && provider !== COPILOT_PROVIDER_ID) return;
+      if (!isBuiltinProvider(provider) && provider !== MISTRAL_VIBE_ID && provider !== COPILOT_PROVIDER_ID && provider !== FX_ID) return;
       stderr = appendRollingTail(stderr, chunk, 16_384);
     });
     child.stdin.on("error", () => undefined);
@@ -6416,6 +6419,7 @@ export class ChatRuntimeManager {
       // A `session/load` answer may be null, which does not say whether the agent has modes.
       let modesUnknown = false;
       let offeredModes: unknown[] | undefined;
+      let currentMode: unknown;
       const listedModes = (modes: unknown): unknown[] | undefined =>
         isRecord(modes) && Array.isArray(modes["availableModes"]) ? modes["availableModes"] : undefined;
       const mcpServers = acpMcpServers(run.agentTools, caps);
@@ -6462,13 +6466,16 @@ export class ChatRuntimeManager {
           supportsSetMode = isRecord(loadRes) ? isRecord(loadRes["modes"]) : true;
           modesUnknown = !isRecord(loadRes);
           if (isRecord(loadRes)) offeredModes = listedModes(loadRes["modes"]);
+          if (isRecord(loadRes) && isRecord(loadRes["modes"])) currentMode = loadRes["modes"]["currentModeId"];
         } catch (loadErr) {
           if (
             run.cancelled ||
             closedError ||
             (provider === "antigravity" && isAgyAccountFailure(loadErr)) ||
             (provider === "gemini" && classifyProviderFailureForFallback("gemini", loadErr) !== "other") ||
-            (provider === COPILOT_PROVIDER_ID && isCopilotAuthError(loadErr))
+            (provider === COPILOT_PROVIDER_ID && isCopilotAuthError(loadErr)) ||
+            (provider === FX_ID &&
+              ((loadErr as { acpCode?: number }).acpCode === FX_AUTH_REQUIRED || isFxSessionBusy(loadErr)))
           ) {
             throw loadErr;
           }
@@ -6509,6 +6516,7 @@ export class ChatRuntimeManager {
           acpSessionId = sessRes["sessionId"];
           supportsSetMode = isRecord(sessRes["modes"]);
           offeredModes = listedModes(sessRes["modes"]);
+          if (isRecord(sessRes["modes"])) currentMode = sessRes["modes"]["currentModeId"];
         } else {
           throw new Error(`${errorName} ACP did not return a sessionId`);
         }
@@ -6526,7 +6534,10 @@ export class ChatRuntimeManager {
         // A custom agent may accept any ID, so never ask it for a mode it does not list.
         const unlisted = !isBuiltinProvider(provider) && offeredModes !== undefined &&
           !offeredModes.some((m) => isRecord(m) && m["id"] === targetModeId);
-        if (supportsSetMode && !unlisted) {
+        if (provider === FX_ID) {
+          // Set at launch. `session/set_mode` would also change the user's own fx settings.
+          confirmed = currentMode === modeId;
+        } else if (supportsSetMode && !unlisted) {
           try {
             await sendRpc("session/set_mode", {
               sessionId: acpSessionId,

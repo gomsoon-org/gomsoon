@@ -9,7 +9,7 @@ type Props = { hostId: string | null; hostName: string; onChanged: () => void };
 
 function installation(entry: Entry, status?: CatalogStatus) {
   if (entry.kind === "builtin") return "Built into Gomsoon";
-  if (status?.builtin) return "Registered separately";
+  if (status?.builtin && status.available) return "Registered separately";
   if (status && !status.enabled) return "Disabled";
   if (!status && entry.kind !== "standalone") return "Add may download and run immediately";
   if (entry.kind !== "standalone" && status?.available) return "Runner detected";

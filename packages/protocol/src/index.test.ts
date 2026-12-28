@@ -4,6 +4,7 @@ import {
   CHAT_PROVIDER_IDS,
   defaultMode,
   defaultScheduleMode,
+  modeText,
   offeredModes,
   supportedMode,
   DeleteChatRequestSchema,
@@ -1134,4 +1135,12 @@ it("exposes supported modes and auth_required error code for GitHub Copilot with
   expect(modeText("copilot", "ask").label).toBe("Agent");
   expect(modeText("copilot", "plan").label).toBe("Plan");
   expect(modeText("copilot", "auto").label).toBe("Allow all");
+});
+
+it("offers fx's own access modes and starts in its default", () => {
+  expect(accessModesFor("fx")).toEqual(["auto", "review", "ask"]);
+  expect(offeredModes("fx")).toEqual(["ask", "review", "auto"]);
+  expect(defaultMode("fx")).toBe("review");
+  expect(supportedMode("fx", "edits")).toBe("ask");
+  expect(offeredModes("fx").map((mode) => modeText("fx", mode).label)).toEqual(["Ask", "Auto", "Full access"]);
 });

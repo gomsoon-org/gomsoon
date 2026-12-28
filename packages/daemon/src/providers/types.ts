@@ -86,6 +86,8 @@ export interface ProviderAdapter {
   readonly id: ChatSessionProvider;
   readonly displayName?: string;
   discoverModels(options: ProviderDiscoveryOptions): Promise<ProviderDiscoveryResult>;
+  /** For an agent the catalog lists: whether its CLI is on the host. Absent means it is not checked. */
+  isInstalled?(options: Pick<ProviderDiscoveryOptions, "config" | "baseEnv">): Promise<boolean>;
   buildLaunchSpec(options: BuildProviderLaunchOptions): ProviderLaunchSpec;
   dispose?(): Promise<void>;
 }

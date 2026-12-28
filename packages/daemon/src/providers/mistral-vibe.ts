@@ -73,13 +73,18 @@ export function withLocalBin(env: Record<string, string>): Record<string, string
   };
 }
 
-function claimedByAnotherSource(identityDirectory: string | undefined): boolean {
+/** Whether owners.json gives the ID to another source, whose chats must not be taken over. */
+export function claimedByAnotherSource(
+  identityDirectory: string | undefined,
+  id: string,
+  source: string,
+): boolean {
   if (!identityDirectory) return false;
   try {
     const raw = JSON.parse(readFileSync(join(identityDirectory, "owners.json"), "utf8"));
-    if (!isRecord(raw) || typeof raw[MISTRAL_VIBE_ID] !== "string") return false;
-    const ownFingerprint = createHash("sha256").update(MISTRAL_VIBE_SOURCE).digest("hex");
-    return raw[MISTRAL_VIBE_ID] !== ownFingerprint;
+    if (!isRecord(raw) || typeof raw[id] !== "string") return false;
+    const ownFingerprint = createHash("sha256").update(source).digest("hex");
+    return raw[id] !== ownFingerprint;
   } catch {
     return false;
   }
@@ -266,7 +271,7 @@ export function withMistralVibe(
 ) {
   if (
     entries.some((entry) => entry.adapter.id === MISTRAL_VIBE_ID) ||
-    claimedByAnotherSource(identityDirectory)
+    claimedByAnotherSource(identityDirectory, MISTRAL_VIBE_ID, MISTRAL_VIBE_SOURCE)
   ) {
     return entries;
   }

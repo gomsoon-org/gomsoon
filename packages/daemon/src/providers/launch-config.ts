@@ -20,6 +20,7 @@ export const DEFAULT_PROVIDER_BINARIES: Readonly<Record<ChatSessionProvider, str
   muse: "muse",
   "mistral-vibe": "vibe-acp",
   copilot: "copilot",
+  fx: "fx",
 };
 
 // Parent session identifiers that must not leak into spawned provider CLIs.

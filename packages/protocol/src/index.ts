@@ -144,6 +144,7 @@ const ACCEPTED_MODES: Record<ProviderId, readonly PermissionMode[]> = {
 /** The access modes a provider can run in, from the one that may do most. */
 export function accessModesFor(provider: AccessProvider): PermissionMode[] {
   if (provider === "copilot") return ["auto", "ask", "plan"];
+  if (provider === "fx") return ["auto", "review", "ask"];
   return isBuiltinProvider(provider) ? [...ACCEPTED_MODES[provider]] : ["ask"];
 }
 
@@ -158,12 +159,13 @@ const OFFERED_MODES: Record<ProviderId, readonly PermissionMode[]> = {
 
 export function offeredModes(provider: AccessProvider): PermissionMode[] {
   if (provider === "copilot") return ["plan", "ask", "auto"];
+  if (provider === "fx") return ["ask", "review", "auto"];
   return isBuiltinProvider(provider) ? [...OFFERED_MODES[provider]] : ["ask"];
 }
 
 /** The mode a new chat starts in, which is the one the CLI starts in at a terminal. */
 export function defaultMode(provider: AccessProvider): PermissionMode {
-  return provider === "claude" ? "review" : provider === "codex" ? "edits" : "ask";
+  return provider === "claude" || provider === "fx" ? "review" : provider === "codex" ? "edits" : "ask";
 }
 
 /** The mode a new schedule starts in: nobody may be there to answer, so the CLI's reviewer does. */
@@ -232,6 +234,14 @@ export function modeText(
       auto: { label: "Allow all", detail: MODE_NEVER_ASKS },
     };
     return copilotModes[mode] ?? { label: mode, detail: "" };
+  }
+  if (provider === "fx") {
+    const fxModes: Partial<Record<PermissionMode, { label: string; detail: string }>> = {
+      ask: { label: "Ask", detail: MODE_BEFORE_CHANGES },
+      review: { label: "Auto", detail: "A safety check reviews actions instead of you" },
+      auto: { label: "Full access", detail: MODE_NEVER_ASKS },
+    };
+    return fxModes[mode] ?? { label: mode, detail: "" };
   }
   if (!isBuiltinProvider(provider)) return { label: "Ask first", detail: MODE_BEFORE_CHANGES };
   return MODE_TEXT[provider][mode] ?? { label: mode, detail: "" };

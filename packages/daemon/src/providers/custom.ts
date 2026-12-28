@@ -134,6 +134,12 @@ export class CustomAgents {
     );
   }
 
+  /** Whether the user added this catalog agent, from the catalog or with the same command by hand. */
+  hasCatalogAgent(id: string) {
+    const entry = AGENT_CATALOG.find((e) => e.id === id);
+    return !!entry && (this.agents.some((a) => a.catalogId === id) || !!this.manualMatch(entry));
+  }
+
   async catalog(registry: ProviderRegistry): Promise<CatalogStatus[]> {
     const rows: Promise<CatalogStatus>[] = [];
     for (const entry of AGENT_CATALOG) {
@@ -153,13 +159,13 @@ export class CustomAgents {
         );
       } else if (registry.has(entry.id)) {
         rows.push(
-          Promise.resolve({
+          registry.isInstalled(entry.id).then((available) => ({
             id: entry.id,
             provider: entry.id,
             enabled: true,
-            available: true,
+            available,
             builtin: true,
-          }),
+          })),
         );
       }
     }
@@ -222,6 +228,14 @@ export class CustomAgents {
       Object.keys(env).length === 0
     ) {
       return { status: 409, message: "GitHub Copilot is already integrated on this host." } as const;
+    }
+    // Also for an edit: at the next start the integrated fx would give way, and its chats would stop.
+    if (
+      registry.has("fx") &&
+      isDeepStrictEqual([fields.executable, ...fields.args], commands.fx.command) &&
+      Object.keys(env).length === 0
+    ) {
+      return { status: 409, message: "fx is already integrated on this host." } as const;
     }
     const resolved = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v ?? old?.env[k]]));
     const command = { ...fields, env: resolved as Record<string, string> };
