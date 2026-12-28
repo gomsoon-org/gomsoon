@@ -89,6 +89,7 @@ import {
   type TurnRouterOptions,
 } from "../accounts/index.js";
 import { AgyQuotaError, AgyQuotaGate, runAntigravityTurn } from "./antigravity-turn.js";
+import { runMuseTurn } from "../providers/muse.js";
 import { agyAcpArgs, agyModelId } from "../providers/antigravity.js";
 import { stripUserRequestWrapper } from "../sessions/antigravity-scanner.js";
 import {
@@ -5181,6 +5182,33 @@ export class ChatRuntimeManager {
       });
       if (!launch || launch.provider !== provider) throw new ChatProviderUnavailableError(provider);
       if (this.disposed || run.cancelled) return;
+      if (launch.protocolParams?.transport === "msp" && provider === "muse") {
+        const turn = runMuseTurn({ ...launch, env: withSessionEnv(withToolToken(launch.env, null), state) }, {
+          cwd: this.launchDirectory(state), prompt: input.prompt, nativeId: state.nativeId ?? undefined,
+          signal: run.abortController.signal, timeoutMs: this.options.getConfig().catalogRefreshTimeoutMs,
+          interruptGraceMs: INTERRUPT_GRACE_MS,
+          opened: id => this.persistNativeId(state, id),
+          append: text => this.appendDelta(state, assistantMessage, run.turnId, text),
+          tool: tool => this.upsertToolCall(state, assistantMessage, run.turnId, tool),
+          approve: async (toolName, rawInput, requirement) => {
+            let args: unknown = rawInput;
+            try { args = JSON.parse(rawInput); } catch { /* MSP allows non-JSON arguments. */ }
+            const info = summarizeInput(args);
+            const decision = await this.requestPermissionFromUser(state, run.turnId, input.mode, {
+              toolName, summary: info.summary || toolName, command: info.command, filePath: info.filePath,
+              input: info.formatted, rawInput: { rawInput, requirement },
+            });
+            return decision === "allow_once" || decision === "allow_session";
+          },
+        });
+        // The SDK owns the process. Its finalizer must finish before daemon shutdown returns.
+        run.cancelHook = () => turn.catch(() => undefined);
+        try {
+          return await turn;
+        } finally {
+          run.cancelHook = undefined;
+        }
+      }
       ({ command: binaryPath, args, env } = launch);
       modeId = launch.modeId ?? input.mode;
       model = launch.model ?? model;
