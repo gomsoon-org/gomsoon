@@ -1,3 +1,4 @@
+import { guides, guidePath } from "../data/guides";
 import type { APIRoute } from "astro";
 import { FEATURES } from "../data/features";
 import { DESCRIPTION, FAQ, LATEST, REPO, SPECS } from "../data/site";
@@ -20,6 +21,10 @@ Current version: ${LATEST.version} (${LATEST.date})
 - [FAQ](https://gomsoon.com/faq/)
 - [Changelog](https://gomsoon.com/changelog/)
 - [Source code](${REPO})
+
+## User guides
+
+${guides.map(g => `- [${g.title}](https://gomsoon.com${guidePath(g.slug)}): ${g.intro}`).join("\n")}
 
 ## Specs
 
