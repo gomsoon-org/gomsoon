@@ -264,3 +264,22 @@ it("rejects a stale handoff without archiving or revoking the source", async () 
   expect(revoke).toHaveBeenCalledOnce();
   expect(runtime.isArchived("chat-live")).toBe(true);
 });
+
+it("detaches only the verified successor of an archived handoff across restarts", async () => {
+  const user = { id: "msg-1", timestamp: "2026-01-02T00:00:00.000Z", role: "user", text: "/handoff" };
+  await seed("old", { messages: [user, { ...user, id: "msg-2", role: "assistant", text: "Sent",
+    toolCalls: [{ id: "tool-1", name: "MCP Tool create_agent", status: "done", output: '{"agentId":"new"}' }] }] });
+  for (const id of ["new", "other"]) {
+    await seed(id, { parentSessionId: "old", title: "[Handoff] Task", archivedAt: undefined });
+  }
+  for (let count = 0; count < 2; count++) {
+    const runtime = await boot();
+    expect(runtime.isArchived("old")).toBe(true);
+    expect(runtime.peekSession("other")?.parentSessionId).toBe("old");
+    expect(runtime.peekSession("new")?.parentSessionId).toBeUndefined();
+    expect(texts(runtime.peekSession("new")?.messages)).toEqual(bodyTexts);
+    expect((await saved("new")).parentSessionId).toBeUndefined();
+    await runtime.dispose();
+    runtimes.pop();
+  }
+});

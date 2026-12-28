@@ -1,3 +1,4 @@
+import { handoffCommand, handoffs, HandoffError } from "./chat/handoff.js";
 import { SearchRequestSchema } from "@gomsoon/protocol";
 import { UsageService } from "./usage/service.js";
 import { probe as probeUsage } from "./usage/probe.js";
@@ -1488,12 +1489,15 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
       try {
         // Devices widen access through a settings change, never through a message.
-        const result = await chatRuntime.sendTurn(sessionId, parsed.data, { noWiderAccess: true });
+        const result = handoffCommand.test(parsed.data.prompt)
+          ? await transferChat(sessionId, parsed.data)
+          : await chatRuntime.sendTurn(sessionId, parsed.data, { noWiderAccess: true });
         return {
           status: 202,
           body: { session: viewSession(result.session), turnId: result.turnId },
         };
       } catch (err) {
+        if (err instanceof HandoffError) return { status: 409, body: { error: "handoff_failed", message: err.message } };
         if (err instanceof ChatSessionNotFoundError) {
           return { status: 404, body: { error: "chat_session_not_found", message: err.message } };
         }
@@ -2531,6 +2535,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     team: sharing.trees,
   });
   await agentTools.attach(chatRuntime, worktrees);
+  const transferChat = handoffs(chatRuntime, () => providerRegistry.discoverAll({}),
+    id => {
+      const session = chatRuntime.peekSession(id);
+      return !session || sharing.blocks(session.cwd) || agentTools.isAwaiting(id) || !!schedules?.service.isRunChat(id);
+    }, (id, revision) => agentTools.archiveChat(id, revision));
   const sidebarArchive = new SidebarArchive(sessionImportService, chatRuntime, agentTools, worktrees, ptyManager, removing, refuseSharedChat);
   sidebarArchive.resume();
   schedules = createSchedules({
