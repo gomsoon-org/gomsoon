@@ -1,6 +1,7 @@
 import { CliUpdates } from "./providers/cli-updates.js";
 import { inspectCli } from "./providers/cli-installation.js";
 import { withMuse } from "./providers/muse.js";
+import { withMistralVibe } from "./providers/mistral-vibe.js";
 import { CustomAgents } from "./providers/custom.js";
 import { handoffCommand, handoffs, HandoffError } from "./chat/handoff.js";
 import { SearchRequestSchema } from "@gomsoon/protocol";
@@ -928,6 +929,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   };
 
   const customAgents = new CustomAgents(homeDir);
+  const identityDirectory = join(homeDir, "provider-identities");
   const providerRegistry = new ProviderRegistry(() => config, {
     async *agyCatalogFallback() {
       const pool = accountManager.getState().providers.antigravity;
@@ -945,8 +947,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     },
     adapters: options.providerAdapters,
-    registrations: [...withMuse(options.providerRegistrations), ...customAgents.registrations()],
-    identityDirectory: join(homeDir, "provider-identities"),
+    registrations: [
+      ...withMistralVibe(withMuse(options.providerRegistrations), identityDirectory),
+      ...customAgents.registrations(),
+    ],
+    identityDirectory,
     baseEnv: options.baseEnv,
   });
 
