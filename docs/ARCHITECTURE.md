@@ -113,3 +113,22 @@ A turn on an additional account first checks that account's own model list, whic
 ## Chat attachments
 
 Clients upload a file to the daemon in 96 KB chunks before the message is sent, then send the attachment ids with the turn, so an upload that breaks off resumes from the last stored byte. The daemon keeps each file under `~/.gomsoon/attachments/<chat>/<id>/` with owner-only permissions, drops uploads that were never sent after a day, and removes a chat's files after the chat is gone. Images go to each provider in its native image input (inline for Claude and ACP agents, up to a size limit; as a local path for Codex); every file is also named by its local path in the prompt.
+
+## Shared projects after desktop quit
+
+The desktop-managed daemon owns signaling, direct WebRTC data channels, host
+sessions and member reconnects. With Keep daemon running after quit enabled,
+closing Electron only detaches the desktop bridge. Notifications and save
+dialogs require the desktop. Only Electron supplies a save destination,
+separately from the renderer request.
+
+When team signaling is configured, Electron unlocks the team key with
+safeStorage and passes it once on the newly spawned daemon's stdin. A
+reattaching client never sends a key to an existing socket. The daemon
+keeps the key in memory and stores authenticated ciphertext in team-keys/v2.
+The first unlock publishes the migrated records together, including offline
+leave markers. The original encrypted files remain untouched. Once v2 exists,
+a read failure never triggers a fallback to stale memberships.
+
+A new daemon without a key cannot host or resume shares. If the keychain was
+locked at startup, unlock it and restart the daemon through the desktop app.

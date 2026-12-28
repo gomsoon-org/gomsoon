@@ -2,9 +2,9 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { actorFor, createShare, closeTeam, removeMember, endShare } from "@gomsoon/daemon/dist/team/roster.js";
-import { approveInvite, cancelInvite, claimant, createInvite, enroll } from "@gomsoon/daemon/dist/team/enrollment.js";
-import { openTeam, TeamError, TeamSaveError, transact } from "@gomsoon/daemon/dist/team/journal.js";
+import { actorFor, createShare, closeTeam, removeMember, endShare } from "./roster.js";
+import { approveInvite, cancelInvite, claimant, createInvite, enroll } from "./enrollment.js";
+import { openTeam, TeamError, TeamSaveError, transact } from "./journal.js";
 import type { Actor } from "@gomsoon/protocol";
 import { generateRelayRouteSecret } from "@gomsoon/relay/route-auth";
 import { startSignaling, type Signaling } from "@gomsoon/relay/signaling";
@@ -26,8 +26,8 @@ import { Network, page } from "./fake-page.test.support.js";
 const meanwhile = vi.hoisted(() => ({ run: undefined as (() => Promise<void>) | undefined }));
 /** What goes wrong with the next leave: the record is not saved, or clearing up is not confirmed. */
 const leaving = vi.hoisted(() => ({ fails: undefined as "save" | "cleanup" | undefined }));
-vi.mock("@gomsoon/daemon/dist/team/roster.js", async (original) => {
-  const real = await original<typeof import("@gomsoon/daemon/dist/team/roster.js")>();
+vi.mock("./roster.js", async (original) => {
+  const real = await original<typeof import("./roster.js")>();
   return {
     ...real,
     actorFor: async (share: string, device: string) => {

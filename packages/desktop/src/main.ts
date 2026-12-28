@@ -2,12 +2,14 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, Notification, powerMonitor, safeStorage, shell } from "electron";
 import {
   resolveGomsoonHome,
   type DesktopBridgeClient,
   type NotificationTarget,
 } from "@gomsoon/daemon";
+import { linkKind } from "@gomsoon/daemon/dist/team/invite.js";
+import type { SharedUpdate } from "@gomsoon/daemon/dist/team/wiring.js";
 import { APP_DISPLAY_NAME, buildMacMenuTemplate } from "./app-menu.js";
 import { ensureDesktopDaemon, stopDaemonGracefully } from "./daemon-manager.js";
 import { desktopSettings, serveDesktopSettings, type DesktopSettingsStore } from "./desktop-settings.js";
@@ -21,9 +23,7 @@ import { macNotificationSender, targetFragment } from "./notifications.js";
 import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
 import { createQuitLifecycle } from "./quit-lifecycle.js";
-import { linkKind } from "./team/invite.js";
-import { peerWindow } from "./team/peer-window.js";
-import { startShared, type Shared, type SharedUpdate } from "./team/wiring.js";
+import { callShared } from "./team/client.js";
 import { startMacUpdates } from "./update-wiring.js";
 import type { MacUpdater } from "./updater.js";
 
@@ -43,7 +43,7 @@ let pendingDeepLinkUrl: string | undefined;
 let pendingTargetFragment: string | undefined;
 /** A team link holds an invite secret: it goes to the team side only, never into the app's page. */
 let pendingTeamLink: string | undefined;
-let shared: Shared | undefined;
+let stopTeamListeners: (() => void) | undefined;
 let macUpdater: MacUpdater | undefined;
 
 function resolveWebDistDir(): string | undefined {
@@ -151,6 +151,12 @@ async function createMainWindow(daemonPort: number): Promise<void> {
     const result = await dialog.showOpenDialog(window, { properties: ["openDirectory"] });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
+  window.webContents.ipc.handle("gomsoon:team", (event, message: unknown) => {
+    const frame = event.senderFrame;
+    if (!frame || frame !== window.webContents.mainFrame || !frame.url.startsWith(`${origin}/`)) return;
+    if (!daemonClient) return { ok: false, code: "failed" };
+    return callShared(daemonClient.shared, message, chooseSave);
+  });
   serveNotificationSound(window.webContents, origin, sound());
   serveDesktopSettings(window.webContents, origin, settings());
   await window.loadURL(page);
@@ -170,7 +176,7 @@ async function createMainWindow(daemonPort: number): Promise<void> {
 app.on("open-url", (event, url) => {
   event.preventDefault();
   if (linkKind(url) === "team") {
-    if (shared) shared.openLink(url);
+    if (daemonClient) daemonClient.shared.openLink(url);
     else pendingTeamLink = url;
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
     else if (daemonClient) void createMainWindow(daemonClient.port);
@@ -200,8 +206,8 @@ async function cleanUpApp({ stopDaemon }: { stopDaemon: boolean }): Promise<void
   stopIdleSync = undefined;
   detachPowerMonitor?.();
   detachPowerMonitor = undefined;
-  shared?.close();
-  shared = undefined;
+  stopTeamListeners?.();
+  stopTeamListeners = undefined;
   const client = daemonClient;
   daemonClient = undefined;
   if (client) {
@@ -256,6 +262,8 @@ app.whenReady().then(async () => {
       staticDir,
       teamResources,
       teamCache,
+      teamFolder: join(app.getPath("userData"), "team-keys"),
+      teamStorage: safeStorage,
       signal: controller.signal,
       handlers: {
         sendNotification: (notification) => notifications().send(notification),
@@ -286,11 +294,21 @@ app.whenReady().then(async () => {
   }
 
   if (!daemonClient) return;
+  const { shared } = daemonClient;
+  const appOrigin = new URL(process.env["GOMSOON_WEB_DEV_URL"] || `http://127.0.0.1:${daemonClient.port}`).origin;
+  const stopUpdates = shared.onUpdate((update) => tellPage(appOrigin, update));
+  const stopNotifications = shared.onNotify(notifyTeam);
+  stopTeamListeners = () => {
+    stopUpdates();
+    stopNotifications();
+  };
   stopDaemonCloseWatch = daemonClient.onClose(() => {
+    stopTeamListeners?.();
+    stopTeamListeners = undefined;
     daemonClient = undefined;
   });
+  if (pendingTeamLink) shared.openLink(pendingTeamLink);
 
-  startTeamSide(daemonClient);
   const syncActive = () => {
     const active = powerMonitor.getSystemIdleState(AWAY_SECONDS) === "active";
     void daemonClient?.setUserActive(active).catch(() => undefined);
@@ -318,7 +336,7 @@ app.whenReady().then(async () => {
         void daemonClient?.reconnectRelayNow().catch(() => undefined);
       },
     },
-    { onWake: () => shared?.wake() },
+    { onWake: () => daemonClient?.shared.wake() },
   );
 
   // Only a packaged build has a version and a signature that a release can replace.
@@ -335,7 +353,6 @@ app.whenReady().then(async () => {
   }
 
   app.on("activate", () => {
-    // The hidden team window does not count: only the app's own window is one to come back to.
     if (!mainWindow && daemonClient) {
       void createMainWindow(daemonClient.port);
     }
@@ -363,29 +380,6 @@ async function chooseSave(name: string): Promise<string | undefined> {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, { defaultPath: name });
   return canceled ? undefined : filePath || undefined;
-}
-
-/** Off unless a setup server is configured. Whatever fails here leaves the rest of the app as it was. */
-function startTeamSide(daemon: DesktopBridgeClient): void {
-  try {
-    const appOrigin = new URL(process.env["GOMSOON_WEB_DEV_URL"] || `http://127.0.0.1:${daemon.port}`).origin;
-    shared = startShared({
-      env: process.env,
-      folder: join(app.getPath("userData"), "team-keys"),
-      vault: safeStorage,
-      engine: peerWindow(),
-      daemon: daemon.team,
-      tell: (update) => tellPage(appOrigin, update),
-      notify: notifyTeam,
-      chooseSave,
-    });
-    // Over this window alone: neither the daemon's HTTP API nor a paired phone reaches it.
-    ipcMain.handle("gomsoon:team", (event, message: unknown) =>
-      event.senderFrame?.url.startsWith(`${appOrigin}/`) === true ? shared?.handle(message) : undefined);
-    if (pendingTeamLink) shared.openLink(pendingTeamLink);
-  } catch {
-    console.warn("Team connections are unavailable");
-  }
 }
 
 app.on("before-quit", (event) => quitLifecycle.handleBeforeQuit(event));

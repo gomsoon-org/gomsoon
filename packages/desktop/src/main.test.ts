@@ -1,6 +1,6 @@
 /**
- * How the app hands team links and wake-ups to the team side. Electron, the
- * daemon and the team side are stand-ins: nothing is registered with the system,
+ * How the app hands team links and wake-ups to the daemon. Electron and
+ * the daemon are stand-ins: nothing is registered with the system,
  * and nothing of this computer's is read or written.
  */
 import { EventEmitter } from "node:events";
@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MenuItemConstructorOptions } from "electron";
-import { formatTeamLink } from "./team/invite.js";
+import { formatTeamLink } from "@gomsoon/daemon/dist/team/invite.js";
 
 const userData = "/Users/dev/app-data";
 const teamLink = formatTeamLink({
@@ -30,8 +30,7 @@ afterEach(() => {
 interface Launch {
   permission?: "allowed" | "denied";
   atLogin?: boolean;
-  /** What starting the team side does; by default there is one. */
-  team?: "off" | "throws" | "cannot host";
+  team?: "off";
   /** Where the app keeps its own files; nothing is there unless a test says where. */
   userData?: string;
   isPackaged?: boolean;
@@ -66,8 +65,6 @@ async function launch(options: Launch = {}) {
     setApplicationMenu: vi.fn(),
   };
   class Window extends EventEmitter {
-    /** The hidden team window is one of these too, and always open. */
-    static getAllWindows = () => [{}, ...windows];
     readonly loaded: string[] = [];
     /** Everything the app ran in the page. */
     readonly scripts: string[] = [];
@@ -94,24 +91,37 @@ async function launch(options: Launch = {}) {
   }
   const powerMonitor = Object.assign(new EventEmitter(), { getSystemIdleState: () => "active" });
   const safeStorage = {};
-  const stopServing = vi.fn();
-  const claim = { body: { invite: "invite-1", device: "device-1", name: "Sam", code: "123456" } };
-  const sharing = {
-    serve: vi.fn(() => stopServing),
-    connectOwner: () => expect.unreachable(),
-    owner: { shares: () => [], claims: async () => [claim], onDestination: () => () => {} },
+  const events = new EventEmitter();
+  const stopUpdates = vi.fn();
+  const stopNotifications = vi.fn();
+  const shared = {
+    openLink: vi.fn(),
+    wake: vi.fn(),
+    handle: vi.fn(async (_message: unknown, _savePath?: string) =>
+      options.team === "off" ? { ok: false, code: "unsupported" } : { ok: true, value: null }),
+    onUpdate: vi.fn((listener: (update: unknown) => void) => {
+      events.on("update", listener);
+      return stopUpdates.mockImplementation(() => events.off("update", listener));
+    }),
+    onNotify: vi.fn((listener: (title: string, body: string) => void) => {
+      events.on("notify", listener);
+      return stopNotifications.mockImplementation(() => events.off("notify", listener));
+    }),
   };
   const daemon = {
     info: { pid: 4242, host: "127.0.0.1", port: 4100, appVersion: "0.0.0", managedByDesktop: true, desktopSocket: "/tmp/d.sock", startedAt: "2026-12-28T00:00:00.000Z" },
     host: "127.0.0.1",
     port: 4100,
-    team: sharing,
+    shared,
     reconnectRelayNow: vi.fn(async () => {}),
     userLeftMac: vi.fn(async () => {}),
     setUserActive: vi.fn(async () => {}),
     shutdown: vi.fn(async () => {}),
     disconnect: vi.fn(),
-    onClose: vi.fn(() => () => {}),
+    onClose: vi.fn((listener: () => void) => {
+      events.on("closed", listener);
+      return () => events.off("closed", listener);
+    }),
   };
   const stopDaemonGracefully = vi.fn(async () => {
     await daemon.shutdown();
@@ -129,20 +139,7 @@ async function launch(options: Launch = {}) {
       this.emit("show");
     }
   }
-  const team = {
-    hosting: options.team === "cannot host" ? Promise.reject(new Error(teamLink)) : Promise.resolve(),
-    ordinary: () => undefined,
-    useOrdinary: vi.fn(),
-    openLink: vi.fn(() => "link-1"),
-    reconnectNow: vi.fn(),
-    close: vi.fn(),
-  };
-  team.hosting.catch(() => {});
-  const engine = () => expect.unreachable();
-  const startTeam = vi.fn((_options: Record<string, any>) => {
-    if (options.team === "throws") throw new Error(teamLink);
-    return options.team === "off" ? undefined : team;
-  });
+  const ensureDesktopDaemon = vi.fn(async () => daemon);
 
   const updater = {
     state: () => (options.updateReady ? { status: "ready" as const, version: "0.2.0" } : { status: "idle" as const }),
@@ -153,7 +150,6 @@ async function launch(options: Launch = {}) {
 
   vi.doMock("electron", () => ({
     app, BrowserWindow: Window, Menu, powerMonitor, safeStorage, Notification,
-    ipcMain: { handle: (channel: string, handler: (event: unknown, message: unknown) => unknown) => void handlers.set(channel, handler) },
     dialog: { showOpenDialog: open, showErrorBox: vi.fn(), showSaveDialog: save },
     shell: { openExternal: vi.fn() },
   }));
@@ -161,7 +157,7 @@ async function launch(options: Launch = {}) {
     resolveGomsoonHome: () => "/Users/dev/.gomsoon",
   }));
   vi.doMock("./daemon-manager.js", () => ({
-    ensureDesktopDaemon: async () => daemon,
+    ensureDesktopDaemon,
     stopDaemonGracefully,
   }));
   vi.doMock("./log-file.js", () => ({ logToFile: () => {} }));
@@ -171,12 +167,14 @@ async function launch(options: Launch = {}) {
   vi.doMock("./update-wiring.js", () => ({
     startMacUpdates: () => (options.isPackaged ? updater : expect.unreachable()),
   }));
-  vi.doMock("./team/peer.js", () => ({ startTeam }));
-  vi.doMock("./team/peer-window.js", () => ({ peerWindow: () => engine }));
   await import("./main.js");
 
   return {
-    app, Menu, daemon, stopDaemonGracefully, team, startTeam, updater, windows, powerMonitor, safeStorage, engine, stopServing, save, shown, open,
+    app, Menu, daemon, ensureDesktopDaemon, stopDaemonGracefully, shared, stopUpdates, stopNotifications,
+    updater, windows, powerMonitor, safeStorage, save, shown, open,
+    daemonClosed: () => events.emit("closed"),
+    update: (update: unknown) => events.emit("update", update),
+    notify: () => events.emit("notify", "Someone is waiting to join", "Sam asks to join a shared project."),
     menuTemplate: () => menuTemplate,
     /** The page turning the notification sound on or off. */
     setSound: (enabled: boolean) =>
@@ -187,9 +185,8 @@ async function launch(options: Launch = {}) {
         { keepRunningAfterQuit },
       ),
     pick: (senderFrame: unknown) => handlers.get("gomsoon:pick-folder")!({ senderFrame }, undefined),
-    /** One call over the team bridge, from a frame showing `url`. */
-    ask: async (message: unknown, url: string | undefined = "http://127.0.0.1:4100/") =>
-      handlers.get("gomsoon:team")!({ senderFrame: url === undefined ? null : { url } }, message),
+    ask: async (message: unknown, senderFrame: unknown = windows.at(-1)!.webContents.mainFrame) =>
+      handlers.get("gomsoon:team")!({ senderFrame }, message),
     ready: async () => {
       becomeReady();
       await vi.waitFor(() => expect(app.listenerCount("activate")).toBe(1));
@@ -207,13 +204,13 @@ const inPages = (windows: { loaded: string[]; scripts: string[] }[]) =>
   windows.flatMap((window) => [...window.loaded, ...window.scripts]).join("\n");
 
 describe("team links in the app", () => {
-  it("starts the team side with the app's own key folder and the system's key store", async () => {
+  it("gives the daemon manager the app key folder and system key store", async () => {
     const app = await launch();
     await app.ready();
-    expect(app.startTeam).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      env: process.env, folder: `${userData}/team-keys`, vault: app.safeStorage, engine: app.engine,
+    expect(app.ensureDesktopDaemon).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      teamFolder: join(userData, "team-keys"), teamStorage: app.safeStorage,
     }));
-    expect(app.team.openLink).not.toHaveBeenCalled();
+    expect(app.shared.openLink).not.toHaveBeenCalled();
   });
 
   it("opens no window at a login start that no link asked for", async () => {
@@ -226,7 +223,7 @@ describe("team links in the app", () => {
     const app = await launch({ atLogin: true });
     app.openUrl(teamLink);
     await app.ready();
-    expect(app.team.openLink.mock.calls).toEqual([[teamLink]]);
+    expect(app.shared.openLink.mock.calls).toEqual([[teamLink]]);
     expect(app.windows).toHaveLength(1);
     expect(inPages(app.windows)).toBe("http://127.0.0.1:4100/");
   });
@@ -238,7 +235,7 @@ describe("team links in the app", () => {
     app.openUrl(pairingLink);
     await app.ready();
     // The team side drops the older one: it must hear of the newer one, even a bad one.
-    expect(app.team.openLink.mock.calls).toEqual([["gomsoon://team#cut-short"]]);
+    expect(app.shared.openLink.mock.calls).toEqual([["gomsoon://team#cut-short"]]);
     expect(inPages(app.windows)).not.toContain("team#");
   });
 
@@ -246,7 +243,7 @@ describe("team links in the app", () => {
     const app = await launch();
     await app.ready();
     app.openUrl(teamLink);
-    expect(app.team.openLink.mock.calls).toEqual([[teamLink]]);
+    expect(app.shared.openLink.mock.calls).toEqual([[teamLink]]);
     expect(app.windows).toHaveLength(1);
     expect(app.windows[0]!.focus).toHaveBeenCalled();
     expect(inPages(app.windows)).toBe("http://127.0.0.1:4100/");
@@ -258,7 +255,7 @@ describe("team links in the app", () => {
     app.windows[0]!.close();
     app.openUrl(teamLink);
     await vi.waitFor(() => expect(app.windows).toHaveLength(2));
-    expect(app.team.openLink.mock.calls).toEqual([[teamLink]]);
+    expect(app.shared.openLink.mock.calls).toEqual([[teamLink]]);
     expect(inPages(app.windows)).not.toContain("secret");
   });
 
@@ -267,7 +264,7 @@ describe("team links in the app", () => {
     app.openUrl(pairingLink);
     await app.ready();
     app.openUrl(pairingLink);
-    expect(app.team.openLink).not.toHaveBeenCalled();
+    expect(app.shared.openLink).not.toHaveBeenCalled();
     const script = 'window.location.hash = "#offer=abc";';
     expect(app.windows[0]!.scripts).toEqual([script, script]);
   });
@@ -282,15 +279,7 @@ describe("team links in the app", () => {
     expect(app.daemon.reconnectRelayNow).toHaveBeenCalledOnce();
   });
 
-  it.each(["throws", "cannot host"] as const)("goes on without a team side that %s, saying nothing of why", async (team) => {
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const app = await launch({ team });
-    await app.ready();
-    expect(app.windows).toHaveLength(1);
-    await vi.waitFor(() => expect(warned.mock.calls).toEqual([["Team connections are unavailable"]]));
-  });
-
-  it("comes back to the app's window on activate, although the team window is still open", async () => {
+  it("comes back to the app's window on activate", async () => {
     const app = await launch();
     await app.ready();
     app.app.emit("activate");
@@ -308,27 +297,28 @@ describe("waking and quitting", () => {
     await app.ready();
     app.powerMonitor.emit("resume");
     app.powerMonitor.emit("unlock-screen");
-    expect(app.team.reconnectNow).toHaveBeenCalledOnce();
+    expect(app.shared.wake).toHaveBeenCalledOnce();
     expect(app.daemon.reconnectRelayNow).toHaveBeenCalledOnce();
     clock.mockReturnValue(20_000);
     app.powerMonitor.emit("unlock-screen");
-    expect(app.team.reconnectNow).toHaveBeenCalledTimes(2);
+    expect(app.shared.wake).toHaveBeenCalledTimes(2);
     // Going to sleep reaches for nothing.
     app.powerMonitor.emit("suspend");
     app.powerMonitor.emit("lock-screen");
-    expect(app.team.reconnectNow).toHaveBeenCalledTimes(2);
+    expect(app.shared.wake).toHaveBeenCalledTimes(2);
   });
 
-  it("closes the team side and stops the daemon at quit by default, exiting via app.exit(0)", async () => {
+  it("detaches team listeners and stops the daemon at quit by default, exiting via app.exit(0)", async () => {
     const app = await launch();
     await app.ready();
     const event = { preventDefault: vi.fn() };
     app.app.emit("before-quit", event);
     expect(event.preventDefault).toHaveBeenCalled();
-    expect(app.team.close).toHaveBeenCalledOnce();
+    expect(app.stopUpdates).toHaveBeenCalledOnce();
+    expect(app.stopNotifications).toHaveBeenCalledOnce();
     expect(app.stopDaemonGracefully).toHaveBeenCalledOnce();
     app.powerMonitor.emit("resume");
-    expect(app.team.reconnectNow).not.toHaveBeenCalled();
+    expect(app.shared.wake).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(app.app.exit).toHaveBeenCalledWith(0));
   });
 
@@ -344,6 +334,8 @@ describe("waking and quitting", () => {
       await vi.waitFor(() => expect(app.app.exit).toHaveBeenCalledWith(0));
       expect(app.stopDaemonGracefully).not.toHaveBeenCalled();
       expect(app.daemon.disconnect).toHaveBeenCalledOnce();
+      expect(app.stopUpdates).toHaveBeenCalledOnce();
+      expect(app.stopNotifications).toHaveBeenCalledOnce();
 
       const app2 = await launch({ userData: folder });
       await app2.ready();
@@ -382,7 +374,8 @@ describe("waking and quitting", () => {
     restartItem.click?.({} as never, undefined, {} as never);
     restartItem.click?.({} as never, undefined, {} as never);
     await vi.waitFor(() => expect(app.app.exit).toHaveBeenCalledOnce());
-    expect(app.team.close).toHaveBeenCalledOnce();
+    expect(app.stopUpdates).toHaveBeenCalledOnce();
+    expect(app.stopNotifications).toHaveBeenCalledOnce();
     expect(order).toEqual(["stopDaemon", "app.relaunch", "app.exit"]);
   });
 
@@ -400,30 +393,50 @@ describe("waking and quitting", () => {
 });
 
 describe("shared projects in the app", () => {
-  it("tells the page an invitation's name and never its link", async () => {
+  it("only forwards updates from the daemon while the app's page is open", async () => {
     const app = await launch();
     await app.ready();
     app.openUrl(teamLink);
-    expect(app.windows[0]!.sent).toEqual([["gomsoon:team-update", { type: "invitation", link: "link-1" }]]);
-    expect(await app.ask({ op: "status" })).toEqual({
-      ok: true, value: { configured: true, invitation: "link-1", shares: [], owned: [] },
-    });
+    const window = app.windows[0]!;
+    expect(window.sent).toEqual([]);
+    const update = { type: "invitation", link: "link-1" };
+    app.update(update);
+    window.loaded.push("https://example.org/");
+    app.update(update);
+    window.close();
+    app.update(update);
+    expect(window.sent).toEqual([["gomsoon:team-update", update]]);
   });
 
-  it("keeps the invitation that started the app for the page to ask about", async () => {
-    const app = await launch({ atLogin: true });
-    app.openUrl(teamLink);
-    await app.ready();
-    expect(await app.ask({ op: "status" })).toMatchObject({ value: { invitation: "link-1" } });
-  });
-
-  it("answers the team bridge for the app's own page alone", async () => {
+  it("answers the team bridge for the app's own main frame alone", async () => {
     const app = await launch();
     await app.ready();
-    for (const url of ["http://127.0.0.1:4101/", "http://127.0.0.1:41000/", "file:///team-peer.html", ""]) {
-      expect(await app.ask({ op: "status" }, url)).toBeUndefined();
+    const frame = app.windows[0]!.webContents.mainFrame;
+    const message = { op: "status" };
+    expect(await app.ask(message, { ...frame })).toBeUndefined();
+    expect(await app.ask(message, null)).toBeUndefined();
+    for (const url of ["http://127.0.0.1:4101/", "http://127.0.0.1:41000/", "file:///other.html", ""]) {
+      frame.url = url;
+      expect(await app.ask(message)).toBeUndefined();
     }
-    expect(await app.ask({ op: "status" }, "http://127.0.0.1:4100/chats")).toMatchObject({ ok: true });
+    expect(app.shared.handle).not.toHaveBeenCalled();
+    frame.url = "http://127.0.0.1:4100/chats";
+    expect(await app.ask(message)).toMatchObject({ ok: true });
+    expect(app.shared.handle).toHaveBeenCalledExactlyOnceWith(message);
+  });
+
+  it("stops forwarding team events and calls after the daemon connection closes", async () => {
+    const app = await launch();
+    await app.ready();
+    app.daemonClosed();
+    expect(app.stopUpdates).toHaveBeenCalledOnce();
+    expect(app.stopNotifications).toHaveBeenCalledOnce();
+    app.update({ type: "invitation", link: "link-1" });
+    app.powerMonitor.emit("resume");
+    expect(app.windows[0]!.sent).toEqual([]);
+    expect(app.shared.wake).not.toHaveBeenCalled();
+    expect(await app.ask({ op: "status" })).toEqual({ ok: false, code: "failed" });
+    expect(app.shared.handle).not.toHaveBeenCalled();
   });
 
   it("answers that there is no team side when none is configured", async () => {
@@ -432,26 +445,11 @@ describe("shared projects in the app", () => {
     expect(await app.ask({ op: "status" })).toEqual({ ok: false, code: "unsupported" });
   });
 
-  it("serves a connected member with the daemon until the connection ends", async () => {
+  it("shows the daemon's notification and brings the app back on click", async () => {
     const app = await launch();
     await app.ready();
-    const actor = { share: "share-1" };
-    const channel = {};
-    const ended = new AbortController();
-    app.startTeam.mock.calls[0]![0].onMember(actor, channel, ended.signal);
-    expect(app.daemon.team.serve).toHaveBeenCalledExactlyOnceWith(actor, channel);
-    expect(app.stopServing).not.toHaveBeenCalled();
-    ended.abort();
-    expect(app.stopServing).toHaveBeenCalledOnce();
-  });
-
-  it("notifies the owner once of each claim, and the click brings the app back", async () => {
-    const app = await launch();
-    await app.ready();
-    const { onClaim } = app.startTeam.mock.calls[0]![0];
-    onClaim("share-1");
-    onClaim("share-1");
-    await vi.waitFor(() => expect(app.windows[0]!.sent).toHaveLength(2));
+    app.notify();
+    await vi.waitFor(() => expect(app.shown).toHaveLength(1));
     expect(app.shown.map(({ title, body }) => `${title}: ${body}`))
       .toEqual(["Someone is waiting to join: Sam asks to join a shared project."]);
     app.windows[0]!.close();
@@ -462,8 +460,8 @@ describe("shared projects in the app", () => {
   it("shows no team notification that macOS does not allow", async () => {
     const app = await launch({ permission: "denied" });
     await app.ready();
-    app.startTeam.mock.calls[0]![0].onClaim("share-1");
-    await vi.waitFor(() => expect(app.windows[0]!.sent).toHaveLength(1));
+    app.notify();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(app.shown).toEqual([]);
   });
 
@@ -473,6 +471,10 @@ describe("shared projects in the app", () => {
     const file = { op: "save", share: "share-1", kind: "download", body: { tree: "tree-1", path: "src/app.ts" } };
     expect(await app.ask(file)).toEqual({ ok: true, value: { saved: false } });
     expect(app.save).toHaveBeenCalledExactlyOnceWith(app.windows[0], { defaultPath: "app.ts" });
+    expect(app.shared.handle).not.toHaveBeenCalled();
+    app.save.mockResolvedValueOnce({ canceled: false, filePath: "/chosen/file" });
+    await app.ask({ ...file, savePath: "/page/file" });
+    expect(app.shared.handle).toHaveBeenCalledExactlyOnceWith(file, "/chosen/file");
   });
 });
 
@@ -481,11 +483,10 @@ it("shows notifications without sound once the page turns it off", async () => {
   try {
     const app = await launch({ userData: folder });
     await app.ready();
-    const { onClaim } = app.startTeam.mock.calls[0]![0];
-    onClaim("share-1");
+    app.notify();
     await vi.waitFor(() => expect(app.shown).toHaveLength(1));
     app.setSound(false);
-    onClaim("share-2");
+    app.notify();
     await vi.waitFor(() => expect(app.shown).toHaveLength(2));
     expect(app.shown.map((notification) => notification.silent)).toEqual([false, true]);
   } finally {

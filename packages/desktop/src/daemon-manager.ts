@@ -13,6 +13,8 @@ import {
   type DesktopBridgeClient,
   type DesktopBridgeClientHandlers,
 } from "@gomsoon/daemon";
+import type { Vault } from "@gomsoon/daemon/dist/team/invite.js";
+import { unlockTeam } from "./team/unlock.js";
 
 const STARTUP_TIMEOUT_MS = 15_000;
 const POLL_INTERVAL_MS = 100;
@@ -27,6 +29,8 @@ export interface EnsureDesktopDaemonOptions {
   staticDir?: string;
   teamResources?: string;
   teamCache?: string;
+  teamFolder?: string;
+  teamStorage?: Vault;
   port?: number;
   signal?: AbortSignal;
   handlers: DesktopBridgeClientHandlers;
@@ -128,15 +132,30 @@ export async function ensureDesktopDaemon(
   }
 
   const runnerPath = resolveRunnerPath();
+  const { teamFolder, teamStorage } = options;
+  let key: Buffer | undefined;
+  if (teamFolder && teamStorage && process.env.GOMSOON_TEAM_SIGNALING_URL) {
+    try {
+      key = await unlockTeam(teamFolder, teamStorage);
+    } catch {
+      // A locked keychain must never cause replacement of the existing identity.
+      console.warn("Team storage is locked. Restart the daemon after unlocking the keychain.");
+    }
+  }
+  if (signal?.aborted) {
+    key?.fill(0);
+    throw new Error("Daemon startup cancelled");
+  }
   let exitedCode: number | null = null;
   let exitedSignal: NodeJS.Signals | null = null;
   const child = spawn(process.execPath, [runnerPath], {
     detached: true,
-    stdio: "ignore",
+    stdio: [key ? "pipe" : "ignore", "ignore", "ignore"],
     env: {
       ...process.env,
       ELECTRON_RUN_AS_NODE: "1",
       GOMSOON_HOME: homeDir,
+      GOMSOON_TEAM_KEY_FOLDER: key ? teamFolder : "",
       GOMSOON_APP_VERSION: appVersion,
       GOMSOON_MANAGED_BY_DESKTOP: "1",
       GOMSOON_APP_PACKAGED: isPackaged ? "1" : "0",
@@ -146,6 +165,13 @@ export async function ensureDesktopDaemon(
       ...(port !== undefined ? { GOMSOON_PORT: String(port) } : {}),
     },
   });
+  // The only recipient is the child just spawned. Never send keys to a
+  // reattached socket, the environment, command line or renderer.
+  if (key && child.stdin) {
+    const bytes = key;
+    child.stdin.once("error", () => bytes.fill(0));
+    child.stdin.end(bytes, () => bytes.fill(0));
+  }
   child.once("exit", (code, sig) => {
     exitedCode = code;
     exitedSignal = sig;
