@@ -12,8 +12,10 @@ export interface ProviderAccountLaunchOverride {
   env: Record<string, string>;
   unsetEnv: readonly string[];
   unsetEnvPrefixes?: readonly string[];
-  /** Account home shared by agy authentication, discovery, and ACP sessions. */
+  /** Account home of agy commands. Chat turns name it through --gemini-dir and run in the user's HOME. */
   agyHome?: string;
+  /** Home of the default login, when it is not the HOME the daemon runs with. */
+  customUserHome?: string;
 }
 
 export interface ProviderDiscoveryOptions {

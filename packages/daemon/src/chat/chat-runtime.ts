@@ -111,7 +111,7 @@ import {
   isCopilotAuthError,
   resolveCopilotAcpModeId,
 } from "../providers/copilot.js";
-import { agyAcpArgs, agyBaseModel, agyModelId } from "../providers/antigravity.js";
+import { agyAcpArgs, agyBaseModel, agyModelId, agyTurnEnv } from "../providers/antigravity.js";
 import { stripUserRequestWrapper } from "../sessions/antigravity-scanner.js";
 import {
   acpAcceptsDirectories,
@@ -5680,6 +5680,10 @@ export class ChatRuntimeManager {
       modeId = ACP_MODES[provider][input.mode];
       if (provider === "antigravity") {
         args = [...prefixArgs, ...agyAcpArgs(execOpts.accountOverride)];
+        if (execOpts.accountOverride?.kind === "isolated") {
+          const host = createProviderEnv(provider, this.options.getConfig(), { baseEnv: this.options.baseEnv });
+          env = agyTurnEnv(env, execOpts.accountOverride, host["HOME"]);
+        }
         if (run.contextLimit) env = { ...env, AGY_CLI_AUTO_COMPACT_OVERRIDE: String(run.contextLimit) };
         if (input.mode === "auto") args.push("--dangerously-skip-permissions");
       } else {

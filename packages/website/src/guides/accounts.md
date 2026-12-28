@@ -21,6 +21,8 @@ order: 30
 
 > A switch can start a new session. Antigravity carries recent context and partial progress forward. A missing model can stop the task.
 
+Additional Antigravity accounts work with the same home folder as your default login. Global rules, Git settings and files in Documents stay available after a switch. Sign-ins and conversation history stay separate.
+
 ## Check which setting you changed
 
 The workspace override changes the order only. Enabling or disabling an account, renewing its login and consuming its quota still affect other workspaces. New accounts join the end of a custom order.

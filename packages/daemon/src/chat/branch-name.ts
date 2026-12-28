@@ -32,7 +32,7 @@ function namingArgs(provider: ProviderId, launch: NamingLaunch): string[] {
       return [...args.filter((a) => !["--acp", "--experimental-acp"].includes(a)),
         "--approval-mode", "plan", "--prompt", "Follow the naming instructions on stdin. Return only JSON.", ...model];
     case "antigravity":
-      return [...args, "--mode", "plan", "--disable-slash-commands", ...model,
+      return [...args, "--no-server", "--mode", "plan", "--disable-slash-commands", ...model,
         "--input-format", "stream-json", "--output-format", "stream-json"];
   }
 }

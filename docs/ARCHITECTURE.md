@@ -106,7 +106,7 @@ Outside full access a Codex app-server turn names its writable folders and its a
 
 Codex reports the model and effort of a thread. The chat records them when none was picked, so that a switched account is checked against the model the conversation really uses.
 
-Antigravity uses `agy acp --gemini-dir` for additional accounts, with a private `.gemini` directory per account. Login, status, model discovery, chat and logout all run with the same account-specific HOME. Tools launched by that CLI inherit the account home. The daemon links global rules and skills, filters MCP definitions and leaves writable CLI state separate. Without managed accounts an existing installation retains its standalone quota wait, unless the user explicitly unlinked the default account.
+Antigravity uses `agy acp --gemini-dir` for additional accounts, with a private `.gemini` directory per account. Login, status, usage, model discovery, chat naming and logout run with an account-specific HOME. A chat turn names the account only through `--gemini-dir` and keeps the user's own HOME, so its tools, MCP servers and `~` imports see the same files on every account. The daemon links global rules (`GEMINI.md` and `rules/`) and skills, filters MCP definitions and leaves writable CLI state separate. Without managed accounts an existing installation retains its standalone quota wait, unless the user explicitly unlinked the default account.
 
 A turn on an additional account first checks that account's own model list, which is cached for five minutes. A model that the list of the default login does not name, such as an alias, is not checked.
 

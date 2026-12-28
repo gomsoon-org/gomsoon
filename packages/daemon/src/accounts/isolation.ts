@@ -1131,7 +1131,7 @@ export async function syncIsolatedAccountConfig(options: {
     await ensurePrivateDir(root);
     await ensurePrivateDir(join(root, "antigravity-cli"));
     await ensurePrivateDir(targetDir);
-    await linkStaticEntries({ sourceDir, targetDir, entries: ["GEMINI.md", "skills"] });
+    await linkStaticEntries({ sourceDir, targetDir, entries: ["GEMINI.md", "rules", "skills"] });
 
     // Only portable MCP definitions cross accounts. Keep OAuth and CLI state private.
     const config = await readJsonRecordIfPresent(join(sourceDir, "mcp_config.json"));
