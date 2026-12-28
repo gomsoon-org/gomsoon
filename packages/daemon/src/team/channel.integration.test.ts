@@ -28,7 +28,7 @@ import { resultWriter, sourceFrames } from "./guest-files.js";
 import { AttachmentStore } from "../attachments/store.js";
 import { CodexRpc } from "./codex-rpc.js";
 import type { CliEvents, CommandIo } from "./guest.js";
-import { runProvider } from "./provider.js";
+import { hostProvider } from "./provider.js";
 import { actorFor } from "./roster.js";
 import * as wire from "./wire.js";
 import { PART_BYTES } from "./download.js";
@@ -156,12 +156,12 @@ const catalog: TeamProviderCatalog = {
 const fakeHostRuntime = () => ({
   catalogs: async () => [catalog],
   providers: {
-    codex: async function* (...[guest, who, prompt, signal, options]: Parameters<typeof runProvider>) {
+    codex: hostProvider(async function* (_share, _options, run) {
       let io: { write(text: string): Promise<void> } | undefined;
       const rpc = new CodexRpc((text) => io!.write(text));
       io = new FakeVm("").attach({ data: (text) => rpc.receive(text), end: () => rpc.end() });
-      yield* runProvider(guest, who, prompt, signal, { ...options, hostRpc: rpc });
-    },
+      yield* run(rpc);
+    }),
   },
 });
 

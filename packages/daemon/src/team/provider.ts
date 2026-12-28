@@ -170,10 +170,34 @@ function failure(info: any): ProviderRunFailure {
   return info === "unauthorized" || status === 401 ? "signed_out" : "failed";
 }
 
-export async function* runProvider(
-  guest: Guest, who: Identity, prompt: string, signal: AbortSignal, shared: RunSharing = {},
+type Connect = (
+  share: string, options: RunSharing, run: (rpc: CodexRpc, progress?: RunSharing["progress"]) => AsyncIterable<string>,
+) => AsyncIterable<string>;
+
+/** Only the provider handles cancellation. A connection gets a permission check, never a process controller. */
+export function hostProvider(connect?: Connect) {
+  return async function* (
+    guest: Guest, who: Identity, prompt: string, signal: AbortSignal, options: RunSharing = {},
+  ): AsyncIterable<string> {
+    const authorized = () => !signal.aborted && options.authorized?.() !== false;
+    if (!authorized()) throw new ProviderRunError("cancelled");
+    const listen = (cancel: () => void) => {
+      signal.addEventListener("abort", cancel, { once: true });
+      return () => signal.removeEventListener("abort", cancel);
+    };
+    const run = (hostRpc?: CodexRpc, progress = options.progress) =>
+      runThread(guest, who, prompt, { ...options, authorized, progress, hostRpc }, listen);
+    if (connect) yield* connect(who.share, { ...options, authorized }, run);
+    else yield* run();
+  };
+}
+
+export const runProvider = hostProvider();
+
+async function* runThread(
+  guest: Guest, who: Identity, prompt: string, shared: RunSharing, listen: (cancel: () => void) => () => void,
 ): AsyncIterable<string> {
-  if (signal.aborted) throw new ProviderRunError("cancelled");
+  if (!shared.authorized?.()) throw new ProviderRunError("cancelled");
   let session: ProviderSession | undefined;
   try {
     if (!shared.hostRpc) session = providerSession(who);
@@ -223,9 +247,8 @@ export async function* runProvider(
   }
 
   const cancel = () => end("cancelled");
-  signal.addEventListener("abort", cancel, { once: true });
   const cleanup = [
-    () => signal.removeEventListener("abort", cancel),
+    listen(cancel),
     session?.track(() => end("signed_out")) ?? (() => {}),
     rpc.onEnd(() => end(shared.hostRpc ? "failed" : "signed_out")),
   ];
@@ -308,7 +331,7 @@ export async function* runProvider(
       queue = next;
       return next;
     }));
-    if (signal.aborted || shared.authorized?.() === false) throw new ProviderRunError("cancelled");
+    if (!shared.authorized?.()) throw new ProviderRunError("cancelled");
     if (shared.model && thread.model && shared.model !== thread.model) throw new ProviderRunError("unavailable");
     turn = rpc.request("turn/start", { threadId: id,
       ...(shared.reasoningEffort ? { effort: shared.reasoningEffort } : {}), input: [{ type: "text", text: prompt, text_elements: [] }] });
@@ -332,5 +355,6 @@ export async function* runProvider(
     release();
     // The run is not over until that command's step has settled.
     await queue;
+    if (shared.hostRpc) await released;
   }
 }

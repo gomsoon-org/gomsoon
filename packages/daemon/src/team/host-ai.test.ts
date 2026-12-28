@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { ProviderAccountSchema, type ProviderAccount } from "@gomsoon/protocol";
-import { availableAccounts, publicCatalog, validateChoice } from "./host-ai.js";
+import { availableAccounts, publicCatalog } from "./host-ai.js";
 
+import { validateChoice } from "./turns.js";
 const now = new Date().toISOString();
 const account = (id: string): ProviderAccount => ProviderAccountSchema.parse({
   id, provider: "codex", label: id, kind: "isolated", createdAt: now, updatedAt: now,

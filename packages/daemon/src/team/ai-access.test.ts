@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TeamResponseSchema, type Actor, type TeamProviderCatalog, type TeamResponse } from "@gomsoon/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { canRunAI, permitsAI } from "./ai-access.js";
+import { canRunAI, permitsAI } from "./roster.js";
 import { forgetTeamRequests, perform, teamRequest } from "./commands.js";
 import { approveInvite, createInvite, enroll } from "./enrollment.js";
 import { openTeam, transact } from "./journal.js";

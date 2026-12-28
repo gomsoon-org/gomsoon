@@ -15,6 +15,21 @@ import {
 import { login, revokeLogin } from "./login.js";
 import { providerOrigins } from "./network.js";
 
+/** Whether `actor` may use the host's AI by this record, for use inside `transact`. */
+export function permitsAI(state: Readonly<TeamState>, actor: Actor): boolean {
+  return permits(state, actor) &&
+    (actor.role === "owner" || state.members.find((m) => m.id === actor.member)?.aiAccess === true);
+}
+
+/**
+ * The check to make right before the host's AI is used, with nothing awaited in
+ * between. A withdrawal counts from the moment it is being saved.
+ */
+export function canRunAI(actor: Actor): boolean {
+  const state = committed(actor.share);
+  return !!state && permitsAI(state, actor);
+}
+
 /** Whether work prepared for `actor` may still go out, given the member's epoch now. */
 export function allowed(actor: Actor, epoch: number, active: boolean): boolean {
   return active && actor.epoch === epoch;

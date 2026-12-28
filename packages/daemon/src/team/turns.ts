@@ -9,14 +9,12 @@
  * author asks for that. A run that may not change the project by itself asks
  * its author, and only its author can answer.
  */
-import { permitsAI, canRunAI } from "./ai-access.js";
-import { validateChoice, type hostCatalogs } from "./host-ai.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
-  TeamRequestSchema, type Actor, type ChatAttachment, type TeamEvent, type TeamRequest, type TeamResponse,
+  TeamRequestSchema, type TeamProviderCatalog, type ProviderId, type PermissionMode, type Actor, type ChatAttachment, type TeamEvent, type TeamRequest, type TeamResponse,
 } from "@gomsoon/protocol";
 import type { AttachmentHold } from "../attachments/store.js";
 import { preparePublication, publicationQueue, releaseDiscarded, resolveHeld } from "./conflicts.js";
@@ -30,7 +28,7 @@ import {
 } from "./journal.js";
 import { ProviderRunError, runProvider, type ProviderRunFailure, type RunSharing, type ToolStep } from "./provider.js";
 import { createPublisher } from "./publish.js";
-import { authorized, bindGuest, lapsed, permits, track } from "./roster.js";
+import { permitsAI, canRunAI, authorized, bindGuest, lapsed, permits, track } from "./roster.js";
 import { fileVersion, readSnapshot, relatedVersion, releaseSnapshot, snapshot, snapshotChanges, type Snapshot, type SnapshotChanges } from "./snapshot.js";
 import { callTeamTool } from "./tools.js";
 
@@ -40,8 +38,16 @@ type Upload = ChatAttachment & { path: string };
 /** An attached file as the history names it, with the text the run is given. */
 type Attached = ReturnType<typeof teamFile> & { text: string };
 
+export function validateChoice(catalogs: TeamProviderCatalog[], provider: ProviderId,
+  model?: string, effort?: string, mode?: PermissionMode) {
+  const catalog = catalogs.find(c => c.provider === provider);
+  const chosen = catalog?.models.find(m => model ? m.id === model : m.isDefault);
+  if (!catalog || (model && !chosen) || (effort && !chosen?.reasoningLevels.includes(effort)) ||
+      (mode && !catalog.accessModes.includes(mode))) throw new TeamError("unsupported");
+}
+
 export interface TurnRuntime {
-  catalogs?: typeof hostCatalogs;
+  catalogs?(share: string): Promise<TeamProviderCatalog[]>;
   openGuest: typeof openGuest;
   bindGuest: typeof bindGuest;
   providers: Readonly<Partial<Record<TeamRun["provider"], typeof runProvider>>>;

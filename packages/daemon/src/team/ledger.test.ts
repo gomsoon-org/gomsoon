@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import type { Actor, TeamRequest, TeamResponse } from "@gomsoon/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startDaemon, type RunningDaemon } from "../index.js";
-import { canRunAI } from "./ai-access.js";
+import { canRunAI } from "./roster.js";
 import { forgetTeamRequests, ownerDesk, perform, teamRequest } from "./commands.js";
 import { allowDestination } from "./egress.js";
 import { enroll } from "./enrollment.js";

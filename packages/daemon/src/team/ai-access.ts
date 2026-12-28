@@ -5,24 +5,9 @@
  */
 import type { Actor, TeamProviderCatalog } from "@gomsoon/protocol";
 import { hostCatalogs } from "./host-ai.js";
-import { committed, TeamError, transact, type TeamState } from "./journal.js";
-import { permits, requireOwner } from "./roster.js";
+import { committed, TeamError, transact } from "./journal.js";
+import { permits, permitsAI, requireOwner } from "./roster.js";
 import { interruptMemberAI, stopMemberAI } from "./turns.js";
-
-/** Whether `actor` may use the host's AI by this record, for use inside `transact`. */
-export function permitsAI(state: Readonly<TeamState>, actor: Actor): boolean {
-  return permits(state, actor) &&
-    (actor.role === "owner" || state.members.find((m) => m.id === actor.member)?.aiAccess === true);
-}
-
-/**
- * The check to make right before the host's AI is used, with nothing awaited in
- * between. A withdrawal counts from the moment it is being saved.
- */
-export function canRunAI(actor: Actor): boolean {
-  const state = committed(actor.share);
-  return !!state && permitsAI(state, actor);
-}
 
 /**
  * Prepares a change of a member's permission by the owner. Call it as the
