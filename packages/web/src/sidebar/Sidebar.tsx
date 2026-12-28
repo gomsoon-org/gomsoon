@@ -22,7 +22,7 @@ import {
 } from "./SidebarIcons";
 import { useBackHandler } from "../lib/back-stack";
 import { ChatDestinations, useChatDestinations, type MoveChat } from "./ChatDestinations";
-import { SortableDragHandle, SortableList } from "./SortableList";
+import { SortableDragHandle, SortableList, SortableRowButton } from "./SortableList";
 import { moveAmongSiblings, nestByParent, type NestedRow } from "./nestChats";
 import {
   projectWorkspaceIds,
@@ -261,7 +261,8 @@ export function Sidebar({
           />
         )}
 
-        <button
+        <SortableRowButton
+          draggableRow={!!movable || canReorder}
           type="button"
           className="sb-row-main"
           title={ws.projectId && places.get(ws.projectId)?.git ? projectLabel(ws.projectId) : undefined}
@@ -289,7 +290,7 @@ export function Sidebar({
             </span>
             {SESSION_LABELS[ws.status]}
           </span>
-        </button>
+        </SortableRowButton>
 
         <div className="sb-trailing">
           {!ws.archived && !mobileOpen && onArchiveChat && (

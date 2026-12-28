@@ -15,13 +15,13 @@ export function useChatDestinations(onMove: MoveChat | undefined, isPinned: (id:
   const sidebar = useRef<HTMLElement>(null);
   const scroll = useRef<HTMLElement>(null);
   const [dragging, setDragging] = useState(false);
-  const sensor = useRef<AbortController | null>(null);
+  const sensor = useRef<{ controller: AbortController; source: WorkspaceSummary } | null>(null);
   const hovered = useRef<HTMLElement | null>(null);
   const point = useRef<{ x: number; y: number } | null>(null);
-  useEffect(() => () => sensor.current?.abort(), []);
+  useEffect(() => () => sensor.current?.controller.abort(), []);
 
   function cancel() {
-    sensor.current?.abort();
+    sensor.current?.controller.abort();
     sensor.current = null;
     point.current = null;
     hovered.current?.removeAttribute("data-over");
@@ -81,9 +81,10 @@ export function useChatDestinations(onMove: MoveChat | undefined, isPinned: (id:
     },
     start(ws: WorkspaceSummary, event: Event, list: HTMLElement, manual: boolean) {
       if (!onMove || ws.archived || !getEventCoordinates(event)) return;
-      sensor.current?.abort();
-      sensor.current = new AbortController();
-      const { signal } = sensor.current;
+      sensor.current?.controller.abort();
+      const controller = new AbortController();
+      sensor.current = { controller, source: ws };
+      const { signal } = controller;
       // Use viewport coordinates even when sortable transforms are vertical or
       // the source list has scrolled. Keyboard sorting stays with dnd-kit.
       function trackPointer(e: Event) {
@@ -99,8 +100,13 @@ export function useChatDestinations(onMove: MoveChat | undefined, isPinned: (id:
         }
         point.current = pos;
       }
-      window.addEventListener("mousemove", trackPointer, { capture: true, signal });
+      // dnd-kit activates at document level. Listen on the way up so even
+      // the mousemove that crossed the threshold can highlight a target.
+      window.addEventListener("mousemove", trackPointer, { signal });
       window.addEventListener("touchmove", trackPointer, { capture: true, signal });
+      // The activating mousemove can also be the last one. Capture release
+      // before dnd-kit ends the drag, even if React has yet to render it.
+      window.addEventListener("mouseup", trackPointer, { capture: true, signal });
       // A long press alone must never drop a chat on a newly exposed row.
       if (!manual) {
         setDragging(true);
@@ -110,10 +116,11 @@ export function useChatDestinations(onMove: MoveChat | undefined, isPinned: (id:
     end(cancelled: boolean) {
       if (!sensor.current) return false;
       const moving = !!point.current;
-      if (!cancelled && chat && point.current) {
-        const target = targetAt(chat, point.current.x, point.current.y);
+      const { source } = sensor.current;
+      if (!cancelled && point.current) {
+        const target = targetAt(source, point.current.x, point.current.y);
         if (target) {
-          onMove?.(chat, target.hasAttribute("data-chat-pin")
+          onMove?.(source, target.hasAttribute("data-chat-pin")
             ? { pin: true }
             : { projectId: target.dataset.chatProject || null });
         }
