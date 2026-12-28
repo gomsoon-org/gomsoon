@@ -77,7 +77,7 @@ function repositoryFixture() {
 describe("Repository session list", () => {
   it("lists every chat directly, including duplicate titles, without empty checkout rows", () => {
     const html = renderToStaticMarkup(<Sidebar {...repositoryFixture()} />);
-    const repo = html.split('<section aria-label="gomsoon">')[1]!.split("</section>")[0]!;
+    const repo = html.split('<section aria-label="gomsoon"')[1]!.split("</section>")[0]!;
     expect(repo.match(/class="sb-row-title">Fix OAuth refresh/g)).toHaveLength(2);
     expect(repo).toContain("Review changes");
     expect(repo).toContain('title="gomsoon / website"');
@@ -89,7 +89,7 @@ describe("Repository session list", () => {
     controller.catalog.workspaces.length = 0;
     const projected = projectSidebarView(controller.catalog, controller.sidebarState);
     const html = renderToStaticMarkup(<Sidebar controller={{ ...controller, projected }} places={places} />);
-    const repo = html.split('<section aria-label="gomsoon">')[1]!.split("</section>")[0]!;
+    const repo = html.split('<section aria-label="gomsoon"')[1]!.split("</section>")[0]!;
     expect(repo.match(/No chats/g)).toHaveLength(1);
   });
 
@@ -156,7 +156,7 @@ describe("Repository session list", () => {
       const html = renderToStaticMarkup(
         <Sidebar controller={{ ...controller, catalog, sidebarState, projected }} places={places} />,
       );
-      const repo = html.split('<section aria-label="gomsoon">')[1]!.split("</section>")[0]!;
+      const repo = html.split('<section aria-label="gomsoon"')[1]!.split("</section>")[0]!;
       return [...repo.matchAll(/class="sb-row-title">([^<]+)</g)].map((m) => m[1]);
     };
 
@@ -290,9 +290,9 @@ it("offers the desktop archive shortcut for project and recent chats and leaves 
   expect(renderToStaticMarkup(<Sidebar {...props} mobileOpen />)).not.toContain("sb-archive-btn");
 });
 
-it("offers existing headings as drop targets without inserting a move panel", () => {
+it("offers entire projects as drop targets without inserting a move panel", () => {
   const html = renderToStaticMarkup(<Sidebar controller={makeController(["w-proj"])} onMoveChat={() => {}} />);
-  expect(html).toContain('data-chat-project="p-site"');
+  expect(html).toContain('<section aria-label="website" data-chat-project="p-site">');
   expect(html).toContain('data-chat-project=""');
   expect(html).toContain('data-chat-pin="true"');
   expect(html).not.toContain("Drop here to pin");
@@ -301,6 +301,6 @@ it("offers existing headings as drop targets without inserting a move panel", ()
 
 it("targets the main checkout once for a grouped repository", () => {
   const html = renderToStaticMarkup(<Sidebar {...repositoryFixture()} onMoveChat={() => {}} />);
-  expect(html).toContain('data-chat-project="p-gomsoon"');
+  expect(html).toContain('<section aria-label="gomsoon" data-chat-project="p-gomsoon">');
   expect(html).not.toContain('data-chat-project="p-site"');
 });
