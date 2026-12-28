@@ -22,6 +22,13 @@ export type ChatWsEvent =
       revision?: number;
     }
   | {
+      type: "chat_context_updated";
+      sessionId: string;
+      turnId: string;
+      usage: NonNullable<ChatSessionState["contextUsage"]> | null;
+      revision?: number;
+    }
+  | {
       type: "chat_tool_call";
       sessionId: string;
       turnId: string;
@@ -267,6 +274,13 @@ export function applyChatWsEvent(
   }
   const nextRevision = Math.max(sess.revision ?? 0, event.revision ?? (sess.revision ?? 0));
 
+  if (event.type === "chat_context_updated") {
+    if (event.turnId !== sess.activeTurnId) return prev;
+    return {
+      ...prev,
+      [sess.sessionId]: { ...sess, revision: nextRevision, contextUsage: event.usage ?? undefined },
+    };
+  }
   if (event.type === "chat_tool_call") {
     if (!sess.messages.some((m) => m.id === event.messageId)) {
       return prev;

@@ -1,3 +1,4 @@
+import { acpUsage, claudeUsage, codexUsage, supportsAgyWindow } from "./context.js";
 import { legacyHandoff, nextChatTitle, transferPrefix } from "./handoff.js";
 import { applyRewind, journal, prepareRewind, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
 import { asksForReply } from "./reply-status.js";
@@ -90,7 +91,7 @@ import {
 } from "../accounts/index.js";
 import { AgyQuotaError, AgyQuotaGate, runAntigravityTurn } from "./antigravity-turn.js";
 import { runMuseTurn } from "../providers/muse.js";
-import { agyAcpArgs, agyModelId } from "../providers/antigravity.js";
+import { agyAcpArgs, agyBaseModel, agyModelId } from "../providers/antigravity.js";
 import { stripUserRequestWrapper } from "../sessions/antigravity-scanner.js";
 import {
   acpAcceptsDirectories,
@@ -145,6 +146,13 @@ export type ChatRuntimeEvent =
       turnId: string;
       messageId: string;
       delta: string;
+      revision: number;
+    }
+  | {
+      type: "chat_context_updated";
+      sessionId: string;
+      turnId: string;
+      usage: NonNullable<ChatSessionState["contextUsage"]> | null;
       revision: number;
     }
   | {
@@ -350,6 +358,11 @@ interface TurnInput {
 interface ActiveTurnRun {
   /** Provider's final answer, separate from progress retained in the visible transcript. */
   finalReply?: string;
+  contextLimit?: number | null;
+  compact?: boolean;
+  contextKey: string;
+  compacted?: boolean;
+  previousReading?: string;
   steer?: (prompt: string) => Promise<"accepted" | "unsupported" | "unknown">;
   input?: TurnInput;
   anchor?: Anchor;
@@ -1162,6 +1175,19 @@ export class ChatRuntimeManager {
       // Directory empty or unreadable.
     }
     const runtime = new ChatRuntimeManager(sessionsDir, options, loaded, dormant);
+    const limits = await readFile(join(options.homeDir, "context-limits.json"), "utf8").catch(() => null);
+    if (limits) {
+      try {
+        const defaults: unknown = JSON.parse(limits);
+        if (isRecord(defaults)) {
+          for (const [key, value] of Object.entries(defaults)) {
+            if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) runtime.contextDefaults.set(key, value);
+          }
+        }
+      } catch {
+        console.warn("Ignoring malformed context-limits.json");
+      }
+    }
     const stored = await readFile(join(options.homeDir, "follow-ups.json"), "utf8").catch(() => null);
     if (stored) runtime.followUpSettings = FollowUpSettingsSchema.parse(JSON.parse(stored));
     for (const state of runtime.sessions.values()) {
@@ -1449,6 +1475,59 @@ export class ChatRuntimeManager {
     }
   }
 
+  private readonly contextDefaults = new Map<string, number>();
+
+  private contextKey(state: ChatSessionState, model = state.model): string {
+    return JSON.stringify([state.provider, state.provider === "antigravity" ? agyBaseModel(model) : model]);
+  }
+
+  private recordUsage(state: ChatSessionState, run: ActiveTurnRun, usage: ChatSessionState["contextUsage"]) {
+    if (run.cancelled || state.activeTurnId !== run.turnId || this.contextKey(state) !== run.contextKey) return;
+    if (usage) {
+      usage.applied = run.contextLimit ?? null;
+      usage.autoWindow = run.contextLimit ? state.contextUsage?.autoWindow : usage.window;
+      if (run.contextLimit && state.provider !== "claude") {
+        usage.window = Math.min(usage.window, run.contextLimit);
+      }
+    }
+    if (!usage && !state.contextUsage) return;
+    state.contextUsage = usage;
+    this.emit({ type: "chat_context_updated", sessionId: state.sessionId, turnId: run.turnId,
+      usage: usage ?? null, revision: this.bumpRevision(state) });
+  }
+
+  private async changeContext(state: ChatSessionState, change: NonNullable<UpdateChatSettingsRequest["contextChange"]>) {
+    const { sessionId, contextUsage: usage } = state;
+    if (this.sessions.get(sessionId) !== state || this.disposed || this.deleting.has(sessionId) ||
+        this.moving.has(sessionId) || state.archivedAt || state.status === "waiting_for_quota" ||
+        !usage || change.id !== usage.id || !isBuiltinProvider(state.provider) || state.pendingProviderHandoff)
+      throw new ChatSettingsHeldError("Context changed. Check the latest usage and try again.");
+    const value = change.value;
+    if (value === "compact") {
+      if (!usage.compact || !state.nativeId || this.activeTurns.has(sessionId) || state.queue?.length)
+        throw new ChatSettingsHeldError("Wait for this chat to finish before compacting.");
+      const prompt = state.provider === "gemini" ? "/compress" : "/compact";
+      const result = await this.startTurn(sessionId, { prompt }, { noWiderAccess: true, compact: true });
+      return result.session;
+    }
+    if (value === null && !state.contextLimit && !usage.choices.length)
+      throw new ChatSettingsHeldError("This provider does not support changing the compaction window.");
+    if (value !== null && (!usage.choices.includes(value) || value <= usage.used))
+      throw new ChatSettingsHeldError("Choose an available window larger than the current context.");
+    const key = this.contextKey(state);
+    const updated = new Map(this.contextDefaults);
+    if (value === null) updated.delete(key);
+    else updated.set(key, value);
+    await writeJsonAtomic0600(join(this.options.homeDir, "context-limits.json"), Object.fromEntries(updated));
+    if (value === null) this.contextDefaults.delete(key);
+    else this.contextDefaults.set(key, value);
+    if (this.contextKey(state) === key && this.sessions.get(sessionId) === state) {
+      state.contextLimit = value;
+      await this.publishQueue(state);
+    }
+    return cloneState(state);
+  }
+
   private applySettings(
     state: ChatSessionState,
     settings: ReturnType<typeof resolveSettings>,
@@ -1457,12 +1536,17 @@ export class ChatRuntimeManager {
       // Clear session-scoped permission grants whenever mode changes (e.g., Ask -> Plan).
       this.allowedGrantsBySession.delete(state.sessionId);
     }
+    const previousModel = this.contextKey(state);
     state.mode = settings.mode;
     // Antigravity names the effort in the model ID, which is also what the composer lists.
     state.model =
       state.provider === "antigravity"
         ? agyModelId(settings.model, settings.reasoningEffort)
         : settings.model;
+    if (this.contextKey(state) !== previousModel) {
+      delete state.contextUsage;
+      delete state.contextLimit;
+    }
     state.reasoningEffort = settings.reasoningEffort;
   }
 
@@ -1485,6 +1569,8 @@ export class ChatRuntimeManager {
     const before = {
       provider: state.provider,
       providerSources: state.providerSources,
+      contextUsage: state.contextUsage,
+      contextLimit: state.contextLimit,
       mode,
       model,
       reasoningEffort,
@@ -1500,6 +1586,8 @@ export class ChatRuntimeManager {
     const source = this.options.providerRegistry?.source(provider);
     if (source) state.providerSources = { ...state.providerSources, [provider]: source };
     state.provider = provider;
+    delete state.contextUsage;
+    delete state.contextLimit;
     state.nativeId = null;
     state.nativeAccountId = null;
     state.activeAccountId = null;
@@ -1577,6 +1665,10 @@ export class ChatRuntimeManager {
     }
     const settings = resolveSettings(state, request);
     this.requireProvider(state.provider, settings.mode, state);
+    if (request.contextChange) {
+      const change = request.contextChange;
+      return this.serial("", () => this.changeContext(state, change));
+    }
     // A reply that restarts, on another account for example, still has the mode it started with.
     const replying = state.status === "running" || state.status === "waiting_permission";
     if (replying && settings.mode !== (state.mode ?? "auto")) {
@@ -1737,6 +1829,7 @@ export class ChatRuntimeManager {
           : undefined;
         return this.resolveBinaryForProvider(state.provider, override);
       });
+      prepared.next.contextUsage = undefined;
       await this.persistSession(prepared.next);
       applyRewind(state, prepared);
       this.allowedGrantsBySession.delete(sessionId);
@@ -2386,7 +2479,7 @@ export class ChatRuntimeManager {
     sessionId: string,
     request: SendTurnRequest,
     /** Set for a message that must not widen the chat's access; only a settings change does that. */
-    options: { noWiderAccess?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void>; recovery?: boolean; claimed?: boolean } = {},
+    options: { noWiderAccess?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void>; recovery?: boolean; claimed?: boolean; compact?: boolean } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -2600,8 +2693,13 @@ export class ChatRuntimeManager {
       resolveRunDeferred = resolve;
     });
     let saved!: () => void;
+    if (state.contextLimit === undefined) state.contextLimit = this.contextDefaults.get(this.contextKey(state)) ?? null;
     const run: ActiveTurnRun = {
       turnId,
+      compact: options.compact,
+      contextKey: this.contextKey(state),
+      previousReading: state.contextUsage?.id,
+      contextLimit: state.contextLimit,
       saving: new Promise<void>((resolve) => {
         saved = () => {
           run.saving = undefined;
@@ -3176,6 +3274,13 @@ export class ChatRuntimeManager {
           revision: rev,
         });
       } else {
+        if (run.compact) {
+          if (state.contextUsage?.id === run.previousReading) this.recordUsage(state, run, undefined);
+          if (!assistantMessage.text.trim()) {
+            this.appendDelta(state, assistantMessage, run.turnId,
+              run.compacted ? "Context compacted." : "Compaction request finished.");
+          }
+        }
         delete state.pendingDirectoryChange;
         delete state.pendingProviderHandoff;
         state.status = "idle";
@@ -3347,6 +3452,7 @@ export class ChatRuntimeManager {
           (ownerAccountId !== null && ownerAccountId !== account.id) ||
           (isMidTurnFailover && state.nativeAccountId === null);
 
+        if (run.compact && isCrossAccountSwitch) throw new Error("Compact this chat on its original account.");
         const handoffReason = switchReason ?? "priority_recovery";
         const startsOver = Boolean(state.pendingProviderHandoff);
         const buildHandoffPrompt = (): string => {
@@ -3867,6 +3973,9 @@ export class ChatRuntimeManager {
         ? await readUserClaudeMcpServers(this.accountManager.getUserClaudeConfigPath(), state.cwd)
         : {};
     args.push(...claudeMcpArgs(run.agentTools, userMcpServers, input.mode));
+    if (run.contextLimit) args.push("--autocompact", String(run.contextLimit));
+    if (run.compact && (execOpts.skipNativeResume || execOpts.promptOverride || !isValidNativeSessionId(state.nativeId)))
+      throw new Error("Claude cannot compact without the original chat.");
 
     if (input.model) {
       args.push("--model", input.model);
@@ -3944,6 +4053,16 @@ export class ChatRuntimeManager {
 
     // Steered messages that Claude has not said it read, by the uuid they were sent with.
     const unread = new Map<string, (outcome: SteerOutcome) => void>();
+    let contextAvailable = false;
+    let canCompact = false;
+    let claudeModel: string | undefined;
+    let capacity: number | undefined;
+    let contextRequest: string | undefined;
+    let nextContextCheck = 0;
+    const requestContext = () => {
+      contextRequest = randomUUID();
+      writeNdjson(child, { type: "control_request", request_id: contextRequest, request: { subtype: "get_context_usage" } });
+    };
     let sawInit = false;
     let inputClosed = false;
     let awaitingFollowUp = false;
@@ -4035,6 +4154,19 @@ export class ChatRuntimeManager {
         (msg) => {
           if (settled) return;
           if (msg["type"] === "user" && msg["isReplay"] === true) markRead(msg["uuid"]);
+          if (!inputClosed && contextRequest && msg.type === "control_response" &&
+              isRecord(msg.response) && msg.response.request_id === contextRequest) {
+            contextRequest = undefined;
+            const usage = claudeUsage(msg.response.response, canCompact, capacity ?? state.contextUsage?.autoWindow);
+            this.recordUsage(state, run, usage);
+            if (!contextAvailable) closeInput();
+            return;
+          }
+          if (msg.type === "system" && msg.subtype === "compact_boundary") {
+            run.compacted = true;
+            contextRequest = undefined;
+            this.recordUsage(state, run, undefined);
+          }
           if (msg["type"] === "ai-title") this.providerTitle(state, msg["aiTitle"]);
           if (state.pendingDirectoryChange && msg["type"] === "system" && msg["subtype"] === "init" &&
               directoryMismatch(msg["cwd"], state.cwd)) {
@@ -4107,6 +4239,9 @@ export class ChatRuntimeManager {
               }
             }
             if (msg["subtype"] === "init") {
+              claudeModel = typeof msg.model === "string" ? msg.model : undefined;
+              contextAvailable = typeof msg.claude_code_version === "string";
+              canCompact = Array.isArray(msg.slash_commands) && msg.slash_commands.includes("compact");
               sawInit = true;
               offerSteer();
             }
@@ -4174,6 +4309,12 @@ export class ChatRuntimeManager {
                     commitNativeIdIfReady();
                     execOpts.onFirstOutput?.();
                     sawToolSinceLastText = true;
+                    // A long turn can include many tool calls. Only sample the parent conversation.
+                    if (!msg.parent_tool_use_id && contextAvailable && !contextRequest && !inputClosed &&
+                        !run.cancelled && child.stdin.writable && Date.now() >= nextContextCheck) {
+                      nextContextCheck = Date.now() + 30_000;
+                      requestContext();
+                    }
                     const id = typeof block["id"] === "string" ? block["id"] : `tc-${randomUUID()}`;
                     const name = typeof block["name"] === "string" ? block["name"] : "Tool";
                     const info = summarizeInput(block["input"]);
@@ -4296,6 +4437,20 @@ export class ChatRuntimeManager {
               followUpTimer = setTimeout(closeInput, CLAUDE_STEER_PICKUP_MS);
               return;
             }
+            if (!abandoned && contextAvailable && !inputClosed && child.stdin.writable) {
+              // Query the same live process before closing it. Older builds may not answer.
+              run.steer = undefined;
+              contextAvailable = false;
+              const modelUsage = claudeModel && isRecord(msg.modelUsage) ? msg.modelUsage[claudeModel] : undefined;
+              const max = isRecord(modelUsage) ? modelUsage.contextWindow : undefined;
+              capacity = typeof max === "number" && Number.isSafeInteger(max) ? max : state.contextUsage?.autoWindow;
+              followUpTimer = setTimeout(() => {
+                this.recordUsage(state, run, undefined);
+                closeInput();
+              }, 2000);
+              requestContext();
+              return;
+            }
             closeInput();
             // Claude would still run a message queued behind a stopped or failed turn.
             if (unread.size > 0) void terminateProcessGroup(child, 200);
@@ -4402,6 +4557,8 @@ export class ChatRuntimeManager {
     if (this.disposed || run.cancelled) return;
     run.onFirstLaunch?.({ binaryPath, prefixArgs, env, model: input.model });
 
+    if (run.compact && (prefixArgs.includes("exec") || execOpts.skipNativeResume || !state.nativeId))
+      throw new Error("Codex cannot compact without the original thread.");
     if (prefixArgs.includes("exec")) {
       await this.runCodexExecJsonTurn(
         binaryPath,
@@ -4686,6 +4843,12 @@ export class ChatRuntimeManager {
         const eventTurnId = isRecord(params["turn"]) ? params["turn"]["id"] : params["turnId"];
         if (activeTurnId && typeof eventTurnId === "string" && eventTurnId !== activeTurnId) return;
 
+        if (run.compact && method === "turn/started" && typeof eventTurnId === "string") activeTurnId = eventTurnId;
+        if (method === "thread/tokenUsage/updated" && activeThreadId && params.threadId === activeThreadId) {
+          const usage = codexUsage(params.tokenUsage);
+          if (usage) this.recordUsage(state, run, usage);
+          return;
+        }
         if (method === "item/agentMessage/delta" && typeof params["delta"] === "string") {
           commitCodexNativeId();
           const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
@@ -4705,6 +4868,10 @@ export class ChatRuntimeManager {
           if (item["type"] === "agentMessage") {
             run.finalReply = method === "item/completed" && item["phase"] === "final_answer" &&
               typeof item["text"] === "string" ? item["text"] : undefined;
+          }
+          if (item.type === "contextCompaction" && method === "item/completed") {
+            run.compacted = true;
+            if (!run.compact) this.recordUsage(state, run, undefined);
           }
           // The answer to a steered message starts a paragraph of its own.
           if (steered && item["type"] === "userMessage") sawToolSinceLastText = true;
@@ -4746,7 +4913,7 @@ export class ChatRuntimeManager {
         if (method === "turn/completed") {
           endSteering();
           const turn = isRecord(params["turn"]) ? params["turn"] : {};
-          if (turn["status"] === "failed") {
+          if (turn["status"] === "failed" || (run.compact && turn["status"] === "interrupted" && !run.cancelled)) {
             const errObj = isRecord(turn["error"]) ? turn["error"] : null;
             rejectTurnDone(extractCodexFailure(errObj, "Codex turn failed"));
           } else {
@@ -4821,9 +4988,20 @@ export class ChatRuntimeManager {
       // Prevent thread/start or thread/resume from silently marking an untrusted repo as trusted
       // in ~/.codex/config.toml or executing repo-local .codex/config.toml MCP servers.
       const untrustedConfig = await buildCodexUntrustedConfig(state.cwd, env);
+      if (!input.model && !state.nativeId && this.contextDefaults.size) {
+        // An implicit model is normally only known after thread/start has accepted its config.
+        const resolved = await Promise.race([
+          sendRpc("config/read", {}).catch(() => undefined),
+          new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 1000).unref()),
+        ]);
+        if (isRecord(resolved) && isRecord(resolved.config) && typeof resolved.config.model === "string") {
+          run.contextLimit = this.contextDefaults.get(this.contextKey(state, resolved.config.model)) ?? null;
+        }
+      }
       const threadConfig = {
         ...untrustedConfig,
         ...codexThreadConfig(run.agentTools),
+        ...(run.contextLimit ? { model_auto_compact_token_limit: run.contextLimit } : {}),
         // The user's own config.toml can open the sandbox or the web; only full access may.
         ...(input.mode === "full"
           ? {}
@@ -4891,6 +5069,12 @@ export class ChatRuntimeManager {
       }
       if (!input.model) this.keepThreadSettings(state, run, input, threadRes);
 
+      if (run.compact) {
+        if (activeThreadId !== state.nativeId) throw new Error("Codex did not resume the selected thread.");
+        await sendRpc("thread/compact/start", { threadId: activeThreadId });
+        await turnDone;
+        return;
+      }
       const turnStartRes = await sendRpc("turn/start", {
         threadId: activeThreadId,
         input: codexInput(execOpts.promptOverride ?? input.prompt, run.attachments?.images ?? []),
@@ -4936,6 +5120,8 @@ export class ChatRuntimeManager {
     // A choice saved while this turn was starting wins.
     if (state.model) return;
     state.model = thread["model"];
+    run.contextKey = this.contextKey(state);
+    state.contextLimit = this.contextDefaults.get(run.contextKey) ?? null;
     state.reasoningEffort ??= input.reasoningEffort ?? effort;
     this.bumpRevision(state);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
@@ -5218,6 +5404,7 @@ export class ChatRuntimeManager {
       modeId = ACP_MODES[provider][input.mode];
       if (provider === "antigravity") {
         args = [...prefixArgs, ...agyAcpArgs(execOpts.accountOverride)];
+        if (run.contextLimit) env = { ...env, AGY_CLI_AUTO_COMPACT_OVERRIDE: String(run.contextLimit) };
         if (input.mode === "auto") args.push("--dangerously-skip-permissions");
       } else {
         const hasAcp = prefixArgs.some((a) => a === "--acp" || a === "--experimental-acp");
@@ -5323,6 +5510,27 @@ export class ChatRuntimeManager {
     let modelOption: string | undefined;
     // Without them, a server of the same name is the user's own.
     let hasAgentTools = false;
+    const earlyContext = new Map<string, Record<string, unknown>[]>();
+    let acpCompact = false;
+    let acpAdjustable = false;
+    let latestUsage: ChatSessionState["contextUsage"];
+    const contextUpdate = (update: Record<string, unknown>) => {
+      if (update.sessionUpdate === "available_commands_update" && Array.isArray(update.availableCommands)) {
+        const command = provider === "gemini" ? "compress" : "compact";
+        acpCompact = (provider === "gemini" || provider === "antigravity") &&
+          update.availableCommands.some(c => isRecord(c) && c.name === command);
+        if (latestUsage && latestUsage.compact !== acpCompact) {
+          latestUsage = { ...latestUsage, compact: acpCompact };
+          this.recordUsage(state, run, latestUsage);
+        }
+      } else if (update.sessionUpdate === "usage_update") {
+        const usage = acpUsage(update, acpAdjustable, acpCompact);
+        if (usage) {
+          latestUsage = usage;
+          this.recordUsage(state, run, usage);
+        }
+      }
+    };
     let acpNativePersisted = false;
     const commitAcpNativeId = () => {
       if (!run.cancelled && !acpNativePersisted && acpSessionId && clean(acpSessionId) === acpSessionId) {
@@ -5563,6 +5771,19 @@ export class ChatRuntimeManager {
           return;
         }
 
+        if (method === "session/update" && isRecord(params.update) && typeof params.sessionId === "string") {
+          const update = params.update;
+          if (update.sessionUpdate === "available_commands_update" ||
+              (!loadingHistory && update.sessionUpdate === "usage_update")) {
+            if (params.sessionId === acpSessionId) contextUpdate(update);
+            else if (!acpSessionId && earlyContext.size < 8) {
+              // Notifications can arrive in the same stdout chunk as the session/new response.
+              const buffered = earlyContext.get(params.sessionId) ?? [];
+              if (buffered.length < 8) buffered.push(update);
+              earlyContext.set(params.sessionId, buffered);
+            }
+          }
+        }
         // Suppress replayed historical chunks emitted while session/load is hydrating context.
         if (loadingHistory) return;
 
@@ -5683,6 +5904,8 @@ export class ChatRuntimeManager {
         isRecord(initRes) && isRecord(initRes["agentCapabilities"])
           ? initRes["agentCapabilities"]
           : null;
+      acpAdjustable = provider === "antigravity" && isRecord(initRes) && supportsAgyWindow(initRes.agentInfo);
+      if (provider === "antigravity" && !acpAdjustable) run.contextLimit = null;
       const version = isRecord(initRes) ? initRes["protocolVersion"] : undefined;
       if (!isBuiltinProvider(provider) && typeof version === "number" && version !== 1) {
         throw new Error(`${label} uses ACP protocol version ${version}, which is not supported.`);
@@ -5770,6 +5993,8 @@ export class ChatRuntimeManager {
         }
       }
 
+      if (run.compact && (!acpSessionId || recoveredPrompt || execOpts.promptOverride))
+        throw new Error("This provider cannot compact without the original chat.");
       if (!acpSessionId) {
         const sessRes = await sendRpc("session/new", {
           cwd: state.cwd,
@@ -5786,6 +6011,8 @@ export class ChatRuntimeManager {
         }
       }
 
+      for (const update of earlyContext.get(acpSessionId) ?? []) contextUpdate(update);
+      earlyContext.clear();
       if (!run.cancelled && !closedError) {
         // In `auto` this client answers every request itself, and `ask` is how a session without
         // modes behaves. Anything else must be confirmed, or the chat would not run as it says.

@@ -47,6 +47,18 @@ function makeSession(overrides: Partial<ChatSessionState> = {}): ChatSessionStat
 }
 
 describe("workspace-state", () => {
+  it("updates only the current turn's context without replacing messages", () => {
+    const live = makeSession();
+    const input = { "chat-1": live };
+    const usage = { id: "a", used: 12, window: 400000, choices: [], compact: false };
+    const event = { type: "chat_context_updated" as const, sessionId: "chat-1", turnId: "turn-1", revision: 6, usage };
+    const updated = applyChatWsEvent(input, event);
+    expect(updated["chat-1"]?.contextUsage).toEqual(usage);
+    expect(updated["chat-1"]?.messages).toBe(live.messages);
+    expect(applyChatWsEvent(updated, { ...event, revision: 4, usage: null })).toBe(updated);
+    expect(applyChatWsEvent(updated, { ...event, turnId: "old", usage: null })).toBe(updated);
+    expect(applyChatWsEvent(updated, { ...event, revision: 7, usage: null })["chat-1"]?.contextUsage).toBeUndefined();
+  });
   it("applies streaming delta, tool call, permission, and finish WS events cleanly", () => {
     let state: Record<string, ChatSessionState> = { "chat-1": makeSession() };
 

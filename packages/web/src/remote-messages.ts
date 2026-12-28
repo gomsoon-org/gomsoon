@@ -1,6 +1,7 @@
 import {
   ChatSessionStateSchema,
   ChatToolCallSchema,
+  ContextUsageSchema,
   ImportedSessionRecordSchema,
   PermissionDecisionSchema,
   PermissionRequestSchema,
@@ -38,6 +39,7 @@ const MESSAGES: Record<string, z.ZodTypeAny> = {
   chat_session_deleted: z.object({ sessionId: id }).passthrough(),
   chat_session_updated: z.object({ session: ChatSessionStateSchema }).passthrough(),
   chat_turn_delta: z.object({ ...inTurn, messageId: id, delta: z.string() }).passthrough(),
+  chat_context_updated: z.object({ ...inTurn, usage: ContextUsageSchema.nullable() }).passthrough(),
   chat_tool_call: z.object({ ...inTurn, messageId: id, toolCall: ChatToolCallSchema }).passthrough(),
   chat_permission_requested: z.object({ permission: PermissionRequestSchema, revision }).passthrough(),
   chat_permission_resolved: z

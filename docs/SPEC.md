@@ -75,6 +75,14 @@ Moving keeps the same conversation and leaves existing files in place. Future tu
 - While the app is visible it checks the host cache every minute. Codex uses the app server. Antigravity uses its usage command. Claude Code and Gemini CLI need compatible English interactive quota screens. The host also accepts quota events from active Codex and Claude turns. Missing readings stay unavailable and failed refreshes mark older values as stale.
 - The daemon keeps a rolling 90-day history in a private usage.json file in its home folder. Paired devices get account aliases. Personal agents can call the read-only get_usage tool for current limits without account names or history.
 
+## Chat context
+
+The bar above the composer shows the latest context reading for this chat. The percentage uses the working window, so 120,100 tokens fill 30% of 400K or 12% of 1M. The remaining count is the difference. A provider can reserve space and compact earlier. When it reports that threshold or an item breakdown the expanded bar shows it. Missing readings stay unavailable.
+
+- Claude Code supplies its context report. Codex supplies the last request on the parent thread. ACP agents can supply session usage updates. A running reply keeps its window.
+- A window choice applies at the next launch and becomes the default for new chats with that provider and model on this host. Auto removes the override. The host passes a Claude Code launch flag, Codex thread configuration or an Antigravity process environment variable where supported. It leaves the CLI settings files alone.
+- Manual compaction asks for confirmation and needs an idle chat with its original session. Codex uses its thread operation. Claude Code and compatible ACP agents must offer their native command. A new reading replaces the previous one after compaction.
+
 ## Chat settings
 
 Two buttons under the message box choose what a chat runs on. One opens the AI, its model and its effort in one panel, the other the permissions. A turn that is running keeps the settings it started with; what is picked meanwhile applies when it ends. A reply waiting for quota keeps its permission until the wait ends.

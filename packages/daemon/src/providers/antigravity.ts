@@ -99,9 +99,13 @@ export function parseAgyModels(stdout: string): ModelDescriptor[] {
 }
 
 /** agy has no separate effort setting in ACP: each effort of a model is its own model ID. */
+export function agyBaseModel(model?: string) {
+  return model?.replace(EFFORT_SUFFIX, "");
+}
+
 export function agyModelId(model?: string, effort?: string): string | undefined {
   if (!model || !effort) return model;
-  return `${model.replace(EFFORT_SUFFIX, "")}-${effort}`;
+  return `${agyBaseModel(model)}-${effort}`;
 }
 
 export interface AgyQuotaNotice {
