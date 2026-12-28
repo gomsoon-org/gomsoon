@@ -11,6 +11,23 @@ export {
 } from "./codex.js";
 export { AntigravityProviderAdapter, agyModelId, parseAgyModels } from "./antigravity.js";
 export {
+  COPILOT_AGENT_MODE_ID,
+  COPILOT_ALLOW_ALL_CONFIG_ID,
+  COPILOT_ALLOW_ALL_OFF,
+  COPILOT_ALLOW_ALL_ON,
+  COPILOT_DISPLAY_NAME,
+  COPILOT_MISSING_MESSAGE,
+  COPILOT_PLAN_MODE_ID,
+  COPILOT_PROVIDER_ID,
+  COPILOT_SIGNED_OUT_MESSAGE,
+  COPILOT_START_FAILED_MESSAGE,
+  CopilotProviderAdapter,
+  copilotAdapter,
+  isCopilotAuthError,
+  resolveCopilotAcpModeId,
+  withCopilot,
+} from "./copilot.js";
+export {
   ProviderAdapterError,
   redactSecrets,
   toProviderStatusError,

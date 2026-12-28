@@ -36,6 +36,7 @@ import {
   type ImportedSessionRecord,
   type PermissionDecision,
   type PermissionMode,
+  accessModesFor,
   defaultMode,
   isBuiltinProvider,
   supportedMode,
@@ -101,6 +102,15 @@ import {
   MISTRAL_VIBE_NAME,
   mapMistralVibeError,
 } from "../providers/mistral-vibe.js";
+import {
+  COPILOT_ALLOW_ALL_CONFIG_ID,
+  COPILOT_ALLOW_ALL_OFF,
+  COPILOT_ALLOW_ALL_ON,
+  COPILOT_PROVIDER_ID,
+  COPILOT_SIGNED_OUT_MESSAGE,
+  isCopilotAuthError,
+  resolveCopilotAcpModeId,
+} from "../providers/copilot.js";
 import { agyAcpArgs, agyBaseModel, agyModelId } from "../providers/antigravity.js";
 import { stripUserRequestWrapper } from "../sessions/antigravity-scanner.js";
 import {
@@ -2218,7 +2228,13 @@ export class ChatRuntimeManager {
     if (!source || (state && (state.provider === provider || saved !== undefined) && saved !== source) || this.options.getConfig().providers?.[provider]?.enabled === false) {
       throw new ChatProviderUnavailableError(provider);
     }
-    if (mode !== "ask") throw new ChatSettingsHeldError(`Provider '${provider}' only supports Ask mode.`);
+    if (!accessModesFor(provider).includes(mode)) {
+      throw new ChatSettingsHeldError(
+        accessModesFor(provider).length === 1 && accessModesFor(provider)[0] === "ask"
+          ? `Provider '${provider}' only supports Ask mode.`
+          : `Provider '${provider}' does not support '${mode}' mode.`,
+      );
+    }
   }
 
   async createSession(
@@ -5723,7 +5739,9 @@ export class ChatRuntimeManager {
           ? "Antigravity"
           : provider === MISTRAL_VIBE_ID
             ? MISTRAL_VIBE_NAME
-            : provider;
+            : provider === COPILOT_PROVIDER_ID
+              ? "GitHub Copilot"
+              : provider;
 
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
@@ -5746,7 +5764,7 @@ export class ChatRuntimeManager {
     let stderr = "";
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk: string) => {
-      if (!isBuiltinProvider(provider) && provider !== MISTRAL_VIBE_ID) return;
+      if (!isBuiltinProvider(provider) && provider !== MISTRAL_VIBE_ID && provider !== COPILOT_PROVIDER_ID) return;
       stderr = appendRollingTail(stderr, chunk, 16_384);
     });
     child.stdin.on("error", () => undefined);
@@ -5864,9 +5882,17 @@ export class ChatRuntimeManager {
       opts?: { acpErrorCode?: number; acpErrorData?: unknown; exitCode?: number | null },
     ): Error => {
       if (provider !== "gemini") {
-        const mapped =
-          provider === MISTRAL_VIBE_ID ? mapMistralVibeError(opts?.acpErrorCode, message, env) : message;
-        return Object.assign(new Error(mapped), { acpCode: opts?.acpErrorCode });
+        if (provider === MISTRAL_VIBE_ID) {
+          const mapped = mapMistralVibeError(opts?.acpErrorCode, message, env);
+          return Object.assign(new Error(mapped), { acpCode: opts?.acpErrorCode });
+        }
+        const exitStderr = opts?.exitCode !== undefined ? stderr : undefined;
+        const finalMessage =
+          provider === COPILOT_PROVIDER_ID &&
+          isCopilotAuthError(Object.assign(new Error(message), { acpCode: opts?.acpErrorCode }), exitStderr)
+            ? COPILOT_SIGNED_OUT_MESSAGE
+            : message;
+        return Object.assign(new Error(finalMessage), { acpCode: opts?.acpErrorCode });
       }
       const stderrJson = parseGeminiStderrJson();
       const geminiDetails: GeminiFailureDetails = {};
@@ -6247,10 +6273,20 @@ export class ChatRuntimeManager {
         if (!isRecord(promptCaps) || promptCaps["image"] !== true || run.attachments?.images.length !== currentFiles.length)
           throw new Error("This agent cannot receive these attachments. Remove the files and try again.");
       }
+      let hasAllowAllOption = false;
+      let allowAllValue: string | undefined;
+      let resumedAcpSession = false;
       const readModelOption = (response: unknown) => {
         if (isBuiltinProvider(provider) || !isRecord(response) || !Array.isArray(response.configOptions)) return;
         const option = response.configOptions.find(o => isRecord(o) && (o.category === "model" || o.id === "model"));
         if (option && typeof option.id === "string") modelOption = option.id;
+        if (provider === COPILOT_PROVIDER_ID) {
+          const allowAll = response.configOptions.find(o => isRecord(o) && o.id === COPILOT_ALLOW_ALL_CONFIG_ID);
+          if (allowAll && isRecord(allowAll)) {
+            hasAllowAllOption = true;
+            if (typeof allowAll["currentValue"] === "string") allowAllValue = allowAll["currentValue"];
+          }
+        }
       };
       let supportsSetMode = false;
       // A `session/load` answer may be null, which does not say whether the agent has modes.
@@ -6297,6 +6333,7 @@ export class ChatRuntimeManager {
           if (!isBuiltinProvider(provider) && loadRes === null) modelOption = state.acpModelOption;
           readModelOption(loadRes);
           acpSessionId = state.nativeId;
+          resumedAcpSession = true;
           initialPromptPrefix = undefined;
           supportsSetMode = isRecord(loadRes) ? isRecord(loadRes["modes"]) : true;
           modesUnknown = !isRecord(loadRes);
@@ -6306,7 +6343,8 @@ export class ChatRuntimeManager {
             run.cancelled ||
             closedError ||
             (provider === "antigravity" && isAgyAccountFailure(loadErr)) ||
-            (provider === "gemini" && classifyProviderFailureForFallback("gemini", loadErr) !== "other")
+            (provider === "gemini" && classifyProviderFailureForFallback("gemini", loadErr) !== "other") ||
+            (provider === COPILOT_PROVIDER_ID && isCopilotAuthError(loadErr))
           ) {
             throw loadErr;
           }
@@ -6344,26 +6382,66 @@ export class ChatRuntimeManager {
       for (const update of earlyContext.get(acpSessionId) ?? []) contextUpdate(update);
       earlyContext.clear();
       if (!run.cancelled && !closedError) {
+        const targetModeId =
+          provider === COPILOT_PROVIDER_ID ? resolveCopilotAcpModeId(input.mode, offeredModes) : modeId;
         // In `auto` this client answers every request itself, and `ask` is how a session without
         // modes behaves. Anything else must be confirmed, or the chat would not run as it says.
-        let confirmed = !supportsSetMode && (input.mode === "auto" || input.mode === "ask");
+        let confirmed =
+          provider !== COPILOT_PROVIDER_ID && !supportsSetMode && (input.mode === "auto" || input.mode === "ask");
         // A custom agent may accept any ID, so never ask it for a mode it does not list.
         const unlisted = !isBuiltinProvider(provider) && offeredModes !== undefined &&
-          !offeredModes.some((m) => isRecord(m) && m["id"] === modeId);
+          !offeredModes.some((m) => isRecord(m) && m["id"] === targetModeId);
         if (supportsSetMode && !unlisted) {
           try {
             await sendRpc("session/set_mode", {
               sessionId: acpSessionId,
-              modeId,
+              modeId: targetModeId,
             });
             confirmed = true;
           } catch (err) {
             if (run.cancelled || closedError) throw err;
             if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
             if (provider === "gemini" && classifyProviderFailureForFallback("gemini", err) !== "other") throw err;
+            if (provider === COPILOT_PROVIDER_ID && isCopilotAuthError(err, stderr)) throw err;
             // "Method not found" after a null load: this agent has no modes at all.
             confirmed = !isBuiltinProvider(provider) && modesUnknown && input.mode === "ask" &&
               (err as { acpCode?: number }).acpCode === -32601;
+          }
+        }
+        if (confirmed && provider === COPILOT_PROVIDER_ID) {
+          const setAllowAll = async (desired: string): Promise<boolean> => {
+            try {
+              const res = await sendRpc("session/set_config_option", {
+                sessionId: acpSessionId,
+                configId: COPILOT_ALLOW_ALL_CONFIG_ID,
+                value: desired,
+              });
+              if (isRecord(res) && Array.isArray(res["configOptions"])) {
+                const updated = res["configOptions"].find(
+                  (opt) => isRecord(opt) && opt["id"] === COPILOT_ALLOW_ALL_CONFIG_ID,
+                );
+                if (isRecord(updated) && typeof updated["currentValue"] === "string") {
+                  allowAllValue = updated["currentValue"];
+                  return allowAllValue === desired;
+                }
+              }
+              return true;
+            } catch (err) {
+              if (run.cancelled || closedError) throw err;
+              if (isCopilotAuthError(err)) throw err;
+              return false;
+            }
+          };
+
+          if (input.mode === "auto") {
+            confirmed = (hasAllowAllOption || modesUnknown) && (await setAllowAll(COPILOT_ALLOW_ALL_ON));
+          } else if (hasAllowAllOption) {
+            if (allowAllValue !== COPILOT_ALLOW_ALL_OFF) {
+              confirmed = await setAllowAll(COPILOT_ALLOW_ALL_OFF);
+            }
+          } else if (resumedAcpSession || modesUnknown) {
+            // A resumed session may have had allow_all enabled previously; fail closed unless confirmed off.
+            confirmed = await setAllowAll(COPILOT_ALLOW_ALL_OFF);
           }
         }
         if (!confirmed) {

@@ -27,7 +27,10 @@ export function installedProviders(
   const installed = providers.filter((id) => {
     const catalog = catalogs.find((c) => c.provider === id);
     if (catalog?.error?.code === "binary_not_found") return false;
-    return isBuiltinProvider(id) || Boolean(catalog?.enabled && catalog.available);
+    return (
+      isBuiltinProvider(id) ||
+      Boolean(catalog?.enabled && (catalog.available || catalog.error?.code === "auth_required"))
+    );
   });
   const choices = installed.length > 0 ? installed : providers.filter(isBuiltinProvider);
   // Keep a selected extension while reconnecting. The host blocks a missing registration.

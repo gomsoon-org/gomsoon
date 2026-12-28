@@ -249,7 +249,7 @@ export class ProviderRegistry {
 
     if (custom?.enabled === false || providerConfig?.enabled === false) {
       const disabledSnapshot = ProviderCatalogSnapshotSchema.parse({
-        displayName: adapter.displayName,
+        displayName: custom?.displayName ?? adapter.displayName,
         provider,
         enabled: false,
         available: false,
@@ -296,7 +296,7 @@ export class ProviderRegistry {
 
       const models = applyConfiguredModels(provider, result.models, providerConfig);
       const snapshot = ProviderCatalogSnapshotSchema.parse({
-        displayName: adapter.displayName,
+        displayName: custom?.displayName ?? adapter.displayName,
         provider,
         enabled: true,
         available: true,
@@ -312,7 +312,7 @@ export class ProviderRegistry {
       // Do not cache transient/error snapshots so subsequent lookups recover automatically
       // and failed refreshes never overwrite a previously valid catalog.
       return ProviderCatalogSnapshotSchema.parse({
-        displayName: adapter.displayName,
+        displayName: custom?.displayName ?? adapter.displayName,
         provider,
         enabled: true,
         available: false,
@@ -377,12 +377,13 @@ export class ProviderRegistry {
       antigravity: "Antigravity",
       muse: "Muse Code",
       [MISTRAL_VIBE_ID]: MISTRAL_VIBE_NAME,
+      copilot: "GitHub Copilot",
     };
     return Object.entries(this.adapters).map(([provider, adapter]) => {
       if (adapter instanceof CustomAdapter) {
         return { provider, name: adapter.displayName, catalogId: adapter.catalogId, binary: adapter.catalogBinary };
       }
-      const managed = isBuiltinProvider(provider) || provider === "muse" || provider === MISTRAL_VIBE_ID;
+      const managed = isBuiltinProvider(provider) || provider === "muse" || provider === MISTRAL_VIBE_ID || provider === "copilot";
       return { provider, name: managed ? names[provider] ?? provider : provider,
         binary: managed ? DEFAULT_PROVIDER_BINARIES[provider] : undefined };
     });
