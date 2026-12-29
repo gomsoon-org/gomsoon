@@ -817,6 +817,7 @@ export const CancelTurnRequestSchema = z.object({
 export type CancelTurnRequest = z.infer<typeof CancelTurnRequestSchema>;
 
 export const RespondPermissionRequestSchema = z.object({
+  confirmedForm: z.boolean().optional(),
   decision: PermissionDecisionSchema,
 });
 export type RespondPermissionRequest = z.infer<typeof RespondPermissionRequestSchema>;
@@ -904,6 +905,8 @@ export const ChatMessageSchema = z.object({
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 
 export const PermissionRequestSchema = z.object({
+  /** A one-time form for the user, never a reusable tool grant. */
+  confirmation: z.object({ message: z.string(), question: z.string() }).optional(),
   id: z.string().min(1),
   sessionId: z.string().min(1),
   turnId: z.string().min(1),

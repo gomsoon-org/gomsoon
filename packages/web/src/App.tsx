@@ -1507,10 +1507,10 @@ export function App() {
   }, [activeTurnId, hydratableSessionId]);
 
   const handleRespondPermission = useCallback(
-    async (permissionId: string, decision: PermissionDecision) => {
+    async (permissionId: string, decision: PermissionDecision, confirmedForm?: boolean) => {
       if (!hydratableSessionId) return;
       try {
-        await respondToPermission(hydratableSessionId, permissionId, decision);
+        await respondToPermission(hydratableSessionId, permissionId, decision, confirmedForm);
       } catch (err) {
         setSendError(err instanceof Error ? err.message : String(err));
       }

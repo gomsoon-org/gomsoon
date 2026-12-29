@@ -26,6 +26,7 @@ export interface NotificationPort {
 }
 
 export interface AgentPermission {
+  userOnly?: boolean;
   id: string;
   toolName: string;
   summary: string;
@@ -418,7 +419,9 @@ export class AgentNotifications {
             "request",
             `Tool: ${permission.toolName}\n${clip(permission.command ?? permission.summary, MAX_ERROR_CHARS)}`,
           ),
-          "Answer with respond_to_permission, or leave it for the user.",
+          permission.userOnly
+            ? "Only the user can answer this request."
+            : "Answer with respond_to_permission, or leave it for the user.",
         ].join("\n"),
       });
     }

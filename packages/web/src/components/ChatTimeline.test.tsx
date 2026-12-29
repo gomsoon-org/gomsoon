@@ -613,3 +613,22 @@ describe("timeline activity improvements (Q1-C, Q2-C, Q3-B, Q4-A, Q5-C)", () => 
     expect(html).toContain('class="ws-plan-card"');
   });
 });
+
+it("shows one-time confirmation text literally without a session grant", () => {
+  const permission = {
+    id: "p1", sessionId: "s1", turnId: "t1", toolName: "MCP google_helper",
+    status: "pending" as const, createdAt: T(5), summary: "Approval required",
+  };
+  const html = render({
+    status: "waiting_permission",
+    pendingPermissions: [{
+      ...permission, confirmation: { message: "Update <sheet>", question: "Allow this change?" },
+    }],
+  });
+  expect(html).toContain("Update &lt;sheet&gt;");
+  expect(html).toContain("Allow this change?");
+  expect(html).toContain("Allow once");
+  expect(html).toContain("Deny");
+  expect(html).not.toContain("Allow same action (session)");
+  expect(render({ pendingPermissions: [permission] })).toContain("Allow same action (session)");
+});

@@ -84,6 +84,7 @@ let server;
 readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
+  if (!msg.method && msg.id === "form") return say(JSON.stringify(msg.result ?? msg.error));
   if (msg.method === undefined && msg.id === "ask-1") return say("approval " + msg.result?.action);
   if (msg.method === "initialize") return out({ id: msg.id, result: {} });
   if (msg.method === "model/list") return out({ id: msg.id, result: { data: [] } });
@@ -99,6 +100,16 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     if (prompt.startsWith("TOOL ")) {
       const { name, args } = JSON.parse(prompt.slice(5));
       return say(await callMcp(server.url, "Bearer " + process.env.GOMSOON_MCP_TOKEN, name, args));
+    }
+    if (prompt.startsWith("FORM ")) {
+      return out({ id: "form", method: "mcpServer/elicitation/request", params: {
+        threadId: "codex-thread-1", turnId: prompt.endsWith("STALE") ? "old" : "t1",
+        serverName: "google_helper", mode: "form",
+        _meta: prompt.endsWith("MIXED") ? { codex_approval_kind: "mcp_tool_call" } : null,
+        message: "Update sheet", requestedSchema: { type: "object", required: ["approval_choice"],
+          properties: { approval_choice: { type: "string", title: "Allow this change?",
+            enum: ["ALLOW_ONCE", prompt === "FORM ALWAYS" ? "ALWAYS" : "DENY_ONCE"], enumNames: ["Allow once", "Deny"] } } },
+      } });
     }
     if (prompt.startsWith("APPROVE ")) {
       return out({
@@ -698,6 +709,33 @@ describe("built-in agent tools", () => {
     const child = await idle(h, created.data.agentId);
     expect(child.messages.at(-1)!.text).toBe("released");
     expect(notes(await session(h, caller))).toEqual([]);
+  });
+
+  it("requires fresh Google Helper consent even in full access", async () => {
+    const h = await start();
+    const caller = await chat(h, "codex", "full");
+    const path = `/api/chat/sessions/${caller}`;
+    for (const decision of ["allow_once", "deny", "allow_session", "legacy"]) {
+      await h.api("POST", path + "/turns", { prompt: "FORM DENY_ONCE" });
+      const pending = await waitFor(async () => {
+        const state = await session(h, caller);
+        if (state.status === "idle") throw new Error("Form answered without user input");
+        return state.pendingPermissions[0];
+      }, "user consent");
+      expect(pending).toMatchObject({
+        toolName: "MCP google_helper", confirmation: { message: "Update sheet", question: "Allow this change?" },
+      });
+      await h.api("POST", path + "/permissions/" + pending.id,
+        decision === "legacy" ? { decision: "allow_once" } : { decision, confirmedForm: true });
+      const reply = (await idle(h, caller)).messages.at(-1)!.text;
+      expect(JSON.parse(reply)).toEqual(decision === "allow_once"
+        ? { action: "accept", content: { approval_choice: "ALLOW_ONCE" } }
+        : { action: "decline" });
+    }
+    for (const prompt of ["FORM ALWAYS", "FORM MIXED", "FORM STALE"]) {
+      await h.api("POST", path + "/turns", { prompt });
+      expect(JSON.parse((await idle(h, caller)).messages.at(-1)!.text)).toEqual({ action: "decline" });
+    }
   });
 
   it("asks the user before Codex runs a tool of the user's own MCP server", async () => {

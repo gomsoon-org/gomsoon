@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { acpEffort } from "../providers/gemini.js";
 import { acpUsage, claudeUsage, codexUsage, ContextDefaultSchema, supportsAgyWindow, type ContextDefault } from "./context.js";
 import { legacyHandoff, nextChatTitle, transferPrefix } from "./handoff.js";
@@ -1155,6 +1156,23 @@ function parseChatFile(raw: string, sessionId: string) {
   if (session.sessionId !== sessionId) throw new Error("The chat file belongs to another chat");
   return { session, rewindHistory: data.rewindHistory as unknown };
 }
+
+const helperForm = z.object({
+  mode: z.literal("form"),
+  message: z.string().regex(/\S/),
+  requestedSchema: z.object({
+    type: z.literal("object"),
+    required: z.tuple([z.literal("approval_choice")]),
+    properties: z.strictObject({
+      approval_choice: z.object({
+        type: z.literal("string"),
+        title: z.string().regex(/\S/),
+        enum: z.tuple([z.literal("ALLOW_ONCE"), z.literal("DENY_ONCE")]),
+        enumNames: z.tuple([z.literal("Allow once"), z.literal("Deny")]).optional(),
+      }),
+    }),
+  }),
+});
 
 export class ChatRuntimeManager {
   private readonly sessionsDir: string;
@@ -3050,6 +3068,7 @@ export class ChatRuntimeManager {
     sessionId: string,
     permissionId: string,
     decision: PermissionDecision,
+    confirmedForm = false,
   ): Promise<PermissionRequest> {
     const entry = this.pendingPermissions.get(permissionId);
     if (!entry || entry.request.sessionId !== sessionId) {
@@ -3060,6 +3079,8 @@ export class ChatRuntimeManager {
     if (decision !== "deny" && asking && this.options.sharing?.shared(asking.cwd)) throw new ChatSharedError();
     this.pendingPermissions.delete(permissionId);
 
+    // A legacy client can show the generic summary but not the form itself.
+    if (entry.request.confirmation && (!confirmedForm || decision !== "allow_once")) decision = "deny";
     if (decision === "allow_session") {
       let allowed = this.allowedGrantsBySession.get(sessionId);
       if (!allowed) {
@@ -3212,11 +3233,12 @@ export class ChatRuntimeManager {
       cwd?: string;
       input?: string;
       rawInput?: unknown;
+      confirmation?: PermissionRequest["confirmation"];
     },
     /** Aborts when the agent takes its request back. */
     withdrawn?: AbortSignal,
   ): Promise<PermissionDecision> {
-    if (mode === "auto" || mode === "full") {
+    if (!info.confirmation && (mode === "auto" || mode === "full")) {
       return Promise.resolve("allow_once");
     }
     const effectiveCwd = info.cwd || state.cwd;
@@ -3229,7 +3251,7 @@ export class ChatRuntimeManager {
       rawInput: info.rawInput,
     });
     const allowed = this.allowedGrantsBySession.get(state.sessionId);
-    if (allowed?.has(scopeKey)) {
+    if (!info.confirmation && allowed?.has(scopeKey)) {
       return Promise.resolve("allow_once");
     }
 
@@ -3237,6 +3259,7 @@ export class ChatRuntimeManager {
       id: `perm-${randomUUID()}`,
       sessionId: state.sessionId,
       turnId,
+      confirmation: info.confirmation,
       toolName: info.toolName,
       summary: info.summary || `Approve ${info.toolName}`,
       command: info.command,
@@ -4886,6 +4909,7 @@ export class ChatRuntimeManager {
       attemptToolIdMap.set(rawId, next);
       return next;
     };
+    const confirmations = new Map<unknown, AbortController>();
     let activeThreadId: string | undefined;
     let activeTurnId: string | undefined;
     let codexNativePersisted = false;
@@ -4950,7 +4974,12 @@ export class ChatRuntimeManager {
       }
       const id = nextId++;
       return new Promise((resolve, reject) => {
-        pendingRpc.set(id, { resolve, reject });
+        // A form can follow the start response in the same read, before await resumes.
+        pendingRpc.set(id, { reject, resolve: (result) => {
+          if (method === "turn/start" && isRecord(result) && isRecord(result.turn) &&
+              typeof result.turn.id === "string") activeTurnId = result.turn.id;
+          resolve(result);
+        } });
         writeNdjson(child, params !== undefined ? { id, method, params } : { id, method });
       });
     };
@@ -4982,6 +5011,7 @@ export class ChatRuntimeManager {
     };
     const endSteering = () => {
       turnOver = true;
+      for (const controller of confirmations.values()) controller.abort();
       if (run.steer === steer) run.steer = undefined;
     };
 
@@ -5043,6 +5073,10 @@ export class ChatRuntimeManager {
         if (method === "thread/name/updated" && activeThreadId && params["threadId"] === activeThreadId) {
           this.providerTitle(state, params["threadName"]);
         }
+        if (method === "serverRequest/resolved" && params.threadId === activeThreadId) {
+          confirmations.get(params.requestId)?.abort();
+          return;
+        }
         // Server -> client requests (have both id and method)
         if (method && msg["id"] !== undefined) {
           if (
@@ -5081,6 +5115,39 @@ export class ChatRuntimeManager {
           // Codex asks before running an MCP tool through this request.
           if (method === "mcpServer/elicitation/request") {
             const meta = isRecord(params["_meta"]) ? params["_meta"] : {};
+            const schema = params.requestedSchema;
+            const hasChoice = isRecord(schema) && isRecord(schema.properties) && "approval_choice" in schema.properties;
+            if (params.serverName === "google_helper" && (hasChoice || meta.codex_approval_kind !== "mcp_tool_call")) {
+              const id = msg["id"];
+              const form = helperForm.safeParse(params);
+              if (!form.success || meta.codex_approval_kind != null || turnOver || run.cancelled ||
+                  !activeThreadId || params.threadId !== activeThreadId ||
+                  (params.turnId != null && params.turnId !== activeTurnId)) {
+                writeNdjson(child, { id, result: { action: "decline" } });
+                return;
+              }
+              if (confirmations.has(id)) return;
+              const controller = new AbortController();
+              confirmations.set(id, controller);
+              void this.requestPermissionFromUser(state, run.turnId, "ask", {
+                toolName: "MCP google_helper",
+                summary: "Google Helper requires one-time confirmation in an updated client.",
+                confirmation: {
+                  message: form.data.message,
+                  question: form.data.requestedSchema.properties.approval_choice.title,
+                },
+              }, controller.signal).then((decision) => {
+                confirmations.delete(id);
+                if (controller.signal.aborted || run.cancelled || turnOver) return;
+                writeNdjson(child, {
+                  id,
+                  result: decision === "allow_once"
+                    ? { action: "accept", content: { approval_choice: "ALLOW_ONCE" } }
+                    : { action: "decline" },
+                });
+              });
+              return;
+            }
             if (meta["codex_approval_kind"] === "mcp_tool_call") {
               const server = String(params["serverName"] ?? "MCP");
               const answer = (accept: boolean) =>
@@ -5391,15 +5458,12 @@ export class ChatRuntimeManager {
         await turnDone;
         return;
       }
-      const turnStartRes = await sendRpc("turn/start", {
+      await sendRpc("turn/start", {
         threadId: activeThreadId,
         input: codexInput(execOpts.promptOverride ?? input.prompt, run.attachments?.images ?? []),
         ...(input.reasoningEffort ? { effort: input.reasoningEffort } : {}),
       });
-      const turnObj =
-        isRecord(turnStartRes) && isRecord(turnStartRes["turn"]) ? turnStartRes["turn"] : null;
-      if (turnObj && typeof turnObj["id"] === "string") {
-        activeTurnId = turnObj["id"];
+      if (activeTurnId) {
         // The turn may have ended in the same read as this answer.
         if (!turnOver && !closedError && !run.cancelled) run.steer = steer;
       }

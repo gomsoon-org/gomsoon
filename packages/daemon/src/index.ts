@@ -1622,6 +1622,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           sessionId,
           permissionId,
           parsed.data.decision,
+          parsed.data.confirmedForm,
         );
         return { status: 200, body: { permission } };
       } catch (err) {

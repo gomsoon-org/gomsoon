@@ -1254,6 +1254,14 @@ dialog.gm-dialog[open] {
   max-height: 120px;
 }
 
+.ws-perm-card[data-confirmation] .ws-perm-head-left { flex-wrap: wrap; }
+.ws-perm-card[data-confirmation] .ws-perm-summary,
+.ws-perm-card[data-confirmation] .ws-perm-cmd code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ws-perm-card[data-confirmation] .ws-btn { min-height: 44px; }
+
 .ws-perm-actions {
   display: flex;
   align-items: center;

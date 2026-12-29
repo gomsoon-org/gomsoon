@@ -74,7 +74,7 @@ export interface WorkspaceWorkbenchProps {
   onFollowUp: (action: FollowUpAction) => Promise<boolean>;
   onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
-  onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
+  onRespondPermission: (permissionId: string, decision: PermissionDecision, confirmedForm?: boolean) => Promise<void>;
   accountsStore: AccountsStore;
   isRemoteHost: boolean;
   onOpenAccountSettings: (provider: ProviderId, workspaceKey?: string | null) => void;
