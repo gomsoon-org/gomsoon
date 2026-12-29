@@ -578,3 +578,59 @@ it("can dismiss an uncertain first attempt after the category is disabled", asyn
   await phones.settle({ id: failed.id });
   expect(requests[1]?.quiet).toBe(true);
 });
+
+it("only opens a live alert for its recipient, once across phones, even if dismissal fails", async () => {
+  const { phones, answers } = await setup({ delays: [] });
+  await phones.register("dev-a", phoneA);
+  await phones.register("dev-b", phoneB);
+  await phones.setPreferences("dev-a", { finished: true });
+  await phones.send({ ...failed, kind: "finished", target: { type: "schedule", scheduleId: "job" } });
+  expect(phones.activeIds("dev-a")).toEqual(["n-1"]);
+  expect(phones.open("dev-b", "n-1", "0-tap-id")).toBe(false);
+  expect(phones.open("dev-a", "n-1", "1-tap-id")).toBe(true);
+  expect(phones.open("dev-a", "n-1", "2-tap-id")).toBe(false);
+  await phones.send({ ...failed, id: "approval", kind: "permission", requestId: "req" });
+  answers.push(503, 503);
+  const dismissal = phones.settle({ requestId: "req" });
+  expect(phones.activeIds("dev-a")).toEqual([]);
+  await dismissal;
+  expect(phones.open("dev-b", "approval", "3-tap-id")).toBe(false);
+});
+
+it("invalidates an alert even when the answer overtakes the push response", async () => {
+  const { phones, answers } = await setup();
+  await phones.register("dev-a", phoneA);
+  let before: string[] = [];
+  answers.push(async () => {
+    before = phones.activeIds("dev-a");
+    void phones.settle({ chatId: "chat-1" });
+    return 200;
+  });
+  await phones.send(failed);
+  expect(before).toEqual(["n-1"]);
+  expect(phones.activeIds("dev-a")).toEqual([]);
+});
+
+it("keeps delivered alerts across token expiry, and forgets them on turn-off", async () => {
+  const { phones, answers } = await setup();
+  await phones.register("dev-a", phoneA);
+  await phones.send(failed);
+  answers.push(410);
+  await phones.send({ ...failed, id: "expired" });
+  expect(phones.activeIds("dev-a")).toEqual(["n-1"]);
+  await phones.register("dev-a", { ...phoneA, token: phoneB.token });
+  expect(phones.activeIds("dev-a")).toEqual(["n-1"]);
+  await phones.unregister("dev-a");
+  expect(phones.activeIds("dev-a")).toEqual([]);
+});
+
+it("replies to a repeated claim only until the request is answered", async () => {
+  const { phones } = await setup();
+  await phones.register("dev-a", phoneA);
+  await phones.send({ ...failed, kind: "permission", requestId: "req" });
+  expect(phones.open("dev-a", "n-1", "tap")).toBe(true);
+  expect(phones.open("dev-a", "n-1", "tap")).toBe(true);
+  expect(phones.open("dev-a", "n-1", "other")).toBe(false);
+  await phones.settle({ requestId: "req" });
+  expect(phones.open("dev-a", "n-1", "tap")).toBe(false);
+});

@@ -1718,8 +1718,18 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (pathname === "/api/push/test" && method === "POST") {
       return { status: 200, body: await phones.sendTest(deviceId) };
     }
+    if (pathname === "/api/push/open" && method === "POST") {
+      const { id, tapId } = (body ?? {}) as { id?: unknown; tapId?: unknown };
+      if (typeof id !== "string" || !id || typeof tapId !== "string" || !tapId || tapId.length > 64) {
+        return invalid;
+      }
+      return { status: 200, body: { opened: phones.open(deviceId, id, tapId) } };
+    }
     if (pathname !== "/api/push") return { status: 404, body: { error: "not_found" } };
-    if (method === "GET") return answer(phones.preferences(deviceId));
+    if (method === "GET") {
+      const preferences = phones.preferences(deviceId);
+      return { status: 200, body: { preferences, activeIds: phones.activeIds(deviceId) } };
+    }
     if (method === "DELETE") return answer(await phones.unregister(deviceId));
     if (method === "PUT") {
       const parsed = PushRegistrationSchema.safeParse(body);

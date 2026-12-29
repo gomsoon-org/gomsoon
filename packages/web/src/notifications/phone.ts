@@ -14,12 +14,14 @@ import {
 export type PhonePermission = "granted" | "prompt" | "denied";
 
 interface PhoneStatus {
+  /** Snapshot taken before asking the Mac, so newer deliveries cannot be removed. */
+  delivered?: { deliveredId: string; notificationId: string }[];
   /** False without Google's services, which wake the phone. */
   available: boolean;
   permission: PhonePermission;
 }
 
-/** `PushPlugin.java`. */
+/** Native Push bridge. Only iOS asks the Mac to validate foreground banners. */
 export interface PhonePlugin {
   status(): Promise<PhoneStatus>;
   requestPermission(): Promise<PhoneStatus>;
@@ -27,10 +29,16 @@ export interface PhonePlugin {
   unregister(): Promise<void>;
   lookAt(options: { chatId: string | null }): Promise<void>;
   openSettings(): Promise<void>;
+  removeDelivered(options: { ids: string[] }): Promise<void>;
+  present(options: { validationId: string; allow: boolean; deferred: boolean }): Promise<void>;
+  addListener(
+    name: "validate",
+    listener: (event: { validationId: string; deviceId: string; notificationId: string }) => void,
+  ): Promise<unknown>;
   addListener(name: "tokenChanged", listener: () => void): Promise<unknown>;
   addListener(
     name: "open",
-    listener: (event: { type: string; id: string; deviceId?: string }) => void,
+    listener: (event: { type: string; id: string; deviceId?: string; notificationId?: string }) => void,
   ): Promise<unknown>;
 }
 
@@ -50,6 +58,7 @@ export interface PhoneNotificationState extends PhoneStatus {
 
 export interface PhoneNotificationOptions {
   plugin: PhonePlugin;
+  ios?: boolean;
   /** Calls the paired Mac. */
   request(method: string, path: string, body?: unknown): Promise<unknown>;
   storage: Pick<Storage, "getItem" | "setItem">;
@@ -97,16 +106,23 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
     return run;
   };
 
-  const call = async (method: string, body?: unknown): Promise<void> => {
-    const answer = (await request(method, "/api/push", body)) as { preferences?: unknown } | null;
+  const call = async (method: string, body?: unknown) => {
+    const to = host;
+    const start = epoch;
+    const answer = (await request(method, "/api/push", body)) as {
+      preferences?: unknown;
+      activeIds?: string[];
+    } | null;
+    if (host !== to || start !== epoch) return;
     const parsed = NotificationPreferencesSchema.safeParse(answer?.preferences);
     if (!parsed.success) throw new Error("not_found");
     set({ preferences: parsed.data });
+    return answer?.activeIds;
   };
 
   const register = async (to: PhoneHost): Promise<void> => {
     const registration = await plugin.register({ deviceId: to.deviceId });
-    if (host?.deviceId === to.deviceId) await call("PUT", registration);
+    if (host === to) await call("PUT", registration);
   };
 
   const wasOffered = (to: PhoneHost) => storage.getItem(OFFERED_KEY) === to.deviceId;
@@ -117,56 +133,82 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
   };
 
   /** Something the user did, whose failure they are told about. */
-  const act = (work: (to: PhoneHost) => Promise<void>): Promise<void> =>
-    enqueue(async () => {
-      const to = host;
-      if (!to) return;
+  const act = (work: (to: PhoneHost) => Promise<void>): Promise<void> => {
+    const to = host;
+    return enqueue(async () => {
+      if (!to || host !== to) return;
       set({ busy: true, error: null });
       try {
         await work(to);
       } catch (error) {
-        set({ error: describe(error) });
+        if (host === to) set({ error: describe(error) });
       } finally {
         set({ busy: false });
       }
     });
-
-  let pending: { deviceId: string; target: NotificationTarget } | undefined;
-  let ready: string | undefined;
-  const flush = () => {
-    if (!pending || ready !== pending.deviceId || host?.deviceId !== ready) return;
-    const { target } = pending;
-    pending = undefined;
-    if (state.permission === "granted" && state.preferences?.enabled) options.open(target);
   };
 
-  const refresh = (): Promise<void> =>
-    enqueue(async () => {
-      const to = host;
-      if (!to) return;
-      try {
-        set(await plugin.status());
-        await call("GET");
-        const { available, permission, preferences } = state;
-        if (!available || !preferences || host?.deviceId !== to.deviceId) return;
-        ready = to.deviceId;
-        flush();
-        if (permission === "granted" && (preferences.enabled || wanted)) {
-          wanted = false;
-          await register(to);
+  let pending: {
+    deviceId: string;
+    notificationId: string;
+    target: NotificationTarget;
+    tapId?: string;
+  } | undefined;
+  let connected = false;
+  let epoch = 0;
+
+  const sync = async (renew: boolean) => {
+    const to = host;
+    const start = epoch;
+    const current = () => host === to && epoch === start;
+    if (!to) return;
+    try {
+      const { delivered, ...status } = await plugin.status();
+      if (!current()) return;
+      set(status);
+      const tap = pending;
+      const active = await call("GET");
+      if (!current()) return;
+      const { available, permission, preferences } = state;
+      if (!available || !preferences) return;
+      const allowed = permission === "granted" && preferences.enabled;
+      const live = new Set(allowed ? active : []);
+      if (tap && tap === pending && connected) {
+        // A lost reply can leave the ID absent even though this tap succeeded.
+        if (allowed && (live.delete(tap.notificationId) || tap.tapId)) {
+          tap.tapId ??= crypto.randomUUID();
+          const result = await request("POST", "/api/push/open", {
+            id: tap.notificationId, tapId: tap.tapId,
+          }) as { opened: boolean };
+          if (!current()) return;
+          if (result.opened === true) options.open(tap.target);
         }
-        const askable = permission !== "denied" && !state.preferences?.enabled;
-        set({ offer: askable && !wasOffered(to) ? to.hostName : null, error: null });
-      } catch (error) {
-        // Offline, or a Mac app from before phones could be notified.
-        set({ error: describe(error) });
+        if (pending === tap) pending = undefined;
       }
-    });
+      if (delivered && (active || !allowed)) {
+        const ids = delivered.filter(({ notificationId }) => !live.delete(notificationId)).map(({ deliveredId }) => deliveredId);
+        if (ids.length) await plugin.removeDelivered({ ids });
+      }
+      if (!renew || !current()) return;
+      if (permission === "granted" && (preferences.enabled || wanted)) {
+        await register(to);
+        if (!current()) return;
+        wanted = false;
+      }
+      const askable = permission !== "denied" && !state.preferences?.enabled;
+      set({ offer: askable && !wasOffered(to) ? to.hostName : null, error: null });
+    } catch (error) {
+      if (current()) set({ error: describe(error) });
+    }
+  };
+
+  const refresh = () => enqueue(() => sync(true));
 
   const hostChanged = (next: PhoneHost | null): Promise<void> => {
     const first = host === undefined;
     if (!first && host?.deviceId === next?.deviceId) return queue.then(() => undefined);
-    ready = undefined;
+    connected = false;
+    epoch++;
     if (!first || pending?.deviceId !== next?.deviceId) pending = undefined;
     host = next;
     wanted = false;
@@ -182,16 +224,35 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
   void plugin.addListener("tokenChanged", () => {
     if (state.preferences?.enabled) void refresh();
   });
-  void plugin.addListener("open", ({ type, id, deviceId }) => {
-    if (deviceId !== undefined) {
-      if (!deviceId || (host !== undefined && deviceId !== host?.deviceId)) return;
-      if (type !== "chat" && type !== "schedule") return;
-      pending = { deviceId, target: type === "chat" ? { type, chatId: id } : { type, scheduleId: id } };
-      flush();
+  if (options.ios) {
+    void plugin.addListener("validate", async ({ validationId, deviceId, notificationId }) => {
+      const start = epoch;
+      let allow = false;
+      let deferred = deviceId === host?.deviceId;
+      try {
+        if (connected && deviceId === host?.deviceId) {
+          const answer = await request("GET", "/api/push") as { activeIds?: string[] };
+          deferred = start !== epoch;
+          allow = !deferred && answer.activeIds?.includes(notificationId) === true;
+        }
+      } catch {
+        // An offline Mac cannot confirm a foreground banner.
+        allow = false;
+      }
+      await plugin.present({ validationId, allow, deferred });
+    });
+  }
+  void plugin.addListener("open", ({ type, id, deviceId, notificationId }) => {
+    if (type !== "chat" && type !== "schedule") return;
+    const target = type === "chat" ? { type, chatId: id } as const : { type, scheduleId: id } as const;
+    if (!options.ios && deviceId === undefined) {
+      options.open(target);
       return;
     }
-    if (type === "chat") options.open({ type, chatId: id });
-    else if (type === "schedule") options.open({ type, scheduleId: id });
+    if (!notificationId || !deviceId || (host !== undefined && deviceId !== host?.deviceId)) return;
+    if (pending?.notificationId === notificationId && pending.deviceId === deviceId) return;
+    pending = { deviceId, notificationId, target };
+    if (connected) void enqueue(() => sync(false));
   });
 
   return {
@@ -204,18 +265,20 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
     /** The Mac can be reached, for the first time or again. */
     async connected(to: PhoneHost): Promise<void> {
       void hostChanged(to);
+      connected = true;
       await refresh();
     },
-    disconnected: () => { ready = undefined; },
+    disconnected: () => { connected = false; epoch++; },
     refresh,
     turnOn: () =>
       act(async (to) => {
         const status = await plugin.requestPermission();
-        set(status);
+        if (host !== to) return;
+        set({ available: status.available, permission: status.permission });
         wanted = status.permission !== "granted";
         // A failure leaves the offer open, which then says what went wrong.
         if (!wanted) await register(to);
-        closeOffer();
+        if (host === to) closeOffer();
       }),
     turnOff: () =>
       act(async () => {
@@ -224,7 +287,7 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
         await plugin.unregister();
       }),
     choose: (key: keyof PushPreferencesPatch, on: boolean) =>
-      act(() => call("PATCH", { [key]: on })),
+      act(async () => { await call("PATCH", { [key]: on }); }),
     async sendTest(): Promise<NotificationDelivery> {
       return (await request("POST", "/api/push/test")) as NotificationDelivery;
     },

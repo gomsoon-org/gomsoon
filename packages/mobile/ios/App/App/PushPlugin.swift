@@ -5,10 +5,11 @@ import UIKit
 import UserNotifications
 
 @objc(PushPlugin)
-final class PushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol {
+final class PushPlugin: CAPPlugin, CAPBridgedPlugin, UNUserNotificationCenterDelegate {
     let identifier = "PushPlugin"
     let jsName = "Push"
-    let pluginMethods: [CAPPluginMethod] = ["status", "requestPermission", "register", "unregister", "lookAt", "openSettings"]
+    let pluginMethods: [CAPPluginMethod] = ["status", "requestPermission", "register", "unregister", "lookAt", "openSettings",
+                                            "removeDelivered", "present"]
         .map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     static weak var active: PushPlugin?
@@ -17,10 +18,13 @@ final class PushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
     private var token: Data?
     private var visibleChat: String?
     private var lastRequest: String?
+    private var validating: [String: (Bool?) -> Void] = [:]
+    private var presented: [String] = []
 
     override func load() {
         Self.active = self
-        bridge?.notificationRouter.pushNotificationHandler = self
+        // Capacitor's synchronous willPresent cannot wait for the paired Mac.
+        UNUserNotificationCenter.current().delegate = self
         if let response = Self.launchResponse {
             Self.launchResponse = nil
             didReceive(response: response)
@@ -40,7 +44,18 @@ final class PushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
             case .authorized, .provisional, .ephemeral: permission = "granted"
             default: permission = "denied"
             }
-            call.resolve(["available": true, "permission": permission])
+            UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+                // A locked keychain does not mean that every alert is stale.
+                guard let pairing = PushKey.read() else {
+                    call.resolve(["available": true, "permission": permission])
+                    return
+                }
+                let delivered = notifications.map { notification in
+                    ["deliveredId": notification.request.identifier,
+                     "notificationId": self.envelope(notification, pairing)?.id ?? ""]
+                }
+                call.resolve(["available": true, "permission": permission, "delivered": delivered])
+            }
         }
     }
 
@@ -51,7 +66,7 @@ final class PushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
     }
 
     @objc func register(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [self] in
             self.waiting?.reject("Registration replaced.")
             self.waiting = call
             UIApplication.shared.registerForRemoteNotifications()
@@ -89,6 +104,11 @@ final class PushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
             UIApplication.shared.unregisterForRemoteNotifications()
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             PushKey.clear()
+            self.visibleChat = nil
+            self.presented.removeAll()
+            let pending = self.validating.values
+            self.validating.removeAll()
+            for finish in pending { finish(false) }
             self.token = nil
             call.resolve()
         }
@@ -104,23 +124,85 @@ final class PushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
     @objc func lookAt(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             self.visibleChat = call.getString("chatId")
+            if let chat = self.visibleChat, let pairing = PushKey.read() {
+                let center = UNUserNotificationCenter.current()
+                center.getDeliveredNotifications { notifications in
+                    let ids = notifications.compactMap { notification -> String? in
+                        guard self.envelope(notification, pairing)?.matches(chatId: chat) == true else {
+                            return nil
+                        }
+                        return notification.request.identifier
+                    }
+                    if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+                }
+            }
             call.resolve()
         }
     }
 
-    private func route(_ notification: UNNotification) -> [String: String]? {
-        guard let message = notification.request.content.userInfo["m"] as? String,
-              let pairing = PushKey.read(),
-              let target = PushEnvelope.open(message, key: pairing.key)?.target else { return nil }
-        let id = target.type == "chat" ? target.chatId : target.scheduleId
-        guard ["chat", "schedule"].contains(target.type), let id, !id.isEmpty else { return nil }
-        return ["deviceId": pairing.device, "type": target.type, "id": id]
+    @objc func removeDelivered(_ call: CAPPluginCall) {
+        let ids = call.getArray("ids", String.self) ?? []
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+        call.resolve()
     }
 
-    func willPresent(notification: UNNotification) -> UNNotificationPresentationOptions {
-        guard let target = route(notification),
-              target["type"] != "chat" || target["id"] != visibleChat else { return [] }
-        return [.banner, .sound]
+    private func envelope(_ notification: UNNotification, _ pairing: PushKey?) -> PushEnvelope? {
+        guard let message = notification.request.content.userInfo["m"] as? String,
+              let pairing else { return nil }
+        return PushEnvelope.open(message, key: pairing.key)
+    }
+
+    private func route(_ notification: UNNotification) -> [String: String]? {
+        guard let pairing = PushKey.read(), let payload = envelope(notification, pairing),
+              let target = payload.target else { return nil }
+        let id = target.type == "chat" ? target.chatId : target.scheduleId
+        guard ["chat", "schedule"].contains(target.type), let id, !id.isEmpty else { return nil }
+        return ["deviceId": pairing.device, "notificationId": payload.id, "type": target.type, "id": id]
+    }
+
+    @objc func present(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            if let id = call.getString("validationId") {
+                let deferred = call.getBool("deferred") == true
+                self.validating.removeValue(forKey: id)?(deferred ? nil : call.getBool("allow") == true)
+            }
+            call.resolve()
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler finish: @escaping (UNNotificationPresentationOptions) -> Void) {
+        DispatchQueue.main.async { [self] in
+            guard let target = self.route(notification), let id = target["notificationId"],
+                  !self.presented.contains(id) else { finish([]); return }
+            let request = UUID().uuidString
+            self.validating[request] = { [weak self] allow in
+                guard let self, allow != false, !self.presented.contains(id),
+                      target["deviceId"] == PushKey.read()?.device,
+                      target["type"] != "chat" || target["id"] != self.visibleChat else {
+                    finish([])
+                    return
+                }
+                self.presented = Array((self.presented + [id]).suffix(100))
+                // Offline: keep a silent copy for reconciliation on reconnect.
+                finish(allow == true ? [.banner, .sound] : [.list])
+            }
+            var event = target
+            event["validationId"] = request
+            self.notifyListeners("validate", data: event)
+            // Do not leave the OS waiting if the bridge or Mac is offline.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                self.validating.removeValue(forKey: request)?(nil)
+            }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler finish: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            self.didReceive(response: response)
+            finish()
+        }
     }
 
     func didReceive(response: UNNotificationResponse) {
@@ -154,13 +236,16 @@ private struct PushKey: Codable {
     static func clear() { SecItemDelete(query as CFDictionary) }
 
     static func getOrCreate(_ device: String) -> Data? {
-        if let current = read(), current.device == device { return current.key }
+        if let current = read() {
+            if current.device == device { return current.key }
+            clear()
+        }
         let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
         guard let bytes = try? JSONEncoder().encode(Self(device: device, key: key)) else { return nil }
         var insert = query
         insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         insert[kSecValueData as String] = bytes
-        clear()
+        // A temporarily unreadable item must never be overwritten.
         return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess ? key : nil
     }
 }
