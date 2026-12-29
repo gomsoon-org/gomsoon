@@ -37,6 +37,7 @@ function announcement(items: readonly ComposerItem[]): string {
 /** One summary row above the input; opening it shows the file list. */
 export function ComposerAttachments({
   items,
+  originalImage,
   open,
   onOpenChange,
   onRemove,
@@ -44,6 +45,7 @@ export function ComposerAttachments({
   removeDisabled = false,
 }: {
   items: readonly ComposerItem[];
+  originalImage?: (id: string) => File | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onRemove: (id: string) => void;
@@ -130,7 +132,11 @@ export function ComposerAttachments({
         )}
       </div>
       <AttachmentList
-        rows={items.map((item) => ({ ...item, state: rowState(item, onRetry) }))}
+        rows={items.map((item) => ({
+          ...item,
+          image: originalImage?.(item.id),
+          state: rowState(item, onRetry),
+        }))}
         showAll={showAll}
         onShowAllChange={setShowAll}
         onRemove={onRemove}
