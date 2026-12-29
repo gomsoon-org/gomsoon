@@ -1,0 +1,72 @@
+.demo-actions, .phone-demo header, .phone-demo nav, .phone-demo form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.demo-actions { flex-wrap: wrap; }
+.demo-intro, .demo-help { line-height: 1.45; }
+.demo-help { font-size: 14px; margin: 12px 0; color: var(--gm-ink-soft); }
+.demo-actions button, .phone-demo button {
+  min-height: 44px;
+  font-size: 14px;
+  padding: 0 16px;
+  font-weight: 600;
+}
+.demo-try, .phone-demo button:not(.gm-primary-btn) {
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 8px;
+}
+.phone-demo {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--gm-canvas);
+  overflow-wrap: anywhere;
+}
+.phone-demo header, .phone-demo nav, .phone-demo form {
+  padding: 8px 12px;
+  background: var(--gm-panel);
+}
+.phone-demo header strong { flex: 1; color: var(--gm-accent-ink); }
+.phone-demo header button, .phone-demo nav button { padding: 0 10px; }
+.phone-demo nav button { flex: 1; }
+.phone-demo nav button[aria-pressed="true"] {
+  background: var(--gm-accent-soft);
+  color: var(--gm-accent-ink);
+  border-color: var(--gm-accent);
+}
+.phone-demo section { flex: 1; overflow: auto; padding: 18px; line-height: 1.45; }
+.phone-demo small { color: var(--gm-muted); }
+.phone-demo h2 { font-size: 20px; margin-bottom: 0; }
+.demo-request, .demo-message, .phone-demo pre {
+  padding: 14px;
+  background: var(--gm-panel);
+  border-radius: 10px;
+  white-space: pre-wrap;
+}
+.demo-message { margin: 0 0 12px 28px; background: var(--gm-accent-soft); }
+.demo-request { border: 1px solid var(--gm-amber); }
+.demo-request button + button { margin-left: 10px; }
+.demo-command { display: block; margin-top: 8px; font-family: monospace; }
+.phone-demo input {
+  min-width: 0;
+  flex: 1;
+  font-size: 16px;
+  padding: 12px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 8px;
+  color: inherit;
+  background: var(--gm-canvas);
+}
+.phone-demo form { flex-wrap: wrap; }
+.demo-attachment {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.demo-attachment button { padding: 0 10px; }
+.demo-message svg { display: block; margin-top: 8px; }
