@@ -21,7 +21,7 @@ const key = (a: ProviderAccount) =>
     .digest("hex");
 
 type Load = (account: ProviderAccount, signal: AbortSignal) => Promise<Reading[]>;
-type AuthChange = (
+type StatusChange = (
   account: ProviderAccount,
   next: { status: "ready" | "reauth_required"; error: string | null },
 ) => void | Promise<void>;
@@ -88,7 +88,7 @@ export class UsageService {
     home: string,
     private accounts: () => ProviderAccount[],
     private load: Load,
-    private onAuthChange?: AuthChange,
+    private onStatusChange?: StatusChange,
   ) {
     this.file = join(home, "usage.json");
   }
@@ -157,10 +157,26 @@ export class UsageService {
           this.failed.add(id);
           return;
         }
+        const superseded = this.windows.get(id)?.some((w) => w.observedAt > now);
         this.record(id, rows, false, now);
-        if (a.status === "reauth_required") {
+        // Only a full poll can replace a Codex wait. Turn events can contain just one pool.
+        const until = Date.parse(a.cooldownUntil ?? "");
+        const recovered =
+          a.provider === "codex" &&
+          a.status === "cooldown" &&
+          until > now &&
+          // A still-active week can end after an unrelated short cooldown.
+          rows.some((w) =>
+            w.id === "codex:10080" &&
+            w.resetsAt !== null &&
+            w.resetsAt > until &&
+            w.resetsAt - 10080 * minute >= Date.parse(a.updatedAt)
+          ) &&
+          rows.every((w) => w.remaining > 0 && w.resetsAt !== null && w.resetsAt > Date.now()) &&
+          !superseded;
+        if (a.status === "reauth_required" || recovered) {
           try {
-            await this.onAuthChange?.(a, { status: "ready", error: null });
+            await this.onStatusChange?.(a, { status: "ready", error: null });
           } catch {
             console.warn("Could not sync recovered account status after usage probe");
           }
@@ -170,7 +186,7 @@ export class UsageService {
         this.failed.add(id);
         if (error instanceof UsageProbeAuthError && !signal.aborted) {
           try {
-            await this.onAuthChange?.(a, { status: "reauth_required", error: error.message });
+            await this.onStatusChange?.(a, { status: "reauth_required", error: error.message });
           } catch {
             console.warn("Could not sync reauth_required account status after usage probe");
           }
