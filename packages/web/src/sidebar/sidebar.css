@@ -335,11 +335,15 @@ input:focus-visible {
   color: var(--ink-strong);
 }
 
+.sb-usage {
+  padding: 4px 8px 0;
+}
+
 /* Scrollable body */
 .sb-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 8px 12px;
+  padding: 0 8px 12px;
 }
 
 .sb-scroll::-webkit-scrollbar {
