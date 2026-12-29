@@ -27,11 +27,12 @@ export function groupTasks(chats: ArchivedChat[], groups: ArchivedWorkspace[], n
   return [...rows.values()].sort((a,b) => Date.parse(b.date) - Date.parse(a.date));
 }
 
-export function ArchivedTasks({ rows, back, open, restore, busy, error, retry, loading }: {
+export function ArchivedTasks({ rows, back, open, restore, onDeleteChat, busy, error, retry, loading }: {
   rows: ReturnType<typeof groupTasks>;
   back(): void;
   open(id: string): void;
   restore(id: string): void;
+  onDeleteChat(id: string, title: string): void;
   busy: boolean;
   error: string;
   retry(): void;
@@ -41,6 +42,16 @@ export function ArchivedTasks({ rows, back, open, restore, busy, error, retry, l
   const find = query.trim().toLowerCase();
   const matches = rows.filter(row => [row.project, ...row.chats.map(c => c.title)]
     .some(text => text.toLowerCase().includes(find)));
+  const deleteButton = (chat: ArchivedChat, label = chat.title) => (
+    <button type="button" className="sb-task-delete" disabled={busy}
+      aria-label={`Delete ${label}`} title="Delete chat…"
+      onClick={() => onDeleteChat(chat.id, label)}>
+      <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+        <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+      </svg>
+    </button>
+  );
   return <nav aria-label="Archived tasks" className="sb-archive">
     <button className="sb-destination" onClick={back}>‹ Back to chats</button>
     <input type="search" aria-label="Search archived tasks" placeholder="Search archived tasks"
@@ -51,14 +62,23 @@ export function ArchivedTasks({ rows, back, open, restore, busy, error, retry, l
       : <><div className="sb-section-label">Recently archived</div>
         {matches.map(({ chats, project, date }) => {
           const first = chats[0]!;
+          const counts = new Map<string, number>();
+          for (const { title } of chats) counts.set(title, (counts.get(title) ?? 0) + 1);
           return <div key={first.id} className="sb-task">
             <button className="sb-task-open" onClick={() => open(first.id)}>
               <span>{first.title}</span><small>{project} · {new Date(date).toLocaleDateString()}</small>
             </button>
             <button className="sb-restore" disabled={busy} aria-label={`Restore ${first.title}`}
               onClick={() => restore(first.id)}>Restore</button>
-            {chats.length > 1 && <details><summary>{chats.length} chats</summary>
-              {chats.map(c => <button key={c.id} className="sb-destination" onClick={() => open(c.id)}>{c.title}</button>)}
+            {chats.length === 1 ? deleteButton(first) : <details><summary>{chats.length} chats</summary>
+              {chats.map((chat, index) => {
+                const label = counts.get(chat.title)! > 1
+                  ? `${chat.title} (${index + 1}/${chats.length})` : chat.title;
+                return <div key={chat.id} className="sb-task-chat">
+                  <button className="sb-destination" onClick={() => open(chat.id)}>{label}</button>
+                  {deleteButton(chat, label)}
+                </div>;
+              })}
             </details>}
           </div>;
         })}

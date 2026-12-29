@@ -1973,7 +1973,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
         error={archiveError || (archivedListFailed ? "Could not load archived tasks." : "")} loading={archiveLoading || listPartial || archivedLeftOut}
         retry={() => setArchiveRevision(n => n + 1)} back={() => setArchiveOpen(false)}
         open={id => { handleOpenRunChat(id); setMobileOpen(false); }}
-        restore={handleRestoreSession} /> : undefined}
+        restore={handleRestoreSession} onDeleteChat={openDeletion} /> : undefined}
       places={worktrees.places}
       customOrderScopes={customOrderScopes}
       searchButton={searchButton}

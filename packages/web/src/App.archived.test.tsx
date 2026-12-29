@@ -194,3 +194,41 @@ it("reads the initial chat once after hello and again on reconnect", async () =>
   await hello();
   expect(reads).toHaveLength(2);
 });
+
+it("confirms only the chosen archived chat and keeps files and sibling chats", async () => {
+  const original = fetch;
+  answers.all = async () => [record("open", null), record("opened", at),
+    { ...record("old", at), title: "Title opened", updatedAt: "2026-12-28T00:00:00.000Z" }];
+  const attempts: string[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path.endsWith("/api/archived-workspaces")) {
+      return Response.json({ workspaces: [{ ...workspaces[0], archivedAt: at, sessionIds: ["opened", "old"] }] });
+    }
+    if (path.endsWith("/delete")) {
+      if (init?.method !== "POST") return Response.json({ folder: null });
+      attempts.push(path + " " + init.body);
+      return attempts.length === 1 ? Response.json({ error: "busy" }, { status: 409 })
+        : Response.json({ outcome: "kept" });
+    }
+    return original(input, init);
+  });
+  await toggleArchive();
+  await click(node.querySelector<HTMLElement>(".sb-task summary")!);
+  const findDeleteButton = () => node.querySelector<HTMLButtonElement>('details [aria-label="Delete Title opened (2/2)"]');
+  expect(findDeleteButton()).toBeTruthy();
+  await click(findDeleteButton()!);
+  expect(document.querySelector("dialog[open]")?.textContent).toContain("Title opened (2/2)");
+  await click(document.querySelector<HTMLButtonElement>("dialog[open] .gm-dialog-actions button")!);
+  expect(attempts).toEqual([]);
+  await click(findDeleteButton()!);
+  const confirm = () => click(document.querySelector<HTMLButtonElement>(".gm-delete-submit")!);
+  await confirm();
+  expect(document.querySelector("dialog[open] [role=alert]")).toBeTruthy();
+  expect(archive()).toContain("Title opened (2/2)");
+  await confirm();
+  expect(attempts).toEqual(Array(2).fill('/api/chat/sessions/old/delete {"trash":false}'));
+  expect(archive()).not.toContain("Title opened (2/2)");
+  expect(archive()).toContain("Title opened");
+  expect(node.querySelector('.sb-task > [aria-label="Delete Title opened"]')).toBeTruthy();
+});
