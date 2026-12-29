@@ -428,6 +428,7 @@ export function App() {
   /** This Mac's daemon leaves the archived imported chats out until something shows them. */
   const [archivedLeftOut, setArchivedLeftOut] = useState(activeRemoteHost === null);
   const [sessionChanges] = useState(() => new SessionChanges());
+  const [listReads, setListReads] = useState(0);
   const [unreadableChats, setUnreadableChats] = useState<ReadonlySet<string>>(() => new Set());
   const setUnreadable = useCallback((sessionIds: string[], unreadable: boolean) => {
     setUnreadableChats((prev) => {
@@ -576,16 +577,21 @@ export function App() {
     }
     return hidden;
   }, [archiveGroups, workspaces]);
+  /** Every open imported chat is in the list, so one without a record is archived. */
+  const recordLeftOut = useCallback((chat: ClientChatSessionState | null) =>
+    activeRemoteHost === null && !!chat?.importedAt && !importedSessions.some(s => s.id === chat.sessionId),
+  [activeRemoteHost, importedSessions]);
   const commandCenterSessions=useMemo<CommandCenterSessionSummary[]>(()=>{
     if(!commandCenterOpen)return [];
     const names=new Map([...workspaces,...archiveGroups].map(w=>[w.id,w.name]));
     const all=new Map<string,CommandCenterSessionSummary>();
     for(const c of importedSessions) all.set(c.id,{id:c.id,title:c.title,provider:c.provider,status:"idle",updatedAt:c.updatedAt,workspaceName:names.get(c.workspaceId)??"Recents",archived:!!c.archivedAt||hiddenChats.has(c.id)});
-    for(const c of Object.values(chatSessionsMap)) all.set(c.sessionId,{id:c.sessionId,title:c.title,provider:c.provider,status:c.status,updatedAt:c.updatedAt,workspaceName:names.get(c.projectId??c.workspaceId)??"Recents",archived:!!c.archivedAt||hiddenChats.has(c.sessionId)||!!all.get(c.sessionId)?.archived});
+    for(const c of Object.values(chatSessionsMap)) all.set(c.sessionId,{id:c.sessionId,title:c.title,provider:c.provider,status:c.status,updatedAt:c.updatedAt,workspaceName:names.get(c.projectId??c.workspaceId)??"Recents",archived:!!c.archivedAt||hiddenChats.has(c.sessionId)||!!all.get(c.sessionId)?.archived||recordLeftOut(c)});
     return [...all.values()];
-  },[commandCenterOpen,workspaces,archiveGroups,importedSessions,chatSessionsMap,hiddenChats]);
+  },[commandCenterOpen,workspaces,archiveGroups,importedSessions,chatSessionsMap,hiddenChats,recordLeftOut]);
   const archivedAt = selectedImportedRecord?.archivedAt ?? selectedLiveSession?.archivedAt ??
-    (selectedSessionId ? hiddenChats.get(selectedSessionId) : undefined);
+    (selectedSessionId ? hiddenChats.get(selectedSessionId) : undefined) ??
+    (recordLeftOut(selectedLiveSession) ? selectedLiveSession?.updatedAt : undefined);
   // An archived chat stays on screen while it is selected, such as a run that just finished.
   const unlistedChatId =
     selectedSessionId &&
@@ -680,7 +686,12 @@ export function App() {
       if (hostGeneration !== hostGenerationRef.current) return;
       setWorkspaces(wsList);
       const changes = sessionChanges.since(mark);
-      if (changes) setImportedSessions((prev) => mergeRecords(replaceOpen(prev, openSessions), changes));
+      if (changes) {
+        setImportedSessions((prev) => mergeRecords(replaceOpen(prev, openSessions), changes));
+        // An archived list that was asked for earlier would undo this one.
+        sessionChanges.restart();
+        setListReads((n) => n + 1);
+      }
       setChatSessionsMap((prev) => {
         let next = prev;
         for (const s of chatList) {
@@ -819,7 +830,7 @@ export function App() {
           setImportedSessions((prev) => mergeRecords(prev, list));
         } else if (list) {
           setListPartial(false);
-          setImportedSessions((prev) => snapshot.archivedLeftOut ? replaceOpen(prev, list) : list);
+          setImportedSessions(list);
           sessionChanges.restart();
           setArchivedLeftOut(snapshot.archivedLeftOut ?? false);
         }
@@ -1570,6 +1581,7 @@ export function App() {
   );
 
   const [archiveError, setArchiveError] = useState("");
+  const [archivedListFailed, setArchivedListFailed] = useState(false);
   const [archiveLoading, setArchiveLoading] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const restoreLock = useRef(false);
@@ -1595,18 +1607,19 @@ export function App() {
   useEffect(() => {
     if (!needsArchived) return;
     let live = true;
+    setArchivedListFailed(false);
     const mark = sessionChanges.mark();
     fetchImportedSessions(true).then(list => {
       const changes = sessionChanges.since(mark);
-      // After a new list from the daemon this effect runs again.
+      // After a newer list this effect runs again.
       if (!live || !changes) return;
       setImportedSessions(mergeRecords(list, changes));
       setArchivedLeftOut(false);
     }).catch(() => {
-      if (live) setArchiveError("Could not load archived tasks.");
+      if (live) setArchivedListFailed(true);
     });
     return () => { live = false; };
-  }, [needsArchived, sessionChanges, archiveRevision, syncGeneration]);
+  }, [needsArchived, archiveOpen, commandCenterOpen, sessionChanges, archiveRevision, syncGeneration, listReads]);
 
   const archiveRows = useMemo(() => {
     if (!archiveOpen) return [];
@@ -1937,7 +1950,7 @@ export function App() {
       revealProject={revealProject}
       controller={sidebarController}
       archivePanel={archiveOpen ? <ArchivedTasks rows={archiveRows} busy={restoring}
-        error={archiveError} loading={archiveLoading || listPartial || archivedLeftOut}
+        error={archiveError || (archivedListFailed ? "Could not load archived tasks." : "")} loading={archiveLoading || listPartial || archivedLeftOut}
         retry={() => setArchiveRevision(n => n + 1)} back={() => setArchiveOpen(false)}
         open={id => { handleOpenRunChat(id); setMobileOpen(false); }}
         restore={handleRestoreSession} /> : undefined}
