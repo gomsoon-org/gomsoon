@@ -204,7 +204,9 @@ export class AgentToolsService {
       work = notifications.turnFinished(event.sessionId, event.turnId, event.status, event.error);
     } else if (event.type === "chat_permission_requested") {
       const { sessionId, id, toolName, summary, command } = event.permission;
-      work = notifications.permissionRequested(sessionId, { id, toolName, summary, command });
+      work = notifications.permissionRequested(sessionId, {
+        id, toolName, summary, command, userOnly: Boolean(event.permission.confirmation),
+      });
     } else if (event.type === "chat_session_updated" && !event.session.activeTurnId) {
       work = Promise.resolve();
     }

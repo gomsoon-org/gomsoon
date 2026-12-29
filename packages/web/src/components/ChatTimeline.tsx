@@ -80,7 +80,7 @@ export interface ChatTimelineProps {
   onFollowUp: (action: FollowUpAction) => Promise<boolean>;
   onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
-  onRespondPermission: (permissionId: string, decision: PermissionDecision) => Promise<void>;
+  onRespondPermission: (permissionId: string, decision: PermissionDecision, confirmedForm?: boolean) => Promise<void>;
   onRetryAccount: RetryAccount;
   /** Loads what a paired Mac has before the messages in the session. */
   onRewind?: (request: RewindChatRequest) => Promise<void>;
@@ -96,6 +96,7 @@ function PermissionCard({
   busy: boolean;
   onRespond: (decision: PermissionDecision) => void;
 }) {
+  const { confirmation } = permission;
   const showFullInput =
     Boolean(permission.input) && permission.input !== permission.command;
   const sessionScopeLabel = permission.command
@@ -103,22 +104,22 @@ function PermissionCard({
     : "Allow same action (session)";
 
   return (
-    <div className="ws-perm-card" role="alert" aria-label="Tool permission request">
+    <div className="ws-perm-card" data-confirmation={confirmation ? true : undefined} role="alert" aria-label="Tool permission request">
       <div className="ws-perm-head">
         <div className="ws-perm-head-left">
           <span className="ws-badge amber">Permission required</span>
           <strong className="gm-mono">{permission.toolName}</strong>
         </div>
-        {permission.cwd && (
+        {!confirmation && permission.cwd && (
           <span className="gm-mono ws-perm-cwd" title={permission.cwd}>
             {permission.cwd}
           </span>
         )}
       </div>
-      <div className="ws-perm-summary">{permission.summary}</div>
-      {permission.command && (
+      <div className="ws-perm-summary">{confirmation?.message ?? permission.summary}</div>
+      {(confirmation || permission.command) && (
         <pre className="ws-perm-cmd gm-mono">
-          <code>{permission.command}</code>
+          <code>{confirmation?.question ?? permission.command}</code>
         </pre>
       )}
       {showFullInput && (
@@ -140,14 +141,16 @@ function PermissionCard({
         >
           Allow once
         </button>
-        <button
-          type="button"
-          className="ws-btn"
-          disabled={busy}
-          onClick={() => onRespond("allow_session")}
-        >
-          {sessionScopeLabel}
-        </button>
+        {!confirmation && (
+          <button
+            type="button"
+            className="ws-btn"
+            disabled={busy}
+            onClick={() => onRespond("allow_session")}
+          >
+            {sessionScopeLabel}
+          </button>
+        )}
         <button
           type="button"
           className="ws-btn danger"
@@ -563,7 +566,8 @@ export function ChatTimeline({
   const handlePermission = async (permissionId: string, decision: PermissionDecision) => {
     setPermBusyId(permissionId);
     try {
-      await onRespondPermission(permissionId, decision);
+      const request = session.pendingPermissions.find((p) => p.id === permissionId);
+      await onRespondPermission(permissionId, decision, request?.confirmation ? true : undefined);
     } finally {
       setPermBusyId(null);
     }

@@ -538,12 +538,13 @@ export async function respondToPermission(
   sessionId: string,
   permissionId: string,
   decision: PermissionDecision,
+  confirmedForm?: boolean,
 ): Promise<PermissionRequest> {
   const res = await requestJson<{ permission: PermissionRequest }>(
     `/api/chat/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`,
     {
       method: "POST",
-      body: JSON.stringify({ decision }),
+      body: JSON.stringify({ decision, confirmedForm }),
     },
   );
   return res.permission;

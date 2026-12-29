@@ -417,7 +417,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
           ...summary(state),
           error: state.error,
           resumeAt: state.quotaWait?.resumeAt,
-          pendingPermissions: state.pendingPermissions,
+          pendingPermissions: state.pendingPermissions.filter((p) => !p.confirmation),
         };
       },
     },
@@ -574,7 +574,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
           .listSessions()
           .filter((s) => isStartedBy(s.sessionId, context.callerSessionId) && !isShared(s.cwd))
           .flatMap((s) =>
-            s.pendingPermissions.map((p) => ({
+            s.pendingPermissions.filter((p) => !p.confirmation).map((p) => ({
               agentId: s.sessionId,
               requestId: p.id,
               toolName: p.toolName,
@@ -603,7 +603,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
             "You did not start this agent, so only the user can answer its requests",
           );
         }
-        if (!agent(args["agentId"]).pendingPermissions.some((p) => p.id === args["requestId"])) {
+        if (!agent(args["agentId"]).pendingPermissions.some((p) => !p.confirmation && p.id === args["requestId"])) {
           throw new AgentToolError("That request is no longer waiting for an answer");
         }
       },
