@@ -9,6 +9,13 @@ window.addEventListener("click", (event) => {
 
 // The page can only ask for the update state and for the install. What gets downloaded, and from
 // where, is decided in the main process. Only its save dialog can choose a shared file's destination.
+let review: ((target: unknown) => void) | undefined;
+let pendingReview: unknown;
+ipcRenderer.on("gomsoon:review", (_event, target: unknown) => {
+  if (review) review(target);
+  else pendingReview = target;
+});
+
 contextBridge.exposeInMainWorld("gomsoonDesktop", {
   localLinks: true,
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke("gomsoon:pick-folder"),
@@ -21,6 +28,14 @@ contextBridge.exposeInMainWorld("gomsoonDesktop", {
     set: (patch: unknown): Promise<unknown> => ipcRenderer.invoke("gomsoon:desktop-settings-set", patch),
   },
   team: {
+    onReview: (listener: (target: unknown) => void) => {
+      review = listener;
+      if (pendingReview) {
+        listener(pendingReview);
+        pendingReview = undefined;
+      }
+      return () => { if (review === listener) review = undefined; };
+    },
     call: (message: unknown): Promise<unknown> => ipcRenderer.invoke("gomsoon:team", message),
     onUpdate: (listener: (update: unknown) => void): (() => void) => {
       const forward = (_event: IpcRendererEvent, update: unknown) => listener(update);

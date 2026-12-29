@@ -16,6 +16,12 @@ If you are active on the Mac, a notification can appear there first. Opening the
 
 A focused chat you are actively viewing may stay quiet. A child agent reports to its parent first. A quota wait alone does not send an alert.
 
+## Open a notification
+
+Select a chat alert to open its conversation. A phone that is reconnecting needs to sync before it can show the messages. If the Mac app is showing another computer, local alerts open in a separate window so you can keep working on both computers.
+
+A shared project alert opens the project’s approval panel. Review the pending request there. Opening the alert does not approve anything.
+
 ## Test delivery
 
 Check the system permission and the event switch on the target device. Use the test button on Mac. For Android, check Google Play services and use a build configured for push. Notifications may show part of a reply or command on the lock screen. Review system preview settings before using sensitive projects.

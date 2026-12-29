@@ -23,3 +23,30 @@ it("keeps a failed refresh apart from the buttons, which a phone puts in a menu"
   act(() => root.unmount());
   vi.unstubAllGlobals();
 });
+
+it("opens the requested project without approving a pending claim", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const call = vi.fn(async ({ op }: { op: string }) => ({
+    ok: true, value: op === "status" ? {
+      configured: true, owned: [{ share: "s1", project: "p", ended: false }], shares: [],
+    } : op === "owner.claims" ? [{ body: { invite: "i1", device: "d1", name: "Guest", code: "123456" } }] : [],
+  }));
+  vi.stubGlobal("gomsoonDesktop", { team: { call, onUpdate: () => () => {} } });
+  HTMLDialogElement.prototype.showModal = vi.fn();
+  HTMLDialogElement.prototype.close = vi.fn();
+  const approval = { share: "s1", invite: "i1", device: "d1" };
+  function View() {
+    return useTeam([project], project, true, approval).panel;
+  }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<View />));
+    expect(host.textContent).toContain("Approve Guest");
+    expect(host.querySelector("input[type=checkbox]:checked")).toBeNull();
+    expect(call.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ action: "approve" }));
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

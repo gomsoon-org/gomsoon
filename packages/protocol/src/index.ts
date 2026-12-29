@@ -661,6 +661,11 @@ export type PushPayload =
   /** The Mac no longer knows this phone. */
   | { type: "unpair" };
 
+/** Local desktop only. No invitation link or verification code travels with a click. */
+export type TeamApprovalTarget =
+  | { share: string; invite: string; device: string }
+  | { share: string; run: string; origin: string };
+
 /** What opens when the user picks a notification. */
 export type NotificationTarget =
   | { type: "chat"; chatId: string }

@@ -139,3 +139,23 @@ describe("Mac notifications", () => {
     expect(targetFragment({ type: "chat", chatId: "x';alert(1)//" })).toBeUndefined();
   });
 });
+
+it("opens an approval without also opening the main window", async () => {
+  const h = setup();
+  const review = vi.fn();
+  await h.sender.send({ ...notification, target: undefined }, undefined, review);
+  expect(review).not.toHaveBeenCalled();
+  h.shown[0]!.emit("click");
+  expect(review).toHaveBeenCalledOnce();
+  expect(h.opened).toEqual([]);
+});
+
+it("routes a local session to a separate window while the main window is remote", async () => {
+  const { notificationWindow } = await import("./notifications.js");
+  const main = { name: "remote" };
+  const local = { name: "local" };
+  const create = vi.fn(() => local);
+  expect(await notificationWindow(main, async () => true, create)).toBe(local);
+  expect(await notificationWindow(main, async () => false, create)).toBe(main);
+  expect(create).toHaveBeenCalledOnce();
+});
