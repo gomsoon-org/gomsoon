@@ -67,11 +67,14 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (method === "session/set_mode" && config.modes) return result({});
   if (method === "session/cancel") {
     if (config.lateRequest) askPermission("late");
+    else if (config.workflows) send({ id: promptId, result: { stopReason: "cancelled" } });
     return;
   }
   if (method === "session/prompt") {
     promptId = id;
     const text = params.prompt.map((p) => p.text ?? "").join("");
+    if (config.workflows && text === "bad-key") return fail(-32000, "Authentication required");
+    if (config.workflows && text === "crash") process.exit(4);
     if (text.endsWith("use tool")) {
       startTool(text.startsWith("other") ? "secrets.txt" : "notes.txt");
       return askPermission("perm");
