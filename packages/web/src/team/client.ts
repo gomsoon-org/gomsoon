@@ -226,6 +226,11 @@ export async function replay(
 ) {
   const { share } = session;
   if (!session.owner) return call("replay", { share });
+  await replayOwned(share, receive, current);
+  if (current()) await liveRequest(session, "history", { of: "pending" });
+}
+
+export async function replayOwned(share: string, receive: (events: TeamEvent[]) => void, current: () => boolean) {
   let after = 0;
   while (current()) {
     const page = await sendTeam(request(share, "history", { of: "events", after, limit: 500 }));
@@ -234,7 +239,6 @@ export async function replay(
     receive(page);
     if (page.length < 500) break;
   }
-  if (current()) await liveRequest(session, "history", { of: "pending" });
 }
 
 /** An empty body always means this connection's own access, including for the owner. */
