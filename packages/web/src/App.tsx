@@ -1,3 +1,6 @@
+import { MacSelect } from "./MacComputers";
+import { onRemoteTarget, startComputers, useComputers } from "./mac-monitor";
+import { desktopMac, activeStorage, activeComputer, computers, openComputer, opening, paused, preferredComputer, selectComputer } from "./mac-hosts";
 import { Capacitor } from "@capacitor/core";
 import { PhoneDemo } from "./PhoneDemo";
 import { pairingDeviceName } from "./lib/phone-platform";
@@ -226,6 +229,14 @@ const STREAMED_EVENTS: ReadonlySet<ChatWsEvent["type"]> = new Set([
 
 export function App() {
   const [demo, setDemo] = useState(false);
+  const roster=useComputers();
+  if (desktopMac && activeComputer!=="local" && roster.length && !roster.some(m=>m.key===activeComputer)) {
+    return <section className="gm-empty-stage" role="alert">
+      <h1>Access to this Mac has ended</h1>
+      <p>No work has been moved. Pair again from Remote access to reconnect.</p>
+      <button className="gm-primary-btn" onClick={()=>openComputer("local",{settings:true})}>Switch to this Mac</button>
+    </section>;
+  }
   if (demo) return <PhoneDemo onExit={() => setDemo(false)} />;
   return <ConnectedApp onDemo={() => setDemo(true)} />;
 }
@@ -254,7 +265,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     getActiveRemoteHost(),
   );
   const [initialRemoteCache] = useState(() =>
-    loadRemoteSnapshot(getActiveRemoteHost()?.deviceId),
+    loadRemoteSnapshot(getActiveRemoteHost()?.deviceId, activeStorage),
   );
   const nativeMobile = isNativeMobileRuntime();
   const offerDemo = nativeMobile && Capacitor.getPlatform() === "ios";
@@ -324,7 +335,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     drafts: Record<string, PromptDraft>;
   }>(() => {
     const initialHost = activeRemoteHost?.deviceId ?? null;
-    return { hostKey: initialHost, drafts: loadPromptDrafts(initialHost) };
+    return { hostKey: initialHost, drafts: loadPromptDrafts(initialHost, activeStorage) };
   });
   const draftsBySession = draftsState.drafts;
   const setDraftsBySession = useCallback(
@@ -341,7 +352,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     [],
   );
   useEffect(() => {
-    savePromptDrafts(draftsState.hostKey, draftsState.drafts);
+    savePromptDrafts(draftsState.hostKey, draftsState.drafts, activeStorage);
   }, [draftsState]);
 
   const [sessionLoading, setSessionLoading] = useState(false);
@@ -351,7 +362,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     draft: PendingChatDraft | null;
   }>(() => {
     const initialHost = activeRemoteHost?.deviceId ?? null;
-    return { hostKey: initialHost, draft: loadPendingDraft(initialHost) };
+    return { hostKey: initialHost, draft: loadPendingDraft(initialHost, activeStorage) };
   });
   const pendingDraft = pendingDraftState.draft;
   const setPendingDraft = useCallback(
@@ -369,14 +380,25 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     [],
   );
   useEffect(() => {
-    savePendingDraft(pendingDraftState.hostKey, pendingDraftState.draft);
+    savePendingDraft(pendingDraftState.hostKey, pendingDraftState.draft, activeStorage);
   }, [pendingDraftState]);
   const pendingDraftRef = useRef<PendingChatDraft | null>(null);
   pendingDraftRef.current = pendingDraft;
   const draftSendingKeysRef = useRef(new Set<string>());
   const preserveErrorForRef = useRef<string | null>(null);
 
-  const [addWsOpen, setAddWsOpen] = useState(false);
+  const machines = useComputers();
+  const [addWsOpen, setAddWsOpen] = useState(!!opening.folder);
+  const [folderComputer, setFolderComputer] = useState(opening.folder ? activeComputer : "");
+  const chooseComputer = (key: string) => {
+    setNewWsPath("");
+    setNewWsError(null);
+    if (key && paused(key)) key = "";
+    setFolderComputer(key);
+    if (key && key !== activeComputer) openComputer(key, {folder:true});
+    else setAddWsOpen(true);
+  };
+  const addFolder = () => chooseComputer(selectComputer(machines.map(m=>m.key),preferredComputer()));
   const [pendingMove, setPendingMove] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [newWsPath, setNewWsPath] = useState("");
@@ -726,6 +748,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   // machine's config, chats, or terminals are never shown as another's (P2-M8).
   useEffect(() => {
     return subscribeRemoteHost((host) => {
+      if (desktopMac && activeComputer !== "local" && !host) return;
       setActiveRemoteHost(host);
       if (host) {
         setLiveConfig(null);
@@ -789,7 +812,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
         workspaces,
         importedSessions,
         chatSessions: chatSessionsMap,
-      });
+      }, activeStorage);
     }, 350);
     return () => window.clearTimeout(timer);
   }, [hostKey, hasInitialRemoteSync, workspaces, importedSessions, chatSessionsMap]);
@@ -823,6 +846,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       (events) => setChatSessionsMap((prev) => events.reduce(applyChatWsEvent, prev)),
       (event) => STREAMED_EVENTS.has(event.type),
     );
+    startComputers();
     const client = connectDaemonWs({
       onStatusChange: (connected) => {
         setWsConnected(connected);
@@ -961,7 +985,8 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       const offer = parsePairingUri(offerUri);
       const fingerprint = computePublicKeyFingerprint(offer.daemonPublicKey);
       const relayHost = new URL(normalizeRelayWebSocketBaseUrl(offer.relayUrl)).host;
-      const existingHost = getActiveRemoteHost();
+      const existingHost = desktopMac ? computers().find(h=>h.keyFingerprint===fingerprint) : getActiveRemoteHost();
+      if (desktopMac && existingHost) throw new Error("This Mac is already saved. Forget it before pairing again.");
       pendingDeepLinkLockRef.current = true;
       setPendingDeepLinkPair({
         uri: offerUri,
@@ -995,11 +1020,12 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const handleConfirmDeepLinkPair = useCallback(() => {
     if (!pendingDeepLinkPair || confirmingDeepLinkPair) return;
     const target = pendingDeepLinkPair;
-    const defaultName = pairingDeviceName("Gomsoon Client");
+    const defaultName = pairingDeviceName(desktopMac ? "Gomsoon Mac" : "Gomsoon Client");
     setConfirmingDeepLinkPair(true);
     setBanner({ kind: "info", text: `Pairing with ${target.hostName} over encrypted relay…` });
     void pairWithRemoteOffer(target.uri, defaultName)
       .then((host) => {
+        if (desktopMac) return;
         pendingDeepLinkLockRef.current = false;
         setPendingDeepLinkPair(null);
         setBanner({
@@ -1366,6 +1392,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const handleAddWorkspace = useCallback(async () => {
     const cwd = newWsPath.trim();
     if (!folderPath(cwd) || adding) return;
+    if (desktopMac && !pendingMove && machines.length > 1 && (folderComputer !== activeComputer || !wsConnected)) return;
     const host = hostGenerationRef.current;
     setAdding(true);
     setNewWsError(null);
@@ -1392,7 +1419,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     } finally {
       if (host === hostGenerationRef.current) setAdding(false);
     }
-  }, [pendingMove, moveChat, adding, newWsPath, openPendingDraft, loadStateFromHttp, sidebarController]);
+  }, [pendingMove, moveChat, adding, machines, folderComputer, wsConnected, newWsPath, openPendingDraft, loadStateFromHttp, sidebarController]);
 
   const handleChangeDraftSettings = useCallback(
     async (change: UpdateChatSettingsRequest) => {
@@ -1404,8 +1431,16 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     [pendingDraft],
   );
 
+  const checkSendConnection = useCallback(() => {
+    if (!desktopMac || !getActiveRemoteHost() || getRemoteConnectionPhase() === "connected") return;
+    const message = "This Mac is offline. Send your draft when it reconnects.";
+    setSendError(message);
+    throw new Error(message);
+  }, []);
+
   const handleSendDraftTurn = useCallback(
     async (input: OutgoingTurn) => {
+      checkSendConnection();
       const draft = pendingDraftRef.current;
       if (!draft) throw new Error("No active draft to send.");
       if (draftSendingKeysRef.current.has(draft.key)) {
@@ -1483,7 +1518,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
         draftSendingKeysRef.current.delete(draft.key);
       }
     },
-    [chooseProvider, failedSends, setUnreadable, sidebarController, team.leaveRoom],
+    [checkSendConnection, chooseProvider, failedSends, setUnreadable, sidebarController, team.leaveRoom],
   );
 
   // One request per chat at a time, so an earlier change cannot arrive after a later one.
@@ -1512,6 +1547,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
 
   const handleSendTurn = useCallback(
     async (input: OutgoingTurn) => {
+      checkSendConnection();
       if (!hydratableSessionId) return;
       const targetId = hydratableSessionId;
       setSendError(null);
@@ -1540,7 +1576,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
         throw err;
       }
     },
-    [chooseProvider, failedSends, hydratableSessionId, setUnreadable],
+    [checkSendConnection, chooseProvider, failedSends, hydratableSessionId, setUnreadable],
   );
 
   // The failed send did reach the daemon: drop its error and the draft left for a retry.
@@ -1555,6 +1591,10 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
 
   const handleFollowUp = useCallback(
     async (action: FollowUpAction) => {
+      if (desktopMac && getActiveRemoteHost() && getRemoteConnectionPhase() !== "connected") {
+        setSendError("This Mac is offline. Send your draft when it reconnects.");
+        return false;
+      }
       if (!hydratableSessionId) return false;
       const targetId = hydratableSessionId;
       setSendError(null);
@@ -1715,6 +1755,20 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     },
     [sidebarController, handleSelectWorkspace],
   );
+
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!desktopMac || opened.current) return;
+    if (opening.settings) {
+      setSettingsJumpTarget({section:"remote",controlId:null,nonce:++jumpNonceRef.current});
+      setActiveView("settings");
+    } else if (opening.chat) {
+      if (!hasInitialRemoteSync) return;
+      handleOpenRunChat(opening.chat);
+    }
+    opened.current=true;
+  }, [hasInitialRemoteSync,handleOpenRunChat]);
+  useEffect(() => onRemoteTarget(handleOpenRunChat), [handleOpenRunChat]);
 
   const openPluginScreen = useCallback((screen: ScreenRef) => {
     setMobileOpen(false);
@@ -1901,7 +1955,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     },
     onOpenSettings: handleOpenSettings,
     onOpenImport: openBulkImport,
-    onAddWorkspace: () => setAddWsOpen(true),
+    onAddWorkspace: addFolder,
     onMoveChat: (chat: Parameters<MoveChat>[0], target: Parameters<MoveChat>[1]) => {
       if ("pin" in target) {
         if (!sidebarController.isPinned(chat.id)) sidebarController.togglePin(chat.id);
@@ -2414,7 +2468,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                   <button
                     type="button"
                     className="gm-ghost-btn"
-                    onClick={() => setAddWsOpen(true)}
+                    onClick={addFolder}
                   >
                     + Add workspace folder
                   </button>
@@ -2457,7 +2511,10 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
               void handleAddWorkspace();
             }}
           >
-            {addWsOpen && <FolderPicker key={hostKey} pickFolder={nativeMobile ? undefined : localFolderPicker(hostKey)} workspaces={workspaces} chats={unifiedSessions} disabled={adding}
+            {!pendingMove && machines.length > 1 && <div className="mac-line">
+              <b>Computer</b><MacSelect value={folderComputer} disabled={adding} onChange={chooseComputer}/>
+            </div>}
+            {addWsOpen && (pendingMove || machines.length < 2 || (folderComputer===activeComputer && wsConnected)) && <FolderPicker key={hostKey} pickFolder={nativeMobile ? undefined : localFolderPicker(hostKey)} workspaces={workspaces} chats={unifiedSessions} disabled={adding}
               onSelect={path => { setNewWsPath(path); setNewWsError(null); }} />}
             <div className="folder-actions">
               {!pendingMove && providerPicker}
@@ -2589,6 +2646,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                 {pendingDeepLinkPair.fingerprint}
               </dd>
             </dl>
+            {desktopMac && <p>Only connect to a Mac you trust. Check its fingerprint. Pairing lets this computer run agents and terminal commands on that Mac.</p>}
             {pendingDeepLinkPair.replacingHostName && (
               <div className="gm-remote-notice err" role="alert" style={{ margin: 0 }}>
                 This will replace your current paired host:{" "}

@@ -16,7 +16,23 @@ ipcRenderer.on("gomsoon:review", (_event, target: unknown) => {
   else pendingReview = target;
 });
 
+let openRemote: ((target: unknown) => void) | undefined;
+let pendingRemote: unknown;
+ipcRenderer.on("gomsoon:open-remote", (_event, target: unknown) => {
+  if (openRemote) openRemote(target);
+  else pendingRemote = target;
+});
+
 contextBridge.exposeInMainWorld("gomsoonDesktop", {
+  remoteAlert: (message: unknown) => ipcRenderer.invoke("gomsoon:remote-alert", message),
+  onRemoteTarget: (listener: (target: unknown) => void) => {
+    openRemote = listener;
+    if (pendingRemote) {
+      listener(pendingRemote);
+      pendingRemote = undefined;
+    }
+    return () => { if (openRemote === listener) openRemote = undefined; };
+  },
   localLinks: true,
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke("gomsoon:pick-folder"),
   notificationSound: {

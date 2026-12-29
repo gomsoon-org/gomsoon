@@ -1,3 +1,6 @@
+import { activeComputer, computerKey, desktopMac, openComputer, saveComputer } from "./mac-hosts";
+import { observeForeground } from "./mac-monitor";
+import { RemoteRelayClient } from "./remote-client";
 import { ChatFrameReader, CliUpdatesSchema, CatalogStatusSchema, MarketCatalogSchema, ProviderCatalogSnapshotSchema } from "@gomsoon/protocol";
 import type {
   CatalogStatus,
@@ -104,6 +107,18 @@ export function getRemoteConnectionPhase(): RemoteConnectionPhase {
 }
 
 export async function pairWithRemoteOffer(uri: string, deviceName?: string): Promise<StoredRemoteHost> {
+  if (desktopMac) {
+    const client = new RemoteRelayClient({ storage: null });
+    try {
+      const host = await client.pairWithOfferUri(uri, deviceName);
+      saveComputer(host);
+      markPairingLinkUsed(uri);
+      openComputer(computerKey(host));
+      return host;
+    } finally {
+      client.disconnectAndForget();
+    }
+  }
   const host = await sharedRemoteClient.pairWithOfferUri(uri, deviceName);
   markPairingLinkUsed(uri);
   return host;
@@ -169,11 +184,17 @@ async function requestChat(path: string, init?: RequestInit): Promise<ChatSessio
 }
 
 async function sendRequest<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
+  if (desktopMac && computerKey(getActiveRemoteHost()) !== activeComputer) {
+    throw new Error("The selected Mac is no longer connected.");
+  }
   if (sharedRemoteClient.isRemoteMode()) {
     if (isLocalOnlyDaemonPath(path)) {
       throw new Error(
         "This setting is local-only on your Mac and cannot be sent to a remote host.",
       );
+    }
+    if (desktopMac && init?.method && init.method !== "GET" && !sharedRemoteClient.isConnected()) {
+      throw new Error("This Mac is offline. Try again when it reconnects.");
     }
     return sharedRemoteClient.requestJson<T>(path, {
       method: init?.method,
@@ -884,6 +905,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
 
   /** Handles one daemon message, from the local socket or a paired Mac. */
   const dispatch = (msg: Record<string, unknown>) => {
+    observeForeground(msg);
     const type = msg["type"];
     if (type === "hello" || type === "schedules_updated") callbacks.onSchedulesUpdated?.();
     if (type === "hello" || type === "plugins_updated") callbacks.onPluginsUpdated?.();
@@ -988,7 +1010,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
   };
 
   const connectLocal = () => {
-    if (closed || socket || sharedRemoteClient.isRemoteMode()) return;
+    if (closed || socket || sharedRemoteClient.isRemoteMode() || (desktopMac && activeComputer !== "local")) return;
     callbacks.onConnectionPhaseChange?.("connecting");
     try {
       socket = new WebSocket(getDaemonWsUrl());

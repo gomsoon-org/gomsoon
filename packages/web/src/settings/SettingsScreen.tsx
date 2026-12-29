@@ -1,3 +1,4 @@
+import { MacComputers } from "../MacComputers";
 import {
   useCallback,
   useEffect,
@@ -2031,18 +2032,20 @@ export function SettingsScreen({
 
             {/* ===================== REMOTE ACCESS ===================== */}
             {section === "remote" && (
-              <RemoteAccessSection
-                relayUrl={relayUrl}
-                relayUrlError={fieldErrors.relayUrl}
-                savingConfig={savingConfig}
-                liveRelayStatus={liveRelayStatus}
-                livePairedDevices={livePairedDevices}
-                rowClass={rowClass}
-                onRelayUrlChange={setRelayUrl}
-                onSaveRelayUrl={() => void handleSaveConfig()}
-                onBanner={setStatusBanner}
-                onScannedLink={onPairingLink}
-              />
+              <MacComputers onPair={onPairingLink} reveal={jumpTarget?.section === "remote" ? jumpTarget.controlId : null}>
+                <RemoteAccessSection
+                  relayUrl={relayUrl}
+                  relayUrlError={fieldErrors.relayUrl}
+                  savingConfig={savingConfig}
+                  liveRelayStatus={liveRelayStatus}
+                  livePairedDevices={livePairedDevices}
+                  rowClass={rowClass}
+                  onRelayUrlChange={setRelayUrl}
+                  onSaveRelayUrl={() => void handleSaveConfig()}
+                  onBanner={setStatusBanner}
+                  onScannedLink={onPairingLink}
+                />
+              </MacComputers>
             )}
 
             {/* ===================== IMPORT CLI SESSIONS ===================== */}

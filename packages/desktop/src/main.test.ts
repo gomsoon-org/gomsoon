@@ -197,6 +197,8 @@ async function launch(options: Launch = {}) {
         { senderFrame: windows[0]!.webContents.mainFrame },
         { keepRunningAfterQuit },
       ),
+    remoteAlert: (message: unknown, senderFrame: unknown = windows[0]!.webContents.mainFrame) =>
+      handlers.get("gomsoon:remote-alert")!({ senderFrame },message),
     pick: (senderFrame: unknown) => handlers.get("gomsoon:pick-folder")!({ senderFrame }, undefined),
     ask: async (message: unknown, senderFrame: unknown = windows.at(-1)!.webContents.mainFrame) =>
       handlers.get("gomsoon:team")!({ senderFrame }, message),
@@ -456,6 +458,20 @@ describe("shared projects in the app", () => {
     const app = await launch({ team: "off" });
     await app.ready();
     expect(await app.ask({ op: "status" })).toEqual({ ok: false, code: "unsupported" });
+  });
+
+  it("opens an approval only in its paired Mac and rejects other frames", async () => {
+    const app=await launch();
+    await app.ready();
+    const key="sha256:"+"a".repeat(64);
+    const alert={key,name:"Home",chat:"chat-1"};
+    await app.remoteAlert(alert, {url:"https://example.org/"});
+    await app.remoteAlert({...alert,key:"local"});
+    expect(app.shown).toHaveLength(0);
+    await app.remoteAlert(alert);
+    expect(app.shown).toHaveLength(1);
+    app.shown[0]!.click();
+    await vi.waitFor(()=>expect(app.windows[0]!.sent).toContainEqual(["gomsoon:open-remote",{key,chat:"chat-1"}]));
   });
 
   it("shows the daemon's notification and brings the app back on click", async () => {
