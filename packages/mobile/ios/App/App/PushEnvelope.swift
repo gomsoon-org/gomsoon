@@ -8,7 +8,13 @@ struct PushEnvelope: Decodable {
         let scheduleId: String?
     }
     let type: String
+    let id: String
     let target: Target?
+
+    func matches(chatId: String?) -> Bool {
+        guard let chatId else { return false }
+        return target?.type == "chat" && target?.chatId == chatId
+    }
 
     // A locally signed Release can still have sandbox tokens. Store installs
     // have no embedded profile. Never use the profile to authorize a user.
@@ -33,7 +39,7 @@ struct PushEnvelope: Decodable {
               let json = try? AES.GCM.open(box, using: SymmetricKey(data: key),
                                            authenticating: Data("gomsoon-push-v1".utf8)),
               let envelope = try? JSONDecoder().decode(Self.self, from: json),
-              envelope.type == "show" else { return nil }
+              envelope.type == "show", !envelope.id.isEmpty else { return nil }
         return envelope
     }
 }

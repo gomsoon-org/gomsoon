@@ -47,6 +47,9 @@ const MAX_DISMISSED = 60;
 const CLOSE_WAIT_MS = 3_000;
 
 interface Shown {
+  kind?: NotificationKind;
+  /** Still awaiting a quiet dismissal, but no longer actionable. */
+  settled?: boolean;
   id: string;
   chatId?: string;
   requestId?: string;
@@ -97,9 +100,10 @@ export function isSeen(item: Shown, seen: Seen): boolean {
 }
 
 /** What a notification is remembered by. */
-export function shownFrom({ id, target, requestId }: Notification): Shown {
+export function shownFrom({ id, kind, target, requestId }: Notification): Shown {
   return {
     id,
+    kind,
     ...(target?.type === "chat" ? { chatId: target.chatId } : {}),
     ...(requestId ? { requestId } : {}),
   };
@@ -151,8 +155,6 @@ export interface PhonesOptions {
 interface Sending {
   deviceId: string;
   item: Shown;
-  /** The user has seen it elsewhere, so it is no longer worth sending. */
-  seen: boolean;
 }
 
 /** `stopped`: the phone was unpaired, or the user has seen the notification. */
@@ -170,6 +172,8 @@ export class Phones {
   /** One message at a time for each phone, so that one is never taken back before it is sent. */
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly sending = new Set<Sending>();
+  /** A reply may be lost after a tap was accepted. Remember only the latest per pairing. */
+  private readonly lastTap = new Map<string, { tapId: string; item: Shown }>();
   /** Ends the wait before the next try to a phone. */
   private readonly waits = new Map<string, () => void>();
   /** Set once the daemon closes: every message still gets a try, but no more retries. */
@@ -258,6 +262,38 @@ export class Phones {
     );
   }
 
+  /** A push can reach the phone before the relay answers us. */
+  private active(deviceId: string): Shown[] {
+    const phone = this.phones.get(deviceId);
+    if (!phone?.preferences.enabled || !this.options.isPaired(deviceId)) return [];
+    const items = [...phone.shown];
+    for (const sending of this.sending) {
+      if (sending.deviceId === deviceId) items.push(sending.item);
+    }
+    return items.filter(({ settled, kind }) =>
+      !settled && kind !== "test" && (!kind || wantsKind(phone.preferences, kind)),
+    );
+  }
+
+  activeIds(deviceId: string): string[] {
+    return this.active(deviceId).map(({ id }) => id);
+  }
+
+  /** Claim synchronously, before another tap can open the same alert. */
+  open(deviceId: string, id: string, tapId: string): boolean {
+    const last = this.lastTap.get(deviceId);
+    if (last?.tapId === tapId && last.item.id === id) {
+      const prefs = this.preferences(deviceId);
+      return this.options.isPaired(deviceId) && prefs.enabled &&
+        (!last.item.kind || wantsKind(prefs, last.item.kind));
+    }
+    const item = this.active(deviceId).find((entry) => entry.id === id);
+    if (!item) return false;
+    void this.settle({ id }, deviceId);
+    this.lastTap.set(deviceId, { tapId, item });
+    return true;
+  }
+
   private async change(
     deviceId: string,
     update: (phone: Phone) => Phone,
@@ -280,13 +316,22 @@ export class Phones {
     return this.change(deviceId, (phone) => {
       // One phone has one address, so an older pairing of the same phone is replaced.
       for (const other of this.phones.values()) {
-        if (other.registration?.token === registration.token) delete other.registration;
+        if (other !== phone && other.registration?.token === registration.token) {
+          delete other.registration;
+          other.shown = [];
+          this.lastTap.delete(other.deviceId);
+        }
+      }
+      if (phone.registration && phone.registration.key !== registration.key) {
+        phone.shown = [];
+        this.lastTap.delete(deviceId);
       }
       return { ...phone, registration, preferences: { ...phone.preferences, enabled: true } };
     });
   }
 
   unregister(deviceId: string): Promise<NotificationPreferences> {
+    this.lastTap.delete(deviceId);
     return this.change(deviceId, (phone) => ({
       deviceId,
       preferences: { ...phone.preferences, enabled: false },
@@ -305,6 +350,7 @@ export class Phones {
   async forget(deviceId: string): Promise<void> {
     const phone = this.phones.get(deviceId);
     if (!phone) return;
+    this.lastTap.delete(deviceId);
     this.phones.delete(deviceId);
     const saved = this.save();
     const { registration } = phone;
@@ -364,21 +410,21 @@ export class Phones {
     const outcomes = await Promise.all(
       phones.map(({ deviceId }) => {
         const key = this.phones.get(deviceId)?.registration?.key;
-        const sending: Sending = { deviceId, item: shownFrom(notification), seen: false };
+        const sending: Sending = { deviceId, item: shownFrom(notification) };
         this.sending.add(sending);
         return this.enqueue(deviceId, async () => {
-          if (sending.seen) return "stopped";
+          if (sending.item.settled) return "stopped";
           const outcome = await this.deliver(deviceId, payload, {
             wanted: () => {
               const current = this.phones.get(deviceId);
-              return !sending.seen && !!current && current.registration?.key === key &&
+              return !sending.item.settled && !!current && current.registration?.key === key &&
                 wantsKind(current.preferences, kind);
             },
             retries,
           });
           const phone = this.phones.get(deviceId);
           // An answer that got lost may still have reached the phone.
-          const mayBeThere = outcome === "sent" || outcome === "unreachable" || sending.seen;
+          const mayBeThere = outcome === "sent" || outcome === "unreachable" || sending.item.settled;
           if (phone && phone.registration?.key === key && kind !== "test" && mayBeThere) {
             phone.shown = [...phone.shown, sending.item].slice(-MAX_SHOWN);
             this.saveShown();
@@ -397,12 +443,23 @@ export class Phones {
 
   /** Takes back what the user has seen elsewhere. `seenOn` clears its own notifications itself. */
   async settle(seen: Seen, seenOn?: string): Promise<void> {
+    for (const [deviceId, tap] of this.lastTap) {
+      if (isSeen(tap.item, seen)) this.lastTap.delete(deviceId);
+    }
     const waiting = [...this.sending].filter((sending) => isSeen(sending.item, seen));
-    for (const sending of waiting) sending.seen = true;
+    for (const sending of waiting) {
+      sending.item.settled = true;
+    }
     const isAbout = ({ deviceId, shown }: Phone) =>
       shown.some((item) => isSeen(item, seen)) ||
       waiting.some((sending) => sending.deviceId === deviceId);
     const about = [...this.phones.values()].filter(isAbout);
+    for (const phone of about) {
+      for (const item of phone.shown) {
+        if (isSeen(item, seen)) item.settled = true;
+      }
+    }
+    if (about.length) this.saveShown();
     await Promise.all(
       about.map(({ deviceId }) =>
         this.enqueue(deviceId, async () => {
@@ -476,8 +533,8 @@ export class Phones {
         if (res.status === 410 && address() === destination) {
           const phone = this.phones.get(deviceId);
           if (phone?.registration?.token === destination && phone.registration.key === key) {
+            // Token expiry stops delivery. Earlier notifications can still be on screen.
             delete phone.registration;
-            phone.shown = [];
             this.saveShown();
           }
           return "gone";
