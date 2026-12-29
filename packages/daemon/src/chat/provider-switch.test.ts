@@ -99,6 +99,7 @@ async function setup(agentTools?: import("./chat-runtime.js").ChatRuntimeOptions
   const start = async () => {
     const runtime = await ChatRuntimeManager.create({
       homeDir: join(dir, "home"), agentTools,
+      supportsSpeed: async (provider, model, speed) => provider === "claude" && model === "opus" && speed === "fast",
       getConfig: () =>
         DaemonConfigSchema.parse({
           providers: {
@@ -420,4 +421,14 @@ it("reserves the saved reply for handoff even if the provider requests self arch
   await runtime.sendTurn(source.sessionId, { prompt: "transfer" }, { onSavedReply });
   await vi.waitFor(() => expect(onSavedReply).toHaveBeenCalled(), { timeout: 8000 });
   expect(archiveAfterReply).not.toHaveBeenCalled();
+});
+
+it("sets Claude speed per launch and rejects a tier the account does not offer", async () => {
+  const { runtime, turn, prompts } = await setup();
+  const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude", model: "opus" });
+  await turn(sessionId, { speed: "fast" });
+  await turn(sessionId, { speed: null });
+  expect((await turn(sessionId, { speed: "unknown" })).status).toBe("error");
+  expect((await prompts()).map(({ args }) => args?.[(args.indexOf("--settings") + 1)]))
+    .toEqual(['{"fastMode":true}', '{"fastMode":false}']);
 });

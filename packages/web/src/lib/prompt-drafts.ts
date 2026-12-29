@@ -221,6 +221,7 @@ export function loadPendingDraft(
       ...(candidate.newWorktreeOnSend === true ? { newWorktreeOnSend: true as const } : {}),
       provider,
       ...(model !== undefined ? { model } : {}),
+      ...(typeof candidate.speed === "string" ? { speed: candidate.speed } : {}),
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
       ...(mode !== undefined ? { mode } : {}),
     };

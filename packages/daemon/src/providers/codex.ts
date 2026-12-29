@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ModelDescriptorSchema, type ModelDescriptor } from "@gomsoon/protocol";
+import { ModelDescriptorSchema, SpeedSchema, type ModelDescriptor } from "@gomsoon/protocol";
 import { ProviderAdapterError } from "./errors.js";
 import {
   composeAgentSystemPrompt,
@@ -213,7 +213,16 @@ export function parseCodexModelCatalog(
       ? entry.id === defaults.configuredDefaultModelId
       : unlisted.length === 0 && entry.isDefault === true;
 
+    const speeds = new Map<string, { id: string; label: string }>();
+    if (Array.isArray(entry.serviceTiers)) {
+      for (const tier of entry.serviceTiers) {
+        if (!isRecord(tier) || tier.id === "default") continue;
+        const parsed = SpeedSchema.safeParse({ id: tier.id, label: tier.name });
+        if (parsed.success) speeds.set(parsed.data.id, parsed.data);
+      }
+    }
     return ModelDescriptorSchema.parse({
+      ...(speeds.size ? { speeds: [...speeds.values()] } : {}),
       id: entry.id,
       label: entry.displayName?.trim() || entry.id,
       provider: "codex",

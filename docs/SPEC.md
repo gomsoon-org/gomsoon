@@ -88,8 +88,9 @@ The bar above the composer shows the latest context reading for this chat. The p
 
 ## Chat settings
 
-Two buttons under the message box choose what a chat runs on. One opens the AI, its model and its effort in one panel, the other the permissions. A turn that is running keeps the settings it started with; what is picked meanwhile applies when it ends. A reply waiting for quota keeps its permission until the wait ends.
+Two buttons under the message box choose what a chat runs on. One opens the AI, model, effort and available speeds in one panel, the other the permissions. A turn that is running keeps the settings it started with; what is picked meanwhile applies when it ends. A reply waiting for quota keeps its permission until the wait ends.
 
+- In personal chats, Speed appears below effort when Claude Code or Codex reports a choice. A new chat starts at Standard. A faster speed belongs to that chat and survives a restart. Switching AI or picking a model without that speed clears it, even when switching back. The model button shows a bolt for a faster speed and its name where space permits. Higher speeds can cost more. Gomsoon never enables billing.
 - A chat can move to another AI at any time. The switch waits for the next message, says so above the message box, and can be cancelled. The new AI gets the conversation so far with excerpts of what tools returned, and values that Gomsoon knows to be secret are taken out. A line in the chat marks the move, and every reply names who wrote it.
 - A message is refused when another device has moved the chat to another AI since, and a message that moves the chat also when its permission changed. The text stays in the message box.
 - The new AI gets the permission last used with it, if that allows no more than the chat did, and otherwise the closest one that does not. Codex has no mode that asks before every change, so its default permissions stand in for one.

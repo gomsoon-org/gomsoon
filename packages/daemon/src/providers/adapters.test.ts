@@ -808,3 +808,16 @@ describe("Gemini provider adapter", () => {
     );
   });
 });
+
+it("keeps advertised speed IDs separate from labels and ignores malformed tiers", () => {
+  const tiers = [{ id: "priority", name: "Fast" }, { id: "new-tier", name: "Ultrafast" }];
+  const [model] = parseCodexModelCatalog({ data: [
+    { id: "sol", serviceTiers: [...tiers, null, tiers[0], { id: "bad id" }] },
+  ] });
+  expect(model?.speeds).toEqual(tiers.map(({ id, name }) => ({ id, label: name })));
+  const models = parseClaudeControlModels([
+    { value: "a", supportsFastMode: true }, { value: "b" },
+  ]);
+  expect(models[0]?.speeds).toEqual([{ id: "fast", label: "Fast" }]);
+  expect(models[1]?.speeds).toBeUndefined();
+});

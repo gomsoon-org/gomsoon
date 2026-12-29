@@ -19,7 +19,7 @@ export interface HeldChoice extends UpdateChatSettingsRequest {
 export interface OutgoingTurn
   extends Pick<
       SendTurnRequest,
-      "prompt" | "firstFolder" | "provider" | "model" | "reasoningEffort" | "attachmentIds" | "behavior"
+      "prompt" | "firstFolder" | "provider" | "model" | "reasoningEffort" | "speed" | "attachmentIds" | "behavior"
     >,
     Pick<HeldChoice, "seen" | "modePicked"> {
   /** Left out keeps the chat's permission, as a follow-up to a running reply does. */

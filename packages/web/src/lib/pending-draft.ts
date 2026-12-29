@@ -11,6 +11,7 @@ import type { OutgoingTurn } from "./provider-switch";
 export interface DraftSettings {
   provider: ChatSessionProvider;
   model?: string;
+  speed?: string;
   reasoningEffort?: string;
   mode?: PermissionMode;
 }
@@ -65,6 +66,7 @@ export function pendingDraftToSession(
     status: "idle",
     activeTurnId: null,
     model: draft.model,
+    speed: draft.speed,
     reasoningEffort: draft.reasoningEffort,
     mode: draft.mode ?? "auto",
     revision: 0,
@@ -81,6 +83,7 @@ export function applyDraftSettings(
 ): PendingChatDraft {
   return {
     ...draft,
+    ...(change.speed !== undefined ? { speed: change.speed ?? undefined } : {}),
     ...(change.model !== undefined ? { model: change.model ?? undefined } : {}),
     ...(change.reasoningEffort !== undefined
       ? { reasoningEffort: change.reasoningEffort ?? undefined }

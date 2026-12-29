@@ -68,7 +68,7 @@ export class ProviderRegistry {
   private readonly now: () => Date;
   private readonly cache = new Map<ChatSessionProvider, ProviderCatalogSnapshot>();
   private readonly inFlight = new Map<ChatSessionProvider, Promise<ProviderCatalogSnapshot>>();
-  private readonly accountCache = new Map<string, { at: number; ids: string[] }>();
+  private readonly accountCache = new Map<string, { at: number; ids: string[]; models?: ModelDescriptor[] }>();
   private readonly activeControllers = new Set<AbortController>();
   private readonly sources = new Map<string, string>();
   private disposed = false;
@@ -333,6 +333,16 @@ export class ProviderRegistry {
     }
   }
 
+  async supportsSpeed(provider: ChatSessionProvider, model: string, speed: string,
+    account?: ProviderAccountLaunchOverride): Promise<boolean> {
+    let models = (await this.discoverProvider(provider)).models;
+    if (account?.kind === "isolated") {
+      await this.modelsWithout(provider, account, model);
+      models = this.accountCache.get(`${provider}:${account.accountId}`)?.models ?? [];
+    }
+    return models.some(m => m.id === model && m.speeds?.some(s => s.id === speed));
+  }
+
   /**
    * The models `account` offers, when it lacks `model` although the CLI's default login has it; null
    * otherwise. A model the default list does not name, or a list that cannot be read, is left to the
@@ -362,7 +372,7 @@ export class ProviderRegistry {
           account,
         });
         const models = applyConfiguredModels(provider, result.models, config.providers?.[provider]);
-        listed = { at: this.now().getTime(), ids: catalogIds(provider, models) };
+        listed = { at: this.now().getTime(), ids: catalogIds(provider, models), models };
         this.accountCache.set(key, listed);
       } catch {
         // Remembered for a short while, so a listing that times out does not delay every turn.
