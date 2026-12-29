@@ -142,14 +142,38 @@ export class AgentToolsService {
 
   /** Removes a chat the daemon is done with from the lists, as the archive tool does. */
   async archiveChat(sessionId: string, revision?: number): Promise<void> {
+    return this.changeArchive(sessionId, () => this.archiveLive(sessionId, revision));
+  }
+
+  private async changeArchive<T>(id: string, change: () => Promise<T>): Promise<T> {
+    if (this.archiving.has(id)) throw new Error("Archive in progress");
+    this.archiving.add(id);
+    try {
+      return await change();
+    } finally {
+      this.archiving.delete(id);
+    }
+  }
+
+  private async archiveLive(sessionId: string, revision?: number): Promise<void> {
+    const wasArchived = this.chat!.isArchived(sessionId);
     if (revision === undefined) {
       this.revoke(sessionId);
       await this.chat!.archiveSession(sessionId);
     } else {
       await this.chat!.archiveSession(sessionId, { revision, revoke: () => this.revoke(sessionId) });
     }
-    await this.options.workspaces.archiveSession(sessionId);
-    await this.notifications?.archived(sessionId);
+    let imported = false;
+    try {
+      imported = !!await this.options.workspaces.archiveSession(sessionId);
+      await this.notifications?.archived(sessionId);
+    } catch (error) {
+      if (!wasArchived) {
+        if (imported) await this.options.workspaces.unarchiveSession(sessionId);
+        await this.chat!.unarchiveSession(sessionId);
+      }
+      throw error;
+    }
     void this.flush();
   }
 
@@ -170,28 +194,37 @@ export class AgentToolsService {
     sessionId: string,
     archived: boolean,
   ): Promise<ImportedSessionRecord | null> {
+    return this.changeArchive(sessionId, () => this.changeImported(sessionId, archived));
+  }
+
+  private async changeImported(sessionId: string, archived: boolean): Promise<ImportedSessionRecord | null> {
     const chat = this.chat!;
     if (!archived) {
       const restored = await this.options.workspaces.unarchiveSession(sessionId);
       if (restored) await chat.unarchiveSession(sessionId);
       return restored;
     }
-    this.archiving.add(sessionId);
+    const release = chat.beginArchive(sessionId);
     try {
       // Cancel any running turn before archiving so an agent cannot keep running out of sight.
-      await chat.cancelTurn(sessionId).catch(() => undefined);
+      await chat.stopForArchive(sessionId);
       const record = await this.options.workspaces.archiveSession(sessionId);
       if (record) {
+        try {
+          // Also a turn that started before the archive was saved.
+          await chat.stopForArchive(sessionId);
+          await this.notifications?.archived(sessionId);
+        } catch (error) {
+          await this.options.workspaces.unarchiveSession(sessionId);
+          throw error;
+        }
         this.options.terminals.closeChat(sessionId);
-        // Also a turn that started before the archive was saved.
-        await chat.cancelTurn(sessionId).catch(() => undefined);
         this.revoke(sessionId);
-        await this.notifications?.archived(sessionId);
         void this.flush();
       }
       return record;
     } finally {
-      this.archiving.delete(sessionId);
+      release();
     }
   }
 

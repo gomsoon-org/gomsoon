@@ -1747,12 +1747,14 @@ export const RemoteClientFrameSchema = z.discriminatedUnion("type", [
     inviteToken: z.string().min(1).max(256),
     deviceName: z.string().trim().min(1).max(128),
     pagedSessions: z.boolean().optional(),
+    chatPatches: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("device_auth"),
     deviceToken: z.string().min(1).max(256),
     /** This client asks for the rest of a long session list itself, so the first part can be short. */
     pagedSessions: z.boolean().optional(),
+    chatPatches: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("rpc_request"),
@@ -1876,3 +1878,4 @@ export type UsageSnapshot = z.infer<typeof UsageSnapshotSchema>;
 export * from "./search.js";
 export * from "./agent-catalog.js";
 export * from "./cli-updates.js";
+export { ChatFrameWriter, ChatFrameReader } from "./chat-frames.js";

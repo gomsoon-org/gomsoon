@@ -2,7 +2,7 @@ import { mkdirSync, renameSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { CreateChatSessionRequestSchema, DaemonConfigSchema } from "@gomsoon/protocol";
 import { ChatRuntimeManager } from "./chat-runtime.js";
 
@@ -385,4 +385,45 @@ it("protects files tracked by a repository above the chat directory", async () =
   expect(await runtime.deletionFolder(id)).toBeNull();
   expect(await runtime.deleteSession(id, true)).toBe("protected");
   expect(await readFile(join(cwd, "ran"), "utf8")).toContain(cwd);
+});
+
+it("keeps a chat visible across restart when the archive stop hook fails", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const sending = runtime.sendTurn(id, turn);
+  runtime["activeTurns"].get(id)!.cancelHook = () => { throw new Error("could not stop"); };
+  await expect(runtime.archiveSession(id)).rejects.toThrow();
+  await sending;
+  expect(runtime.isArchived(id)).toBe(false);
+  await runtime.dispose();
+  await start();
+  expect(runtime.peekSession(id)).toBeTruthy();
+  expect(runtime.isArchived(id)).toBe(false);
+});
+
+it("rejects sends while the imported archive index is being saved", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const release = runtime.beginArchive(id);
+  try {
+    expect(runtime.isArchived(id)).toBe(false);
+    await expect(runtime.sendTurn(id, turn)).rejects.toThrow(/archived/i);
+  } finally { release(); }
+  expect(runtime.isBusy(id)).toBe(false);
+});
+
+it("releases the archive guard when the provider never acknowledges cancellation", async () => {
+  await setup();
+  const { sessionId: id } = await runtime.createSession(request);
+  const sending = runtime.sendTurn(id, turn);
+  runtime["activeTurns"].get(id)!.cancelHook = () => new Promise(() => {});
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const failed = expect(runtime.archiveSession(id)).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(7000);
+    await failed;
+  } finally { vi.useRealTimers(); }
+  await sending;
+  expect(runtime.isArchived(id)).toBe(false);
+  expect(runtime.isBusy(id)).toBe(false);
 });

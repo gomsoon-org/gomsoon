@@ -292,3 +292,13 @@ it("stops the running parent first and then its children together", async () => 
     expect((await archive).status).toBe(200);
   } finally { service.close(); }
 });
+
+it("rolls back a single archive if saving the release schedule fails", async () => {
+  const h = setup();
+  h.scheduleRelease.mockRejectedValueOnce(new Error("Disk full"));
+  try {
+    const result = await h.service.handle("/api/archive/chat", { sessionId: "root" });
+    expect(result).toMatchObject({ status: 409, body: { message: "Disk full" } });
+    expect(h.rows.get("root")!.archivedAt).toBeFalsy();
+  } finally { h.service.close(); }
+});

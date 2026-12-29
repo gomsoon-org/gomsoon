@@ -34,6 +34,7 @@ it("opens the requested project without approving a pending claim", async () => 
   vi.stubGlobal("gomsoonDesktop", { team: { call, onUpdate: () => () => {} } });
   HTMLDialogElement.prototype.showModal = vi.fn();
   HTMLDialogElement.prototype.close = vi.fn();
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
   const previous = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
   const scroll = vi.fn();
   Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
@@ -45,13 +46,15 @@ it("opens the requested project without approving a pending claim", async () => 
   const root = createRoot(host);
   try {
     await act(async () => root.render(<View />));
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    expect(scroll).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersToNextFrame());
     expect(scroll).toHaveBeenCalledWith({ block: "center" });
     expect(host.textContent).toContain("Approve Guest");
     expect(host.querySelector("input[type=checkbox]:checked")).toBeNull();
     expect(call.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ action: "approve" }));
   } finally {
     act(() => root.unmount());
+    vi.useRealTimers();
     if (previous) Object.defineProperty(Element.prototype, "scrollIntoView", previous);
     else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     vi.unstubAllGlobals();

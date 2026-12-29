@@ -292,3 +292,14 @@ it.each(["[Handoff] Task", "Old chat - 2", "archived"])("detaches only the verif
     runtimes.pop();
   }
 });
+
+it("allows retry after a restore write fails", async () => {
+  await seed("chat-old");
+  const runtime = await boot();
+  vi.spyOn(runtime as unknown as { persistSession: () => Promise<void> }, "persistSession")
+    .mockRejectedValueOnce(new Error("Disk full"));
+  await expect(runtime.unarchiveSession("chat-old")).rejects.toThrow("Disk full");
+  expect(runtime.isArchived("chat-old")).toBe(true);
+  await runtime.unarchiveSession("chat-old");
+  expect((await saved("chat-old")).archivedAt).toBeFalsy();
+});

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { archiveTree, previewArchiveTree, undoArchiveTree, type ArchiveTreePreview } from "../api";
 import { archiveChat, previewRemoval, removeProject, restoreArchivedChat, type RemovalPreview } from "../api";
 import { CloseIcon } from "../sidebar/SidebarIcons";
@@ -58,6 +58,45 @@ export function ArchiveDialog({ action, busy, close, confirm }: {
 
 type Archived = { id: string; group?: { token: string; chats: number } };
 
+type UndoEntry = Archived & { name: string; until: number };
+
+function UndoRow({ entry, dismiss, restore }: {
+  entry: UndoEntry;
+  dismiss: (entry: UndoEntry) => void;
+  restore: (entry: UndoEntry) => Promise<void>;
+}) {
+  const [pending, setPending] = useState(false);
+  const [seconds, setSeconds] = useState(10);
+  useEffect(() => {
+    const tick = () => {
+      const left = Math.ceil((entry.until - Date.now()) / 1000);
+      if (left <= 0) dismiss(entry);
+      else setSeconds(left);
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [entry, dismiss]);
+
+  return (
+    <div className="gm-archive-notice" role="status">
+      <span>{entry.group ? `${entry.group.chats} chats archived` : "Chat archived"} · {entry.name}</span>
+      <button type="button" disabled={pending} aria-label={`Undo archive of ${entry.name}`}
+        onClick={() => {
+          if (Date.now() >= entry.until) return;
+          setPending(true);
+          void restore(entry).finally(() => setPending(false));
+        }}>
+        Undo <span aria-hidden="true">{seconds}s</span>
+      </button>
+      <button type="button" aria-label={`Dismiss archive notification for ${entry.name}`} title="Dismiss"
+        onMouseDown={event => event.preventDefault()} onClick={() => dismiss(entry)}>
+        <CloseIcon size={16} />
+      </button>
+    </div>
+  );
+}
+
 type Outcome = Confirmation | Archived | "handled" | null;
 
 export function useArchiveActions({ reload, title, family }: {
@@ -69,27 +108,20 @@ export function useArchiveActions({ reload, title, family }: {
   const [action, setAction] = useState<Confirmation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [undo, setUndo] = useState<Archived & { until: number } | null>(null);
-  const [seconds, setSeconds] = useState(10);
+  const [undos, setUndos] = useState<UndoEntry[]>([]);
+  const dismiss = useCallback((entry: UndoEntry) => {
+    setUndos(prev => prev.filter(item => item !== entry));
+  }, []);
+  const forget = (id: string) => setUndos(prev => prev.filter(item => item.id !== id));
   const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
   const generation = useRef(0);
   const asking = useRef(action);
   asking.current = action;
 
-  useEffect(() => {
-    if (!undo) return;
-    const timer = window.setInterval(() => {
-      const left = Math.ceil((undo.until - Date.now()) / 1000);
-      if (left <= 0) setUndo(null);
-      else setSeconds(left);
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [undo]);
-
   function reset() {
     generation.current++;
     setAction(null);
-    setUndo(null);
+    setUndos([]);
     setBusy(false);
     setError("");
     setLeaving(new Set());
@@ -129,8 +161,8 @@ export function useArchiveActions({ reload, title, family }: {
         return;
       }
       if (next) {
-        setSeconds(10);
-        setUndo({ ...next, until: Date.now() + 10_000 });
+        const entry = { ...next, name: title(next.id), until: Date.now() + 10_000 };
+        setUndos(prev => [entry, ...prev.filter(item => item.id !== entry.id)]);
       }
       await reload();
     } catch (err) {
@@ -188,40 +220,42 @@ export function useArchiveActions({ reload, title, family }: {
     });
   }
 
-  function restore({ id, group }: Archived) {
-    return run(async () => {
-      if (group) await undoArchiveTree(group.token);
-      else await restoreArchivedChat(id);
-      setUndo(prev => prev?.id === id ? null : prev);
-      return null;
-    });
+  async function restore(entry: UndoEntry) {
+    const current = generation.current;
+    setError("");
+    try {
+      if (entry.group) await undoArchiveTree(entry.group.token);
+      else await restoreArchivedChat(entry.id);
+      if (current !== generation.current) return;
+      dismiss(entry);
+    } catch (err) {
+      if (current !== generation.current) return;
+      setError(err instanceof Error ? err.message : "Could not restore this chat.");
+    }
+    void reload();
   }
 
   function preview(name: string, ids: string[]) {
     return run(async () => ({ kind: "project", name, ids, preview: await previewRemoval(ids) }));
   }
 
-  const notice = error ? (
-    <div className="gm-archive-notice" role="alert">
-      <span>{error}</span>
-      <button type="button" onClick={() => setError("")}>Dismiss</button>
+  const notice = error || undos.length ? (
+    <div className="gm-archive-notices">
+      {error && (
+        <div className="gm-archive-notice" role="alert">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError("")}>Dismiss</button>
+        </div>
+      )}
+      {undos.map(entry => (
+        <UndoRow key={entry.id} entry={entry} dismiss={dismiss} restore={restore} />
+      ))}
     </div>
-  ) : undo && (
-    <div className="gm-archive-notice" role="status">
-      <span>{undo.group ? `${undo.group.chats} chats archived` : "Chat archived"}</span>
-      <button type="button" disabled={busy} onClick={() => Date.now() < undo.until && restore(undo)}>
-        Undo <span aria-hidden="true">{seconds}s</span>
-      </button>
-      <button type="button" aria-label="Dismiss archive notification" title="Dismiss"
-        onMouseDown={event => event.preventDefault()} onClick={() => setUndo(null)}>
-        <CloseIcon size={16} />
-      </button>
-    </div>
-  );
+  ) : null;
 
   const dialogs = action && (
     <ArchiveDialog action={action} busy={busy} close={() => setAction(null)}
       confirm={() => void confirm(action)} />
   );
-  return { startArchive, archive, leave, leaving, restore, preview, dialogs, notice, reset, forget: (id: string) => setUndo(prev => prev?.id === id ? null : prev) };
+  return { startArchive, archive, leave, leaving, restore, preview, dialogs, notice, reset, forget };
 }

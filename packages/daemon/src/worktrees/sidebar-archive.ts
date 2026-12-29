@@ -272,7 +272,21 @@ export class SidebarArchive {
     if (this.agents.isAwaiting(id)) await this.agents.stopWaiting(id);
     if (live) await this.agents.archiveChat(id);
     else await this.agents.setImportedArchived(id, true);
-    if (delay) await this.delayRelease(session.workspaceId, id);
+    if (delay) {
+      try {
+        await this.delayRelease(session.workspaceId, id);
+      } catch (error) {
+        try {
+          // No release was installed. Leave any earlier timer and checkout alone.
+          if (imported) await this.agents.setImportedArchived(id, false);
+          else await this.runtime.unarchiveSession(id);
+        } catch (restoreError) {
+          throw new WorktreeRequestError(409,
+            `${String(error)} Could not restore the chat: ${String(restoreError)}. Retry from Archived.`);
+        }
+        throw error;
+      }
+    }
   }
 
   private async delayRelease(workspaceId: string, id: string) {
