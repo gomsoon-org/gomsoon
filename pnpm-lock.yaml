@@ -258,6 +258,9 @@ importers:
       '@capacitor/core':
         specifier: ^7.2.0
         version: 7.6.11
+      '@capacitor/ios':
+        specifier: 7.6.11
+        version: 7.6.11(@capacitor/core@7.6.11)
     devDependencies:
       '@capacitor/cli':
         specifier: ^7.2.0
@@ -674,6 +677,11 @@ packages:
 
   '@capacitor/core@7.6.11':
     resolution: {integrity: sha512-A5nsGGrbne4G067p67H+wT0Nu46kIuWC8vMm0fButl8R7ia7x+j+pwAjEVfkz7ilPu6C0Ab3gwNhLIWp0kLXfQ==}
+
+  '@capacitor/ios@7.6.11':
+    resolution: {integrity: sha512-VAXzFv5PtvRHLblVaLr2uQnPKEd/YPxsmy/jgDpCld6N0OLY9NhBGT9V1IxQxqUjT54DvyhKuKzz/1shtEoRXQ==}
+    peerDependencies:
+      '@capacitor/core': ^7.6.0
 
   '@capsizecss/unpack@4.0.1':
     resolution: {integrity: sha512-CuNiSqg7+e1cO/GjffyMOm5Tt2jUF9CWHHnvQ/UkqvtkGfHdgwEC0wpmq7fkN3gxwpRnrAN0WzO3vREKmNolMQ==}
@@ -4795,6 +4803,10 @@ snapshots:
   '@capacitor/core@7.6.11':
     dependencies:
       tslib: 2.9.1
+
+  '@capacitor/ios@7.6.11(@capacitor/core@7.6.11)':
+    dependencies:
+      '@capacitor/core': 7.6.11
 
   '@capsizecss/unpack@4.0.1':
     dependencies:

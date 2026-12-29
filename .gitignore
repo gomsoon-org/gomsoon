@@ -13,7 +13,6 @@ coverage/
 .env
 .env.*
 !.env.example
-packages/mobile/ios/
 packages/relay/deploy/secrets/
 .astro/
 .wrangler/

@@ -1,0 +1,28 @@
+PODS:
+  - Capacitor (7.6.11):
+    - CapacitorCordova
+  - CapacitorApp (7.1.2):
+    - Capacitor
+  - CapacitorCordova (7.6.11)
+
+DEPENDENCIES:
+  - "Capacitor (from `../../../../node_modules/.pnpm/@capacitor+ios@7.6.11_@capacitor+core@7.6.11/node_modules/@capacitor/ios`)"
+  - "CapacitorApp (from `../../../../node_modules/.pnpm/@capacitor+app@7.1.2_@capacitor+core@7.6.11/node_modules/@capacitor/app`)"
+  - "CapacitorCordova (from `../../../../node_modules/.pnpm/@capacitor+ios@7.6.11_@capacitor+core@7.6.11/node_modules/@capacitor/ios`)"
+
+EXTERNAL SOURCES:
+  Capacitor:
+    :path: "../../../../node_modules/.pnpm/@capacitor+ios@7.6.11_@capacitor+core@7.6.11/node_modules/@capacitor/ios"
+  CapacitorApp:
+    :path: "../../../../node_modules/.pnpm/@capacitor+app@7.1.2_@capacitor+core@7.6.11/node_modules/@capacitor/app"
+  CapacitorCordova:
+    :path: "../../../../node_modules/.pnpm/@capacitor+ios@7.6.11_@capacitor+core@7.6.11/node_modules/@capacitor/ios"
+
+SPEC CHECKSUMS:
+  Capacitor: 250655b65c8096215ac00b830c54cfb191c6d863
+  CapacitorApp: f01a913211780e0718dae9750442c3e23f96e106
+  CapacitorCordova: 80bf3c6082e7a03b1dbbef63ffe2b33534a07581
+
+PODFILE CHECKSUM: 35c55516c476da8f506c757dbbc173d07370b53a
+
+COCOAPODS: 1.17.0
