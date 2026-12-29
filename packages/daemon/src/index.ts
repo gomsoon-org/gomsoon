@@ -2466,6 +2466,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (!current || current.updatedAt !== account.updatedAt || current.status !== account.status) {
         return;
       }
+      if (account.provider === "codex" && account.status === "cooldown" && next.status === "ready") {
+        await accountManager.resetCooldown(account.provider, account.id, account);
+        return;
+      }
       const activeCooldown =
         next.status === "ready" &&
         current.cooldownUntil !== null &&
