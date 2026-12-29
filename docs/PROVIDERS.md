@@ -16,9 +16,14 @@ Manual compaction needs a context reading, an idle chat and the original session
 | fx | Model-specific ACP selector | Advertised compact command | Fast lanes |
 | OpenCode | Model-specific ACP variants | Native command unless shadowed on version 1 | Side threads |
 | Hoplite | ACP reasoning selector | Thread extension and run status | Cloud sandbox previews |
+| Pi | RPC model thinking levels, checked with get_state | RPC compact | Session tree navigation |
 | Muse Code | MSP tiers and turn options | Session compact and completion event | Media generation |
 | Oh My Pi | ACP model and thinking selectors | Advertised compact command | Hash edits, plan confirmation and steering |
 | User-registered ACP agents | Writable ACP options | Unverified slash commands stay unavailable | Agent-specific extensions |
+
+## Pi
+
+[Pi RPC](https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/docs/rpc.md) was tested with 1.12.0. Install `@earendil-works/pi-coding-agent` and run `pi` on the host to configure credentials. The picker lists configured models by name and stores provider/model IDs. Pi uses its host login, without account switching. Ask first uses a tool-call extension on every launch. Host extensions are trusted code, not sandboxed by this check. Interactive text and selection dialogs are cancelled. Use the host for those workflows. Unattended runs cannot grant tool requests. See [#101](https://github.com/gomsoon-org/gomsoon/issues/101) for Oh My Pi.
 
 ## Oh My Pi
 

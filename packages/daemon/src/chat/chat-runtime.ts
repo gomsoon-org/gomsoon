@@ -97,6 +97,7 @@ import {
   type TurnRouterOptions,
 } from "../accounts/index.js";
 import { AgyQuotaError, AgyQuotaGate, runAntigravityTurn } from "./antigravity-turn.js";
+import { runPiTurn } from "../providers/pi.js";
 import { runMuseTurn } from "../providers/muse.js";
 import {
   MISTRAL_VIBE_ID,
@@ -151,6 +152,7 @@ import {
   codexInput,
   directoryArgs,
   imageArgs,
+  imageBlocks,
   toChatAttachment,
   turnAttachments,
   withAttachedFiles,
@@ -5923,8 +5925,14 @@ export class ChatRuntimeManager {
       });
       if (!launch || launch.provider !== provider) throw new ChatProviderUnavailableError(provider);
       if (this.disposed || run.cancelled) return;
-      if (launch.protocolParams?.transport === "msp" && provider === "muse") {
-        const turn = runMuseTurn({ ...launch, env: withSessionEnv(withToolToken(launch.env, null), state) }, {
+      const pi = launch.protocolParams?.transport === "pi-rpc" && provider === "pi";
+      if (pi || (launch.protocolParams?.transport === "msp" && provider === "muse")) {
+        const runNative = pi ? runPiTurn : runMuseTurn;
+        const images = pi && run.attachments?.images.length
+          ? await imageBlocks(run.attachments.images)
+          : undefined;
+        const turn = runNative({ ...launch, env: withSessionEnv(withToolToken(launch.env, null), state) }, {
+          ...(images ? { images } : {}),
           compact: run.compact ? () => { run.compacted = true; } : undefined,
           usage: (used, size) => {
             const usage = acpUsage({ used, size }, false, true);

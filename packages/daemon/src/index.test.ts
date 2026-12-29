@@ -577,7 +577,8 @@ describe("@gomsoon/daemon", () => {
     const { providers } = JSON.parse(providersRaw) as {
       providers: ProviderCatalogSnapshot[];
     };
-    expect(providers).toHaveLength(9);
+    expect(providers).toHaveLength(10);
+    expect(providers.filter(p => p.provider === "pi")).toHaveLength(1);
     expect(providers.filter(p => p.provider === "muse")).toHaveLength(1);
     expect(providers.filter(p => p.provider === "mistral-vibe")).toHaveLength(1);
     expect(providers.filter(p => p.provider === "copilot")).toHaveLength(1);
