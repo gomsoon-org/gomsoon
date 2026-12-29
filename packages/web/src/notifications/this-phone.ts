@@ -1,6 +1,6 @@
 import { hasAndroidPlugin } from "../lib/phone-platform";
 /** The notifications of the phone this page runs on, or null anywhere else. */
-import { registerPlugin } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { useSyncExternalStore } from "react";
 import {
   requestPhoneNotifications,
@@ -31,6 +31,7 @@ function start(): PhoneNotifications {
     void phone.hostChanged(next).catch(() => undefined);
   });
   subscribeRemoteConnectionStatus((connected) => {
+    if (!connected) phone.disconnected();
     if (connected && host) void phone.connected(host);
   });
   // The user may be back from Android's settings.
@@ -40,7 +41,9 @@ function start(): PhoneNotifications {
   return phone;
 }
 
-export const thisPhone: PhoneNotifications | null = hasAndroidPlugin("Push") ? start() : null;
+export const thisPhone: PhoneNotifications | null = (
+  hasAndroidPlugin("Push") || (Capacitor.getPlatform() === "ios" && Capacitor.isPluginAvailable("Push"))
+) ? start() : null;
 
 export function usePhoneNotifications(phone: PhoneNotifications) {
   return useSyncExternalStore(phone.subscribe, phone.state);

@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 /** The settings page for what this phone notifies about. A switch applies as soon as it is flipped. */
 import { useEffect, useState } from "react";
 import { NotificationRows, type NotificationRow } from "./NotificationRows";
@@ -37,6 +38,7 @@ export function PhoneNotificationSettings({
     }
   };
 
+  const system = Capacitor.getPlatform() === "ios" ? "iOS" : "Android";
   const blocked = permission === "denied";
   const loading = available && !preferences && !error;
   return (
@@ -48,9 +50,9 @@ export function PhoneNotificationSettings({
       ) : (
         blocked && (
           <div className="gm-banner error" role="alert">
-            <span>Android does not let Gomsoon send notifications.</span>
+            <span>{system} does not let Gomsoon send notifications.</span>
             <button type="button" className="gm-ghost-btn" onClick={() => void phone.openSettings()}>
-              Open Android settings
+              Open {system} settings
             </button>
           </div>
         )

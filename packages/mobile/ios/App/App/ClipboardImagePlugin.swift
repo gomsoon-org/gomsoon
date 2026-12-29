@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 final class PhoneBridgeViewController: CAPBridgeViewController {
     override func capacitorDidLoad() {
+        bridge?.registerPluginInstance(PushPlugin())
         bridge?.registerPluginInstance(ClipboardImagePlugin())
     }
 }
