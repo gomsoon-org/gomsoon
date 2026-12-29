@@ -494,18 +494,22 @@ export function useDaemonSidebarSync(
     setReconnectToken((t) => t + 1);
   }, []);
 
-  return {
+  const dismissError = useCallback(() => setErrorMessage(null), []);
+  const isPinned = useCallback((id: string) => pinnedSet.has(id), [pinnedSet]);
+
+  // The same object until something in it changes, so that the sidebar is not drawn for nothing.
+  return useMemo(() => ({
     connectionStatus,
     isSaving,
     errorMessage,
-    dismissError: () => setErrorMessage(null),
+    dismissError,
     sidebarState,
     catalog: mergedCatalog,
     projected,
     selectedWorkspaceId,
     selectWorkspace,
     togglePin,
-    isPinned: (id) => pinnedSet.has(id),
+    isPinned,
     setWorkspaceSort,
     toggleVisibility,
     reorderProjects,
@@ -515,5 +519,10 @@ export function useDaemonSidebarSync(
     applyExternalSidebarState,
     reconnect,
     announcement,
-  };
+  }), [
+    connectionStatus, isSaving, errorMessage, dismissError, sidebarState, mergedCatalog, projected,
+    selectedWorkspaceId, selectWorkspace, togglePin, isPinned, setWorkspaceSort, toggleVisibility,
+    reorderProjects, reorderPinned, reorderProjectWorkspaces, loadSampleCatalog,
+    applyExternalSidebarState, reconnect, announcement,
+  ]);
 }

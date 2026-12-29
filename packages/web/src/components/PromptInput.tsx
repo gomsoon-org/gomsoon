@@ -4,6 +4,8 @@ import type { ChatSessionProvider, PromptSuggestion } from "@gomsoon/protocol";
 import { isNativeMobileRuntime, promptSuggestions, type SuggestionTarget } from "../api";
 import { activeToken, chooseItem, draftText, editDraft, type PromptDraft } from "./prompt-choices";
 
+const SIZES_ITSELF = typeof CSS !== "undefined" && !!CSS.supports?.("field-sizing", "content");
+
 interface Props {
   sessionId: string;
   suggestionTarget?: SuggestionTarget;
@@ -69,15 +71,26 @@ export function PromptInput({ sessionId, suggestionTarget, wsConnected = true, p
     return () => { ignore = true; clearTimeout(timer); };
   }, [key, provider, kind, search, wsConnected]);
 
+  // React also writes the text into the element's children with every key, and then the browser works
+  // out the styles of the whole app again. Nothing reads that copy, so it is not written.
+  useLayoutEffect(() => {
+    const el = textareaRef.current!;
+    Object.defineProperty(el, "defaultValue", { configurable: true, get: () => el.value, set: () => undefined });
+  }, [textareaRef]);
+
   useLayoutEffect(() => {
     const el = textareaRef.current!;
     const resize = () => {
-      el.style.height = "auto";
+      // Measuring lays out the whole chat again, so text is left to the browser where it can.
+      if (SIZES_ITSELF && el.value) return;
+      if (SIZES_ITSELF) el.style.setProperty("field-sizing", "fixed");
+      else el.style.height = "auto";
       if (!el.value) {
         el.placeholder = `${placeholder} (${shortcutHint})`;
         if (el.scrollHeight > el.clientHeight) el.placeholder = placeholder;
       }
-      el.style.height = el.scrollHeight + "px";
+      if (SIZES_ITSELF) el.style.removeProperty("field-sizing");
+      else el.style.height = el.scrollHeight + "px";
     };
     resize();
     if (restore.current !== null) {

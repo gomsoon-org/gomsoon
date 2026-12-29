@@ -112,7 +112,9 @@ import { useTeam } from "./team/SharePanel";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
 import { batchEvents } from "./lib/event-batch";
+import { useLatestHandlers } from "./lib/latest-handlers";
 import { latestLoad } from "./lib/latest-load";
+import type { MoveChat } from "./sidebar/ChatDestinations";
 import { withDescendants } from "./sidebar/nestChats";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
 import {
@@ -137,6 +139,7 @@ import { MenuIcon } from "./sidebar/SidebarIcons";
 import { useDaemonSidebarSync } from "./sidebar/useDaemonSidebarSync";
 import {
   applyChatWsEvent,
+  listedChats,
   type ChatWsEvent,
   mergeNewerSessionSnapshot,
   type ClientChatSessionState,
@@ -482,9 +485,11 @@ export function App() {
     return thisPhone ? items.map((item) => forPhone(item.section, item)) : items;
   }, []);
 
+  const listedRef = useRef<ReturnType<typeof listedChats>>({});
+  const listed = listedRef.current = listedChats(listedRef.current, chatSessionsMap);
   const unifiedSessions = useMemo(
-    () => mergeSidebarSessions(importedSessions, Object.values(chatSessionsMap)),
-    [importedSessions, chatSessionsMap],
+    () => mergeSidebarSessions(importedSessions, Object.values(listed)),
+    [importedSessions, listed],
   );
 
   const importedCatalog = useMemo<SidebarCatalog>(() => {
@@ -499,11 +504,11 @@ export function App() {
       parentId: session.parentId,
       status: sidebarStatus(session),
       archived: archives.leaving.has(session.id),
-      createdAt: chatSessionsMap[session.id]?.createdAt ?? session.updatedAt,
+      createdAt: listed[session.id]?.createdAt ?? session.updatedAt,
       updatedAt: session.updatedAt,
     }));
     const activeIds = new Set(activeEntries.map((entry) => entry.id));
-    const archivedChats = Object.values(chatSessionsMap)
+    const archivedChats = Object.values(listed)
       .filter(session => session.archivedAt && !session.importedAt && !activeIds.has(session.sessionId))
       .map(session => ({
         id: session.sessionId,
@@ -536,7 +541,7 @@ export function App() {
       })),
       workspaces: [...activeEntries, ...archivedChats, ...archivedEntries],
     };
-  }, [workspaces, unifiedSessions, importedSessions, chatSessionsMap, archives.leaving]);
+  }, [workspaces, unifiedSessions, importedSessions, listed, archives.leaving]);
 
   const sidebarController = useDaemonSidebarSync(undefined, importedCatalog);
   const selectedSessionId = sidebarController.selectedWorkspaceId;
@@ -1824,85 +1829,95 @@ export function App() {
     }
   }
 
+  // Fixed handlers and memoized parts keep the sidebar as it is while a reply streams or is typed.
+  const sidebarActions = useLatestHandlers({
+    onProjectRevealed: () => setRevealProject(null),
+    onToggleArchive: () => setArchiveOpen(value => !value),
+    onSelectWorkspace: (_: string, row: HTMLButtonElement) => {
+      lastChatRow.current = row;
+      handleSelectWorkspace();
+    },
+    onOpenSettings: handleOpenSettings,
+    onOpenImport: openBulkImport,
+    onAddWorkspace: () => setAddWsOpen(true),
+    onMoveChat: (chat: Parameters<MoveChat>[0], target: Parameters<MoveChat>[1]) => {
+      if ("pin" in target) {
+        if (!sidebarController.isPinned(chat.id)) sidebarController.togglePin(chat.id);
+        return;
+      }
+      if ("create" in target) {
+        setPendingMove(chat.id);
+        setNewWsError(null);
+        setNewWsPath("");
+        setAddWsOpen(true);
+        return;
+      }
+      const pinned = sidebarController.isPinned(chat.id);
+      if (pinned && chat.projectId === target.projectId) {
+        sidebarController.togglePin(chat.id);
+        return;
+      }
+      const host = hostGenerationRef.current;
+      void moveChat(chat.id, target.projectId)
+        .then(() => {
+          if (host === hostGenerationRef.current && sidebarController.isPinned(chat.id)) {
+            sidebarController.togglePin(chat.id);
+          }
+        })
+        .catch(err => {
+          if (host === hostGenerationRef.current) {
+            setBanner({ kind: "error", text: `Move failed: ${err instanceof Error ? err.message : String(err)}` });
+            void loadStateFromHttp();
+          }
+        });
+    },
+    onNewChat: () => openPendingDraft(null),
+    onArchiveChat: archiveTask,
+    onDeleteChat: openDeletion,
+    onNewChatInProject: (projectId: string) => openPendingDraft(projectId),
+    onNewWorktreeChat: (id: string) => openPendingDraft(id, true),
+    onNewWorktree: worktrees.openNewWorktree,
+    onRemoveProject: archives.preview,
+    onRestoreWorkspace: handleRestoreSession,
+    onOpenWorkspaceAccountOrder:
+      activeRemoteHost === null && !nativeMobile ? handleOpenWorkspaceAccountOrder : undefined,
+    onOpenSchedules: handleOpenSchedules,
+    onCloseMobile: handleCloseMobile,
+  });
+  const searchKeys = comboLabel(overrides["app.doubleShift"]??"Double Shift")||comboLabel(overrides["app.commandCenter"]??"Mod+K");
+  const searchButton = useMemo(() => (
+    <button className="sb-destination us-open" onClick={openSearch}><SearchIcon size={16}/>Search<small>{searchKeys}</small></button>
+  ), [searchKeys]);
+  const toResume = resumeLater ? recoverable.length : 0;
+  const shownPlugin = activeView === "plugin" ? pluginScreen : null;
+  const pluginDestinations = useMemo(() => (
+    <>
+      {toResume > 0 && (
+        <button type="button" className="sb-destination" onClick={() => setResumeLater(false)}>
+          <span>Chats to resume ({toResume})</span>
+        </button>
+      )}
+      <PluginSidebarItems active={shownPlugin} onOpen={openPluginScreen} />
+    </>
+  ), [toResume, shownPlugin, openPluginScreen]);
   const sidebarNode = (
     <Sidebar
+      {...sidebarActions}
       revealProject={revealProject}
-      onProjectRevealed={() => setRevealProject(null)}
       controller={sidebarController}
-      onToggleArchive={() => setArchiveOpen(value => !value)}
       archivePanel={archiveOpen ? <ArchivedTasks rows={archiveRows} busy={restoring}
         error={archiveError} loading={archiveLoading || listPartial}
         retry={() => setArchiveRevision(n => n + 1)} back={() => setArchiveOpen(false)}
         open={id => { handleOpenRunChat(id); setMobileOpen(false); }}
         restore={handleRestoreSession} /> : undefined}
-      onSelectWorkspace={(_, row) => {
-        lastChatRow.current = row;
-        handleSelectWorkspace();
-      }}
-      onOpenSettings={handleOpenSettings}
-      onOpenImport={openBulkImport}
-      onAddWorkspace={() => setAddWsOpen(true)}
-      onMoveChat={(chat, target) => {
-        if ("pin" in target) {
-          if (!sidebarController.isPinned(chat.id)) sidebarController.togglePin(chat.id);
-          return;
-        }
-        if ("create" in target) {
-          setPendingMove(chat.id);
-          setNewWsError(null);
-          setNewWsPath("");
-          setAddWsOpen(true);
-          return;
-        }
-        const pinned = sidebarController.isPinned(chat.id);
-        if (pinned && chat.projectId === target.projectId) {
-          sidebarController.togglePin(chat.id);
-          return;
-        }
-        const host = hostGenerationRef.current;
-        void moveChat(chat.id, target.projectId)
-          .then(() => {
-            if (host === hostGenerationRef.current && sidebarController.isPinned(chat.id)) {
-              sidebarController.togglePin(chat.id);
-            }
-          })
-          .catch(err => {
-            if (host === hostGenerationRef.current) {
-              setBanner({ kind: "error", text: `Move failed: ${err instanceof Error ? err.message : String(err)}` });
-              void loadStateFromHttp();
-            }
-          });
-      }}
-      onNewChat={() => openPendingDraft(null)}
-      onArchiveChat={archiveTask}
-      onDeleteChat={openDeletion}
-      onNewChatInProject={(projectId) => openPendingDraft(projectId)}
       places={worktrees.places}
-      onNewWorktreeChat={(id) => openPendingDraft(id, true)}
-      onNewWorktree={worktrees.openNewWorktree}
-      onRemoveProject={archives.preview}
-      onRestoreWorkspace={handleRestoreSession}
-      onOpenWorkspaceAccountOrder={
-        activeRemoteHost === null && !nativeMobile ? handleOpenWorkspaceAccountOrder : undefined
-      }
       customOrderScopes={customOrderScopes}
-      searchButton={<button className="sb-destination us-open" onClick={openSearch}><SearchIcon size={16}/>Search<small>{comboLabel(overrides["app.doubleShift"]??"Double Shift")||comboLabel(overrides["app.commandCenter"]??"Mod+K")}</small></button>}
-      onOpenSchedules={handleOpenSchedules}
+      searchButton={searchButton}
       schedulesActive={activeView === "schedules"}
       pluginScreenActive={activeView === "plugin"}
       draftActive={activeView === "workspace" && draftSession !== null}
-      pluginDestinations={
-        <>
-          {resumeLater && recoverable.length > 0 && (
-            <button type="button" className="sb-destination" onClick={() => setResumeLater(false)}>
-              <span>Chats to resume ({recoverable.length})</span>
-            </button>
-          )}
-          <PluginSidebarItems active={activeView === "plugin" ? pluginScreen : null} onOpen={openPluginScreen} />
-        </>
-      }
+      pluginDestinations={pluginDestinations}
       mobileOpen={isMobileViewport && mobileOpen}
-      onCloseMobile={handleCloseMobile}
     />
   );
 

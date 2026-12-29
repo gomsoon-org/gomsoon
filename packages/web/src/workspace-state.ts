@@ -205,6 +205,30 @@ export interface UnifiedSidebarSession {
   parentId?: string;
 }
 
+const ROW_FIELDS = [
+  "sessionId", "workspaceId", "projectId", "parentSessionId", "provider", "title", "cwd", "status",
+  "sidebarOutcome", "pendingPermissions", "createdAt", "updatedAt", "importedAt", "archivedAt",
+] as const satisfies readonly (keyof ChatSessionState)[];
+
+export type ListedChat = Pick<ChatSessionState, (typeof ROW_FIELDS)[number]>;
+
+/**
+ * What the lists show of each chat. Returns `known` when nothing of that changed, as while a reply
+ * streams, so that the lists are not worked out again.
+ */
+export function listedChats(
+  known: Readonly<Record<string, ListedChat>>,
+  chats: Readonly<Record<string, ClientChatSessionState>>,
+): Readonly<Record<string, ListedChat>> {
+  const ids = Object.keys(chats);
+  const same = ids.length === Object.keys(known).length && ids.every((id) => {
+    const before = known[id];
+    const now = chats[id]!;
+    return before !== undefined && (before === now || ROW_FIELDS.every((field) => before[field] === now[field]));
+  });
+  return same ? known : chats;
+}
+
 export function sidebarStatus(session: Pick<UnifiedSidebarSession, "status" | "sidebarOutcome" | "pendingPermissionCount">): WorkspaceStatus {
   if (session.pendingPermissionCount || session.status === "waiting_permission") return "needs_input";
   if (session.status === "waiting_for_quota") return "waiting";
@@ -371,7 +395,7 @@ export function applyChatWsEvent(
 
 export function mergeSidebarSessions(
   importedSessions: readonly ImportedSessionRecord[],
-  liveSessions: readonly ChatSessionState[],
+  liveSessions: readonly ListedChat[],
 ): UnifiedSidebarSession[] {
   const byId = new Map<string, UnifiedSidebarSession>();
   const archivedIds = new Set<string>();

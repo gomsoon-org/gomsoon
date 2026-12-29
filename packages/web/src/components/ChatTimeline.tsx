@@ -601,6 +601,7 @@ export function ChatTimeline({
   const unansweredIn = (reply?: { visible: { id: string }[] }) =>
     reply?.visible.filter((part) => unanswered.has(part.id)).map((part) => part.id).join() ?? "";
   const canEditLast = editLastPrompt !== null;
+  const today = new Date().toDateString();
   const actionsRef = useRef({ editLastPrompt, revision: session.revision });
   actionsRef.current = { editLastPrompt, revision: session.revision };
   const editLast = useCallback(() => actionsRef.current.editLastPrompt?.(), []);
@@ -683,6 +684,7 @@ export function ChatTimeline({
                 movedFrom={moves.get(msg.id)?.from}
                 movedTo={moves.get(msg.id)?.to}
                 isStreaming={msg.streaming && !quotaWait}
+                today={today}
                 onRewind={canRewind ? askToRewind : undefined}
                 onEdit={index === lastIndex && !isRunning && canEditLast ? editLast : undefined}
                 notices={switchesByMessage.get(msg.id)}

@@ -31,6 +31,8 @@ interface TimelineMessageProps {
   onRewind?: (message: ChatMessage) => void;
   onEdit?: () => void;
   notices?: Notices;
+  /** Times of an earlier day also show the date, so a new day draws the messages again. */
+  today: string;
 }
 
 const NO_NOTICES: Notices = [];
