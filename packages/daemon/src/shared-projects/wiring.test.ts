@@ -98,6 +98,7 @@ const otherDaemon = {
 function computer(name: string, own: RunningDaemon["team"], env?: Record<string, string>) {
   const updates: SharedUpdate[] = [];
   const notified: string[] = [];
+  const targets: unknown[] = [];
   let destination: string | undefined;
   const through = page(net);
   const options: SharedOptions = {
@@ -107,7 +108,7 @@ function computer(name: string, own: RunningDaemon["team"], env?: Record<string,
     engine: async () => through.engine,
     daemon: own,
     tell: (update) => void updates.push(update),
-    notify: (title, body) => void notified.push(`${title}: ${body}`),
+    notify: (title, body, target) => { targets.push(target); notified.push(`${title}: ${body}`); },
     retryMs: 20,
   };
   const make = () => {
@@ -115,7 +116,7 @@ function computer(name: string, own: RunningDaemon["team"], env?: Record<string,
     sides.push(side);
     return { ...side, handle: (message: unknown) => side.handle(message, destination) };
   };
-  return { make, updates, notified, saveTo: (path: string | undefined) => { destination = path; } };
+  return { make, updates, notified, targets, saveTo: (path: string | undefined) => { destination = path; } };
 }
 
 let asked = 0;
@@ -298,6 +299,7 @@ describe("shared projects in the app", () => {
     } as const;
     const withdraw = ask(share, owning.member, question);
     expect(host.notified).toEqual([expect.stringContaining(origin)]);
+    expect(host.targets).toEqual([{ share, origin, run: "run-1" }]);
     expect(host.updates).toContainEqual({ type: "owner", share, message: question });
     // With the owner's connection open the page hears it from there, once.
     await value(side, { op: "owner.open", share });

@@ -28,6 +28,7 @@ afterEach(() => {
 });
 
 interface Launch {
+  failFirstLoad?: boolean;
   permission?: "allowed" | "denied";
   atLogin?: boolean;
   team?: "off";
@@ -71,13 +72,20 @@ async function launch(options: Launch = {}) {
     /** Everything the app told the page. */
     readonly sent: unknown[][] = [];
     readonly focus = vi.fn();
+    readonly show = vi.fn();
+    readonly restore = vi.fn();
+    isMinimized() { return false; }
+    remote = false;
     readonly webContents = {
       ipc: Object.assign(new EventEmitter(), {
         handle: (channel: string, handler: (event: unknown) => unknown) => void handlers.set(channel, handler),
       }),
       mainFrame: { url: "http://127.0.0.1:4100/" },
       setWindowOpenHandler: () => {},
-      executeJavaScript: async (script: string) => void this.scripts.push(script),
+      executeJavaScript: async (script: string) => {
+        this.scripts.push(script);
+        return this.remote;
+      },
       getURL: () => this.loaded.at(-1) ?? "",
       send: (...message: unknown[]) => void this.sent.push(message),
     };
@@ -85,7 +93,11 @@ async function launch(options: Launch = {}) {
       super();
       windows.push(this);
     }
-    async loadURL(url: string) { this.loaded.push(url); }
+    async loadURL(url: string) {
+      if (options.failFirstLoad && windows.length === 1) throw new Error("load failed");
+      this.loaded.push(url);
+    }
+    destroy() { this.close(); }
     isDestroyed() { return false; }
     close() { this.emit("closed"); }
   }
@@ -175,7 +187,7 @@ async function launch(options: Launch = {}) {
     updater, windows, powerMonitor, safeStorage, save, shown, open,
     daemonClosed: () => events.emit("closed"),
     update: (update: unknown) => events.emit("update", update),
-    notify: () => events.emit("notify", "Someone is waiting to join", "Sam asks to join a shared project."),
+    notify: (target?: unknown) => events.emit("notify", "Someone is waiting to join", "Sam asks to join a shared project.", target),
     menuTemplate: () => menuTemplate,
     /** The page turning the notification sound on or off. */
     setSound: (enabled: boolean) =>
@@ -456,6 +468,38 @@ describe("shared projects in the app", () => {
     app.windows[0]!.close();
     app.shown[0]!.click();
     await vi.waitFor(() => expect(app.windows).toHaveLength(2));
+  });
+
+  it("keeps the remote window intact on repeated approval clicks", async () => {
+    const app = await launch();
+    await app.ready();
+    const main = app.windows[0]!;
+    main.remote = true;
+    const target = { share: "s1", device: "d1", invite: "i1" };
+    app.notify(target);
+    app.notify(target);
+    await vi.waitFor(() => expect(app.shown).toHaveLength(2));
+    app.shown[0]!.click();
+    app.shown[1]!.click();
+    await vi.waitFor(() => expect(app.windows[1]?.sent).toEqual([
+      ["gomsoon:review", target], ["gomsoon:review", target],
+    ]));
+    expect(main.sent).toEqual([]);
+    expect(app.windows).toHaveLength(2);
+    expect(app.windows[1]!.focus).toHaveBeenCalledTimes(2);
+    app.windows[1]!.remote = true;
+    app.shown[0]!.click();
+    await vi.waitFor(() => expect(app.windows[2]?.sent).toEqual([["gomsoon:review", target]]));
+  });
+
+  it("recovers a click when the first window fails to load", async () => {
+    const app = await launch({ atLogin: true, failFirstLoad: true });
+    await app.ready();
+    const target = { share: "s1", device: "d1", invite: "i1" };
+    app.notify(target);
+    await vi.waitFor(() => expect(app.shown).toHaveLength(1));
+    app.shown[0]!.click();
+    await vi.waitFor(() => expect(app.windows[1]?.sent).toEqual([["gomsoon:review", target]]));
   });
 
   it("shows no team notification that macOS does not allow", async () => {

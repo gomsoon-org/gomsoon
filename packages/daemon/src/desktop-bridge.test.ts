@@ -145,7 +145,7 @@ describe("desktop-daemon Unix socket bridge", () => {
       client.shared.wake();
       client.shared.openLink("gomsoon://team/test");
       host.sharedUpdate(update);
-      host.sharedNotify("Join request", "Someone is waiting");
+      host.sharedNotify("Join request", "Someone is waiting", { share: "s1", device: "d1", invite: "i1" });
       const message = { op: "save", body: { path: "a.bin" }, savePath: "ignored" };
       expect(await client.shared.handle(message, "/tmp/chosen-📁.bin")).toEqual({ ok: true, value: { saved: true } });
       expect(shared.handle).toHaveBeenCalledWith(message, "/tmp/chosen-📁.bin");
@@ -153,7 +153,7 @@ describe("desktop-daemon Unix socket bridge", () => {
       expect(shared.openLink).toHaveBeenCalledWith("gomsoon://team/test");
       expect(updates).toHaveBeenCalledWith(update);
       expect(other).toHaveBeenCalledWith(update);
-      expect(notices).toHaveBeenCalledWith("Join request", "Someone is waiting");
+      expect(notices).toHaveBeenCalledWith("Join request", "Someone is waiting", { share: "s1", device: "d1", invite: "i1" });
 
       offUpdate();
       offNotify();
@@ -194,9 +194,12 @@ describe("desktop-daemon Unix socket bridge", () => {
       expect(await host.loginItem.read()).toBeUndefined();
 
       const sentNotifications: unknown[] = [];
+      let click: (() => void) | undefined;
+      const opened = vi.fn();
       let loginItemState = { openAtLogin: false, needsApproval: false };
       const client = await connectDesktopBridge(sock, {
-        sendNotification: async (n) => {
+        sendNotification: async (n, onClick) => {
+          click = onClick;
           sentNotifications.push(n);
           return { sent: true };
         },
@@ -220,9 +223,14 @@ describe("desktop-daemon Unix socket bridge", () => {
 
       // Notification forwarding
       expect(
-        await host.notificationSender.send({ id: "2", kind: "agent_message", title: "Done", body: "All set" }),
+        await host.notificationSender.send({ id: "2", kind: "agent_message", title: "Done", body: "All set" }, opened),
       ).toEqual({ sent: true });
       expect(sentNotifications).toHaveLength(1);
+      expect(opened).not.toHaveBeenCalled();
+      expect(click).toBeDefined();
+      click?.();
+      click?.();
+      await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
 
       // Login item forwarding
       expect(await host.loginItem.read()).toEqual({ openAtLogin: false, needsApproval: false });

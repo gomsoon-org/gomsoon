@@ -106,6 +106,8 @@ import { CommandCenterModal } from "./command-center/CommandCenterModal";
 import type { CommandCenterSessionSummary } from "./command-center/search";
 import { BulkImportDialog } from "./components/BulkImportDialog";
 import { selectPersonal } from "./team/state";
+import type { TeamApprovalTarget } from "@gomsoon/protocol";
+import { teamBridge } from "./team/client";
 import { useTeam } from "./team/SharePanel";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
@@ -622,10 +624,19 @@ export function App() {
     }
   }, [pendingDraft, workspaces]);
 
+  const [approval, setApproval] = useState<TeamApprovalTarget>();
+  useEffect(() => teamBridge()?.onReview?.((target) => {
+    if (getActiveRemoteHost()) return;
+    setCommandCenterOpen(false);
+    setMobileOpen(false);
+    setActiveView("workspace");
+    setApproval(target);
+  }), []);
   const team = useTeam(
     workspaces.filter(w => !w.archivedAt),
     workspaces.find(w => !w.archivedAt && w.id === ((pendingDraft?.workspaceId !== null ? draftWorkspace?.id : null) ?? selectedWorkspace?.id ?? activeCatalogWorkspace?.id)) ?? null,
     !nativeMobile && activeRemoteHost === null && activeView === "workspace",
+    approval,
   );
 
   const handleSelectWorkspace = useCallback(() => {
@@ -1644,6 +1655,8 @@ export function App() {
         // names those of the Mac it is paired with.
         if (getActiveRemoteHost() && !thisPhone) return;
         setMobileOpen(false);
+        setCommandCenterOpen(false);
+        setFind(null);
         if (target.type === "chat") {
           // Also reaches a chat that is archived or not listed yet.
           handleOpenRunChat(target.chatId);

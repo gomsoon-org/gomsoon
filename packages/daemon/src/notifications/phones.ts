@@ -363,18 +363,23 @@ export class Phones {
     };
     const outcomes = await Promise.all(
       phones.map(({ deviceId }) => {
+        const key = this.phones.get(deviceId)?.registration?.key;
         const sending: Sending = { deviceId, item: shownFrom(notification), seen: false };
         this.sending.add(sending);
         return this.enqueue(deviceId, async () => {
           if (sending.seen) return "stopped";
           const outcome = await this.deliver(deviceId, payload, {
-            wanted: () => !sending.seen,
+            wanted: () => {
+              const current = this.phones.get(deviceId);
+              return !sending.seen && !!current && current.registration?.key === key &&
+                wantsKind(current.preferences, kind);
+            },
             retries,
           });
           const phone = this.phones.get(deviceId);
           // An answer that got lost may still have reached the phone.
           const mayBeThere = outcome === "sent" || outcome === "unreachable" || sending.seen;
-          if (phone && kind !== "test" && mayBeThere) {
+          if (phone && phone.registration?.key === key && kind !== "test" && mayBeThere) {
             phone.shown = [...phone.shown, sending.item].slice(-MAX_SHOWN);
             this.saveShown();
           }
@@ -404,12 +409,17 @@ export class Phones {
           const phone = this.phones.get(deviceId);
           const ids = phone?.shown.filter((item) => isSeen(item, seen)).map((item) => item.id);
           if (!phone || !ids?.length) return;
-          phone.shown = phone.shown.filter((item) => !isSeen(item, seen));
-          this.saveShown();
-          if (deviceId === seenOn) return;
           for (let from = 0; from < ids.length; from += MAX_DISMISSED) {
             const some = ids.slice(from, from + MAX_DISMISSED);
-            await this.deliver(deviceId, { type: "dismiss", ids: some });
+            if (deviceId !== seenOn) {
+              const result = await this.deliver(deviceId, { type: "dismiss", ids: some });
+              // Keep the remaining ids so the next visit can retry the dismissal.
+              if (result !== "sent") return;
+            }
+            const current = this.phones.get(deviceId);
+            if (!current) return;
+            current.shown = current.shown.filter((item) => !some.includes(item.id));
+            this.saveShown();
           }
         }),
       ),
@@ -426,50 +436,62 @@ export class Phones {
       this.options.isPaired(deviceId) ? this.phones.get(deviceId)?.registration : undefined;
     const registration = current();
     if (!registration) return "stopped";
-    const allowed = () => current() !== undefined && wanted();
-    const outcome = await this.post(deviceId, registration, payload, { allowed, retries });
-    const phone = this.phones.get(deviceId);
-    if (outcome === "gone" && phone?.registration?.token === registration.token) {
-      delete phone.registration;
-      phone.shown = [];
-      this.saveShown();
-    }
-    return outcome;
+    const allowed = () => current()?.key === registration.key && wanted();
+    const address = () => current()?.token ?? registration.token;
+    return this.post(deviceId, registration, payload, { allowed, retries, address });
   }
 
   private async post(
     deviceId: string,
     { token, key }: PushRegistration,
     payload: PushPayload,
-    { allowed = () => true, retries }: { allowed?: () => boolean; retries?: number } = {},
+    { allowed = () => true, retries, address = () => token }: {
+      allowed?: () => boolean;
+      retries?: number;
+      address?: () => string;
+    } = {},
   ): Promise<Outcome> {
     // Every try carries the same message, which the phone shows once.
-    const body = JSON.stringify({
-      token,
+    const message = {
       data: encrypt(payload, key),
       ...(payload.type === "dismiss" ? { quiet: true } : {}),
-    });
+    };
     const delays = (this.options.retryDelaysMs ?? RETRY_DELAYS_MS).slice(0, retries);
     const until = Date.now() + delays.reduce((sum, delay) => sum + delay, 0);
+    let refreshed = false;
     for (let waited = 0; ; ) {
-      if (!allowed()) return "stopped";
+      if (!allowed()) return waited || refreshed ? "unreachable" : "stopped";
+      const destination = address();
       try {
         const res = await (this.options.fetch ?? fetch)(this.options.url, {
           method: "POST",
           headers: { "content-type": "application/json" },
           // Followed, a redirect could make this Mac call its own local services.
           redirect: "error",
-          body,
+          body: JSON.stringify({ token: destination, ...message }),
           signal: AbortSignal.any([this.closing.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
         });
         void res.body?.cancel().catch(() => undefined);
         if (res.ok) return "sent";
-        if (res.status === 410) return "gone";
+        if (res.status === 410 && address() === destination) {
+          const phone = this.phones.get(deviceId);
+          if (phone?.registration?.token === destination && phone.registration.key === key) {
+            delete phone.registration;
+            phone.shown = [];
+            this.saveShown();
+          }
+          return "gone";
+        }
         if (res.status === 400 || res.status === 413) return "refused";
       } catch {
         // tried again below
       }
-      if (!allowed()) return "stopped";
+      // A lost reply may mean the phone already displayed this alert.
+      if (!allowed()) return "unreachable";
+      if (!refreshed && !this.ending && address() !== destination) {
+        refreshed = true;
+        continue;
+      }
       const delay = delays[waited];
       if (delay === undefined || this.ending) return "unreachable";
       await new Promise<void>((resolve) => {

@@ -130,7 +130,7 @@ const shared = startShared({
   engine: () => engine ??= import("./shared-projects/rtc.js").then(({ createPeerEngine }) => createPeerEngine()),
   daemon: daemon.team,
   tell: (update) => host.sharedUpdate(update),
-  notify: (title, body) => host.sharedNotify(title, body),
+  notify: (title, body, target) => host.sharedNotify(title, body, target),
 });
 
 const socketPath = desktopSocketPath(homeDir);

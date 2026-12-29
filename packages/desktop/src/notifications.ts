@@ -36,10 +36,20 @@ export interface MacNotificationOptions {
   open(target: NotificationTarget | undefined): void;
 }
 
-export function macNotificationSender(options: MacNotificationOptions): NotificationSender {
+export async function notificationWindow<T>(
+  main: T,
+  isRemote: (window: T) => Promise<boolean>,
+  local: () => T | Promise<T>,
+): Promise<T> {
+  return (await isRemote(main)) ? local() : main;
+}
+
+export function macNotificationSender(options: MacNotificationOptions): {
+  send(notification: Parameters<NotificationSender["send"]>[0], opened?: () => void, review?: () => void): Promise<NotificationDelivery>;
+} {
   const kept: ShownNotification[] = [];
   return {
-    send({ title, body, target }, opened) {
+    send({ title, body, target }, opened, review) {
       if (!options.isSupported()) {
         return Promise.resolve({
           sent: false,
@@ -77,7 +87,8 @@ export function macNotificationSender(options: MacNotificationOptions): Notifica
         );
         shown.on("click", () => {
           opened?.();
-          options.open(target);
+          if (review) review();
+          else options.open(target);
         });
         shown.show();
       });
