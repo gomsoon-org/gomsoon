@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { ChatRuntimeManager } from "../chat/chat-runtime.js";
 import { AgentToolsService, type AgentToolsOptions } from "./service.js";
+import { AgentNotifications } from "./notifications.js";
 
 it("stops a turn that started while an imported chat was being archived", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-archive-"));
@@ -101,6 +102,25 @@ it("holds off restore until the imported index write finishes", async () => {
     await expect(service.setImportedArchived("one", false)).resolves.toBeNull();
   } finally {
     finish();
+    await rm(homeDir, { recursive: true, force: true });
+  }
+});
+
+it("reports when another chat is watching a session", async () => {
+  const homeDir = await mkdtemp(join(tmpdir(), "gomsoon-watched-"));
+  try {
+    const notifications = await AgentNotifications.load(join(homeDir, "notifications.json"), {
+      describe: () => null,
+      isBusy: () => false,
+      deliver: async () => {},
+    });
+    expect(notifications.isWatched("child")).toBe(false);
+    await notifications.watch({ watcherId: "parent", agentId: "child", turnId: "turn-1" });
+    expect(notifications.isWatched("child")).toBe(true);
+    expect(notifications.isWatched("parent")).toBe(false);
+    await notifications.unwatchTurn("turn-1");
+    expect(notifications.isWatched("child")).toBe(false);
+  } finally {
     await rm(homeDir, { recursive: true, force: true });
   }
 });

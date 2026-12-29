@@ -135,6 +135,11 @@ export class AgentToolsService {
     return this.enabled() && (this.notifications?.isAwaiting(sessionId) ?? false);
   }
 
+  /** Whether another chat is still waiting for this chat to finish or reply. */
+  isWatched(sessionId: string): boolean {
+    return this.enabled() && (this.notifications?.isWatched(sessionId) ?? false);
+  }
+
   /** Ends what a chat still waits to hear from agents it started. */
   async stopWaiting(sessionId: string): Promise<void> {
     await this.notifications?.stop(sessionId);
