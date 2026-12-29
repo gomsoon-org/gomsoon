@@ -906,10 +906,13 @@ export const Sidebar = memo(function Sidebar({
         </section>
       )}
 
+      <div className="sb-usage" inert={!!menuChat}>
+        <UsageStrip />
+      </div>
+
       {/* Scrollable Navigation Rail */}
       <div className="sb-navigation">
       <nav aria-label="Projects and chats" className="sb-scroll" ref={moveChat.scroll} inert={!!menuChat}>
-        <UsageStrip />
         <div className="sb-section-label">Projects</div>
         {extra?.map(project => {
           const id = "team:" + project.share;

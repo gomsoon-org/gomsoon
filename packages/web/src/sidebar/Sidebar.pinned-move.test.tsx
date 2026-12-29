@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { SidebarCatalogSchema, SidebarStateSchema, projectSidebarView } from "@gomsoon/protocol";
+import { UsageProvider } from "../usage/Usage";
 import { Sidebar } from "./Sidebar";
 import { ChatDestinations, type useChatDestinations } from "./ChatDestinations";
 import type { SidebarSyncController } from "./useDaemonSidebarSync";
@@ -73,6 +74,17 @@ function repositoryFixture() {
   }
   return { controller: { ...controller, projected: projectSidebarView(catalog, sidebarState) }, places };
 }
+
+it("keeps usage above the scrollable projects and chats", () => {
+  const html = renderToStaticMarkup(
+    <UsageProvider host="test" connected={false}>
+      <Sidebar controller={makeController([])} />
+    </UsageProvider>,
+  );
+  const [fixed, scroll] = html.split('class="sb-scroll"');
+  expect(fixed).toContain('class="usage-strip"');
+  expect(scroll).toContain(">Projects<");
+});
 
 describe("Repository session list", () => {
   it("lists every chat directly, including duplicate titles, without empty checkout rows", () => {
