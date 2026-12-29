@@ -73,6 +73,10 @@ assert.equal(body.version, process.env.GOMSOON_RELAY_VERSION);
 
 // This stack has no push credentials, and says so instead of taking a message it cannot deliver.
 assert.equal(body.push, false);
+const setup = new WebSocket(`wss://${authority}/signal`, { handshakeTimeout: 5000 });
+await once(setup, "open");
+setup.close();
+
 const push = await fetch(`https://${authority}/push`, {
   method: "POST",
   body: JSON.stringify({ token: "smoke-test-phone-token", data: "c21va2U=" }),

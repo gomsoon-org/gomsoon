@@ -141,7 +141,7 @@ export function teamFile(chat: string, id: string, { name, mimeType, size }: Cha
   };
 }
 
-function itemsOf({ tree: id, state, archived, truncated, files }: HistoryChat, tree: HistoryTree): ChatItem[] {
+export function itemsOf({ tree: id, state, archived, truncated, files }: HistoryChat, tree: HistoryTree): ChatItem[] {
   const chat = state.sessionId;
   const items: ChatItem[] = [
     { of: "chat", tree: id, chat, title: label(state.title, "Chat"), archived, truncated },

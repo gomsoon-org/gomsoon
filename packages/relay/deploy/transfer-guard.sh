@@ -12,7 +12,7 @@ number='^[0-9]+$'
 
 fail() {
   echo "gomsoon relay guard: $1; stopping the proxy" >&2
-  "${compose[@]}" stop caddy
+  "${compose[@]}" stop caddy signaling
   exit 1
 }
 
@@ -48,11 +48,11 @@ sent_gb=$((total / 1000000000))
 
 if ((total >= limit_gb * 1000000000)); then
   ((stopped)) || echo "Sent $sent_gb GB this month, limit $limit_gb GB: stopping the proxy until next month"
-  "${compose[@]}" stop caddy || fail "could not stop the proxy"
+  "${compose[@]}" stop caddy signaling || fail "could not stop the proxy"
   stopped=1
 elif ((stopped)); then
   echo "Sent $sent_gb GB this month, limit $limit_gb GB: starting the proxy again"
-  "${compose[@]}" start caddy || fail "could not start the proxy"
+  "${compose[@]}" start caddy signaling || fail "could not start the proxy"
   stopped=0
 fi
 

@@ -442,7 +442,12 @@ export interface ChatRuntimeOptions {
   hideImport?: (id: string) => void;
   homeDir: string;
   /** Which folders are shared (`shared`), and which also are about to be (`blocks`). */
-  sharing?: { shared(folder: string): boolean; blocks(folder: string): boolean };
+  sharing?: {
+    shared(folder: string): boolean;
+    blocks(folder: string): boolean;
+    allowsOwnerChat?(folder: string): boolean;
+    trackOwnerChat?(folder: string, id: string): Promise<void>;
+  };
   getConfig: () => DaemonConfig;
   baseEnv?: NodeJS.ProcessEnv;
   accountManager?: AccountManager;
@@ -487,6 +492,7 @@ interface TurnInput {
 }
 
 interface ActiveTurnRun {
+  localOwner?: boolean;
   /** Provider's final answer, separate from progress retained in the visible transcript. */
   finalReply?: string;
   contextLimit?: number | null;
@@ -1805,6 +1811,7 @@ export class ChatRuntimeManager {
   async updateSettings(
     sessionId: string,
     request: UpdateChatSettingsRequest,
+    localOwner = false,
   ): Promise<ChatSessionState> {
     const state =
       this.sessions.get(sessionId) ?? (await this.hydrateImportedSessionIfPresent(sessionId));
@@ -1813,7 +1820,7 @@ export class ChatRuntimeManager {
     if (this.disposed) throw new Error("Chat runtime is shutting down");
     if (!state || this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
     if (state.archivedAt) throw new ChatSessionArchivedError(sessionId);
-    this.refuseShared(state.cwd);
+    this.refuseShared(state.cwd, localOwner);
     if (state.status === "waiting_for_quota") {
       throw new ChatSettingsHeldError(
         "A reply is waiting for quota and keeps its settings. Cancel the wait to change them.",
@@ -2116,7 +2123,8 @@ export class ChatRuntimeManager {
     return state.messages.map((m) => ({ ...m, toolCalls: m.toolCalls.map((t) => ({ ...t })) }));
   }
 
-  private refuseShared(folder: string): void {
+  private refuseShared(folder: string, localOwner = false): void {
+    if (localOwner && this.options.sharing?.allowsOwnerChat?.(folder)) return;
     if (this.options.sharing?.blocks(folder)) throw new ChatSharedError();
   }
 
@@ -2197,7 +2205,8 @@ export class ChatRuntimeManager {
   ): Promise<PermissionDecision> {
     const state = this.sessions.get(sessionId);
     const run = this.activeTurns.get(sessionId);
-    if (!state || !run || run.cancelled || this.options.sharing?.shared(state.cwd)) return Promise.resolve("deny");
+    if (!state || !run || run.cancelled || (this.options.sharing?.shared(state.cwd) &&
+        !(run.localOwner && this.options.sharing.allowsOwnerChat?.(state.cwd)))) return Promise.resolve("deny");
     return this.requestPermissionFromUser(state, run.turnId, "ask", info);
   }
 
@@ -2304,7 +2313,7 @@ export class ChatRuntimeManager {
 
   async createSession(
     request: Omit<CreateChatSessionRequest, "mode"> & { mode?: PermissionMode },
-    origin: { parentSessionId?: string } = {},
+    origin: { parentSessionId?: string; localOwner?: boolean } = {},
   ): Promise<ChatSessionState> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -2333,7 +2342,7 @@ export class ChatRuntimeManager {
       cwd = workspace.cwd;
     }
     if (cwd && this.options.isRemoving?.(cwd)) throw new ChatWorkspaceNotFoundError(workspaceId);
-    if (cwd) this.refuseShared(cwd);
+    if (cwd) this.refuseShared(cwd, origin.localOwner);
 
     const state: ChatSessionState = ChatSessionStateSchema.parse({
       sessionId,
@@ -2474,7 +2483,7 @@ export class ChatRuntimeManager {
   }
 
   sendTurn(sessionId: string, request: SendTurnRequest,
-    options: { noWiderAccess?: boolean; recovery?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void> } = {},
+    options: { localOwner?: boolean; noWiderAccess?: boolean; recovery?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void> } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     const state = this.sessions.get(sessionId);
     if (!state || options.recovery || (!request.behavior && !(options.noWiderAccess && state.queue?.length))) {
@@ -2656,7 +2665,7 @@ export class ChatRuntimeManager {
     sessionId: string,
     request: SendTurnRequest,
     /** Set for a message that must not widen the chat's access; only a settings change does that. */
-    options: { noWiderAccess?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void>; recovery?: boolean; claimed?: boolean; compact?: boolean } = {},
+    options: { localOwner?: boolean; noWiderAccess?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void>; recovery?: boolean; claimed?: boolean; compact?: boolean } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -2673,6 +2682,11 @@ export class ChatRuntimeManager {
     if (!state) {
       throw new ChatSessionNotFoundError(sessionId);
     }
+    if (options.localOwner && state.cwd && this.options.sharing?.blocks(state.cwd)) {
+      this.refuseShared(state.cwd, true);
+      await this.options.sharing.trackOwnerChat?.(state.cwd, sessionId);
+      if (this.disposed || this.sessions.get(sessionId) !== state) throw new ChatTurnConflictError(sessionId);
+    }
     // No await when there is nothing to wait for: two copies must not both pass the checks below.
     const copySaving = () => this.savingCopy(sessionId, request.clientRequestId);
     while (copySaving()) await copySaving();
@@ -2683,7 +2697,7 @@ export class ChatRuntimeManager {
     if (this.options.isRemoving?.(state.cwd) || (folder && this.options.isRemoving?.(folder))) {
       throw new ChatFolderRemovingError(sessionId);
     }
-    if (state.cwd) this.refuseShared(state.cwd);
+    if (state.cwd) this.refuseShared(state.cwd, options.localOwner);
     const chat = state;
     const refuseWiderAccess = (): void => {
       const current = chat.mode ?? "auto";
@@ -2790,7 +2804,7 @@ export class ChatRuntimeManager {
         }
       }
       // Check the final folder after any worktree creation, just before taking the turn.
-      this.refuseShared(chat.cwd);
+      this.refuseShared(chat.cwd, options.localOwner);
     } catch (err) {
       hold?.release();
       throw err;
@@ -2873,6 +2887,7 @@ export class ChatRuntimeManager {
     if (state.contextLimit === undefined) state.contextLimit = this.contextDefaults.get(this.contextKey(state))?.limit ?? null;
     const run: ActiveTurnRun = {
       turnId,
+      localOwner: options.localOwner,
       compact: options.compact,
       contextKey: this.contextKey(state),
       previousReading: state.contextUsage?.id,
@@ -3069,6 +3084,7 @@ export class ChatRuntimeManager {
     permissionId: string,
     decision: PermissionDecision,
     confirmedForm = false,
+    localOwner = false,
   ): Promise<PermissionRequest> {
     const entry = this.pendingPermissions.get(permissionId);
     if (!entry || entry.request.sessionId !== sessionId) {
@@ -3076,7 +3092,10 @@ export class ChatRuntimeManager {
     }
     // A run that is being waited for may still be answered; a shared project's may only be refused.
     const asking = this.sessions.get(sessionId);
-    if (decision !== "deny" && asking && this.options.sharing?.shared(asking.cwd)) throw new ChatSharedError();
+    if (decision !== "deny" && asking && this.options.sharing?.shared(asking.cwd) &&
+        !(localOwner && this.activeTurns.get(sessionId)?.localOwner && this.options.sharing.allowsOwnerChat?.(asking.cwd))) {
+      throw new ChatSharedError();
+    }
     this.pendingPermissions.delete(permissionId);
 
     // A legacy client can show the generic summary but not the form itself.

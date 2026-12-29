@@ -807,6 +807,8 @@ describe("the other team commands", () => {
     const running = (await sam.ask("send", text)).body.run as string;
     await until(() => turns.find((turn) => turn.prompt === "Long work"), "the turn");
     const chat = sam.events().find((e) => e.body.run === running && e.body.of === "run")!.body.chat as string;
+    expect((await kim.ask("archive", { tree, chat })).body).toEqual({ code: "not_allowed" });
+    await setAI(owner, share, kim.actor);
     const listed = await kim.ask("archive", { tree, chat });
     expect(listed.body.runs).toEqual([{ run: running, member: sam.actor.member }]);
     expect((await kim.ask("archive", { tree, chat, confirmation: listed.body.confirmation })).body)
