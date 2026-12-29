@@ -3150,6 +3150,12 @@ dialog.gm-dialog[open] {
 .ws-question-jump button:last-child { min-width: 44px; }
 .ws-chat-surface:has(.ws-question-jump) .ws-jump-btn { top: 10px; bottom: auto; }
 
+.gm-archive-notices {
+  flex: none;
+  max-height: 40dvh;
+  overflow-y: auto;
+  overflow-anchor: none;
+}
 .gm-archive-notice {
   flex: none;
   display: flex;

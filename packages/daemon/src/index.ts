@@ -7,7 +7,7 @@ import { withFx } from "./providers/fx.js";
 import { withOpenCode } from "./providers/opencode.js";
 import { CustomAgents } from "./providers/custom.js";
 import { handoffCommand, handoffs, HandoffError } from "./chat/handoff.js";
-import { SearchRequestSchema } from "@gomsoon/protocol";
+import { ChatFrameWriter, SearchRequestSchema } from "@gomsoon/protocol";
 import { UsageService } from "./usage/service.js";
 import { probe as probeUsage } from "./usage/probe.js";
 import { resolveAccountRoots } from "./accounts/isolation.js";
@@ -213,7 +213,7 @@ import {
   toRemoteChatSummaries,
   toRemoteImportedSessions,
   toRemoteSession,
-  toRemoteText,
+  remoteChatText,
 } from "./relay/remote-view.js";
 import {
   ProviderScanError,
@@ -892,9 +892,21 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   /** Connections that asked for the state of the sidebar and nothing else. */
   const sidebarSockets = new WeakSet<WebSocket>();
 
-  const broadcast = (message: unknown) => {
+  const frames = new WeakMap<WebSocket | SecureChannel, ChatFrameWriter>();
+  const forClient = (client: WebSocket | SecureChannel, message: object) => {
+    const writer = frames.get(client);
+    if (!writer) return message;
+    const event = message as { type: string; sessionId: string; session: ChatSessionState };
+    if (event.type === "chat_session_deleted") writer.forget(event.sessionId);
+    if (event.type === "chat_session_updated") {
+      return writer.write({ type: event.type, session: event.session });
+    }
+    return message;
+  };
+
+  const broadcast = (message: object) => {
     if (!wss) return;
-    const payload = JSON.stringify(message);
+    let payload: string | undefined;
     const { type } = message as { type?: unknown };
     const forSidebar = type === "sidebar_state_updated" || type === "catalog_updated";
     for (const client of wss.clients) {
@@ -905,7 +917,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         continue;
       }
       try {
-        client.send(payload);
+        const frame = forClient(client, message);
+        client.send(frame === message ? (payload ??= JSON.stringify(message)) : JSON.stringify(frame));
       } catch {
         client.terminate();
       }
@@ -924,10 +937,13 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (authenticatedRemoteChannels.size === 0) return;
     for (const [channel, client] of authenticatedRemoteChannels) {
       if (!channel.isOpen() || !only(client)) continue;
-      const payload = toRemoteText(message, (text) => channel.outboundWireByteLength(text) <= MAX_RELAY_WIRE_BYTES);
+      const frame = forClient(channel, message);
+      const payload = remoteChatText(frame, message,
+        text => channel.outboundWireByteLength(text) <= MAX_RELAY_WIRE_BYTES,
+        id => frames.get(channel)?.forget(id));
       if (payload === null) continue;
       void channel.send(payload).catch(() => {
-        // ignore closed channel
+        if (frame !== message) channel.close(4002, "chat_send_failed");
       });
     }
   };
@@ -2100,7 +2116,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
     let terminals: TerminalStreams | null = null;
 
-    const acceptDevice = (deviceId: string, pagedSessions = false) => {
+    const acceptDevice = (deviceId: string, pagedSessions = false, chatPatches = false) => {
+      if (chatPatches) frames.set(channel, new ChatFrameWriter());
       clearTimeout(authTimer);
       authenticatedDeviceId = deviceId;
       authenticatedRemoteChannels.set(channel, { deviceId, pagedSessions });
@@ -2181,7 +2198,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
                 channel.close(1008, "device_revoked");
                 return;
               }
-              acceptDevice(result.device.id, frame.pagedSessions);
+              acceptDevice(result.device.id, frame.pagedSessions, frame.chatPatches);
               sendFrame({
                 type: "auth_ok",
                 device: result.device,
@@ -2220,7 +2237,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
                 channel.close(1008, "invalid_token");
                 return;
               }
-              acceptDevice(device.id, frame.pagedSessions);
+              acceptDevice(device.id, frame.pagedSessions, frame.chatPatches);
               sendFrame({
                 type: "auth_ok",
                 device,
@@ -3994,7 +4011,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   };
 
   wss.on("connection", (socket, req) => {
-    const only = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("only");
+    const params = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+    const only = params.get("only");
+    if (params.get("chatPatches") === "1") frames.set(socket, new ChatFrameWriter());
     if (only === "sidebar") sidebarSockets.add(socket);
     const sendHello = () => sendWs(
       socket, only === "sidebar" ? buildSidebarHello() : buildHelloPayload(), { bypassBackpressure: true },

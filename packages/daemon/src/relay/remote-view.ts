@@ -288,3 +288,14 @@ export function toRemoteChatEvent(event: ChatRuntimeEvent): ChatRuntimeEvent | n
       return null;
   }
 }
+
+/** If neither representation fits, make the missing chat visible to the reader. */
+export function remoteChatText(
+  frame: object, original: object, fits: (text: string) => boolean, forget: (id: string) => void,
+): string | null {
+  const text = toRemoteText(frame, fits);
+  if (text !== null || frame === original) return text;
+  const { session } = original as { session: ChatSessionState };
+  forget(session.sessionId);
+  return toRemoteText(original, fits) ?? toRemoteText({ type: "chat_unreadable", sessionId: session.sessionId }, fits);
+}

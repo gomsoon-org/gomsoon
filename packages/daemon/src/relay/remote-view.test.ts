@@ -14,6 +14,7 @@ import {
   toRemoteChatSummaries,
   toRemoteImportedSessions,
   toRemoteSession,
+  remoteChatText,
   toRemoteText,
 } from "./remote-view.js";
 
@@ -348,4 +349,16 @@ it("keeps active chats ahead of archived Recents when a paired hello is full", (
   const all = [...archived, session([])];
   expect(toRemoteChatSummaries(all, [])[0]?.sessionId).toBe("s1");
   expect(remoteSessionPage(all, []).chatSessions[0]?.sessionId).toBe("s1");
+});
+
+it("falls back to the safe remote snapshot or identifies the missing chat", () => {
+  const frame = { type: "chat_patch", insert: "x".repeat(200) };
+  const full = { type: "chat_session_updated", session: { sessionId: "id" } };
+  const fits = (text: string) => text.length <= 100;
+  const dropped: string[] = [];
+  const forget = (id: string) => dropped.push(id);
+  expect(JSON.parse(remoteChatText(frame, full, fits, forget)!)).toEqual(full);
+  expect(JSON.parse(remoteChatText(frame, { ...full, queue: frame.insert }, fits, forget)!))
+    .toEqual({ type: "chat_unreadable", sessionId: "id" });
+  expect(dropped).toEqual(["id", "id"]);
 });

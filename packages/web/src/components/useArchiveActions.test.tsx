@@ -160,3 +160,73 @@ it("forgets what was leaving when the Mac changes", async () => {
   await act(async () => old.reject(new Error("Old Mac")));
   expect(node.textContent).not.toContain("Old Mac");
 });
+
+const notices = () => [...node.querySelectorAll<HTMLElement>('[role="status"]')];
+
+it("undoes an older chat before a newer one and keeps each deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    await start("a");
+    act(() => { vi.advanceTimersByTime(3000); });
+    await start("b");
+    const [latest, earlier] = notices();
+    expect(notices()).toHaveLength(2);
+    expect(latest!.textContent).toContain("Chat b");
+    expect(latest!.textContent).toContain("10s");
+    expect(earlier!.textContent).toContain("Chat a");
+    expect(earlier!.textContent).toContain("7s");
+    await act(async () => earlier!.querySelector("button")!.click());
+    expect(api.restoreArchivedChat).toHaveBeenCalledWith("a");
+    act(() => { vi.advanceTimersByTime(7000); });
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]!.textContent).toContain("3s");
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(notices()).toHaveLength(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it("expires each row separately and keeps a group token when another row is dismissed", async () => {
+  vi.useFakeTimers();
+  try {
+    await start("old");
+    act(() => { vi.advanceTimersByTime(4000); });
+    await act(async () => actions.leave(["a", "b"], async () =>
+      ({ id: "a", group: { token: "pair", chats: 2 } })));
+    await start("other");
+    act(() => { vi.advanceTimersByTime(6000); });
+    expect(notices()).toHaveLength(2);
+    act(() => notices()[0]!.querySelector<HTMLButtonElement>('[title="Dismiss"]')!.click());
+    expect(notices()).toHaveLength(1);
+    await act(async () => button("Undo").click());
+    expect(api.undoArchiveTree).toHaveBeenCalledWith("pair");
+    expect(notices()).toHaveLength(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps other undo buttons available after a failure and clears them on host change", async () => {
+  await start("a");
+  await start("b");
+  api.restoreArchivedChat.mockRejectedValueOnce(new Error("Busy"));
+  await act(async () => button("Undo").click());
+  expect(node.querySelector('[role="alert"]')?.textContent).toContain("Busy");
+  expect(notices()).toHaveLength(2);
+  act(() => actions.forget("a"));
+  expect(notices()).toHaveLength(1);
+  act(() => actions.reset());
+  expect(notices()).toHaveLength(0);
+});
+
+it("allows another Undo while a slow restore is pending", async () => {
+  const slow = later();
+  api.restoreArchivedChat.mockReturnValueOnce(slow.promise);
+  await start("a");
+  await start("b");
+  await act(async () => button("Undo").click());
+  const [pending, ready] = notices().map(row => row.querySelector("button")!);
+  expect(pending!.disabled).toBe(true);
+  await act(async () => ready!.click());
+  expect(api.restoreArchivedChat.mock.calls).toEqual([["b"], ["a"]]);
+  expect(notices()).toHaveLength(1);
+  await act(async () => slow.resolve());
+  expect(notices()).toHaveLength(0);
+});

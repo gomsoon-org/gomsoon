@@ -18,6 +18,7 @@ const opened = ChatSessionStateSchema.parse({
 });
 const workspaces = [{ id: "w1", name: "One", cwd: "/repo", createdAt: at, updatedAt: at }];
 
+let reads: number[];
 let root: Root;
 let node: HTMLElement;
 let send: (message: object) => Promise<void>;
@@ -46,6 +47,7 @@ const search = async () => {
 const toggleArchive = () => click(node.querySelector<HTMLElement>(".sb-archive-link button")!);
 
 beforeEach(async () => {
+  reads = [];
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const quiet = class { observe() {} unobserve() {} disconnect() {} };
   vi.stubGlobal("ResizeObserver", quiet);
@@ -81,6 +83,12 @@ beforeEach(async () => {
   };
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const path = String(input instanceof Request ? input.url : input).replace(/^https?:\/\/[^/]+/, "");
+    if (path === "/api/chat/sessions/open") {
+      const json = JSON.stringify({ session: { ...opened, sessionId: "open", title: "Title open",
+        messages: [{ id: "one", timestamp: at, role: "user", toolCalls: [], text: "x".repeat(1000000) }] } });
+      reads.push(json.length);
+      return new Response(json);
+    }
     const body = path === "/api/sessions/imported?includeArchived=1" ? { sessions: await answers.all() }
       : path.startsWith("/api/sessions/imported") ? { sessions: answers.open() }
       : path.startsWith("/api/chat/sessions?") ? { sessions: [opened] }
@@ -96,8 +104,14 @@ beforeEach(async () => {
   });
   node = document.body.appendChild(document.createElement("div"));
   root = createRoot(node);
-  await act(async () => root.render(<App />));
-  await settle();
+  // Deliver hello before the HTTP fallback, independent of machine load.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => root.render(<App />));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+  } finally {
+    vi.useRealTimers();
+  }
   await hello();
 });
 afterEach(async () => {
@@ -172,4 +186,11 @@ it("reads the archived chats again when the archive opens after a failure", asyn
   answers.all = good;
   await toggleArchive();
   expect(archive()).toContain("Title old");
+});
+
+it("reads the initial chat once after hello and again on reconnect", async () => {
+  expect(reads).toHaveLength(1);
+  expect(reads[0]).toBeGreaterThan(1000000);
+  await hello();
+  expect(reads).toHaveLength(2);
 });

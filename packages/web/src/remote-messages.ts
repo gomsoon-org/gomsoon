@@ -116,6 +116,10 @@ export function checkRemoteMessage(raw: Record<string, unknown>): {
   unreadable: string[];
 } {
   const type = String(raw["type"]);
+  if (type === "chat_unreadable") {
+    const sessionId = raw["sessionId"];
+    return { message: null, unreadable: typeof sessionId === "string" ? [sessionId] : [] };
+  }
   const schema = Object.hasOwn(MESSAGES, type) ? MESSAGES[type] : undefined;
   if (schema) {
     const parsed = schema.safeParse(raw);

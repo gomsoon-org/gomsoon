@@ -39,6 +39,18 @@ describe("connectDaemonWs", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reconnects instead of applying a patch after a missed update", async () => {
+    const { connectDaemonWs } = await import("./api");
+    const onChatEvent = vi.fn();
+    client = connectDaemonWs({ onStatusChange() {}, onSessionsSnapshot() {}, onChatEvent });
+    const socket = FakeWebSocket.instances[0]!;
+    expect(socket.url).toContain("chatPatches=1");
+    socket.receive({ type: "chat_patch", session: { sessionId: "one" }, serial: 3, base: 2,
+      start: 0, tail: 0, insert: "[]" });
+    expect(socket.readyState).toBe(3);
+    expect(onChatEvent).not.toHaveBeenCalled();
+  });
+
   it("forgets deleted chats on other devices", async () => {
     const { connectDaemonWs } = await import("./api");
     const onChatDeleted = vi.fn();

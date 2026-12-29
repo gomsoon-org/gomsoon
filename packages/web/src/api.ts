@@ -1,4 +1,4 @@
-import { CliUpdatesSchema, CatalogStatusSchema, MarketCatalogSchema, ProviderCatalogSnapshotSchema } from "@gomsoon/protocol";
+import { ChatFrameReader, CliUpdatesSchema, CatalogStatusSchema, MarketCatalogSchema, ProviderCatalogSnapshotSchema } from "@gomsoon/protocol";
 import type {
   CatalogStatus,
   UsageAccount,
@@ -149,7 +149,7 @@ export function subscribeRemoteConnectionStatus(listener: (connected: boolean) =
 
 function getDaemonWsUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/ws`;
+  return `${protocol}//${window.location.host}/ws?chatPatches=1`;
 }
 
 async function requestJson<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
@@ -1000,6 +1000,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
     }
 
     const current = socket;
+    const frames = new ChatFrameReader();
     current.addEventListener("open", () => {
       if (socket !== current) return;
       callbacks.onConnectionPhaseChange?.("connected");
@@ -1012,7 +1013,13 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
         const msg = JSON.parse(String(event.data)) as Record<string, unknown>;
         // Reset reconnect backoff only after hello arrives cleanly.
         if (msg["type"] === "hello") retryDelayMs = 1000;
-        dispatch(msg);
+        const frame = frames.read(msg);
+        if (!frame) {
+          // A fresh hello also reloads the open chat, including any missed stream.
+          current.close();
+          return;
+        }
+        dispatch(frame);
       } catch {
         // Ignore malformed WS payloads
       }
