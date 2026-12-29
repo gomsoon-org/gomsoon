@@ -1091,6 +1091,10 @@ input:focus-visible {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
   border-bottom: 1px solid var(--border-subtle); padding: 6px 0;
 }
+.sb-task:has(> .sb-task-delete) { grid-template-columns: minmax(0, 1fr) auto auto; }
+.sb-task-chat { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.sb-task-chat .sb-destination { min-width: 0; overflow-wrap: anywhere; }
+.sb-task-delete { display: grid; place-items: center; width: 44px; color: var(--status-danger-ink); }
 .sb-task button { background: transparent; border: 0; cursor: pointer; min-height: 44px; }
 .sb-task button:hover { background: var(--bg-hover); border-radius: 7px; }
 .sb-task-open { text-align: left; color: var(--ink-primary); font-size: 14px; padding: 5px 0; }
@@ -1099,7 +1103,7 @@ input:focus-visible {
 }
 .sb-task-open small { color: var(--ink-secondary); margin-top: 4px; }
 .sb-restore { color: #94dfc6; padding: 6px; }
-.sb-restore:disabled { opacity: .6; cursor: wait; }
+.sb-restore:disabled, .sb-task-delete:disabled { opacity: .6; cursor: wait; }
 .sb-task details { grid-column: 1 / -1; cursor: pointer; }
 .sb-task summary { padding: 8px 0; }
 .sb-archive-link { padding: 4px 8px; flex-shrink: 0; }
