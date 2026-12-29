@@ -16,6 +16,7 @@ import {
   HOPLITE_SIGN_IN_HINT,
   HOPLITE_TRANSPORT,
   hopliteEnv,
+  hopliteExitReason,
   isHopliteCommand,
   isMissingHopliteProject,
   watchHopliteSignIn,
@@ -399,6 +400,12 @@ export class CustomAdapter implements ProviderAdapter {
           provider: this.id,
           code: "protocol_error",
           message: `Hoplite could not open a project: ${error.message}`,
+        });
+      if (hoplite && !this.secrets.length && error instanceof ProviderAdapterError && error.code === "process_exit")
+        throw new ProviderAdapterError({
+          provider: this.id,
+          code: "process_exit",
+          message: `Hoplite exited with status ${error.exitCode ?? "unknown"}${hopliteExitReason(error.stderr ?? "")}`,
         });
       throw new ProviderAdapterError({
         provider: this.id,

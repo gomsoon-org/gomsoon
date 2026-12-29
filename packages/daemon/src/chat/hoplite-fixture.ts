@@ -28,6 +28,10 @@ const configOptions = [{
   options: [{ value: "kimi-k3", name: "Kimi K3" }, { value: "opus", name: "Opus" }],
 }];
 
+if (config.crash) {
+  console.error(config.crash);
+  process.exit(1);
+}
 let sessionId;
 let resumed = false;
 let promptId;
@@ -199,6 +203,8 @@ export interface HopliteFixtureConfig {
   openError?: { code: number; message: string };
   activeRun?: { runId: string; status: string };
   ignoreCancel?: boolean;
+  /** What the CLI writes to stderr before it exits at once. */
+  crash?: string;
   /** What `session/load` replays, and how the latest run ended. */
   replay?: { role: "user" | "agent"; text: string; /** Not sent by this client. */ other?: boolean }[];
   lastRun?: { runId: string; status: string };
