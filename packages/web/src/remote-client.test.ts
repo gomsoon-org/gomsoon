@@ -487,7 +487,7 @@ describe("RemoteRelayClient", () => {
     client.disconnectAndForget();
   });
 
-  it("tells when a lost connection is back, and stops waiting once the Mac is unpaired", async () => {
+  it("resumes without replaying terminal input and stops waiting when unpaired", async () => {
     const daemonKeys = generateKeyPair();
     const daemonPublicKey = exportPublicKey(daemonKeys.publicKey);
     const keyFingerprint = computePublicKeyFingerprint(daemonPublicKey);
@@ -501,6 +501,7 @@ describe("RemoteRelayClient", () => {
       deviceName: "Phone",
       deviceToken: "devtok_1",
     };
+    const inputs: unknown[] = [];
     const daemonSides: Transport[] = [];
     const client = new RemoteRelayClient({
       storage: { getItem: () => JSON.stringify(host), setItem: () => {}, removeItem: () => {} },
@@ -508,7 +509,10 @@ describe("RemoteRelayClient", () => {
         const { clientTransport, daemonTransport } = createInMemoryLinkedTransports();
         daemonSides.push(daemonTransport);
         void openDaemonSecureChannel(daemonTransport, { daemonKeyPair: daemonKeys }).then((ch) => {
-          ch.onMessage(() => {
+          ch.onMessage((raw) => {
+            const frame = JSON.parse(String(raw));
+            if (frame.type === "terminal_input") inputs.push(frame);
+            if (frame.type !== "device_auth") return;
             const device = { id: "dev_1", name: "Phone", pairedAt: "2026-12-23T01:00:00.000Z", lastSeenAt: "2026-12-23T01:00:00.000Z" };
             const daemonInfo = { hostName: "Mac", protocolVersion: 1, keyFingerprint };
             void ch.send(JSON.stringify({ type: "auth_ok", device, daemonInfo }));
@@ -520,8 +524,12 @@ describe("RemoteRelayClient", () => {
     await client.connectStoredHost();
     expect(client.reconnection()).toBeNull();
 
+    const first = { type: "terminal_input", terminalId: "alpha", data: "pwd\n" } as const;
+    expect(client.send(first)).toBe(true);
+    await vi.waitFor(() => expect(inputs).toEqual([first]));
     daemonSides[0]!.close(1006, "gone");
     await vi.waitFor(() => expect(client.isConnected()).toBe(false));
+    expect(client.send({ ...first, data: "offline\n" })).toBe(false);
     let back = false;
     const waiting = client.reconnection()!.then(() => (back = true));
     await Promise.resolve();
@@ -530,6 +538,9 @@ describe("RemoteRelayClient", () => {
     await waiting;
     expect(client.isConnected()).toBe(true);
 
+    const next = { ...first, terminalId: "beta", data: "ls\n" };
+    expect(client.send(next)).toBe(true);
+    await vi.waitFor(() => expect(inputs).toEqual([first, next]));
     daemonSides[1]!.close(1006, "gone");
     await vi.waitFor(() => expect(client.isConnected()).toBe(false));
     const unpaired = client.reconnection()!;
