@@ -175,7 +175,7 @@ async function boot() {
   service = new WorktreeService({
     homeDir: home,
     workspaces,
-    chat: { listSessions: () => [], isBusy: () => false, cancelTurn: async () => false },
+    chat: { listSessions: () => [], isBusy: () => false, stopForArchive: async () => {} },
     isAwaiting: () => false,
     stopWaiting: async () => {},
     archiveChat: async () => {},

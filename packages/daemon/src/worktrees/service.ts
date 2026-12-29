@@ -56,7 +56,7 @@ export class WorktreeRequestError extends Error {
 export interface WorktreeServiceDeps {
   homeDir: string;
   workspaces: SessionImportService;
-  chat: Pick<ChatRuntimeManager, "listSessions" | "isBusy" | "cancelTurn">;
+  chat: Pick<ChatRuntimeManager, "listSessions" | "isBusy" | "stopForArchive">;
   /** Whether a chat still waits to hear from agents it started. */
   isAwaiting: (sessionId: string) => boolean;
   /** Ends what a chat still waits to hear, so that it takes no turn on its own later. */
@@ -830,7 +830,9 @@ export class WorktreeService {
     const waiting = chats.filter((id) => this.deps.isAwaiting(id));
     await Promise.all(waiting.map((id) => this.deps.stopWaiting(id)));
     // Also the idle ones: a message may still be reading its files.
-    await Promise.all(chats.map((id) => this.deps.chat.cancelTurn(id)));
+    const stops = await Promise.allSettled(chats.map((id) => this.deps.chat.stopForArchive(id)));
+    const failure = stops.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
     for (const id of runningTerminals) this.deps.terminals.kill(id);
     if (runningTerminals.length > 0) {
       await new Promise((resolve) => setTimeout(resolve, TERMINAL_EXIT_MS));

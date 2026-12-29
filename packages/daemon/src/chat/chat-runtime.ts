@@ -1215,6 +1215,7 @@ export class ChatRuntimeManager {
    * Hand one out through `view`, and `hydrate` it before it can change its messages.
    */
   private readonly dormant = new WeakSet<ChatSessionState>();
+  private readonly archiving = new Set<string>();
   private readonly deleting = new Set<string>();
   private readonly retained = new Map<string, NonNullable<ChatSessionState["originalFolder"]>>();
   private readonly hydrating = new Map<string, Promise<ChatSessionState | null>>();
@@ -1450,7 +1451,7 @@ export class ChatRuntimeManager {
 
   resumeInterrupted(id: string): boolean {
     const state = this.sessions.get(id);
-    if (this.disposed || state?.restartRecovery !== "manual" || this.isArchived(id)) return false;
+    if (this.disposed || state?.restartRecovery !== "manual" || this.blocksTurns(id)) return false;
     this.enqueueRecovery(state);
     return true;
   }
@@ -1942,7 +1943,7 @@ export class ChatRuntimeManager {
     const state = this.sessions.get(sessionId) ?? await this.hydrateImportedSessionIfPresent(sessionId);
     if (this.disposed) throw new Error("Chat runtime is shutting down");
     if (!state || this.sessions.get(sessionId) !== state || !this.sessionFilePath(sessionId)) throw new ChatSessionNotFoundError(sessionId);
-    if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
+    if (this.blocksTurns(sessionId)) throw new ChatSessionArchivedError(sessionId);
     if (state.restartRecovery === "queued" || this.isBusy(sessionId)) throw new ChatTurnConflictError(sessionId);
     if (request.revision !== state.revision) throw new ChatRevisionConflictError(sessionId);
     const { projectId } = request;
@@ -2000,7 +2001,7 @@ export class ChatRuntimeManager {
   async rewind(sessionId: string, request: RewindChatRequest): Promise<ChatSessionState> {
     const state = this.sessions.get(sessionId);
     if (!state || !this.sessionFilePath(sessionId)) throw new ChatSessionNotFoundError(sessionId);
-    if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
+    if (this.blocksTurns(sessionId)) throw new ChatSessionArchivedError(sessionId);
     if (this.disposed || this.isBusy(sessionId) || state.status !== "idle" || state.activeTurnId || state.restartRecovery ||
         state.queue?.length || state.deliveryUnknown || state.pendingSteers?.length ||
         state.pendingDirectoryChange || state.pendingProviderHandoff || state.pendingPermissions.length ||
@@ -2033,7 +2034,7 @@ export class ChatRuntimeManager {
   }
 
   isBusy(sessionId: string): boolean {
-    return this.activeTurns.has(sessionId) || this.moving.has(sessionId) || this.deleting.has(sessionId);
+    return this.activeTurns.has(sessionId) || this.archiving.has(sessionId) || this.moving.has(sessionId) || this.deleting.has(sessionId);
   }
 
   async deletionFolder(id: string): Promise<string | null> {
@@ -2169,7 +2170,7 @@ export class ChatRuntimeManager {
 
   async archiveSession(sessionId: string, guard?: { revision: number; revoke: () => void }): Promise<void> {
     while (this.moving.has(sessionId)) await this.moving.get(sessionId);
-    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
+    if (this.deleting.has(sessionId) || this.archiving.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     const state = this.sessions.get(sessionId);
     if (!state) throw new ChatSessionNotFoundError(sessionId);
     if (guard) {
@@ -2180,16 +2181,55 @@ export class ChatRuntimeManager {
           state.pendingDirectoryChange || state.pendingProviderHandoff) throw new ChatTurnConflictError(sessionId);
       guard.revoke();
     }
-    // Marked first, so that nothing can start a turn while the current one stops.
-    state.archivedAt = new Date().toISOString();
+    // Block admission without letting the turn's own final write archive a failed stop.
+    const release = this.beginArchive(sessionId);
     this.titleJobs.get(sessionId)?.abort();
-    this.bumpRevision(state);
-    await this.cancelTurn(sessionId);
-    // A deletion can finish while the archive is waiting for the same turn.
-    if (this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
-    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
-    await this.persistSession(state);
-    this.emit({ type: "chat_session_updated", session: this.view(state) });
+    try {
+      await this.stopForArchive(sessionId);
+      if (this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
+      if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
+      const previous = state.archivedAt;
+      state.archivedAt = new Date().toISOString();
+      this.bumpRevision(state);
+      try {
+        await this.persistSession(state);
+      } catch (error) {
+        state.archivedAt = previous;
+        throw error;
+      }
+      this.emit({ type: "chat_session_updated", session: this.view(state) });
+    } finally {
+      release();
+    }
+  }
+
+  /** Imported chats may not have a runtime state yet. Lock the ID before any I/O. */
+  beginArchive(id: string): () => void {
+    if (this.archiving.has(id) || this.deleting.has(id) || this.moving.has(id)) {
+      throw new ChatTurnConflictError(id);
+    }
+    this.archiving.add(id);
+    return () => this.archiving.delete(id);
+  }
+
+  async stopForArchive(id: string): Promise<void> {
+    await this.cancelTurn(id, "user_cancel", undefined, true);
+    const run = this.activeTurns.get(id);
+    if (!run) return;
+    // A provider can acknowledge cancellation without ending its turn.
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([run.promise, new Promise<void>(resolve => {
+        timer = setTimeout(resolve, 2000);
+      })]);
+      if (this.activeTurns.has(id)) throw new ChatTurnConflictError(id);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private blocksTurns(id: string): boolean {
+    return this.archiving.has(id) || this.isArchived(id);
   }
 
   /** Archived by an agent, or, for an imported chat, by the user. */
@@ -2208,9 +2248,15 @@ export class ChatRuntimeManager {
     if (!state?.archivedAt) return;
     // Before the chat can take turns. A transcript that cannot be read leaves it archived.
     this.hydrate(state);
+    const previous = state.archivedAt;
     state.archivedAt = undefined;
     this.bumpRevision(state);
-    await this.persistSession(state);
+    try {
+      await this.persistSession(state);
+    } catch (error) {
+      state.archivedAt = previous;
+      throw error;
+    }
     await removeSummaryCache(this.sessionFilePath(sessionId)!).catch(() => undefined);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
   }
@@ -2475,7 +2521,7 @@ export class ChatRuntimeManager {
     return this.serial(action.action === "settings" ? "" : id, async () => {
       const state = this.sessions.get(id);
       if (!state) throw new ChatSessionNotFoundError(id);
-      if (this.disposed || this.deleting.has(id) || this.moving.has(id) || this.isArchived(id))
+      if (this.disposed || this.deleting.has(id) || this.moving.has(id) || this.blocksTurns(id))
         throw new ChatTurnConflictError(id);
       if (action.action === "settings") {
         await this.writeFollowUpSettings(action);
@@ -2521,7 +2567,7 @@ export class ChatRuntimeManager {
       if (stops !== this.stopRequests.get(sessionId)) throw new ChatTurnStoppedError(sessionId);
       if (!run && !state.queue?.length) return this.startTurn(sessionId, request, options);
       if (this.disposed || this.sessions.get(sessionId) !== state || this.deleting.has(sessionId) ||
-          this.moving.has(sessionId) || this.isArchived(sessionId) || run?.cancelled)
+          this.moving.has(sessionId) || this.blocksTurns(sessionId) || run?.cancelled)
         throw new ChatTurnConflictError(sessionId);
       this.refuseShared(state.cwd);
       if (request.seen && request.seen.provider !== state.provider)
@@ -2563,7 +2609,7 @@ export class ChatRuntimeManager {
     const id = state.sessionId;
     const queue = state.queue;
     if (!queue?.length || this.disposed || this.sessions.get(id) !== state ||
-        this.deleting.has(id) || this.moving.has(id) || this.isArchived(id) ||
+        this.deleting.has(id) || this.moving.has(id) || this.blocksTurns(id) ||
         (!immediate && (state.queuePaused || this.activeTurns.has(id)))) return;
     const stops = this.stopRequests.get(id);
     const first = queue[0]!;
@@ -2716,7 +2762,7 @@ export class ChatRuntimeManager {
     while (copySaving()) await copySaving();
     const alreadySent = options.claimed ? null : this.findSentTurn(state, request.clientRequestId);
     if (alreadySent) return alreadySent;
-    if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
+    if (this.blocksTurns(sessionId)) throw new ChatSessionArchivedError(sessionId);
     const folder = this.options.resolveWorkspace(state.workspaceId)?.cwd;
     if (this.options.isRemoving?.(state.cwd) || (folder && this.options.isRemoving?.(folder))) {
       throw new ChatFolderRemovingError(sessionId);
@@ -2810,7 +2856,7 @@ export class ChatRuntimeManager {
         if (this.disposed || (this.stopRequests.get(sessionId) ?? 0) !== stopsBefore) {
           throw new ChatTurnStoppedError(sessionId);
         }
-        if (this.isArchived(sessionId)) throw new ChatSessionArchivedError(sessionId);
+        if (this.blocksTurns(sessionId)) throw new ChatSessionArchivedError(sessionId);
         refuseWiderAccess();
       }
       if (isPrivateWorkspace(state)) {
@@ -3203,6 +3249,7 @@ export class ChatRuntimeManager {
       // The CLI takes a moment to die, and may not call tools meanwhile.
       run.agentTools?.close();
     }
+    const child = run.child;
     run.abortController.abort();
 
     const state = this.sessions.get(sessionId);
@@ -3218,19 +3265,27 @@ export class ChatRuntimeManager {
     }
 
     let stopped = true;
+    let deadline: NodeJS.Timeout | undefined;
     try {
-      await run.cancelHook?.();
+      const hook = run.cancelHook?.();
+      if (requireStop && hook) {
+        // Leave room for the provider's own acknowledgement timeout.
+        await Promise.race([hook, new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new ChatTurnConflictError(sessionId)), REMOTE_STOP_MS + 1000);
+        })]);
+      } else await hook;
     } catch {
       // Still try to stop the child, but do not discard a chat on a failed stop.
       stopped = false;
+    } finally {
+      clearTimeout(deadline);
     }
 
-    if (run.child) {
+    if (run.child || (requireStop && child)) {
       // Give the provider a brief moment to react to the protocol interrupt before SIGTERM.
       await new Promise((r) => setTimeout(r, INTERRUPT_GRACE_MS));
-      if (run.child) {
-        if (!await terminateProcessGroup(run.child, CANCEL_GRACE_MS)) stopped = false;
-      }
+      const target = run.child ?? (requireStop ? child : undefined);
+      if (target && !await terminateProcessGroup(target, CANCEL_GRACE_MS)) stopped = false;
     }
     if (requireStop && !stopped) throw new ChatTurnConflictError(sessionId);
     return true;

@@ -1183,7 +1183,7 @@ export function App() {
     } else {
       setSendError(null);
     }
-    fetchChatSession(hydratableSessionId)
+    const load = () => fetchChatSession(hydratableSessionId)
       .then((hydrated) => {
         if (cancelled) return;
         setUnreadable([hydratableSessionId], false);
@@ -1199,7 +1199,15 @@ export function App() {
         setSessionLoading(false);
         if (helloSeenRef.current) setSettledGeneration(syncGeneration);
       });
+    // Give the first local hello a chance to start the authoritative read.
+    // HTTP still works if the socket stalls. A late hello always reads again.
+    const waitForHello = !activeRemoteHost && syncGeneration === 0;
+    const fallback = waitForHello ? window.setTimeout(() => {
+      if (!helloSeenRef.current) void load();
+    }, 150) : undefined;
+    if (!waitForHello) void load();
     return () => {
+      window.clearTimeout(fallback);
       cancelled = true;
     };
   }, [activeRemoteHost, activeView, hasInitialRemoteSync, hydratableSessionId, setUnreadable, syncGeneration]);

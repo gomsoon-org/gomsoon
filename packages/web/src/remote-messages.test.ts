@@ -122,3 +122,8 @@ describe("messages from a paired Mac", () => {
     expect(() => readChat({ ...chat("s1"), messages: 1 })).toThrow(UnreadableChatError);
   });
 });
+
+it("marks an oversized chat as unreadable until a complete update arrives", () => {
+  expect(checkRemoteMessage({ type: "chat_unreadable", sessionId: "one" }))
+    .toEqual({ message: null, unreadable: ["one"] });
+});

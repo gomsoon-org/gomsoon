@@ -1,4 +1,5 @@
 import {
+  ChatFrameReader,
   DAEMON_KEY_FINGERPRINT_PATTERN,
   MAX_RELAY_WIRE_BYTES,
   RELAY_ROUTE_ID_PATTERN,
@@ -43,6 +44,7 @@ const REMOTE_MESSAGE_TYPES = new Set([
   "terminal_output",
   "terminal_exit",
   "terminal_size",
+  "chat_unreadable",
   "chat_session_deleted",
   "chat_session_updated",
   "chat_turn_delta",
@@ -511,6 +513,7 @@ export class RemoteRelayClient {
     return new Promise((resolve, reject) => {
       let settled = false;
       let chRef: SecureChannel | null = null;
+      const frames = new ChatFrameReader();
       const bufferedPostAuthFrames: Record<string, unknown>[] = [];
       let committed = false;
 
@@ -546,7 +549,11 @@ export class RemoteRelayClient {
             if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
               return;
             }
-            const parsed = parsedRaw as Record<string, unknown>;
+            const parsed = frames.read(parsedRaw as Record<string, unknown>);
+            if (!parsed) {
+              chRef?.close(4002, "missing_chat_base");
+              return;
+            }
 
             if (!settled) {
               const frameResult = RemoteServerFrameSchema.safeParse(parsed);
@@ -654,7 +661,7 @@ export class RemoteRelayClient {
           type: "pair_redeem",
           inviteToken: offer.inviteToken,
           deviceName: cleanDeviceName,
-          pagedSessions: true,
+          pagedSessions: true, chatPatches: true,
         },
       });
       newChannel = channel;
@@ -742,7 +749,7 @@ export class RemoteRelayClient {
           authFrame: {
             type: "device_auth",
             deviceToken: host.deviceToken,
-            pagedSessions: true,
+            pagedSessions: true, chatPatches: true,
           },
         });
         openedChannel = channel;

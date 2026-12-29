@@ -33,7 +33,7 @@ async function setUp(
   createTerminal: () => void = () => {},
   isAwaiting: (sessionId: string) => boolean = () => false,
   stopWaiting: (sessionId: string) => Promise<void> = async () => {},
-  extra: { refusesSetup?: WorktreeServiceDeps["refusesSetup"]; exited?: () => Promise<void> } = {},
+  extra: { stop?: () => Promise<void>; refusesSetup?: WorktreeServiceDeps["refusesSetup"]; exited?: () => Promise<void> } = {},
 ) {
   const homeDir = join(sandbox.dir, "home");
   const workspaces = await SessionImportService.create({ homeDir });
@@ -51,7 +51,7 @@ async function setUp(
       listSessions: () =>
         chats(made).map((sessionId) => ({ sessionId, workspaceId: made, cwd: "" }) as ChatSessionState),
       isBusy: () => false,
-      cancelTurn: async () => false,
+      stopForArchive: extra.stop ?? (async () => {}),
     },
     archiveChat,
     restoreChat: async () => {},
@@ -409,4 +409,17 @@ describe("setup commands and a project being shared", () => {
     await expect(service.decideSetup(made.workspace.id, { hash, run: true })).rejects.toThrow("no terminal");
     expect(service.runningSetups()).toEqual([]);
   });
+});
+
+it("keeps the checkout and workspace if a provider could not stop", async () => {
+  const archive = vi.fn();
+  const { service, workspace, workspaces } = await setUp(
+    () => ["chat"], archive, undefined, undefined, undefined, undefined,
+    { stop: async () => { throw new Error("Still running"); } },
+  );
+  const { confirmation } = await service.removal(workspace.id);
+  await expect(service.archive(workspace.id, { confirm: confirmation })).rejects.toThrow("Still running");
+  expect(archive).not.toHaveBeenCalled();
+  expect(existsSync(workspace.cwd)).toBe(true);
+  expect(workspaces.getWorkspace(workspace.id)?.archivedAt).toBeFalsy();
 });
