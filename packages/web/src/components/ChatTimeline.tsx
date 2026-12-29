@@ -1,9 +1,7 @@
 import { draftText, type PromptDraft, renderPrompt } from "./prompt-choices";
-import { MessageCopy } from "./MessageCopy";
-import { ToolActivity } from "./ToolActivity";
 import { ContextMeter, ContextRing } from "./ContextMeter";
 import { PromptInput } from "./PromptInput";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   ChatMessage,
   RewindChatRequest,
@@ -23,7 +21,6 @@ import { announceAccountSwitch, groupSwitchesByMessage } from "../accounts/chat-
 import { formatMessageTimestamp } from "../lib/format-timestamp";
 import { providerName } from "../lib/provider-labels";
 import { effortLabel } from "../lib/providers";
-import { AccountSwitchNotice } from "./AccountSwitchNotice";
 import { ChatSettings, ProviderMark } from "./ChatSettings";
 import { isUnrestricted, modeChoices, modeText, pickedModel, turnModel, usedMode } from "../lib/chat-options";
 import { modeAfterSwitch } from "../lib/chat-preferences";
@@ -44,15 +41,12 @@ import {
 import { FollowUpQueue } from "./FollowUps";
 import { PluginCards, PluginControls } from "../plugins/app/surfaces";
 import { ComposerAttachments } from "./attachments/ComposerAttachments";
-import { SentAttachments } from "./attachments/SentAttachments";
 import { readyToSend } from "./attachments/summary";
 import { frontKey } from "../older-messages";
-import { draftWithPrompt, InterruptedNotice, lastPrompt } from "./InterruptedNotice";
-import { conversation, workLabel } from "./conversation";
+import { draftWithPrompt, lastPrompt } from "./InterruptedNotice";
+import { conversation } from "./conversation";
+import { TimelineMessage } from "./TimelineMessage";
 import { QuestionJump } from "./QuestionJump";
-import { getActiveRemoteHost } from "../api";
-import { ReplyFiles } from "./ReplyFiles";
-import { MarkdownContent } from "./MarkdownContent";
 import { OlderMessages } from "./OlderMessages";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
 import { revealMessage, transcripts } from "./transcript-find";
@@ -604,6 +598,15 @@ export function ChatTimeline({
           textareaRef.current?.focus();
         };
 
+  const unansweredIn = (reply?: { visible: { id: string }[] }) =>
+    reply?.visible.filter((part) => unanswered.has(part.id)).map((part) => part.id).join() ?? "";
+  const canEditLast = editLastPrompt !== null;
+  const actionsRef = useRef({ editLastPrompt, revision: session.revision });
+  actionsRef.current = { editLastPrompt, revision: session.revision };
+  const editLast = useCallback(() => actionsRef.current.editLastPrompt?.(), []);
+  const askToRewind = useCallback(
+    (message: ChatMessage) => setTarget({ message, revision: actionsRef.current.revision }), []);
+
   return (
     <div
       ref={surfaceRef}
@@ -668,101 +671,23 @@ export function ChatTimeline({
               )}
             </div>
           ) : (
-            session.messages.map((msg, index) => {
-              // A waiting turn is not streaming, although its reply is still open.
-              const isStreaming = msg.streaming && !quotaWait;
-              const reply = replies.get(msg.id);
-              const work = workLabel(msg.toolCalls, reply?.notes.length ?? 0);
-              if (msg.plugin) {
-                return (
-                  <p key={msg.id} className="pl-note" data-message-id={msg.id}>
-                    {msg.plugin.name} · {msg.text} · {formatMessageTimestamp(msg.timestamp)}
-                  </p>
-                );
-              }
-              const hasActivity = Boolean(
-                work.text || msg.thoughts?.length || msg.plan?.entries.length,
-              );
-              const content = (<>
-                {hasActivity && <ToolActivity calls={msg.toolCalls} thoughts={msg.thoughts}
-                  plan={msg.plan} streaming={isStreaming} work={work} notes={reply?.notes ?? []}
-                  cwd={session.cwd} />}
-                {reply ? reply.visible.map(part => part.question ? (
-                  <section key={part.id} className="ws-question" data-pending-question={unanswered.has(part.id) ? "" : undefined} tabIndex={-1}>
-                    <MarkdownContent text={part.text} cwd={session.cwd} />
-                  </section>
-                ) : <MarkdownContent key={part.id} text={part.text} cwd={session.cwd} />) :
-                  msg.role === "user" ? <div className="ws-user-text">{msg.text}</div> :
-                  <MarkdownContent text={msg.text} cwd={session.cwd} />}
-              </>);
-              return (
-                <Fragment key={msg.id}>
-                  {moves.has(msg.id) && (
-                    <p className="ws-moved">
-                      Switched from {providerName(moves.get(msg.id)!.from)} to{" "}
-                      {providerName(moves.get(msg.id)!.to)}
-                    </p>
-                  )}
-                  <article
-                    data-message-id={msg.id}
-                    className={`ws-msg ${msg.role === "user" ? "ws-msg-user" : "ws-msg-assistant"}`}
-                  >
-                    {msg.role !== "user" && (
-                      <div className="ws-msg-head">
-                        <strong className={`ws-msg-author ${msg.role}`}>
-                          {providerName(msg.provider ?? session.provider)}
-                        </strong>
-                        <span className="gm-mono">
-                          {isStreaming ? (
-                            <span className="ws-streaming-label">
-                              <span className="ws-dot running" aria-hidden="true" />
-                              Streaming…
-                            </span>
-                          ) : (
-                            formatMessageTimestamp(msg.timestamp)
-                          )}
-                        </span>
-                      </div>
-                    )}
-
-                    {msg.attachments?.length ? (
-                      <SentAttachments sessionId={session.sessionId} attachments={msg.attachments} />
-                    ) : null}
-
-                    {msg.role === "assistant" && getActiveRemoteHost() ? (
-                      <ReplyFiles sessionId={session.sessionId} messageId={msg.id}>{content}</ReplyFiles>
-                    ) : content}
-                    {!msg.text && isStreaming && !hasActivity && (
-                      <div className="ws-thinking-placeholder">Thinking…</div>
-                    )}
-                    {msg.role === "user" && (
-                      <div className="ws-user-actions">
-                        <span>{formatMessageTimestamp(msg.timestamp)}</span>
-                        {canRewind && msg.rewind && !msg.omitted && (
-                          <button type="button" aria-label="Rewind to here" title="Rewind to here"
-                            onClick={() => setTarget({ message: msg, revision: session.revision })}>
-                            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                              strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <path d="M3 4v6h6M3 10a9 9 0 1 1 2.5 8" />
-                            </svg>
-                          </button>
-                        )}
-                        {!msg.streaming && msg.text.trim() && <MessageCopy text={msg.text} user />}
-                      </div>
-                    )}
-                  </article>
-                  {msg.role !== "user" && !msg.streaming && msg.text.trim() && (
-                    <MessageCopy text={msg.text} user={false} />
-                  )}
-                  {msg.interrupted && (
-                    <InterruptedNotice onEdit={index === lastIndex && !isRunning ? editLastPrompt : null} />
-                  )}
-                  {switchesByMessage.get(msg.id)?.map((notice) => (
-                    <AccountSwitchNotice key={notice.id} notice={notice} />
-                  ))}
-                </Fragment>
-              );
-            })
+            session.messages.map((msg, index) => (
+              <TimelineMessage
+                key={msg.id}
+                msg={msg}
+                sessionId={session.sessionId}
+                cwd={session.cwd}
+                provider={session.provider}
+                reply={replies.get(msg.id)}
+                unanswered={unansweredIn(replies.get(msg.id))}
+                movedFrom={moves.get(msg.id)?.from}
+                movedTo={moves.get(msg.id)?.to}
+                isStreaming={msg.streaming && !quotaWait}
+                onRewind={canRewind ? askToRewind : undefined}
+                onEdit={index === lastIndex && !isRunning && canEditLast ? editLast : undefined}
+                notices={switchesByMessage.get(msg.id)}
+              />
+            ))
           )}
 
           {!session.archivedAt && quotaWait && (

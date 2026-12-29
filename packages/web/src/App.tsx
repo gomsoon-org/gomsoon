@@ -111,6 +111,7 @@ import { teamBridge } from "./team/client";
 import { useTeam } from "./team/SharePanel";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
+import { batchEvents } from "./lib/event-batch";
 import { latestLoad } from "./lib/latest-load";
 import { withDescendants } from "./sidebar/nestChats";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
@@ -136,6 +137,7 @@ import { MenuIcon } from "./sidebar/SidebarIcons";
 import { useDaemonSidebarSync } from "./sidebar/useDaemonSidebarSync";
 import {
   applyChatWsEvent,
+  type ChatWsEvent,
   mergeNewerSessionSnapshot,
   type ClientChatSessionState,
   mergeSidebarSessions,
@@ -211,6 +213,11 @@ const CONNECTION_STATUS_VIEW: Record<RemoteConnectionPhase, { dotClass: string; 
   connecting: { dotClass: " connecting", label: "Connecting…" },
   offline: { dotClass: "", label: "Offline" },
 };
+
+/** Small steps of a reply. Many come every second for each running chat. */
+const STREAMED_EVENTS: ReadonlySet<ChatWsEvent["type"]> = new Set([
+  "chat_turn_delta", "chat_thought", "chat_tool_call", "chat_context_updated",
+]);
 
 export function App() {
   const [revealProject, setRevealProject] = useState<string | null>(null);
@@ -779,6 +786,10 @@ export function App() {
   useEffect(() => {
     void loadStateFromHttp();
 
+    const chatEvents = batchEvents<ChatWsEvent>(
+      (events) => setChatSessionsMap((prev) => events.reduce(applyChatWsEvent, prev)),
+      (event) => STREAMED_EVENTS.has(event.type),
+    );
     const client = connectDaemonWs({
       onStatusChange: (connected) => {
         setWsConnected(connected);
@@ -787,6 +798,8 @@ export function App() {
       },
       onConnectionPhaseChange: setConnectionPhase,
       onSessionsSnapshot: (snapshot) => {
+        // After a restart the revisions start over, so nothing older may be applied later.
+        chatEvents.flush();
         setWorkspaces(snapshot.workspaces);
         const { importedSessions: list, nextSessions, changedSessions: changed } = snapshot;
         if (list && nextSessions) {
@@ -850,7 +863,7 @@ export function App() {
       onChatEvent: (event) => {
         // The whole chat, so whatever could not be read before is replaced.
         if (event.type === "chat_session_updated") setUnreadable([event.session.sessionId], false);
-        setChatSessionsMap((prev) => applyChatWsEvent(prev, event));
+        chatEvents.push(event);
       },
       onTerminalsUpdated: (nextTerminals) => {
         setTerminals(nextTerminals);
@@ -893,6 +906,7 @@ export function App() {
     wsClientRef.current = client;
     return () => {
       client.close();
+      chatEvents.flush();
       wsClientRef.current = null;
     };
   }, [
