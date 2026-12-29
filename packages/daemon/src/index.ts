@@ -2581,6 +2581,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     baseEnv: options.baseEnv,
     accountManager,
     turnRouterOptions: options.turnRouterOptions,
+    supportsSpeed: providerRegistry.supportsSpeed.bind(providerRegistry),
     modelsWithout: (provider, account, model) => providerRegistry.modelsWithout(provider, account, model),
     createChatWorktree: async (workspaceId) => {
       const service = worktrees!;

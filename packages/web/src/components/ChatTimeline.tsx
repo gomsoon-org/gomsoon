@@ -394,6 +394,7 @@ export function ChatTimeline({
   const seen = { provider: session.provider, mode: saved.mode ?? "auto" };
   const chosen = held ?? saved;
   const choice = {
+    speed: (switching || chosen.speed !== undefined ? chosen.speed : saved.speed) ?? undefined,
     model: (switching || chosen.model !== undefined ? chosen.model : saved.model) ?? undefined,
     effort:
       (switching || chosen.reasoningEffort !== undefined
@@ -406,8 +407,14 @@ export function ChatTimeline({
       (Boolean(session.importedAt) || (session.provider === "codex" && session.messages.length > 0)),
   };
   const models = catalog?.models ?? [];
+  const selectedModel = pickedModel(provider, models, choice).model;
+  // A refreshed catalog may have dropped a paid tier or even the selected model.
+  const speedUnavailable = choice.speed && models.length > 0 &&
+    (!selectedModel?.speeds?.some(s => s.id === choice.speed) ||
+      (choice.model && choice.model !== selectedModel.id && !selectedModel.aliases?.includes(choice.model)));
+  if (speedUnavailable) choice.speed = undefined;
   const mode = usedMode(
-    modeChoices(provider, catalog, choice.mode, pickedModel(provider, models, choice).model),
+    modeChoices(provider, catalog, choice.mode, selectedModel),
     choice.mode,
   );
 
@@ -511,6 +518,7 @@ export function ChatTimeline({
           seen: switching ? held.seen : seen,
           mode,
           ...turnModel(provider, models, choice),
+          ...(choice.speed || saved.speed || speedUnavailable ? { speed: choice.speed ?? null } : {}),
           ...(sending.length ? { attachmentIds: sending.map((item) => item.id) } : {}),
         },
         { status: session.status, ...seen },
@@ -835,6 +843,11 @@ export function ChatTimeline({
             <div className="context-meter">Waiting for context usage…</div>)
         )}
         {phone && stopResume}
+        {speedUnavailable ? (
+          <p role="status" className="ws-composer-banner">The selected speed is unavailable. The next message will use Standard.</p>
+        ) : !switching && session.speedNotice && (
+          <p role="status" className="ws-composer-banner">{session.speedNotice}</p>
+        )}
         <div className={`ws-composer-box${mode === "full" ? " full-access" : ""}`}>
           <ComposerAttachments
             key={`attachments:${session.sessionId}`}

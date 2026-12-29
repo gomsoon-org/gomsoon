@@ -84,3 +84,27 @@ it("applies a permission once and closes without a Done button", async () => {
   expect(onPickMode).toHaveBeenCalledExactlyOnceWith("plan");
   expect(panel.open).toBe(false);
 });
+
+it("offers the model's speeds under effort and resets speed when the next model lacks it", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  Element.prototype.scrollIntoView = () => {};
+  const onPick = vi.fn();
+  const base = { provider: "codex", isDefault: false, supportsReasoningEffort: true, reasoningLevels: ["high"] };
+  const models = [
+    { ...base, id: "sol", label: "Sol", speeds: [{ id: "priority", label: "Fast" }] },
+    { ...base, id: "other", label: "Other" },
+  ];
+  root = createRoot(container);
+  await act(async () => root!.render(<ChatSettings provider="codex"
+    catalogs={[{ ...agent, provider: "codex", models }]}
+    choice={{ model: "sol", effort: "high", mode: "ask", speed: "priority" }}
+    leavesRoom={false} modeDisabled={false} onPick={onPick} onPickMode={() => {}} />));
+  const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+  await click(".ws-pick-model");
+  expect(container.querySelector('.ws-speed [aria-pressed="true"]')?.textContent).toBe("Fast");
+  await click(".ws-speed button");
+  expect(onPick).toHaveBeenCalledWith("codex", { model: "sol", speed: null });
+  await click('[aria-label="Codex models"] button:last-child');
+  expect(onPick).toHaveBeenCalledWith("codex", { model: "other", reasoningEffort: "high", speed: null });
+});

@@ -28,6 +28,8 @@ export function isBuiltinProvider(id: string): id is ProviderId {
   return ProviderIdSchema.safeParse(id).success;
 }
 
+const SpeedId = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+export const SpeedSchema = z.object({ id: SpeedId, label: z.string().trim().min(1).max(80) });
 export const ModelDescriptorSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
@@ -35,6 +37,7 @@ export const ModelDescriptorSchema = z.object({
   description: z.string().optional(),
   isDefault: z.boolean().default(false),
   supportsReasoningEffort: z.boolean().default(false),
+  speeds: z.array(SpeedSchema).optional(),
   reasoningLevels: z.array(z.string()).default([]),
   reasoningLabels: z.record(z.string(), z.string()).optional(),
   /** The provider could not confirm this model’s choices. Keep a saved value until the next refresh. */
@@ -769,6 +772,7 @@ const sendTurnFields = z.object({
   mode: PermissionModeSchema.optional(),
   /** Left out keeps the chat's model; null goes back to the CLI default. */
   model: z.string().trim().min(1).nullable().optional(),
+  speed: SpeedId.nullable().optional(),
   /** Left out keeps the chat's effort while the model stays; null goes back to the CLI default. */
   reasoningEffort: z.string().trim().min(1).nullable().optional(),
   /** Same ID on a retry returns the turn that is already recorded instead of starting another. */
@@ -801,7 +805,7 @@ export type ContextUsage = z.infer<typeof ContextUsageSchema>;
 
 /** Changes a chat's settings without sending a message. The next turn uses them. */
 export const UpdateChatSettingsRequestSchema = sendTurnFields
-  .pick({ mode: true, model: true, reasoningEffort: true })
+  .pick({ mode: true, model: true, reasoningEffort: true, speed: true })
   .extend({
     contextChange: z.object({
       id: z.string().min(1),
@@ -1085,6 +1089,8 @@ export const ChatSessionStateSchema = z.object({
   cwd: z.string(),
   model: z.string().min(1).optional(),
   mode: PermissionModeSchema.default("auto"),
+  speed: SpeedId.optional(),
+  speedNotice: z.string().optional(),
   /** Effort of the latest turn, reused for turns that another agent starts. */
   reasoningEffort: z.string().min(1).optional(),
   /** The chat whose agent started this one. */
