@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.2.3",
+    date: "2026-12-29",
+    summary: "Open shared chats from the same Mac sidebar as your personal projects.",
+    changes: [
+      "Look for the people icon next to projects you share or have joined.",
+      "Select a chat to open it, or click + beside a shared project to start a team draft.",
+      "Use the project menu to manage sharing.",
+    ],
+  },
+  {
     version: "0.1.96",
     date: "2026-12-29",
     summary: "Experimental sharing connects two Macs directly with built-in connection setup.",
