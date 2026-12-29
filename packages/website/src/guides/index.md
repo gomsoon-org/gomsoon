@@ -6,7 +6,7 @@ order: 10
 
 ## Set up your Mac
 
-1. Use an Apple silicon Mac running macOS 13 or later. Install and sign in to at least one CLI: Claude Code, Codex, Antigravity or Gemini CLI.
+1. Use an Apple silicon Mac running macOS 13 or later. Install and sign in to a [supported coding agent](/docs/providers/) such as Claude Code or Codex.
 2. Open the Gomsoon disk image and drag the app to Applications. Launch it and open Settings → Providers & Accounts to check your sign-in.
 
 ## Start with a small task
@@ -24,3 +24,7 @@ order: 10
 - Using more than one login? [Choose an account order](/docs/accounts/).
 - Inviting someone to a project? [Check the sharing requirements](/docs/shared-projects/) before exposing history.
 - Starting from a script? [Set up the CLI](/docs/cli/).
+
+## Continue on Android
+
+[Pair your phone](/docs/android/) once, then open the same project and chat on Android. Keep the Mac awake and online while you review the diff or reply. If the chat won’t load, [check the connection](/docs/connection-help/).

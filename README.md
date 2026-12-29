@@ -20,11 +20,11 @@
 </p>
 
 <p align="center">
-  <strong>One project. Shared chats.</strong>
+  <strong>Run coding agents on your Mac. Pick up the same chat on Android.</strong>
 </p>
 
 <p align="center">
-  Run coding agents on your Mac and add more from the catalog. Set account priorities for each project, review changes from Android and try shared projects with a teammate.
+  Use Claude Code, Codex and other agents side by side. Give each task its own Git worktree, then review the diff from your desk or your phone.
 </p>
 
 <p align="center">
@@ -36,17 +36,15 @@
   <a href="https://gomsoon.com/features/">Features</a>
 </p>
 
-## Share a project between Macs · Experimental
+## Start your first chat
 
-Invite a teammate to read the project history and continue a shared chat. Owners can let individual members run Codex against the host’s existing plan. Tasks run in separate Linux environments on the host Mac. If changes conflict, review them together before applying them.
+1. On an Apple silicon Mac running macOS 13 or later, install and sign in to a supported agent CLI.
+2. Open Gomsoon and check **Settings → Providers & Accounts**.
+3. Choose **Add workspace folder**, select a project and click **+** beside it. Ask the agent to find the test command without editing any files.
 
-The desktop apps handle connection setup. The Macs need a direct connection. Keep the host awake and online. **Only grant AI access to people you trust. Their tasks consume your plan without further approval.** Review files, past chats, attachments and command output before inviting anyone.
-
-[Set up a shared project](https://gomsoon.com/docs/shared-projects/)
+[First chat guide](https://gomsoon.com/docs/) · [Pair an Android phone](https://gomsoon.com/docs/android/) · [Supported agents](https://gomsoon.com/docs/providers/)
 
 ## Make the most of every account
-
-Open **Settings → Providers & Accounts** on your Mac or paired Android phone to update agent CLIs on the Mac. Gomsoon checks for new versions at startup and hourly. Choose **Update** to start immediately, even during a chat. Gomsoon does not restart running agents. Expand **View all CLI versions** to see missing tools and installations that need a manual update. Supported installations include native Claude Code, recognized Homebrew installations and global npm installations of Claude Code, Codex and Gemini CLI.
 
 For private chats with Claude Code, Codex, Antigravity or Gemini CLI, set the account order in **Settings → Providers & Accounts**. Override it for a repository or workspace. If one account reaches its limit, Gomsoon tries the next. When all usable accounts run out, it waits for the earliest reset and resumes. You can turn switching and waiting off separately.
 
@@ -55,6 +53,8 @@ Open **Usage** to pin limits and compare history. If recent readings suggest you
 ![Claude Code accounts in priority order with Work on cooldown and Personal active](packages/website/src/assets/screens/d-accounts.webp)
 
 Antigravity can start a new session with recent context and partial progress. If the selected model is unavailable, the task can stop. [Account order](https://gomsoon.com/docs/accounts/) · [Usage history](https://gomsoon.com/docs/usage/)
+
+Open **Settings → Providers & Accounts** on your Mac or paired Android phone to update agent CLIs on the Mac. Gomsoon checks for new versions at startup and hourly. Choose **Update** to start immediately, even during a chat. Gomsoon does not restart running agents. Expand **View all CLI versions** to see missing tools and installations that need a manual update. Supported installations include native Claude Code, recognized Homebrew installations and global npm installations of Claude Code, Codex and Gemini CLI.
 
 ## Work across agents and devices
 
@@ -121,6 +121,14 @@ Ask one agent to have another review a diff. The result comes back to the origin
 - Press `Command+K` to find projects, chats, messages, actions and settings. Pinned chats and project order stay synced between Mac and Android.
 
 See [gomsoon.com/features](https://gomsoon.com/features/) for the full list and [gomsoon.com/faq](https://gomsoon.com/faq/) for common questions.
+
+## Share a project between Macs · Experimental
+
+Invite a teammate to read the project history and continue a shared chat. Owners can let individual members run Codex against the host’s existing plan. Tasks run in separate Linux environments on the host Mac. If changes conflict, review them together before applying them.
+
+The desktop apps handle connection setup. The Macs need a direct connection. Keep the host awake and online. **Only grant AI access to people you trust. Their tasks consume your plan without further approval.** Review files, past chats, attachments and command output before inviting anyone.
+
+[Set up a shared project](https://gomsoon.com/docs/shared-projects/)
 
 ## Getting started
 

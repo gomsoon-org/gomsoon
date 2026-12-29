@@ -11,6 +11,14 @@ order: 40
 
 ![Active CLI conversations available to import](../assets/screens/d-import.webp)
 
+## Check a photo before sending
+
+Select the photo thumbnail in your draft. Use **Zoom in** to read small text in a screenshot and **Zoom out** to see the whole image. Choose **Back to draft** to keep editing the message.
+
+## Choose a response speed
+
+In a private chat, look below the effort setting for **Speed**. New chats start at Standard. If the control is missing, check [how speed depends on the model and account](/docs/providers/).
+
 ## Redirect a running task
 
 1. Use Steer to send a correction now. Queue saves a follow-up for later. On Android, Enter adds a line.
