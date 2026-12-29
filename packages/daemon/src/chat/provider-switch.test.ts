@@ -385,6 +385,30 @@ describe("independent handoffs", () => {
     expect(runtime.isArchived(source.sessionId)).toBe(false);
   }, 10000);
 
+  it.each(["source", "receiver"])("continues and archives when the %s is read during readiness", async read => {
+    const { runtime, source, control, transfer, prompts } = await prepare();
+    await control("ready", "GOMSOON_READY");
+    const send = runtime.sendTurn.bind(runtime);
+    vi.spyOn(runtime, "sendTurn").mockImplementation(async (id, request, options) => {
+      if (id !== source.sessionId && options?.onSavedReply) {
+        const saved = options.onSavedReply;
+        return send(id, request, { ...options, onSavedReply: async (reply, revision) => {
+          await runtime.markResultSeen(read === "source" ? source.sessionId : id);
+          await saved(reply, revision);
+        } });
+      }
+      return send(id, request, options);
+    });
+    await transfer(source.sessionId, { prompt: "/handoff astra 6.3 medium" });
+    await vi.waitFor(() => expect(runtime.isArchived(source.sessionId) ||
+      runtime.peekSession(source.sessionId)?.messages.at(-1)?.text.includes("Handoff incomplete")).toBe(true),
+      { timeout: 8000 });
+    expect(runtime.isArchived(source.sessionId)).toBe(true);
+    const [target] = runtime.listSessions();
+    await runtime.waitForIdle(target!.sessionId);
+    expect((await prompts()).filter(entry => entry.provider === "codex")).toHaveLength(2);
+  }, 12000);
+
   it("does not archive a source changed while the receiver checks readiness", async () => {
     const { runtime, source, control, transfer, archive } = await prepare();
     await control("ready", "GOMSOON_READY");
