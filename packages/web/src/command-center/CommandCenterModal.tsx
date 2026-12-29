@@ -10,7 +10,7 @@ import { BoltIcon, MessageIcon, SearchIcon, SectionIcon } from "../settings/icon
 import type { SettingsSearchItem } from "../settings/search";
 import { usePlugins } from "../plugins/app/instance";
 import { offered, pluginCommands, runCommand, shortcuts, useShortcutOverrides, APP_SHORTCUTS } from "../shortcuts/app";
-import { comboLabel } from "../shortcuts/shortcuts";
+import { comboLabel, isMacKeyboard } from "../shortcuts/shortcuts";
 import {
 
   type CommandCenterSessionSummary,
@@ -20,6 +20,7 @@ interface CommandCenterModalProps {
   open: boolean;
   project:string;
   projects: readonly SearchProject[];
+  onNewProjectChat: (project: SearchProject) => void;
   onSelectProject: (id: string) => void;
   resume:boolean;
   onMessage:(id:string,messageId:string,query:string)=>void;
@@ -66,7 +67,7 @@ function describeEntry(entry: Result): {
 
 export function CommandCenterModal({
   open,
-  sessions, projects, onSelectProject,
+  sessions, projects, onSelectProject, onNewProjectChat,
   settingsItems,
   onClose,
   onSelectSession,
@@ -149,7 +150,7 @@ export function CommandCenterModal({
     });
     return ()=>cancelAnimationFrame(frame);
   },[open]);
-  const executeItem=(entry:Result)=>{
+  const executeItem=(entry:Result, newChat = false)=>{
     if(entry.kind==="setting"){
       const control=controls[entry.item.controlId??""];
       if(control){control.toggle();return}
@@ -158,9 +159,10 @@ export function CommandCenterModal({
     onClose();
     switch(entry.kind){
       case "project":
-        // Release the modal focus trap before the sidebar focuses its target.
+        // Release the modal focus trap before focusing the sidebar or composer.
         dialogRef.current?.close();
-        onSelectProject(entry.project.id);
+        if (newChat) onNewProjectChat(entry.project);
+        else onSelectProject(entry.project.id);
         break;
       case "message":onMessage(entry.session.id,entry.hit.messageId,[...q.phrases,...q.terms].join(" "));break;
       case "session":onSelectSession(entry.session.id);break;
@@ -198,7 +200,10 @@ export function CommandCenterModal({
               setActiveIndex(i);
               document.getElementById("gm-cmdk-opt-"+i)?.scrollIntoView({block:"nearest"});
             }else if(e.key==="Enter"){
-              e.preventDefault();if(active&&!e.repeat)executeItem(active);
+              e.preventDefault();
+              if (!active || e.repeat) return;
+              const mod = isMacKeyboard() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+              executeItem(active, mod && !e.altKey && !e.shiftKey);
             }else if(e.key==="Escape"){e.preventDefault();onClose()}
           }}/>
         <button className="us-link" aria-expanded={filters} onClick={()=>setFilters(!filters)}>Filters</button>
