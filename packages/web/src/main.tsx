@@ -1,16 +1,16 @@
+import { hasAndroidPlugin } from "./lib/phone-platform";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import {
   disconnectRemoteHost,
   getActiveRemoteHost,
-  isNativeMobileRuntime,
   reconnectRemoteHost,
 } from "./api";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { listenForAndroidBack } from "./lib/android-back";
 
-if (isNativeMobileRuntime()) listenForAndroidBack();
+if (hasAndroidPlugin("App")) listenForAndroidBack();
 
 const rootEl = document.getElementById("root");
 if (rootEl) {

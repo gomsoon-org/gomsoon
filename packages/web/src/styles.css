@@ -3479,3 +3479,11 @@ dialog.gm-dialog[open] {
 .reply-full-image { background: black; }
 .reply-full-image img { width: 100%; height: 100%; object-fit: contain; }
 .reply-pdf canvas { display: block; width: 100%; height: auto; }
+
+/* Keep WebKit from zooming and clipping the form when the keyboard opens. */
+@supports (-webkit-touch-callout: none) {
+  .gm-remote-pair-form .gm-input,
+  .ws-composer-wrap.phone .ws-textarea {
+    font-size: 16px;
+  }
+}

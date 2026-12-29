@@ -1,3 +1,4 @@
+import { pairingDeviceName } from "./lib/phone-platform";
 import { FindInChat, type FindInChatProps } from "./command-center/FindInChat";
 import { SearchIcon } from "./settings/icons";
 import { watchDoubleShift } from "./shortcuts/double-shift";
@@ -922,10 +923,7 @@ export function App() {
   const handleConfirmDeepLinkPair = useCallback(() => {
     if (!pendingDeepLinkPair || confirmingDeepLinkPair) return;
     const target = pendingDeepLinkPair;
-    const defaultName =
-      typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)
-        ? "Android Phone"
-        : "Gomsoon Client";
+    const defaultName = pairingDeviceName("Gomsoon Client");
     setConfirmingDeepLinkPair(true);
     setBanner({ kind: "info", text: `Pairing with ${target.hostName} over encrypted relay…` });
     void pairWithRemoteOffer(target.uri, defaultName)

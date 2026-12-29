@@ -1,3 +1,4 @@
+import { hasAndroidPlugin } from "../../lib/phone-platform";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isNativeMobileRuntime } from "../../api";
 import { readClipboardImage, type ClipboardImageOutcome } from "../../attachments/clipboard";
@@ -121,9 +122,11 @@ export function AttachButton({
                 <button type="button" onClick={() => choose(photos.current)}>
                   Photos
                 </button>
-                <button type="button" onClick={() => void pasteImage()}>
-                  Paste image
-                </button>
+                {hasAndroidPlugin("ClipboardImage") && (
+                  <button type="button" onClick={() => void pasteImage()}>
+                    Paste image
+                  </button>
+                )}
                 <button type="button" onClick={() => choose(camera.current)}>
                   Camera
                 </button>

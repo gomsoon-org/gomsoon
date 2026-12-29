@@ -1,3 +1,4 @@
+import { pairingDeviceName } from "../lib/phone-platform";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import {
@@ -116,11 +117,7 @@ export function RemoteAccessSection({
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
   const [pairUriInput, setPairUriInput] = useState("");
-  const [pairDeviceName, setPairDeviceName] = useState(() =>
-    typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)
-      ? "Android Phone"
-      : "Gomsoon Browser",
-  );
+  const [pairDeviceName, setPairDeviceName] = useState(() => pairingDeviceName("Gomsoon Browser"));
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
@@ -485,7 +482,7 @@ export function RemoteAccessSection({
             <div>
               <div className="gm-setting-label">QR code device pairing</div>
               <div className="gm-setting-desc">
-                Scan with your phone&apos;s camera (or copy and open the link on Android) to open an
+                Scan with your phone&apos;s camera (or copy and open the link on your phone) to open an
                 X25519 + ChaCha20-Poly1305 encrypted relay tunnel. Reconnects automatically after
                 sleep or reopening Gomsoon.
               </div>
@@ -690,7 +687,7 @@ export function RemoteAccessSection({
           {pairedDevices.length === 0 ? (
             <div className="gm-empty-well">
               No devices paired yet. Scan the QR code above with your phone&apos;s camera or paste
-              the pairing link on Android or another browser.
+              the pairing link on a phone or in another browser.
             </div>
           ) : (
             <div className="gm-remote-device-list">
@@ -747,7 +744,7 @@ export function RemoteAccessSection({
           <div className="gm-remote-client-body">
             <div className="gm-setting-desc">
               Paste a one-time <code className="gm-mono">gomsoon://pair#offer=…</code> link from
-              Gomsoon Desktop to connect this browser or Android app over E2EE relay.
+              Gomsoon Desktop to connect this device over the encrypted relay.
             </div>
             <div className="gm-remote-pair-form">
               {nativeMobile && (
