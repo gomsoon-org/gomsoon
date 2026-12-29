@@ -72,3 +72,8 @@ The simulator run for #238 used an iPhone SE (3rd generation), iOS 27.2,
 a local relay, a Mac daemon, a scripted provider and real shells. Terminal
 sizes depend on the device, orientation and keyboard. Check for a change
 instead of requiring a fixed number of rows.
+
+## Owner-only TestFlight delivery
+
+Use the [manual release checklist](TESTFLIGHT.md) for every build. A merge
+does not deliver an iPhone build.
