@@ -86,6 +86,7 @@ export const Sidebar = memo(function Sidebar({
   places = NO_PLACES,
   onNewWorktreeChat,
   onNewWorktree,
+  shareActions,
   onRemoveProject,
   onRestoreWorkspace,
   onOpenWorkspaceAccountOrder,
@@ -117,6 +118,7 @@ export const Sidebar = memo(function Sidebar({
   places?: ReadonlyMap<string, GitPlace>;
   onNewWorktreeChat?: (projectId: string) => void;
   onNewWorktree?: (projectId: string) => void;
+  shareActions?: ReadonlyMap<string, () => void>;
   onRemoveProject?: (name: string, workspaceIds: string[]) => void;
   onRestoreWorkspace?: (workspaceId: string) => void;
   onOpenWorkspaceAccountOrder?: (workspaceKey: string, workspaceName: string) => void;
@@ -552,6 +554,11 @@ export const Sidebar = memo(function Sidebar({
     );
   };
 
+  const shareItem = (id: string) => {
+    const onSelect = shareActions?.get(id);
+    return onSelect ? { label: "Share…", onSelect } : false;
+  };
+
   const removeItem = (name: string, home: string) =>
     Boolean(onRemoveProject) && {
       label: "Remove project…",
@@ -629,6 +636,7 @@ export const Sidebar = memo(function Sidebar({
             {renderNewChatButton(home, name, true)}
             {renderMenu(menuKey, `Project actions for ${name}`, [
               Boolean(onNewChatInProject) && { label: "New chat", onSelect: () => newChat(home, true) },
+              shareItem(home),
               accountOrderMenuItem(scopeKey, name),
               Boolean(onNewWorktree) && {
                 label: "New worktree",
@@ -979,6 +987,7 @@ export const Sidebar = memo(function Sidebar({
                               label: "New chat",
                               onSelect: () => newChat(project.id),
                             },
+                            shareItem(project.id),
                             accountOrderMenuItem(scopeKey, project.name),
                             {
                               label: "Move project up",

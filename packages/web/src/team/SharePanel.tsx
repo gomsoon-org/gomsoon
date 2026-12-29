@@ -2,7 +2,7 @@ import { createChatMemory } from "./state";
 import { Sheet } from "./Sheet";
 import { TeamChat } from "./TeamChat";
 import { Changes } from "./Changes";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TeamApprovalTarget, WorkspaceRecord } from "@gomsoon/protocol";
 import { Connection, JoinPanel } from "./JoinPanel";
 import { MemberAccess, MemberPanel } from "./MemberPanel";
@@ -258,6 +258,7 @@ type View =
   | { kind: "owner" | "member" | "ended"; share: string; person?: { member: string; name: string } };
 
 interface TeamParts {
+  shareActions?: ReadonlyMap<string, () => void>;
   trigger?: ReactNode;
   /** The two halves of the trigger, for a phone. */
   notice?: ReactNode;
@@ -446,6 +447,17 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       void call("replay", { share }).catch(() => setNotice("Couldn’t refresh shared history."));
   }, [enabled, connected]);
 
+  const shareActions = useMemo(() => {
+    if (!enabled || !status || statusError) return;
+    const actions = new Map<string, () => void>();
+    for (const project of projects) {
+      if (!status.owned.some((o) => covers(o, project.id))) {
+        actions.set(project.id, () => setView({ kind: "review", project }));
+      }
+    }
+    return actions;
+  }, [enabled, projects, status, statusError]);
+
   if (!enabled) return {};
   const warning =
     statusError || status?.storageError ? (
@@ -472,11 +484,6 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   ) : null;
   const buttons = (
     <>
-      {selected && !current && !statusError && (
-        <button className="ws-btn" onClick={() => setView({ kind: "review", project: selected })}>
-          Share…
-        </button>
-      )}
       {(other || !selected) && (
         <button
           className={"ws-btn" + (pending ? " active" : "")}
@@ -498,8 +505,8 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       )}
     </>
   );
-  const trigger = <div className="team-actions">{attention}{buttons}</div>;
-  const parts = { trigger, notice: attention, buttons, pending };
+  const trigger = attention || other || !selected ? <div className="team-actions">{attention}{buttons}</div> : null;
+  const parts = { shareActions, trigger, notice: attention, buttons, pending };
   const chat = room && (
     <TeamChat
       key={room.owner + ":" + room.share}

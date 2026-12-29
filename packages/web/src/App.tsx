@@ -665,8 +665,9 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     setActiveView("workspace");
     setApproval(target);
   }), []);
+  const teamProjects = useMemo(() => workspaces.filter(w => !w.archivedAt), [workspaces]);
   const team = useTeam(
-    workspaces.filter(w => !w.archivedAt),
+    teamProjects,
     workspaces.find(w => !w.archivedAt && w.id === ((pendingDraft?.workspaceId !== null ? draftWorkspace?.id : null) ?? selectedWorkspace?.id ?? activeCatalogWorkspace?.id)) ?? null,
     !nativeMobile && activeRemoteHost === null && activeView === "workspace",
     approval,
@@ -1964,6 +1965,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const sidebarNode = (
     <Sidebar
       {...sidebarActions}
+      shareActions={team.shareActions}
       revealProject={revealProject}
       controller={sidebarController}
       archivePanel={archiveOpen ? <ArchivedTasks rows={archiveRows} busy={restoring}

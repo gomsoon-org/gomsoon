@@ -8,7 +8,7 @@ order: 60
 
 1. Open Gomsoon on both Macs. Connection setup is included. The Macs can use different networks.
 2. Keep the host Mac awake and online. The Macs need a direct connection. The signaling service sets up the connection but cannot relay project files if it fails.
-3. Finish private tasks and pause automations. Select Share… and review files, command output, attachments and chat history, including archived conversations. Sharing includes future chats and worktrees.
+3. Finish private tasks and pause automations. Right-click the project in the sidebar or open its **…** menu. Select **Share…** and review files, command output, attachments and chat history, including archived conversations. Sharing includes future chats and worktrees.
 
 > Only share with people you trust. History can contain secrets. Members can save permitted files, and ending access cannot recall those copies.
 
