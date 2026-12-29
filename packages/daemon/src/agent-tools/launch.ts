@@ -16,6 +16,8 @@ export interface AgentToolsConnection {
   readTools: readonly string[];
   /** Ends the token. Called when the turn is over. */
   close(): void;
+  /** Set only when this turn requests its own archive. Runs after close and persistence. */
+  archiveAfterReply?: (revision: number) => Promise<void>;
 }
 
 /** The token travels in the environment, never in the arguments, which other users can list. */

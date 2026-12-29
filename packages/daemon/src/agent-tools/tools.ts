@@ -550,12 +550,20 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
     },
     {
       name: "archive_agent",
-      description: "Stop an agent and remove its chat from the lists. Agents it started keep running.",
+      description:
+        "Archive a chat. Use yourAgentId from list_agents to archive yourself after your final reply " +
+        "if it is saved and the chat is idle, unchanged and outside a handoff. Other agents stop when archived. " +
+        "Agents started by the archived chat keep running.",
       inputSchema: object({ agentId: AGENT_ID }, ["agentId"]),
-      check: (args, context) => void otherAgent(args["agentId"], context),
+      check: (args) => void agent(args["agentId"]),
       preview: about("Archive"),
       handler: async (args, context) => {
-        const { sessionId } = otherAgent(args["agentId"], context);
+        const { sessionId } = agent(args["agentId"]);
+        if (sessionId === context.callerSessionId) {
+          if (!context.requestSelfArchive) throw new AgentToolError("No active turn to archive");
+          context.requestSelfArchive();
+          return { archiveAfterReply: true };
+        }
         await notifications.forget(context.callerSessionId, sessionId);
         deps.revoke(sessionId);
         await chat.archiveSession(sessionId);

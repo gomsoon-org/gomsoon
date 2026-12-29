@@ -111,8 +111,16 @@ export class AgentToolsService {
     const url = this.options.getUrl();
     if (!url || this.closing || !this.enabled()) return null;
     const token = randomBytes(32).toString("base64url");
-    this.tokens.set(token, context);
-    return { url, token, readTools: this.registry.readTools(), close: () => void this.tokens.delete(token) };
+    const connection: AgentToolsConnection = {
+      url, token, readTools: this.registry.readTools(), close: () => void this.tokens.delete(token),
+    };
+    this.tokens.set(token, {
+      ...context,
+      requestSelfArchive: () => {
+        connection.archiveAfterReply = (revision) => this.archiveChat(context.callerSessionId, revision);
+      },
+    });
+    return connection;
   }
 
   private authenticate(token: string): ToolCaller | null {

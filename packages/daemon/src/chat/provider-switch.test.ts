@@ -88,7 +88,7 @@ interface Entry {
   prompt?: string;
 }
 
-async function setup() {
+async function setup(agentTools?: import("./chat-runtime.js").ChatRuntimeOptions["agentTools"]) {
   const dir = await mkdtemp(join(tmpdir(), "gomsoon-switch-"));
   dirs.push(dir);
   const cli = join(dir, "fake.mjs");
@@ -98,7 +98,7 @@ async function setup() {
   await mkdir(cwd);
   const start = async () => {
     const runtime = await ChatRuntimeManager.create({
-      homeDir: join(dir, "home"),
+      homeDir: join(dir, "home"), agentTools,
       getConfig: () =>
         DaemonConfigSchema.parse({
           providers: {
@@ -408,4 +408,16 @@ describe("independent handoffs", () => {
     await expect(transfer(source.sessionId, { prompt: "/handoff astra 6.3 high" })).rejects.toThrow("Unsupported effort");
     expect(await prompts()).toHaveLength(1);
   });
+});
+
+it("reserves the saved reply for handoff even if the provider requests self archive", async () => {
+  const archiveAfterReply = vi.fn(async () => {});
+  const { runtime } = await setup({ open: () => ({
+    url: "http://127.0.0.1:1", token: "test", readTools: [], close() {}, archiveAfterReply,
+  }) });
+  const source = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+  const onSavedReply = vi.fn(async () => {});
+  await runtime.sendTurn(source.sessionId, { prompt: "transfer" }, { onSavedReply });
+  await vi.waitFor(() => expect(onSavedReply).toHaveBeenCalled(), { timeout: 8000 });
+  expect(archiveAfterReply).not.toHaveBeenCalled();
 });
