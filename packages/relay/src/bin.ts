@@ -1,3 +1,4 @@
+import { appleSender, phoneSender, readAppleCredentials } from "./apple.js";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fcmSender, readFcmCredentials, startRelay } from "./index.js";
@@ -18,6 +19,8 @@ const dailyGb = positiveNumber("GOMSOON_RELAY_DAILY_GB_PER_ADDRESS");
 const credentialsFile = process.env["GOMSOON_RELAY_FCM_CREDENTIALS_FILE"];
 const credentials = credentialsFile ? readFcmCredentials(credentialsFile) : undefined;
 
+const appleFile = process.env["GOMSOON_RELAY_APNS_CREDENTIALS_FILE"];
+const apple = appleFile ? readAppleCredentials(appleFile) : undefined;
 const relay = await startRelay({
   host,
   port,
@@ -25,7 +28,7 @@ const relay = await startRelay({
   monthlyTransferBytes: monthlyGb === undefined ? undefined : monthlyGb * 1_000_000_000,
   usageFile: stateDir ? join(stateDir, "usage.json") : undefined,
   limits: dailyGb === undefined ? {} : { dailyBytesPerAddress: dailyGb * 1_000_000_000 },
-  pushSender: credentials && fcmSender(credentials),
+  pushSender: phoneSender(credentials && fcmSender(credentials), apple && appleSender(apple)),
   version: process.env["GOMSOON_RELAY_VERSION"],
 });
 console.log(`Gomsoon relay listening on ws://${relay.host}:${relay.port}/relay`);

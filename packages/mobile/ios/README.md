@@ -90,3 +90,28 @@ instead of requiring a fixed number of rows.
 
 Use the [manual release checklist](TESTFLIGHT.md) for every build. A merge
 does not deliver an iPhone build.
+
+## Private alerts
+
+The app uses the existing phone registration endpoint. Tokens prefixed
+with `apns-dev:` use the sandbox (development signing), and `apns:` uses
+production (distribution signing). The relay must support these prefixes before enabling push
+on a distributed build. Android tokens continue through FCM. The iPhone
+keeps a per-pairing AES key in the device-only unlocked Keychain and
+opens the encrypted target on tap. No notification action accepts requests.
+
+Run `node packages/mobile/ios/check-push.mjs` from the root after building
+to test the Mac sender, loopback relay, fake Apple endpoint and Swift decoder.
+An optional output filename saves a synthetic payload for
+`xcrun simctl push "$UDID" com.gomsoon.app sample.apns`. The fixture key is
+discarded, so this tests the stale-key path, not successful delivery.
+Simulator injection bypasses the Apple service.
+
+Before using real credentials, obtain owner approval for the Apple capability,
+profiles, key and relay changes. Check the signed app with
+`codesign -d --entitlements :- "$app"` and match `aps-environment` against
+the embedded provisioning profile. The simulator uses simulated entitlements.
+The relay reads an optional JSON file at `GOMSOON_RELAY_APNS_CREDENTIALS_FILE`
+(Compose mounts `secrets/apns.json`) with string fields `keyId`, `teamId`
+and `privateKey` (PEM). Keep it outside version control. Without it Apple
+delivery is unavailable. Validate locked-device delivery separately in #245.

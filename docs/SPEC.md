@@ -183,7 +183,13 @@ The Mac app notifies when an agent finishes, fails, or waits for permission, and
 - Neither the relay nor Google can read a notification. They see the phone's address at Google, when a message is sent, its rough size, and whether it shows something or takes something back.
 - When the Mac or the relay is offline, sending is tried again for about two minutes and then given up.
 - Google may give the phone a new address while the app is closed. The phone then asks the user to open the app, which tells the Mac.
-- They need Google Play services. iPhones and paired browsers get none.
+- Android delivery needs Google Play services. Paired browsers get no phone alerts.
+
+### On a paired iPhone
+
+- With Apple push configured, the phone offers alerts after pairing. Declining leaves chats usable.
+- The default preview says "Review needed" and "Tap to open Gomsoon." All alert types use the same text. Apple receives the device token and the encrypted envelope, never the chat text or command.
+- A tap opens the linked conversation after checking the pairing. It cannot answer a request. Real locked-device delivery is tracked in #245.
 
 ## Plugins
 

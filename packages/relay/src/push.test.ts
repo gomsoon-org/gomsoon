@@ -363,3 +363,28 @@ describe("the push service client", () => {
     expect(readFcmCredentials(join(root, "missing.json"))).toBeUndefined();
   });
 });
+
+it("routes only Apple tokens to APNs and sends a fixed preview with ciphertext", async () => {
+  const { appleSender, phoneSender } = await import("./apple.js");
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const requests: { origin: string; body: string; headers: Record<string,string> }[] = [];
+  const apple = appleSender({ key: privateKey, keyId: "K", teamId: "T" }, async (origin, headers, body) => {
+    requests.push({ origin, headers, body });
+    return 200;
+  });
+  const sender = phoneSender({ send: async () => "rejected" }, apple)!;
+  const { post } = await relayWith({ pushSender: sender });
+  const token = "ab".repeat(32);
+  expect((await post({ ...message, token: "apns:" + token })).status).toBe(200);
+  expect(requests[0].headers[":path"]).toBe("/3/device/" + token);
+  expect(requests[0].origin).toBe("https://api.push.apple.com");
+  expect(JSON.parse(requests[0].body)).toEqual({
+    aps: { alert: { title: "Review needed", body: "Tap to open Gomsoon." }, sound: "default" },
+    m: message.data,
+  });
+  expect((await post({ ...message, token: "apns-dev:" + token, quiet: true })).status).toBe(200);
+  expect(requests[1].origin).toBe("https://api.sandbox.push.apple.com");
+  expect(JSON.parse(requests[1].body).aps).toEqual({ "content-available": 1 });
+  expect(await sender.send(message)).toBe("rejected");
+  expect(requests).toHaveLength(2);
+});

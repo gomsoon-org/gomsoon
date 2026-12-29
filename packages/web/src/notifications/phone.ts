@@ -1,6 +1,6 @@
 /**
  * Notifications on this phone while the app is closed. The paired Mac keeps what this phone chose;
- * Android and Google decide whether anything can arrive. The key that notifications are encrypted
+ * The OS and push service decide whether anything can arrive. The key that notifications are encrypted
  * with is made and kept by the native side.
  */
 import {
@@ -30,7 +30,7 @@ export interface PhonePlugin {
   addListener(name: "tokenChanged", listener: () => void): Promise<unknown>;
   addListener(
     name: "open",
-    listener: (event: { type: string; id: string }) => void,
+    listener: (event: { type: string; id: string; deviceId?: string }) => void,
   ): Promise<unknown>;
 }
 
@@ -80,7 +80,7 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
     error: null,
   };
   let host: PhoneHost | null | undefined;
-  /** The user turned notifications on, and only Android still says no. */
+  /** The user turned notifications on, and the OS still says no. */
   let wanted = false;
   let queue: Promise<unknown> = Promise.resolve();
   const listeners = new Set<() => void>();
@@ -131,6 +131,15 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
       }
     });
 
+  let pending: { deviceId: string; target: NotificationTarget } | undefined;
+  let ready: string | undefined;
+  const flush = () => {
+    if (!pending || ready !== pending.deviceId || host?.deviceId !== ready) return;
+    const { target } = pending;
+    pending = undefined;
+    if (state.permission === "granted" && state.preferences?.enabled) options.open(target);
+  };
+
   const refresh = (): Promise<void> =>
     enqueue(async () => {
       const to = host;
@@ -140,6 +149,8 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
         await call("GET");
         const { available, permission, preferences } = state;
         if (!available || !preferences || host?.deviceId !== to.deviceId) return;
+        ready = to.deviceId;
+        flush();
         if (permission === "granted" && (preferences.enabled || wanted)) {
           wanted = false;
           await register(to);
@@ -155,6 +166,8 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
   const hostChanged = (next: PhoneHost | null): Promise<void> => {
     const first = host === undefined;
     if (!first && host?.deviceId === next?.deviceId) return queue.then(() => undefined);
+    ready = undefined;
+    if (!first || pending?.deviceId !== next?.deviceId) pending = undefined;
     host = next;
     wanted = false;
     set({ preferences: null, offer: null, error: null });
@@ -169,7 +182,14 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
   void plugin.addListener("tokenChanged", () => {
     if (state.preferences?.enabled) void refresh();
   });
-  void plugin.addListener("open", ({ type, id }) => {
+  void plugin.addListener("open", ({ type, id, deviceId }) => {
+    if (deviceId !== undefined) {
+      if (!deviceId || (host !== undefined && deviceId !== host?.deviceId)) return;
+      if (type !== "chat" && type !== "schedule") return;
+      pending = { deviceId, target: type === "chat" ? { type, chatId: id } : { type, scheduleId: id } };
+      flush();
+      return;
+    }
     if (type === "chat") options.open({ type, chatId: id });
     else if (type === "schedule") options.open({ type, scheduleId: id });
   });
@@ -186,6 +206,7 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
       void hostChanged(to);
       await refresh();
     },
+    disconnected: () => { ready = undefined; },
     refresh,
     turnOn: () =>
       act(async (to) => {

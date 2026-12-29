@@ -3496,3 +3496,17 @@ dialog.gm-dialog[open] {
     font-size: 16px;
   }
 }
+
+.gm-alert-preview {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 14px;
+  background: #323236;
+  color: white;
+  border-radius: 14px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.gm-alert-preview img { border-radius: 10px; }
+.gm-alert-preview small { align-self: flex-start; margin-left: auto; color: var(--gm-ink-soft); }

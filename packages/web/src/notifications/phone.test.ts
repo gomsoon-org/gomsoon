@@ -251,3 +251,18 @@ describe("a phone with notifications on", () => {
     ]);
   });
 });
+
+it("defers a cold iPhone tap until the paired Mac answers and drops other pairings", async () => {
+  const h = setup({ preferences: { enabled: true }, permission: "granted" });
+  const tap = { type: "chat", id: "chat-1", deviceId: one.deviceId };
+  h.emit("open", tap);
+  expect(h.opened).toEqual([]);
+  await h.notifications.connected(one);
+  expect(h.opened).toEqual([{ type: "chat", chatId: "chat-1" }]);
+  h.emit("open", { ...tap, id: "chat-2" });
+  expect(h.opened).toHaveLength(2);
+  await h.notifications.connected(two);
+  h.emit("open", tap);
+  expect(h.opened).toHaveLength(2);
+  expect(h.request.mock.calls.every(([, path]) => path === "/api/push")).toBe(true);
+});
