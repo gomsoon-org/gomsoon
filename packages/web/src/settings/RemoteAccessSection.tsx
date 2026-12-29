@@ -1,3 +1,4 @@
+import { desktopMac } from "../mac-hosts";
 import { pairingDeviceName } from "../lib/phone-platform";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
@@ -482,9 +483,7 @@ export function RemoteAccessSection({
             <div>
               <div className="gm-setting-label">QR code device pairing</div>
               <div className="gm-setting-desc">
-                Scan with your phone&apos;s camera (or copy and open the link on your phone) to open an
-                X25519 + ChaCha20-Poly1305 encrypted relay tunnel. Reconnects automatically after
-                sleep or reopening Gomsoon.
+                Scan the QR code with your phone or copy the link to another Mac. Only pair devices you trust. Keep this Mac awake and online. Quitting Gomsoon stops tasks unless Keep daemon running after quit is on.
               </div>
             </div>
             <span className={`gm-remote-badge ${badgeTone}`}>
@@ -738,7 +737,7 @@ export function RemoteAccessSection({
       )}
 
       {/* ==================== COLLAPSIBLE CLIENT-SIDE PAIRING ==================== */}
-      {!isUnpairedMobileClient && (
+      {!desktopMac && !isUnpairedMobileClient && (
         <details className="gm-remote-client-details" open={Boolean(remoteHost)}>
           <summary className="gm-remote-client-summary">Pair this device to another Mac</summary>
           <div className="gm-remote-client-body">

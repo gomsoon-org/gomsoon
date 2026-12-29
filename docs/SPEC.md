@@ -207,10 +207,17 @@ A plugin is a program the user adds to the daemon from a folder or a GitHub repo
 - A card is shown in the chat that asked. Of two answers, the first one counts.
 - Shortcuts are per device. Gomsoon's own come first, then the plugin installed earlier, and the user can change any of them under Settings → Keyboard shortcuts.
 
+## Personal Macs
+
+Mac desktop clients can pair with several Macs through the encrypted relay. In Settings → Remote access, expand Share this Mac to get a single-use link. On the client, Add Mac shows the name, relay and fingerprint for review before connecting. Pair only trusted computers. Disconnect pauses this client, Forget Mac removes its saved connection, and removing a device on the host revokes access.
+
+Each sidebar tab lists one computer’s projects. Other Macs stay connected for approvals. Opening an alert selects the originating computer and chat. After reconnection, report new outstanding requests separately and group newly finished chats by Mac. Keep unsent offline text as a draft. Never submit it automatically.
+
+New projects use the preferred Mac or ask each time when more than one computer is saved. Changing computers clears the chosen folder. Never silently substitute another computer for an offline selection. Existing chats and moves stay on the original computer. The host must stay awake and run its daemon. Pairing changes neither power management nor quit preferences.
+
 ## Later milestones
 
 - Local Wi-Fi (LAN) and direct HTTPS/WSS URL connections without relay
-- Multi-host connections
 - Windows and Linux desktop builds
 - Google Play and Apple App Store releases
 

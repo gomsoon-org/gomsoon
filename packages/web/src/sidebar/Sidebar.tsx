@@ -1,3 +1,4 @@
+import { MacTabs } from "../MacComputers";
 import { TeamIcon, TeamRows } from "./TeamRows";
 import type { TeamNavigation, TeamProject } from "../team/sidebar";
 import { UsageStrip } from "../usage/Usage";
@@ -910,6 +911,7 @@ export const Sidebar = memo(function Sidebar({
         <UsageStrip />
       </div>
 
+      <MacTabs />
       {/* Scrollable Navigation Rail */}
       <div className="sb-navigation">
       <nav aria-label="Projects and chats" className="sb-scroll" ref={moveChat.scroll} inert={!!menuChat}>

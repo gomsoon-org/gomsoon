@@ -188,3 +188,10 @@ a read failure never triggers a fallback to stale memberships.
 
 A new daemon without a key cannot host or resume shares. If the keychain was
 locked at startup, unlock it and restart the daemon through the desktop app.
+
+
+## Desktop computer tabs
+
+The desktop stores saved relay pairings by daemon fingerprint. The active pairing still uses the single-host record so older clients and local notification routing recognize it. Switching tabs reloads the renderer with a new request destination. A separate relay client per other connected Mac tracks permission IDs and completed chats without merging those chats into the active workspace. A local socket tracks approvals while viewing another Mac. Mobile keeps its single-host flow.
+
+Only the main frame at the app origin can request a remote desktop alert. The main process supplies the message text and returns the fingerprint and optional chat ID on click. The renderer checks that the computer is still saved and connected by choice before opening the conversation.

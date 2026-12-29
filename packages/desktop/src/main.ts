@@ -115,7 +115,7 @@ function notifications(): ReturnType<typeof macNotificationSender> {
   }));
 }
 
-function openTarget(target?: NotificationTarget, approval?: TeamApprovalTarget): void {
+function openTarget(target?: NotificationTarget, approval?: TeamApprovalTarget, computer?: {key:string;chat?:string}): void {
   // Serialize taps so a slower first window load cannot replace a later selection.
   opening = opening.then(async () => {
     if (!daemonClient && startupPromise) await withinDeadline(startupPromise);
@@ -147,7 +147,8 @@ function openTarget(target?: NotificationTarget, approval?: TeamApprovalTarget):
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
-    if (approval) window.webContents.send("gomsoon:review", approval);
+    if (computer) window.webContents.send("gomsoon:open-remote", computer);
+    else if (approval) window.webContents.send("gomsoon:review", approval);
     else if (fragment) setWindowFragment(window, fragment);
   }).catch(() => console.warn("Could not open the notification target"));
 }
@@ -200,6 +201,19 @@ async function createAppWindow(daemonPort: number, role: "primary" | "local" = "
     if (!frame || frame !== window.webContents.mainFrame || !frame.url.startsWith(`${origin}/`)) return;
     if (!daemonClient) return { ok: false, code: "failed" };
     return callShared(daemonClient.shared, message, chooseSave);
+  });
+  window.webContents.ipc.handle("gomsoon:remote-alert", (event, payload:unknown) => {
+    const frame=event.senderFrame;
+    if(!frame || frame!==window.webContents.mainFrame || new URL(frame.url).origin!==origin) return;
+    if(!payload || typeof payload!=="object") return;
+    const {key,name,chat,count}=payload as Record<string,unknown>;
+    if(typeof key!=="string" || !/^sha256:[0-9a-f]{64}$/.test(key) || typeof name!=="string") return;
+    if(chat!==undefined && (typeof chat!=="string" || !chat || chat.length>256)) return;
+    if(!chat && (typeof count!=="number" || !Number.isSafeInteger(count) || count<1)) return;
+    const title="Gomsoon · "+name.replace(/[\r\n]/g," ").slice(0,100);
+    const body=chat ? "Approval requested" : String(count)+(count===1?" task":" tasks")+" finished while disconnected";
+    return notifications().send({id:randomUUID(),kind:chat?"permission":"finished",title,body},
+      undefined,()=>openTarget(undefined,undefined,{key,chat}));
   });
   serveNotificationSound(window.webContents, origin, sound());
   serveDesktopSettings(window.webContents, origin, settings());

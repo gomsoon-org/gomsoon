@@ -1,0 +1,76 @@
+.mac-tabs {
+  display: flex;
+  flex: none;
+  gap: 3px;
+  overflow-x: auto;
+  margin: 4px 9px 8px;
+  background: #222;
+  border-radius: 8px;
+  padding: 3px;
+  scrollbar-width: thin;
+}
+.mac-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 70px;
+  padding: 7px 4px;
+  border: 0;
+  border-radius: 6px;
+  color: #bbb;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.mac-tabs button span {
+  min-width: 0;
+  max-width: 145px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mac-tabs button[aria-pressed="true"] {
+  background: #373737;
+  color: white;
+}
+.mac-tabs b {
+  background: #41301e;
+  color: #ffca81;
+  padding: 2px 5px;
+  font-size: 11px;
+  border-radius: 5px;
+}
+.mac-settings {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.mac-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--gm-border);
+  font-size: 13px;
+}
+.mac-line b {
+  font-weight: 550;
+}
+.mac-line select,
+.mac-line button {
+  margin-left: auto;
+}
+.mac-line select {
+  width: 175px;
+  max-width: 60%;
+}
+.mac-settings .gm-remote-badge {
+  min-width: 86px;
+  justify-content: center;
+}
+.gm-add-ws-form .mac-line {
+  border: 0;
+  padding: 0;
+}
