@@ -20,7 +20,7 @@ Gomsoon is a Mac app and an Android app for running Claude Code, Codex, Antigrav
 
 ## Positioning
 
-Lead with experimental project sharing between trusted Macs. Each member can use a separate Codex sign-in on the host. Explain the signaling requirement and trust boundary. For private work, show account priority, quota history, automatic fallback and waiting for reset. Link directly to setup guides.
+Lead with a developer running coding agents on a Mac and continuing the same chat on Android. Show experimental project sharing between trusted Macs separately. Each member can use a separate Codex sign-in on the host. Explain the signaling requirement and trust boundary. For private work, show account priority, quota history, automatic fallback and waiting for reset. Link directly to setup guides.
 
 ## Capabilities and Constraints
 
@@ -29,7 +29,7 @@ Lead with experimental project sharing between trusted Macs. Each member can use
 - Phones pair with a QR code over an end-to-end encrypted relay. Supported Android phones can opt in to notifications.
 - Antigravity supports the default CLI login and additional personal Google accounts. Account switches carry recent chat context into a new session.
 - Plugins run with the user's access. They are not sandboxed.
-- There is no iPhone, Windows or Linux app yet.
+- Public downloads cover macOS and Android. Do not advertise private builds.
 - `docs/SPEC.md` and the release notes are the sources for every claim on the site.
 
 ## Brand Commitments

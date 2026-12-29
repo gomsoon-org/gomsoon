@@ -1,7 +1,7 @@
 export const REPO = "https://github.com/gomsoon-org/gomsoon";
 
 export const DESCRIPTION =
-  "Manage AI coding accounts on your Mac, review changes from Android and try experimental shared projects with owner-managed AI access.";
+  "Run coding agents on your Mac. Review a diff, approve a command or reply in the same chat from your Android phone.";
 
 export interface Release {
   version: string;
@@ -12,6 +12,27 @@ export interface Release {
 
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
+  {
+    version: "0.2.7",
+    date: "2026-12-29",
+    summary: "Choose a response speed for each chat and inspect photos before sending them.",
+    changes: [
+      "Choose Speed in a private chat when the Claude Code or Codex model supports it.",
+      "Open a photo in your draft and zoom in to check the details.",
+    ],
+  },
+  {
+    version: "0.2.5",
+    date: "2026-12-29",
+    summary: "Run Pi on your Mac.",
+    changes: ["Set up the pi CLI on your Mac before starting a chat."],
+  },
+  {
+    version: "0.2.4",
+    date: "2026-12-29",
+    summary: "Connect Oh My Pi.",
+    changes: ["Run omp on your Mac to configure Oh My Pi."],
+  },
   {
     version: "0.2.3",
     date: "2026-12-29",

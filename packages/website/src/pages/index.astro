@@ -22,7 +22,6 @@ const app = {
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   publisher: { "@id": "https://gomsoon.com/#organization" },
   featureList: [
-    "Experimental project sharing between Macs",
     "Runs Claude Code, Codex, Antigravity and Gemini CLI side by side",
     "Moves a chat to the next account when one reaches its limit",
     "Waits for the first reset when every account is used up",
@@ -31,6 +30,7 @@ const app = {
     "Scheduled agent runs",
     "Agents that start other agents",
     "Imports chats from Claude Code, Codex and Antigravity",
+    "Experimental project sharing between Macs",
     "Plugins",
   ],
 };
@@ -41,18 +41,18 @@ const app = {
     <div class="wrap">
       <section class="hero">
         <div>
-          <small>Shared projects　 /　 Experimental</small>
-          <h1>One project.<br/><em>Shared chats.</em></h1>
-          <p>Invite a teammate to your Mac project. Share files and chats, then choose who can run Codex using your plan.</p>
-          <div class="actions"><a class="button" href="/download/">↓　Download for Mac</a><a href="/docs/shared-projects/">Setup guide</a></div>
-          <aside>Gomsoon’s signaling server helps the Macs connect directly. Keep the host online.</aside>
+          <small>Mac + Android</small>
+          <h1>Run agents<br/><em>on your Mac.</em></h1>
+          <p>Review changes from your phone and reply in the same chat. Your coding agents keep working on your Mac while you’re away.</p>
+          <div class="actions"><a class="button" href="/download/">↓　Download for Mac</a><a href="/docs/">First chat</a></div>
+          <aside>Keep your Mac awake and online.</aside>
         </div>
-        <figure aria-label="Example of a shared project">
+        <figure aria-label="One project on a Mac and an Android phone">
           <small>Project　 /　 Maple</small>
-          <figcaption>Shared workspace</figcaption>
-          <div><b>J</b> Jules <span>Host Mac</span></div>
-          <div><b>M</b> Mina <span>Member</span></div>
-          <small>Project files · Chats · Worktrees</small>
+          <figcaption>One project, two devices</figcaption>
+          <div><b aria-hidden="true">M</b> Mac <span>Run Codex</span></div>
+          <div><b aria-hidden="true">A</b> Android <span>Review diff</span></div>
+          <small>Example project</small>
         </figure>
       </section>
       <section>
@@ -84,12 +84,16 @@ const app = {
         <Shot src={phone} alt="A code change open for review on Android." />
       </section>
       <section>
-        <h2>Where to start</h2>
+        <div>
+          <h2>Where to start</h2>
+          <aside>Experimental sharing lets you invite a teammate to a project. Gomsoon’s signaling server helps the two Macs connect directly. You decide who can run Codex on your plan.</aside>
+        </div>
         <nav aria-label="Explore Gomsoon">
           <a href="/docs/">Set up your first project →</a>
           <a href="/docs/chats/">Import, search and rewind chats →</a>
           <a href="/docs/schedules/">Schedule recurring work →</a>
           <a href="/docs/plugins/">Add a plugin →</a>
+          <a href="/docs/shared-projects/">Share a project between Macs →</a>
           <a href="/features/">Explore all features →</a>
         </nav>
       </section>
