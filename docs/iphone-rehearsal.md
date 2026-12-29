@@ -7,6 +7,34 @@ a terminal has the Mac user's privileges. The [review host requirements](iphone-
 still apply. No public endpoint, review account or disposable Mac was provisioned.
 Do not send these local connection details to a reviewer.
 
+## Try the sample project on iPhone
+
+On a fresh install, tap **Try Demo** beside **Pair with Mac**. No second
+device or login is needed for the sample. In Alpha, tap **Attach sample
+image**, send the prefilled message and choose **Deny**. Open **Changes**
+to see that nothing changed. Return to **Chat**, send again and choose
+**Allow once**. Compare the two greetings in **Changes**. In **Terminal**,
+tap `cat greeting.txt` to read the new greeting. **Reset** starts over.
+**Exit demo** discards the exercise and returns to pairing.
+
+The sample always proposes the same greeting edit or its reversal. The image,
+answers and commands are simulated in memory. This does not demonstrate a
+live provider, shell, camera, relay, push, plugin or update service.
+
+## Record the real connection in the hardware session
+
+In [#245](https://github.com/gomsoon-org/gomsoon/issues/245), film a physical
+iPhone pairing and interacting with the Mac using a second camera. Follow
+[Apple's hardware instructions](https://developer.apple.com/help/app-review/before-submitting-for-review/complete-review/).
+Use isolated test data. Keep codes, links, paths, host identifiers and
+notifications out of view. Show the connection, request, decision, file
+change, terminal and reconnect. Revoke the device afterward. Check the
+footage for secrets before sharing. Do not submit it as part of testing.
+
+Before submission, account for each enabled feature. If live access is
+needed, resolve the isolation and renewal requirements below. Neither the
+sample nor footage guarantees approval.
+
 ## Instructions for the reviewer once a dedicated host is available
 
 1. Start a new session using the private access instructions. On the iPhone
