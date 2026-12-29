@@ -433,6 +433,52 @@ describe("independent handoffs", () => {
     await expect(transfer(source.sessionId, { prompt: "/handoff astra 6.3 high" })).rejects.toThrow("Unsupported effort");
     expect(await prompts()).toHaveLength(1);
   });
+
+  it("transfers an idle child chat created by another agent into an independent chat", async () => {
+    const { runtime, control, turn } = await setup();
+    const parent = await runtime.createSession({ workspaceId: "ws-1", provider: "claude", title: "Briefing" });
+    const child = await runtime.createSession(
+      { workspaceId: "ws-1", provider: "claude", title: "Follow-up" },
+      { parentSessionId: parent.sessionId },
+    );
+    await turn(child.sessionId, { prompt: "original child question" });
+    await control("brief", "GOMSOON_BRIEF\nKeep the follow-up work.");
+    await control("claude-final", "GOMSOON_READY");
+    const archive = vi.fn(async (id: string, revision: number) =>
+      runtime.archiveSession(id, { revision, revoke: () => {} }));
+    const transfer = handoffs(runtime, async () => [{
+      provider: "claude", enabled: true, available: true, discoveredAt: new Date().toISOString(),
+      binaryPath: null, models: [],
+    }], () => null, archive);
+
+    await transfer(child.sessionId, { prompt: "/review-takeover" });
+    await vi.waitFor(() => expect(runtime.isArchived(child.sessionId)).toBe(true), { timeout: 8000 });
+    const target = runtime.listSessions().find(s => s.title === "Follow-up - 2");
+    expect(target).toBeDefined();
+    expect(target!.parentSessionId).toBeUndefined();
+    expect(target!.cwd).toBe(child.cwd);
+    await runtime.waitForIdle(target!.sessionId);
+  }, 12000);
+
+  it("reports specific reasons when handoff is rejected", async () => {
+    const { runtime, source } = await prepare();
+    const archive = vi.fn(async (id: string, revision: number) =>
+      runtime.archiveSession(id, { revision, revoke: () => {} }));
+    const catalogs = async () => [{
+      provider: "claude", enabled: true, available: true, discoveredAt: new Date().toISOString(),
+      binaryPath: null, models: [],
+    }];
+
+    const watchedTransfer = handoffs(runtime, catalogs,
+      () => "Another chat is still waiting for this chat to finish.", archive);
+    await expect(watchedTransfer(source.sessionId, { prompt: "/review-takeover" }))
+      .rejects.toThrow("Another chat is still waiting for this chat to finish.");
+
+    const openTransfer = handoffs(runtime, catalogs, () => null, archive);
+    await runtime.archiveSession(source.sessionId);
+    await expect(openTransfer(source.sessionId, { prompt: "/review-takeover" }))
+      .rejects.toThrow("Cannot hand off an archived chat.");
+  });
 });
 
 it("reserves the saved reply for handoff even if the provider requests self archive", async () => {

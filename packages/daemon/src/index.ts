@@ -2657,7 +2657,12 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   const transferChat = handoffs(chatRuntime, () => providerRegistry.discoverAll({}),
     id => {
       const session = chatRuntime.peekSession(id);
-      return !session || sharing.blocks(session.cwd) || agentTools.isAwaiting(id) || !!schedules?.service.isRunChat(id);
+      if (!session) return "Chat not found.";
+      if (sharing.blocks(session.cwd)) return "Handoff is not available in shared projects.";
+      if (schedules?.service.isRunChat(id)) return "Wait for the scheduled run to finish before handing off.";
+      if (agentTools.isAwaiting(id)) return "Wait for child agents to finish before handing off.";
+      if (agentTools.isWatched(id)) return "Another chat is still waiting for this chat to finish.";
+      return null;
     }, (id, revision) => agentTools.archiveChat(id, revision));
   const sidebarArchive = new SidebarArchive(sessionImportService, chatRuntime, agentTools, worktrees, ptyManager, removing, refuseSharedChat);
   sidebarArchive.resume();

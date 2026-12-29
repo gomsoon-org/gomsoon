@@ -237,6 +237,11 @@ export class AgentNotifications {
     return this.isWatching(sessionId) && !this.held.has(sessionId);
   }
 
+  /** Whether another chat is still waiting for this chat to finish or reply. */
+  isWatched(sessionId: string): boolean {
+    return this.watches.some((watch) => watch.agentId === sessionId);
+  }
+
   private isWatching(sessionId: string): boolean {
     return (
       this.watches.some((watch) => watch.watcherId === sessionId) ||

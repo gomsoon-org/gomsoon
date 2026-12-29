@@ -62,16 +62,32 @@ type Port = Pick<ChatRuntimeManager, "peekSession" | "isReadOnlyAdvance" | "isBu
   "handoffContext" | "listSessionSummaries" | "addPluginNote">;
 
 export function handoffs(chat: Port, catalog: () => Promise<ProviderCatalogSnapshot[]>,
-  blocked: (id: string) => boolean, archive: (id: string, revision: number) => Promise<void>) {
+  blocked: (id: string) => string | boolean | null | undefined, archive: (id: string, revision: number) => Promise<void>) {
+  function blockReason(id: string) {
+    const reason = blocked(id);
+    if (typeof reason === "string" && reason) return reason;
+    return reason ? "Handoff is not available for this chat right now." : null;
+  }
+
   function check(id: string, revision?: number) {
     const s = chat.peekSession(id);
-    if (!s || s.archivedAt || s.parentSessionId || !s.projectId || !s.cwd ||
-        s.status !== "idle" || s.activeTurnId || chat.isBusy(id) || blocked(id) ||
-        s.queue?.length || s.pendingPermissions.length || s.restartRecovery || s.deliveryUnknown ||
-        s.pendingSteers?.length || s.pendingDirectoryChange || s.pendingProviderHandoff || s.quotaWait ||
-        (revision !== undefined && s.revision !== revision && !chat.isReadOnlyAdvance(id, revision)) ||
-        chat.listSessionSummaries().some(c => c.parentSessionId === id && chat.isBusy(c.sessionId)))
-      throw new HandoffError("Handoff needs an unchanged, idle, independent project chat.");
+    if (!s) throw new HandoffError("Chat not found.");
+    if (s.archivedAt) throw new HandoffError("Cannot hand off an archived chat.");
+    if (!s.projectId || !s.cwd) throw new HandoffError("Handoff requires a project chat with a working directory.");
+    const reason = blockReason(id);
+    if (reason) throw new HandoffError(reason);
+    if (s.pendingPermissions.length) throw new HandoffError("Resolve pending permissions before handing off.");
+    if (s.status !== "idle" || s.activeTurnId || chat.isBusy(id))
+      throw new HandoffError("Wait for the current turn to finish before handing off.");
+    if (s.queue?.length || s.pendingSteers?.length)
+      throw new HandoffError("Clear queued messages before handing off.");
+    if (s.quotaWait) throw new HandoffError("Wait for the quota pause to end before handing off.");
+    if (s.restartRecovery || s.deliveryUnknown || s.pendingDirectoryChange || s.pendingProviderHandoff)
+      throw new HandoffError("Finish pending recovery or chat changes before handing off.");
+    if (chat.listSessionSummaries().some(c => c.parentSessionId === id && chat.isBusy(c.sessionId)))
+      throw new HandoffError("Wait for child chats to finish before handing off.");
+    if (revision !== undefined && s.revision !== revision && !chat.isReadOnlyAdvance(id, revision))
+      throw new HandoffError("The chat changed during handoff.");
     return s;
   }
 
@@ -90,8 +106,10 @@ export function handoffs(chat: Port, catalog: () => Promise<ProviderCatalogSnaps
       if (candidates.length !== 1) throw new HandoffError("Choose one unique source chat title.");
       id = candidates[0]!.sessionId;
     } else if (/^['"]/.test(raw)) throw new HandoffError("Close the source title quote.");
-    if (request.attachmentIds?.length || request.firstFolder || blocked(caller))
-      throw new HandoffError("Send the handoff command alone from a personal project chat.");
+    if (request.attachmentIds?.length || request.firstFolder)
+      throw new HandoffError("Send the handoff command alone without attachments.");
+    const callerReason = blockReason(caller);
+    if (callerReason) throw new HandoffError(callerReason);
     const initial = check(id);
     if (!initial.messages.some(m => m.role === "user"))
       throw new HandoffError("Choose a chat with an existing conversation.");

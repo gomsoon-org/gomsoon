@@ -6,7 +6,7 @@ order: 42
 
 ## Start from the current chat
 
-Wait until a private project chat has at least one exchange and is idle. Finish pending approvals, queued messages and active child tasks. Shared projects and scheduled run chats are excluded. Send this command on its own without attachments.
+Wait until a private project chat has at least one exchange and is idle. Finish pending approvals, queued messages and active child tasks. Chats started by another agent can also be handed off once no other chat is waiting on them. Shared projects, active scheduled runs and chats awaited by another chat are excluded. Send this command on its own without attachments.
 
 ```text
 /handoff
