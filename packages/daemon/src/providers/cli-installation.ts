@@ -33,6 +33,7 @@ const npmPackages = new Map([
   ["claude", "@anthropic-ai/claude-code"],
   ["codex", "@openai/codex"],
   ["gemini", "@google/gemini-cli"],
+  ["pi", "@earendil-works/pi-coding-agent"],
   ["opencode", "opencode-ai"],
 ]);
 

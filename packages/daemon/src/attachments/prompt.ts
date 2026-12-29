@@ -78,7 +78,12 @@ export async function acpPrompt(
 ): Promise<unknown[]> {
   const blocks: unknown[] = [{ type: "text", text: prompt }];
   const accepts = agentCapabilities?.["promptCapabilities"] as { image?: unknown } | undefined;
-  if (accepts?.image !== true) return blocks;
+  if (accepts?.image === true) blocks.push(...await imageBlocks(images));
+  return blocks;
+}
+
+export async function imageBlocks(images: readonly StoredAttachment[]) {
+  const blocks = [];
   for (const image of images) {
     blocks.push({ type: "image", mimeType: image.imageType, data: await base64Of(image) });
   }

@@ -23,6 +23,7 @@ import {
 } from "./hoplite.js";
 import { isRecord, resolveExecutablePath } from "./launch-config.js";
 import { createTimeoutSignal, NdjsonProcessClient } from "./ndjson-rpc.js";
+import { isHostPi } from "./pi.js";
 import { isHostOpenCode, OPENCODE_ID } from "./opencode.js";
 import type { ProviderAdapter, ProviderDiscoveryOptions, BuildProviderLaunchOptions } from "./types.js";
 import type { ProviderRegistry } from "./registry.js";
@@ -123,6 +124,10 @@ export class CustomAgents {
         ...agent,
         env: Object.fromEntries(Object.keys(agent.env).map((k) => [k, null])),
       }));
+  }
+
+  runsPi() {
+    return this.agents.some(agent => agent.enabled && isHostPi(agent));
   }
 
   runsOpenCode(): boolean {
@@ -242,6 +247,9 @@ export class CustomAgents {
       Object.keys(env).length === 0
     ) {
       return { status: 409, message: "fx is already integrated on this host." } as const;
+    }
+    if (fields.enabled && registry.has("pi") && isHostPi({ ...fields, env })) {
+      return { status: 409, message: "Pi is already integrated on this host." } as const;
     }
     if (fields.enabled && registry.has(OPENCODE_ID) && isHostOpenCode({ ...fields, env })) {
       return { status: 409, message: "OpenCode is already integrated on this host." } as const;

@@ -381,6 +381,7 @@ export class ProviderRegistry {
       codex: "Codex",
       gemini: "Gemini CLI",
       antigravity: "Antigravity",
+      pi: "Pi",
       muse: "Muse Code",
       [MISTRAL_VIBE_ID]: MISTRAL_VIBE_NAME,
       copilot: "GitHub Copilot",

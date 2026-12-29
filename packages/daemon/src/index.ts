@@ -1,5 +1,6 @@
 import { CliUpdates } from "./providers/cli-updates.js";
 import { inspectCli } from "./providers/cli-installation.js";
+import { withPi } from "./providers/pi.js";
 import { withMuse } from "./providers/muse.js";
 import { withMistralVibe } from "./providers/mistral-vibe.js";
 import { withCopilot } from "./providers/copilot.js";
@@ -974,7 +975,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     adapters: options.providerAdapters,
     registrations: [
       ...withOpenCode(withFx(
-        withCopilot(withMistralVibe(withMuse(options.providerRegistrations), identityDirectory)),
+        withCopilot(withMistralVibe(withMuse(withPi(options.providerRegistrations, identityDirectory, customAgents)), identityDirectory)),
         identityDirectory,
         customAgents,
       ), identityDirectory, customAgents),
