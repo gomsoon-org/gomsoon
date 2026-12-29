@@ -36,3 +36,5 @@ On 29 December 2026 two consecutive cycles passed on macOS with Node 22.23.4. To
 4. Revoke the paired device, observe disconnection, close the daemon and recreate the temporary home. On the second start the device list was empty and the edit absent. Pair again and repeat.
 
 This tested inherited file restrictions with trusted probes, a real PTY, plugin process and encrypted loopback connection. The sandbox allowed loopback and other local resources. It is **insufficient for untrusted review access**. It did not test a dedicated guest, public relay availability, live provider, downloaded phone code or review page. Before handoff repeat the probes on the disposable host, verify network separation and stale-token rejection, and replay the instructions on a clean iOS Simulator build. No iOS target existed at this revision. Reserve camera, TestFlight and locked-device checks for [#245](https://github.com/gomsoon-org/gomsoon/issues/245).
+
+See the [clean iPhone Simulator rehearsal](iphone-rehearsal.md) for reviewer steps, observed results and remaining access requirements.
