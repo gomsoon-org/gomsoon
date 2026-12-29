@@ -15,6 +15,7 @@ import {
 } from "@gomsoon/protocol";
 
 export interface ChatChoice {
+  speed?: string;
   model?: string;
   effort?: string;
   mode: PermissionMode;

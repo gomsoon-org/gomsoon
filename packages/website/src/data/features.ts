@@ -82,7 +82,7 @@ export const FEATURES: Feature[] = [
     text: "Pick another AI under the message box and keep going. It gets the conversation so far.",
     points: [
       "Steer a running task or queue the next request. Use /handoff in an idle, independent project chat to start a new chat in the same checkout.",
-      "Choose the AI, its model and the effort in one panel.",
+      "Choose the AI, model, effort and available speeds in one panel.",
       "Switch while a reply is running, and the next message goes to the new AI.",
       "A new chat starts with the model you used last.",
     ],

@@ -47,7 +47,7 @@ if (args.includes("exec")) {
     if (msg.method === "thread/start" || msg.method === "thread/resume") {
       log({ method: msg.method, params: msg.params });
       const model = msg.params.model ?? "configured-model";
-      return say({ id: msg.id, result: { thread: { id: "codex-thread-1" }, model, reasoningEffort: "max", sandbox: ${JSON.stringify(sandbox)}, approvalsReviewer: ${JSON.stringify(reviewer)}, ...(${policy === undefined ? "null" : JSON.stringify({ approvalPolicy: policy })}) } });
+      return say({ id: msg.id, result: { thread: { id: "codex-thread-1" }, model, serviceTier: msg.params.serviceTier, reasoningEffort: "max", sandbox: ${JSON.stringify(sandbox)}, approvalsReviewer: ${JSON.stringify(reviewer)}, ...(${policy === undefined ? "null" : JSON.stringify({ approvalPolicy: policy })}) } });
     }
     if (msg.method === "thread/compact/start") {
       if (process.argv.includes("--refuse-compact")) return say({ id: msg.id, error: { message: "refused" } });
@@ -95,6 +95,7 @@ async function setup(
   const start = async () => {
     const runtime = await ChatRuntimeManager.create({
       homeDir: join(dir, "home"),
+      supportsSpeed: async (provider, model, speed) => provider === "codex" && model === "sol" && speed === "priority",
       getConfig: () =>
         DaemonConfigSchema.parse({
           providers: {
@@ -503,4 +504,21 @@ describe("chat settings", () => {
     expect(cleared.reasoningEffort).toBeUndefined();
     expect(cleared.mode).toBe("auto");
   });
+});
+
+it("keeps speed within one chat through resume and drops it after an incompatible switch", async () => {
+  const { runtime, turn, start } = await setup();
+  const request = { workspaceId: "ws-1", provider: "codex" as const, model: "sol" };
+  const { sessionId } = await runtime.createSession(request);
+  await runtime.updateSettings(sessionId, { speed: "priority" });
+  const first = await turn(runtime, sessionId);
+  expect(first.thread.params.serviceTier).toBe("priority");
+  expect(first.turn.params.serviceTier).toBe("priority");
+  await runtime.dispose();
+  const reopened = await start();
+  expect((await turn(reopened, sessionId)).turn.params.serviceTier).toBe("priority");
+  await reopened.updateSettings(sessionId, { model: "other", speed: null });
+  await reopened.updateSettings(sessionId, { model: "sol" });
+  expect((await turn(reopened, sessionId)).turn.params.serviceTier).toBe("default");
+  expect((await reopened.createSession(request)).speed).toBeUndefined();
 });

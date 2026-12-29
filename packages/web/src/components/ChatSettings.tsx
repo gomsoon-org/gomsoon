@@ -79,15 +79,17 @@ export function ChatSettings({
   const unrestricted = isUnrestricted(provider, mode);
   const effort = picked.effort && effortLabel(picked.effort, picked.model);
 
-  const pickModel = (model: ModelDescriptor) =>
-    onPick(
-      seen,
-      changeModel(
-        seen, model,
-        seen === provider ? picked.effort : shared ? undefined : rememberedEffort(seen, snapshot(seen)),
-        seen === provider ? picked.model?.id : undefined,
-      ),
+  const speeds = !shared ? picked.model?.speeds : undefined;
+  const activeSpeed = speeds?.find(s => s.id === choice.speed);
+  const pickModel = (model: ModelDescriptor) => {
+    const change = changeModel(
+      seen, model,
+      seen === provider ? picked.effort : shared ? undefined : rememberedEffort(seen, snapshot(seen)),
+      seen === provider ? picked.model?.id : undefined,
     );
+    const keepsSpeed = seen === provider && model.speeds?.some(s => s.id === choice.speed);
+    onPick(seen, choice.speed ? { ...change, speed: keepsSpeed ? choice.speed : null } : change);
+  };
   const pickEffort = (level: string) => {
     if (picked.model) onPick(provider, pickRequest(provider, picked.model, level));
   };
@@ -99,7 +101,7 @@ export function ChatSettings({
         type="button"
         className="ws-select-pill ws-pick ws-pick-model"
         aria-haspopup="dialog"
-        aria-label={`AI and model: ${[providerName(provider), picked.label, effort].filter(Boolean).join(", ")}`}
+        aria-label={`AI and model: ${[providerName(provider), picked.label, effort, activeSpeed?.label].filter(Boolean).join(", ")}`}
         onClick={() => {
           setSeen(provider);
           setOpen("model");
@@ -109,6 +111,11 @@ export function ChatSettings({
         <span className="ws-pick-text">{picked.label}</span>
         {effort && <span className="ws-pick-rest"><span className="ws-pick-dot">· </span>{effort}</span>}
         <span className="ws-pick-caret" aria-hidden="true">▾</span>
+        {activeSpeed && <span className="ws-speed-mark" title={activeSpeed.label}>
+          <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8"
+            strokeLinejoin="round" fill="none" aria-hidden="true"><path d="M14 2 4 14h7l-1 8 10-12h-7z" /></svg>
+          <span>{activeSpeed.label}</span>
+        </span>}
       </button>
       <button
         type="button"
@@ -210,6 +217,20 @@ export function ChatSettings({
             </div>
           )}
         </div>
+        {seen === provider && !!speeds?.length && picked.model && (
+          <div className="ws-panel-effort ws-speed">
+            <h3>Speed</h3>
+            <div className="ws-panel-segments" role="group" aria-label="Speed">
+              {[{ id: "", label: "Standard" }, ...speeds].map(({ id, label }) => (
+                <button key={id} type="button" aria-pressed={id === (activeSpeed?.id ?? "")}
+                  onClick={() => onPick(provider, { model: picked.model!.id, speed: id || null })}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p>{provider === "claude" ? "Fast uses separate usage credits." : "Higher speeds use more of your allowance."}</p>
+          </div>
+        )}
       </Panel>
 
       <Panel

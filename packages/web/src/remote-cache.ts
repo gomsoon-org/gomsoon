@@ -50,6 +50,8 @@ function toSummaryChat(chat: ClientChatSessionState): ClientChatSessionState {
     status: chat.status,
     activeTurnId: chat.activeTurnId,
     ...(chat.model !== undefined ? { model: chat.model } : {}),
+    ...(chat.speed ? { speed: chat.speed } : {}),
+    ...(chat.speedNotice ? { speedNotice: chat.speedNotice } : {}),
     ...(chat.reasoningEffort !== undefined ? { reasoningEffort: chat.reasoningEffort } : {}),
     mode: chat.mode,
     revision: chat.revision,

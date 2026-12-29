@@ -3516,3 +3516,19 @@ dialog.gm-dialog[open] {
 }
 .gm-alert-preview img { border-radius: 10px; }
 .gm-alert-preview small { align-self: flex-start; margin-left: auto; color: var(--gm-ink-soft); }
+
+.ws-speed-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--gm-accent-ink);
+  font-size: 12px;
+}
+.ws-speed-mark span { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; }
+.ws-speed p { margin-top: 8px; color: var(--gm-ink-soft); }
+.ws-speed button { overflow-wrap: anywhere; }
+.ws-model-panel:has(.ws-speed) { overflow-y: auto; }
+.ws-model-panel:has(.ws-speed) .ws-panel-two { min-height: 110px; }
+.ws-composer-wrap.phone .ws-pick-model:has(.ws-speed-mark) .ws-pick-text { max-width: calc(100% - 50px); }
+.ws-composer-wrap.phone .ws-pick-model:has(.ws-speed-mark) .ws-pick-rest,
+.ws-composer-wrap.phone .ws-speed-mark span { display: none; }

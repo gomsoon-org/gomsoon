@@ -457,6 +457,7 @@ export interface ChatRuntimeOptions {
   providerRegistry?: Pick<ProviderRegistry, "has" | "source" | "buildLaunchSpec" | "turnHandler" | "commandVersion" | "customSecrets">;
   turnRouterOptions?: Omit<TurnRouterOptions, "accountStore">;
   /** See `ProviderRegistry.modelsWithout`. Without it no account is checked. */
+  supportsSpeed?: ProviderRegistry["supportsSpeed"];
   modelsWithout?: ProviderRegistry["modelsWithout"];
   createChatWorktree?: (workspaceId: string) => Promise<WorkspaceRecord>;
   generateNames?: typeof generateNames;
@@ -484,6 +485,7 @@ interface PendingPermissionEntry {
 }
 
 interface TurnInput {
+  speed?: string;
   recovery?: boolean;
   /** What the provider is sent, which begins with the conversation so far after a switch. */
   prompt: string;
@@ -629,12 +631,13 @@ async function opensSandbox(sandbox: unknown, cwd: string, mode: PermissionMode)
 function resolveSettings(
   state: ChatSessionState,
   request: UpdateChatSettingsRequest & { provider?: ChatSessionProvider },
-): { mode: PermissionMode; model?: string; reasoningEffort?: string } {
+): { mode: PermissionMode; model?: string; reasoningEffort?: string; speed?: string } {
   if (request.provider && request.provider !== state.provider) {
     // Another provider knows neither the model nor the effort. Its mode is never a wider one.
     return {
       mode: supportedMode(request.provider, request.mode ?? state.mode ?? "auto"),
       model: request.model ?? undefined,
+      speed: request.speed ?? undefined,
       reasoningEffort: request.reasoningEffort ?? undefined,
     };
   }
@@ -649,6 +652,7 @@ function resolveSettings(
   return {
     mode: supportedMode(state.provider, request.mode ?? state.mode ?? "auto"),
     model,
+    speed: request.speed !== undefined ? request.speed ?? undefined : model === state.model ? state.speed : undefined,
     reasoningEffort,
   };
 }
@@ -1737,6 +1741,8 @@ export class ChatRuntimeManager {
       delete state.contextUsage;
       delete state.contextLimit;
     }
+    if (settings.speed !== state.speed) delete state.speedNotice;
+    state.speed = settings.speed;
     state.reasoningEffort = settings.reasoningEffort;
   }
 
@@ -1759,6 +1765,8 @@ export class ChatRuntimeManager {
     const before = {
       provider: state.provider,
       providerSources: state.providerSources,
+      speed: state.speed,
+      speedNotice: state.speedNotice,
       contextUsage: state.contextUsage,
       contextLimit: state.contextLimit,
       mode,
@@ -2883,7 +2891,7 @@ export class ChatRuntimeManager {
       throw err;
     }
 
-    const { mode, model, reasoningEffort } = resolveSettings(state, request);
+    const { mode, model, reasoningEffort, speed } = resolveSettings(state, request);
 
     const now = new Date().toISOString();
     // Both IDs derive from the request, so the saved transcript itself marks a request as handled.
@@ -2939,7 +2947,7 @@ export class ChatRuntimeManager {
     if (!options.recovery) delete state.deliveryUnknown;
     this.recoveryQueue.delete(state);
     delete state.restartRecovery;
-    this.applySettings(state, { mode, model, reasoningEffort });
+    this.applySettings(state, { mode, model, reasoningEffort, speed });
     delete state.errorAccountLabel;
     state.status = "running";
     delete state.sidebarOutcome;
@@ -3085,6 +3093,7 @@ export class ChatRuntimeManager {
       mode,
       model,
       reasoningEffort,
+      speed,
     }).finally(async () => {
       run.waitingForQuota = false;
       this.clearSessionPendingPermissions(sessionId, state!);
@@ -4292,6 +4301,17 @@ export class ChatRuntimeManager {
     return { binaryPath, prefixArgs: resolved.prefixArgs, env };
   }
 
+  private async checkSpeed(state: ChatSessionState, input: TurnInput, opts: ProviderTurnExecutionOptions) {
+    if (!input.speed) return;
+    const available = input.model && await this.options.supportsSpeed?.(
+      state.provider, input.model, input.speed, opts.accountOverride,
+    );
+    if (!available) {
+      throw new Error("This account cannot confirm the selected speed. Choose Standard or refresh the model list.");
+    }
+    if (state.speed === input.speed) delete state.speedNotice;
+  }
+
   private async runClaudeTurn(
     state: ChatSessionState,
     assistantMessage: ChatMessage,
@@ -4300,6 +4320,7 @@ export class ChatRuntimeManager {
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
     run.finalReply = undefined;
+    await this.checkSpeed(state, input, execOpts);
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
       "claude",
       execOpts.accountOverride,
@@ -4331,6 +4352,7 @@ export class ChatRuntimeManager {
       execOpts.accountOverride?.kind === "isolated" && this.accountManager
         ? await readUserClaudeMcpServers(this.accountManager.getUserClaudeConfigPath(), state.cwd)
         : {};
+    args.push("--settings", JSON.stringify({ fastMode: input.speed === "fast" }));
     args.push(...claudeMcpArgs(run.agentTools, userMcpServers, input.mode));
     if (run.contextLimit) args.push("--autocompact", String(run.contextLimit));
     if (run.compact && (execOpts.skipNativeResume || execOpts.promptOverride || !isValidNativeSessionId(state.nativeId)))
@@ -4523,6 +4545,12 @@ export class ChatRuntimeManager {
             this.recordUsage(state, run, usage);
             if (!contextAvailable) closeInput();
             return;
+          }
+          if (input.speed && state.speed === input.speed && msg.type === "system") {
+            if (msg.fast_mode_state === "off" || msg.fast_mode_state === "cooldown" ||
+                (msg.subtype === "notification" && /fast mode.*(disabled|unavailable|cooldown)/i.test(String(msg.message)))) {
+              state.speedNotice = "Claude Code reported that Fast was unavailable for this reply.";
+            }
           }
           if (msg.type === "system" && msg.subtype === "compact_boundary") {
             run.compacted = true;
@@ -4954,6 +4982,7 @@ export class ChatRuntimeManager {
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
     run.finalReply = undefined;
+    await this.checkSpeed(state, input, execOpts);
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
       "codex",
       execOpts.accountOverride,
@@ -5504,6 +5533,7 @@ export class ChatRuntimeManager {
       };
       const configParam = Object.keys(threadConfig).length > 0 ? { config: threadConfig } : {};
       const accessParams = {
+        serviceTier: input.speed ?? "default",
         approvalPolicy,
         sandbox,
         // A thread keeps the writable folders of earlier turns unless they are named again.
@@ -5530,6 +5560,10 @@ export class ChatRuntimeManager {
         });
       }
 
+      const reportedSpeed = isRecord(threadRes) ? threadRes.serviceTier : undefined;
+      if (input.speed ? reportedSpeed !== input.speed : reportedSpeed != null && reportedSpeed !== "default") {
+        throw new Error("Codex did not confirm the selected speed. Choose Standard or refresh the model list.");
+      }
       if (state.pendingDirectoryChange && isRecord(threadRes) && directoryMismatch(threadRes["cwd"], state.cwd)) {
         throw new Error("Codex opened a different working directory");
       }
@@ -5568,6 +5602,7 @@ export class ChatRuntimeManager {
         return;
       }
       await sendRpc("turn/start", {
+        serviceTier: input.speed ?? "default",
         threadId: activeThreadId,
         input: codexInput(execOpts.promptOverride ?? input.prompt, run.attachments?.images ?? []),
         ...(input.reasoningEffort ? { effort: input.reasoningEffort } : {}),
@@ -5655,6 +5690,7 @@ export class ChatRuntimeManager {
       }
       args.push("-c", `web_search=${JSON.stringify(await codexWebSearchSetting(env))}`);
     }
+    args.push("-c", `service_tier=${JSON.stringify(input.speed ?? "default")}`);
     if (input.reasoningEffort) {
       args.push("-c", `model_reasoning_effort=${JSON.stringify(input.reasoningEffort)}`);
     }

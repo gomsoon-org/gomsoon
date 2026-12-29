@@ -49,6 +49,7 @@ interface RawClaudeModel {
   description?: string;
   supportsEffort?: boolean;
   supportedEffortLevels?: string[];
+  supportsFastMode?: boolean;
   supportsAutoMode?: boolean;
 }
 
@@ -97,6 +98,7 @@ function parseRawClaudeModels(rawModels: unknown): RawClaudeModel[] {
       supportsEffort:
         typeof item["supportsEffort"] === "boolean" ? item["supportsEffort"] : undefined,
       supportedEffortLevels: supportedEffortLevels as string[] | undefined,
+      supportsFastMode: item["supportsFastMode"] === true,
       supportsAutoMode:
         typeof item["supportsAutoMode"] === "boolean" ? item["supportsAutoMode"] : undefined,
     };
@@ -135,6 +137,7 @@ export function parseClaudeControlModels(rawModels: unknown): ModelDescriptor[] 
     const label = modelName(entry) || id;
     const aliases = isDefaultEntry || entry.value === id ? undefined : [entry.value];
 
+    const speed = entry.supportsFastMode ? { speeds: [{ id: "fast", label: "Fast" }] } : {};
     const existing = byId.get(id);
     if (!existing) {
       byId.set(
@@ -147,6 +150,7 @@ export function parseClaudeControlModels(rawModels: unknown): ModelDescriptor[] 
           isDefault: isDefaultEntry,
           supportsReasoningEffort,
           reasoningLevels,
+          ...speed,
           aliases,
           supportsAutoMode: entry.supportsAutoMode,
         }),
@@ -167,6 +171,7 @@ export function parseClaudeControlModels(rawModels: unknown): ModelDescriptor[] 
       id,
       ModelDescriptorSchema.parse({
         ...existing,
+        ...speed,
         label: nextLabel,
         description: nextDescription,
         isDefault: existing.isDefault || defaultAliasTarget.has(id),
@@ -414,6 +419,10 @@ export class ClaudeProviderAdapter implements ProviderAdapter {
       }
 
       const discoveredModels = parseClaudeControlModels(inner["models"]);
+      // SDK sessions opt in per launch. Other reasons indicate an account or policy restriction.
+      if (inner.fast_mode_disabled_reason && inner.fast_mode_disabled_reason !== "sdk_opt_in_required") {
+        for (const model of discoveredModels) delete model.speeds;
+      }
       const claudeConfigDir = env["CLAUDE_CONFIG_DIR"]?.trim() || join(homedir(), ".claude");
       const settingsModels = await readClaudeSettingsModels(claudeConfigDir);
 
