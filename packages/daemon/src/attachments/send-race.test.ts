@@ -98,6 +98,19 @@ describe("sending attachments while other requests run", () => {
     expect(await manager.attachments.remove(sessionId, id!)).toBe(false);
   });
 
+  it("delivers an attachment once when a reconnect repeats an acknowledged turn", async () => {
+    const { manager, sessionId, upload } = await setup();
+    const attachmentIds = await upload(1);
+    const request = { prompt: "Check this file", attachmentIds, clientRequestId: newId() };
+    await manager.sendTurn(sessionId, request);
+    await manager.waitForIdle(sessionId);
+    await manager.sendTurn(sessionId, request);
+    await manager.waitForIdle(sessionId);
+
+    const messages = (await manager.getSession(sessionId))!.messages.filter(m => m.role === "user");
+    expect(messages).toMatchObject([{ text: request.prompt, attachments: [{ id: attachmentIds[0] }] }]);
+  });
+
   it("keeps the files of a message that was sent several times at once", async () => {
     const { manager, sessionId, upload } = await setup();
     const attachmentIds = await upload(20);

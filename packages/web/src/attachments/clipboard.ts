@@ -30,7 +30,7 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-/** Reads an image from the native Android clipboard and wraps it as a browser File. */
+/** Reads an image from the native clipboard and wraps it as a browser File. */
 export async function readClipboardImage(
   plugin: ClipboardImagePlugin = defaultPlugin,
 ): Promise<ClipboardImageOutcome> {

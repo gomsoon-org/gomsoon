@@ -24,7 +24,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 // Give the shared client a real viewport above the keyboard, including fixed overlays.
 final class PhoneViewController: UIViewController {
-    private let client = CAPBridgeViewController()
+    private let client = PhoneBridgeViewController()
 
     override func viewDidLoad() {
         super.viewDidLoad()
