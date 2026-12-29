@@ -13,6 +13,16 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.96",
+    date: "2026-12-29",
+    summary: "Experimental sharing connects two Macs directly with built-in connection setup.",
+    changes: [
+      "The Macs can use different networks.",
+      "On a new project shared with readers, the owner can keep using regular desktop chats.",
+      "Readers see completed messages, attachments and command output.",
+    ],
+  },
+  {
     version: "0.1.82",
     date: "2026-12-29",
     summary: "See more of the conversation when you chat on a phone.",
