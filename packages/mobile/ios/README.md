@@ -54,6 +54,38 @@ one message with the expected files. Open a linked image and text document
 from the reply, then try an unsupported file and a link to a hidden file.
 Both must fail without showing the file contents.
 
+## Review changes and control a Mac
+
+Use two disposable workspaces, Alpha and Beta, on a test daemon. Give each
+a chat. In Alpha, commit a file containing `before` and change it to `after`.
+Use a test provider that requests permission for a command and records each
+decision. The paired-device test in `packages/daemon/src/relay/relay.test.ts`
+includes such a provider. Use a relay you can stop without affecting others.
+
+1. Open Alpha in portrait. Tap the change count in the header. Check both
+   lines of the diff, then go back to chat. Choose **Allow once** and
+   **Deny** on separate requests and check the two replies.
+2. Stop the relay with a third request visible. Deny it on the Mac and tap
+   **Allow once** on the offline phone. Restart the relay at the same address.
+   The card should disappear and the provider should record only the denial.
+3. Open **Terminal** from the chat menu. Run `echo alpha >> proof` and
+   `stty size`. Rotate the phone and check the new size on the Mac. Stop
+   the relay, type `echo offline >> proof`, reconnect and run
+   `echo back >> proof`. Alpha's file should contain only `alpha` and
+   `back`, once each, even though the terminal redraws earlier output.
+4. Switch to Beta's chat and open its terminal. Run `echo beta >> proof`.
+   Check both files on the Mac. Only Beta should have gained a line.
+5. Check that edits to the phone's daemon settings cannot change the Mac.
+   Revoke the phone with Beta open. Try another append and relaunch the app.
+   Both files must remain unchanged. If this was the last device, open a new
+   pairing offer on the Mac to bring the relay route back online. The old
+   pairing must still fail.
+
+The simulator run for #238 used an iPhone SE (3rd generation), iOS 27.2,
+a local relay, a Mac daemon, a scripted provider and real shells. Terminal
+sizes depend on the device, orientation and keyboard. Check for a change
+instead of requiring a fixed number of rows.
+
 ## Owner-only TestFlight delivery
 
 Use the [manual release checklist](TESTFLIGHT.md) for every build. A merge

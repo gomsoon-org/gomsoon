@@ -1642,6 +1642,25 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     );
     expect(await readFile(runLog, "utf8")).toBe("run\n");
 
+    // A Mac decision wins even if the phone still has the approval card open.
+    const again = await rpc("POST", chat + "/turns", { prompt: "Run again", mode: "ask" });
+    expect(again.status).toBe(202);
+    const againId = (again.body as { turnId: string }).turnId;
+    const pending = await client.waitForMessage(
+      (m) => m.type === "chat_permission_requested" && (m.permission as { turnId: string }).turnId === againId,
+    );
+    const path = chat + "/permissions/" + (pending.permission as { id: string }).id;
+    const deniedOnMac = await fetch(`http://127.0.0.1:${daemon.port}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "deny" }),
+    });
+    expect(deniedOnMac.status).toBe(200);
+    expect((await rpc("POST", path, { decision: "allow_once" })).status).toBe(404);
+    await client.waitForMessage((m) => m.type === "chat_turn_finished" && m.turnId === againId);
+    expect(JSON.stringify((await rpc("GET", chat)).body)).toContain("Answer after deny");
+    expect(await readFile(runLog, "utf8")).toBe("run\nrun\n");
+
     // Stop: a late request for the finished turn leaves the running one alone.
     const hanging = await rpc("POST", `${chat}/turns`, { prompt: "hang" });
     const hangingTurn = (hanging.body as { turnId: string }).turnId;
@@ -1680,6 +1699,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     await client.waitForMessage((m) => m.type === "terminals_updated");
     await send({ type: "terminal_attach", terminalId });
     await client.waitForMessage((m) => m.type === "terminal_snapshot");
+    await send({ type: "terminal_resize", terminalId, cols: 44, rows: 17 });
+    await client.waitForMessage(
+      (m) => m.type === "terminal_size" && m.terminalId === terminalId && m.cols === 44 && m.rows === 17,
+    );
     await send({ type: "terminal_input", terminalId, data: "echo remote-$((40 + 2))\n" });
     await client.waitForMessage(
       (m) => m.type === "terminal_output" && String(m.data).includes("remote-42"),
@@ -1705,6 +1728,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       "sessions_updated",
       "sidebar_state_updated",
       "terminal_output",
+      "terminal_size",
       "terminal_snapshot",
       "terminals_updated",
     ]);
