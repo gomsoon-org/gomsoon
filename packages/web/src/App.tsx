@@ -1,3 +1,5 @@
+import { Capacitor } from "@capacitor/core";
+import { PhoneDemo } from "./PhoneDemo";
 import { pairingDeviceName } from "./lib/phone-platform";
 import { FindInChat, type FindInChatProps } from "./command-center/FindInChat";
 import { SearchIcon } from "./settings/icons";
@@ -223,6 +225,12 @@ const STREAMED_EVENTS: ReadonlySet<ChatWsEvent["type"]> = new Set([
 ]);
 
 export function App() {
+  const [demo, setDemo] = useState(false);
+  if (demo) return <PhoneDemo onExit={() => setDemo(false)} />;
+  return <ConnectedApp onDemo={() => setDemo(true)} />;
+}
+
+function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const [revealProject, setRevealProject] = useState<string | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveGroups, setArchiveGroups] = useState<ArchivedWorkspace[]>([]);
@@ -249,6 +257,7 @@ export function App() {
     loadRemoteSnapshot(getActiveRemoteHost()?.deviceId),
   );
   const nativeMobile = isNativeMobileRuntime();
+  const offerDemo = nativeMobile && Capacitor.getPlatform() === "ios";
   const hasUpdate = useUpdateState().status !== "none";
   const [accountsStore] = useState(() => createAccountsStore(accountsApi));
   const accountsSnapshot = useSyncExternalStore(
@@ -2274,25 +2283,37 @@ export function App() {
             ) : nativeMobile && !activeRemoteHost ? (
               <section className="gm-empty-stage">
                 <h1>Pair with your Mac</h1>
-                <p>
-                  Scan the QR code in Gomsoon Desktop (Settings → Remote access) with your
-                  phone&apos;s camera, or paste the one-time pairing link to connect over end-to-end
-                  encryption.
-                </p>
-                <button
-                  type="button"
-                  className="gm-primary-btn"
-                  onClick={() => {
-                    setSettingsJumpTarget({
-                      section: "remote",
-                      controlId: "ctrl-remote-qr",
-                      nonce: ++jumpNonceRef.current,
-                    });
-                    setActiveView("settings");
-                  }}
-                >
-                  Pair with Mac
-                </button>
+                {offerDemo ? (
+                  <p className="demo-intro">In Gomsoon Desktop, open Settings → Remote access. Scan the QR code or paste the pairing link.</p>
+                ) : (
+                  <p>
+                    Scan the QR code in Gomsoon Desktop (Settings → Remote access) with your
+                    phone&apos;s camera, or paste the one-time pairing link to connect over end-to-end
+                    encryption.
+                  </p>
+                )}
+                <div className={offerDemo ? "demo-actions" : undefined}>
+                  <button
+                    type="button"
+                    className="gm-primary-btn"
+                    onClick={() => {
+                      setSettingsJumpTarget({
+                        section: "remote",
+                        controlId: "ctrl-remote-qr",
+                        nonce: ++jumpNonceRef.current,
+                      });
+                      setActiveView("settings");
+                    }}
+                  >
+                    Pair with Mac
+                  </button>
+                  {offerDemo && (
+                    <button type="button" className="demo-try" onClick={onDemo}>Try Demo</button>
+                  )}
+                </div>
+                {offerDemo && (
+                  <p className="demo-help">Try Demo opens a sample project without connecting to a Mac.</p>
+                )}
               </section>
             ) : activeRemoteHost && !hasInitialRemoteSync ? (
               <section className="gm-empty-stage" aria-live="polite">
