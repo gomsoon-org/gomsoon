@@ -512,6 +512,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
     <TeamChat
       key={room.serial}
       initial={room.initial}
+      ownerHistory={room.owner ? index.get(room.share)?.ownerHistory : undefined}
       onTarget={setTarget}
       memory={memory}
       session={room}

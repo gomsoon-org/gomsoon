@@ -71,8 +71,9 @@ function Navigation({ owner }: { owner: boolean }) {
 }
 
 it.each([true, false])("opens the exact shared conversation or a blank draft (owner: %s)", async owner => {
+  const cursors: number[] = [];
   const listeners = new Set<(event: unknown) => void>();
-  const events = [
+  const events: { type: string; share: string; seq: number; body: object }[] = [
     { of: "share", state: "active", name: "First" },
     { of: "tree", tree: "main", name: "Main", state: "active" },
     { of: "tree", tree: "fix", name: "Fix", state: "active" },
@@ -88,7 +89,10 @@ it.each([true, false])("opens the exact shared conversation or a blank draft (ow
     const { request, action, body } = message ?? args;
     if (!action) return { ok: true, value: [] };
     const reply = (type: string, data: object) => ({ version: 1, type, body: data, share: "demo", request });
-    if (body.of === "events") return { ok: true, value: [...events, reply("accepted", {})] };
+    if (body.of === "events") {
+      cursors.push(body.after);
+      return { ok: true, value: [...events.slice(body.after), reply("accepted", {})] };
+    }
     const answer = action === "aiAccess" ? reply("aiAccess", { member: "sam", allowed: false, catalogs: [] })
       : reply("context", { member: "sam", latest: events.length });
     return { ok: true, value: owner ? [answer] : answer };
@@ -112,10 +116,13 @@ it.each([true, false])("opens the exact shared conversation or a blank draft (ow
     const selected = (label: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)?.value;
     expect(selected("Worktree")).toBe("fix");
     expect(selected("Team chat")).toBe("two");
+    if (owner) expect(cursors).toEqual([0]);
     expect(host.querySelector('[aria-current=page] .sb-row-title')?.textContent).toBe("Other branch");
-    const update = (body: object, seq: number) => act(() => listeners.forEach(fn => fn({
-      type: owner ? "owner" : "message", share: "demo", message: { type: "state", share: "demo", body, seq },
-    })));
+    const update = (body: object, seq: number) => act(() => {
+      const message = { type: "state", share: "demo", body, seq };
+      events.push(message);
+      listeners.forEach(fn => fn({ type: owner ? "owner" : "message", share: "demo", message }));
+    });
     update({ of: "run", run: "task", chat: "two", state: "running" }, 6);
     expect(host.querySelector('[aria-current=page]')?.textContent).toContain("Running");
     update({ of: "run", run: "task", chat: "two", state: "completed" }, 7);
@@ -124,7 +131,20 @@ it.each([true, false])("opens the exact shared conversation or a blank draft (ow
     expect(selected("Team chat")).toBe("");
     expect(host.textContent).toContain("Read only");
     expect(host.querySelector("textarea")).toBeNull();
-    update({ of: "share", state: "ended" }, 8);
+    if (owner) {
+      expect(cursors).toEqual([0]);
+      // The host recorded another event without broadcasting it to this window.
+      events.push(
+        { type: "chat", share: "demo", seq: 8,
+          body: { of: "chat", tree: "fix", chat: "two", title: "Updated title" } },
+      );
+      await click(".sb-row-main");
+      expect(selected("Team chat")).toBe("two");
+      expect(host.querySelector("select[aria-label='Team chat']")?.textContent).toContain("Updated title");
+      expect(host.querySelector('[aria-current=page] .sb-row-title')?.textContent).toBe("Updated title");
+      expect(cursors).toEqual([0, 7]);
+    }
+    update({ of: "share", state: "ended" }, owner ? 9 : 8);
     expect(host.querySelector('[aria-label="New team chat in First"]')).toBeNull();
     expect(host.querySelector('[aria-label="Team chat"]')).toBeNull();
     expect(call.mock.calls.every(([input]) => !["run", "send"].includes(input.message?.action ?? input.action))).toBe(true);

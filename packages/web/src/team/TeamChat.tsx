@@ -1,4 +1,4 @@
-import type { Target } from "./sidebar";
+import type { OwnerHistory, Target } from "./sidebar";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { scrollElementToBottom } from "../components/scroll-on-send";
 import { type ReactNode, useState, useRef, useEffect, useMemo, useLayoutEffect } from "react";
@@ -14,6 +14,7 @@ import {
   teamBridge,
   liveRequest,
   replay,
+  replayOwned,
   teamRequest,
   useAction,
   type Body,
@@ -154,6 +155,7 @@ function useAiAccess({ share, owner }: Session, member: string | null) {
 
 type Props = {
   initial?: Target;
+  ownerHistory?: OwnerHistory | undefined;
   onTarget?: (target: Target) => void;
   session: Session;
   memory: ChatMemory;
@@ -164,7 +166,7 @@ type Props = {
   refresh: () => void;
 };
 type Panel = "tasks" | "files" | "create" | "archive" | "warning" | { run: string };
-export function TeamChat({ initial, onTarget, session, memory, connected, close, refresh, manage, pending }: Props) {
+export function TeamChat({ initial, ownerHistory, onTarget, session, memory, connected, close, refresh, manage, pending }: Props) {
   const { share, owner } = session;
   const [events, setEvents] = useState<TeamEvent[]>([]);
   const [author, setAuthor] = useState<ReturnType<ChatMemory["open"]>>();
@@ -298,11 +300,26 @@ export function TeamChat({ initial, onTarget, session, memory, connected, close,
     });
     void (async () => {
       const session = { share, owner };
-      await replay(session, receive, here);
+      const cached = owner && !version && ownerHistory?.events.length ? ownerHistory : undefined;
+      if (cached) await liveRequest(session, "history", { of: "pending" });
+      else await replay(session, receive, here);
       if (!here()) return;
       const answer = await teamRequest(session, "history", { of: "context" });
       if (!here()) return;
-      if (answer.type !== "context" || !answer.body.member || !history.size) throw new Error("stale");
+      if (answer.type !== "context" || !answer.body.member) throw new Error("stale");
+      if (cached) {
+        // Only use the local prefix after a fresh owner context check. A
+        // missed broadcast must not leave this window waiting for a gap.
+        receive(cached.events);
+        if (cached.events.length < (answer.body.latest ?? 0)) {
+          await replayOwned(share, page => {
+            cached.append(page);
+            receive(page);
+          }, here, cached.events.length);
+          if (!here()) return;
+        }
+      }
+      if (!history.size) throw new Error("stale");
       setLatest(answer.body.latest ?? 0);
       setAuthor(memory.open(session, answer.body.member));
     })().catch((e) => {
@@ -312,7 +329,7 @@ export function TeamChat({ initial, onTarget, session, memory, connected, close,
       ++epoch.current;
       off?.();
     };
-  }, [connected, share, owner, version, memory]);
+  }, [connected, share, owner, version, memory, ownerHistory]);
 
   useEffect(() => {
     if (!canSend || !chat || !text) return;
