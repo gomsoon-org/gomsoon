@@ -12,6 +12,47 @@ export function mergeRecords(
   return [...byId.values()];
 }
 
+/** `open` is every session that is not archived. The archived ones that are known stay. */
+export function replaceOpen(
+  known: readonly ImportedSessionRecord[],
+  open: readonly ImportedSessionRecord[],
+): ImportedSessionRecord[] {
+  const ids = new Set(open.map((s) => s.id));
+  return [...open, ...known.filter((s) => s.archivedAt !== null && !ids.has(s.id))];
+}
+
+/**
+ * What this Mac's daemon sent on its own. An answer that was asked for earlier can be older than
+ * that, so these changes go on top of it.
+ */
+export class SessionChanges {
+  private readonly latest = new Map<string, { record: ImportedSessionRecord; at: number }>();
+  private count = 0;
+  private restarted = 0;
+
+  add(records: readonly ImportedSessionRecord[]): void {
+    this.count += 1;
+    for (const record of records) this.latest.set(record.id, { record, at: this.count });
+  }
+
+  /** The daemon sent its list anew, so every earlier answer is out of date. */
+  restart(): void {
+    this.count += 1;
+    this.restarted = this.count;
+    this.latest.clear();
+  }
+
+  mark(): number {
+    return this.count;
+  }
+
+  /** What changed since `mark`, or null when an answer from then must not be used. */
+  since(mark: number): ImportedSessionRecord[] | null {
+    if (this.restarted > mark) return null;
+    return [...this.latest.values()].filter((c) => c.at > mark).map((c) => c.record);
+  }
+}
+
 /**
  * Reads the rest of a paired Mac's session list, one page at a time and only while nothing more
  * urgent, such as the open chat, is on its way over the same connection.

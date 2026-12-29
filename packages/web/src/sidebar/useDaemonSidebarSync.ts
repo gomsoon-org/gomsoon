@@ -197,7 +197,10 @@ export function useDaemonSidebarSync(
 
       let socket: WebSocket;
       try {
-        socket = new WebSocket(endpoints.wsUrl);
+        // The app has its own connection for everything else.
+        const url = new URL(endpoints.wsUrl);
+        url.searchParams.set("only", "sidebar");
+        socket = new WebSocket(url);
       } catch {
         setConnectionStatus("offline");
         return;

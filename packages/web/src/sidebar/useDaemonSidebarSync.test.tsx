@@ -12,9 +12,15 @@ const catalog = (name: string) => SidebarCatalogSchema.parse({
   }],
 });
 
+const opened: string[] = [];
+
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("WebSocket", class { addEventListener() {} removeEventListener() {} close() {} send() {} });
+  opened.length = 0;
+  vi.stubGlobal("WebSocket", class {
+    constructor(url: string | URL) { opened.push(String(url)); }
+    addEventListener() {} removeEventListener() {} close() {} send() {}
+  });
   vi.stubGlobal("fetch", () => new Promise(() => undefined));
 });
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -28,6 +34,8 @@ it("gives the sidebar the same object until what it shows changes", () => {
   const root = createRoot(document.createElement("div"));
   const chats = catalog("Chat");
   act(() => root.render(<Harness chats={chats} />));
+  // The app reads the chats over its own connection.
+  expect(opened).toEqual([expect.stringMatching(/^ws:.*\/ws\?only=sidebar$/)]);
   const before = seen.at(-1);
   const renders = seen.length;
   act(() => root.render(<Harness chats={chats} />));

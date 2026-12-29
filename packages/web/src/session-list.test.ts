@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ImportedSessionRecord, RemoteSessionCursor, RemoteSessionPage } from "@gomsoon/protocol";
-import { mergeRecords, SessionListLoader } from "./session-list";
+import { mergeRecords, replaceOpen, SessionChanges, SessionListLoader } from "./session-list";
 
 const record = (id: string, title = id) => ({ id, title }) as ImportedSessionRecord;
 const page = (ids: string[], next: RemoteSessionCursor | null): RemoteSessionPage => ({
@@ -124,5 +124,35 @@ describe("the rest of a long session list", () => {
   it("replaces known sessions and adds new ones", () => {
     const merged = mergeRecords(first, [record("b", "B"), record("c")]);
     expect(merged.map((s) => s.title)).toEqual(["a", "B", "c"]);
+  });
+});
+
+describe("the list of this Mac", () => {
+  const open = (id: string, title = id) => ({ ...record(id, title), archivedAt: null });
+  const archived = (id: string) => ({ ...record(id), archivedAt: "2026-12-29T00:00:00.000Z" });
+
+  it("replaces the open chats and keeps the archived ones that are known", () => {
+    const known = [open("a", "old"), open("gone"), archived("b"), archived("restored")];
+    expect(replaceOpen(known, [open("a", "new"), open("restored")])).toEqual([
+      open("a", "new"), open("restored"), archived("b"),
+    ]);
+  });
+
+  it("knows what changed after a question was asked", () => {
+    const changes = new SessionChanges();
+    changes.add([open("a", "before")]);
+    const mark = changes.mark();
+    expect(changes.since(mark)).toEqual([]);
+    changes.add([open("b", "first")]);
+    changes.add([archived("b"), open("c")]);
+    expect(changes.since(mark)).toEqual([archived("b"), open("c")]);
+  });
+
+  it("refuses an answer from before the daemon sent its list anew", () => {
+    const changes = new SessionChanges();
+    const mark = changes.mark();
+    changes.restart();
+    expect(changes.since(mark)).toBeNull();
+    expect(changes.since(changes.mark())).toEqual([]);
   });
 });
