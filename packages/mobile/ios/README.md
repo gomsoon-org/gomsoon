@@ -15,9 +15,9 @@ cd packages/mobile/ios/App
 xcrun simctl list devices available
 # Set UDID to an iPhone simulator identifier from the list.
 xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug \
-  -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath build build
+  -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath ../DerivedData build
 xcrun simctl bootstatus "$UDID" -b
-xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/App.app
+xcrun simctl install "$UDID" ../DerivedData/Build/Products/Debug-iphonesimulator/App.app
 xcrun simctl launch "$UDID" com.gomsoon.app
 ```
 
@@ -38,5 +38,18 @@ phone on the Mac and verify that it cannot reconnect.
 
 The simulator can exercise the scanner with a sample frame. Live camera,
 installation through TestFlight and lock-screen delivery need hardware
-and are tracked separately in #245. Android APK installation, Android
-clipboard access and Android push are unavailable on iPhone.
+and are tracked separately in #245. Android APK installation and Android
+push are unavailable on iPhone.
+
+## Check attachments in Simulator
+
+In a private chat, enter a draft and tap +. Choose Photos or Files, cancel,
+then select a sample photo and a text file. Check the draft and thumbnail.
+Copy a PNG screenshot or JPEG, tap + → Paste image and allow the paste.
+Repeat with paste denied and with a file larger than 50 MiB. Check that the
+draft remains editable and that removing a failed file lets you send.
+
+Interrupt the connection during upload and reconnect. Check the Mac for
+one message with the expected files. Open a linked image and text document
+from the reply, then try an unsupported file and a link to a hidden file.
+Both must fail without showing the file contents.

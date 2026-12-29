@@ -61,3 +61,18 @@ it("opens encoded filenames, line references and common extensionless sources", 
     await rm(cwd, {recursive:true,force:true});
   }
 });
+
+it("withholds unsupported and hidden files even when linked beside a readable document", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "reply-"));
+  try {
+    const paths = ["note.txt", "payload.exe", ".hidden.txt"].map(name => join(cwd, name));
+    for (const path of paths) await writeFile(path, "sample");
+    const messages = [{ id: "m", role: "assistant", text: paths.map(path => `[open](<${path}>)`).join(" ") }];
+    const results = await Promise.all(paths.map(path =>
+      readReplyFile({ cwd, messages }, { messageId: "m", path, offset: 0 }),
+    ));
+    expect(results).toEqual([expect.objectContaining({ mime: "text/plain" }), null, null]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
