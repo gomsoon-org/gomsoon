@@ -469,6 +469,51 @@ describe("built-in agent tools", () => {
     expect(result.text).toContain("did not start");
   });
 
+  it("confirms a whole chat tree, rejects stale consent and undoes only this archive", async () => {
+    const h = await start();
+    const root = await chat(h, "claude");
+    const other = await chat(h, "claude");
+    const create = async (from: string) => {
+      const id = (await callTool(h, from, "create_agent", { provider: "claude", prompt: "go", notify: false })).data.agentId;
+      await idle(h, id);
+      await idle(h, from);
+      return id as string;
+    };
+    const post = (path: string, body: object) => h.api("POST", "/api/archive/" + path, body);
+    const preview = (sessionId: string) => post("tree-preview", { sessionId });
+    const child = await create(root);
+    const grandchild = await create(child);
+    const old = await create(root);
+    expect((await post("chat", { sessionId: old, stop: true })).status).toBe(200);
+    expect((await preview(child)).body).toEqual({ tree: null });
+    // A completed turn can still be draining its final notification after it reports idle.
+    const settled = () => waitFor(async () => {
+      const plan = (await preview(root)).body.tree;
+      return plan?.running === 0 && plan;
+    }, "agent turns to finish");
+    const first = await settled();
+    expect(first).toMatchObject({ chats: 3, running: 0 });
+    const ids = [root, child, grandchild];
+    for (let i = 0; i < 4; i++) ids.push(await create(root));
+    const archive = (token: string) => post("tree", { sessionId: root, token });
+    expect((await archive(first.token)).status).toBe(409);
+    const next = await settled();
+    await h.api("POST", `/api/chat/sessions/${grandchild}/turns`, { prompt: `HOLD ${join(h.root, "never")}` });
+    expect((await archive(next.token)).status).toBe(409);
+    const plan = (await preview(root)).body.tree;
+    expect(plan).toMatchObject({ chats: 7, running: 1 });
+    for (const id of ids) expect((await session(h, id)).archivedAt).toBeFalsy();
+    const result = await archive(plan.token);
+    expect(result.status).toBe(200);
+    for (const id of ids) expect((await session(h, id)).archivedAt).toBeTruthy();
+    expect((await session(h, other)).archivedAt).toBeFalsy();
+    expect((await archive(plan.token)).status).toBe(409);
+    expect((await post("tree-undo", { token: result.body.undo })).status).toBe(200);
+    for (const id of ids) expect((await session(h, id)).archivedAt).toBeFalsy();
+    expect((await session(h, old)).archivedAt).toBeTruthy();
+    expect((await session(h, grandchild)).activeTurnId).toBeFalsy();
+  }, 30_000);
+
   it("lets an agent answer for every agent below it, but not itself, above or beside", async () => {
     const h = await start();
     const caller = await chat(h, "claude");
@@ -1162,6 +1207,7 @@ describe("built-in agent tools", () => {
       "mistral-vibe",
       "copilot",
       "fx",
+      "opencode",
     ]);
     const antigravity = providers.data.providers[2];
     expect(antigravity.models).toEqual([

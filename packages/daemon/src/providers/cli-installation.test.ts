@@ -22,6 +22,7 @@ const env = { PATH: "/opt/homebrew/bin", HOME: "/home/dev" };
 it.each([
   ["codex", "codex", "Caskroom", "codex", "--cask", "homebrew/cask"],
   ["gemini", "gemini", "Cellar", "gemini-cli", "--formula", "homebrew/core"],
+  ["opencode", "opencode", "Cellar", "opencode", "--formula", "homebrew/core"],
   ["acp-1", "grok", "Caskroom", "grok-build", "--cask", "homebrew/cask"],
 ])("upgrades only the Homebrew package that supplies %s", async (provider, binary, dir, token, flag, tap) => {
   mock.realpath.mockResolvedValue("/opt/homebrew/" + dir + "/" + token + "/1.2.3/bin/" + binary);
@@ -46,12 +47,15 @@ it("does not upgrade a launcher or an unrelated package", async () => {
   expect(mock.run).not.toHaveBeenCalled();
 });
 
-it("targets the global npm prefix and exact package version", async () => {
+it.each([
+  ["codex", "Codex", "@openai/codex", "bin/codex.js"],
+  ["opencode", "OpenCode", "opencode-ai", "bin/opencode.exe"],
+])("targets the global npm prefix and exact package version of %s", async (provider, name, pkg, entry) => {
   mock.realpath
-    .mockResolvedValueOnce("/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js")
+    .mockResolvedValueOnce(`/opt/homebrew/lib/node_modules/${pkg}/${entry}`)
     .mockResolvedValueOnce(env.HOME);
-  mock.readFile.mockResolvedValue(JSON.stringify({ name: "@openai/codex", version: "1.0.0" }));
-  const found = await inspectCli({ provider: "codex", name: "Codex", binary: "codex" }, config, env);
+  mock.readFile.mockResolvedValue(JSON.stringify({ name: pkg, version: "1.0.0" }));
+  const found = await inspectCli({ provider, name, binary: provider }, config, env);
   if (!found || typeof found === "string") throw Error("missing installation");
   await found.install("2.0.0");
   expect(mock.run).toHaveBeenCalledWith("/opt/homebrew/bin/npm", [
@@ -59,6 +63,6 @@ it("targets the global npm prefix and exact package version", async () => {
     "--global",
     "--prefix",
     "/opt/homebrew",
-    "@openai/codex@2.0.0",
+    `${pkg}@2.0.0`,
   ]);
 });

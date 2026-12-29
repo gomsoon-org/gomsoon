@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { UsageSnapshotSchema, type ProviderAccount } from "@gomsoon/protocol";
+import { AccountsStateSchema, DaemonConfigSchema, UsageSnapshotSchema, type ProviderAccount } from "@gomsoon/protocol";
+import { AccountManager } from "../accounts/manager.js";
 import { agyLimits, claudeLimits, codexLimits, terminalLimits } from "./readings.js";
 import { probe, UsageProbeAuthError } from "./probe.js";
 import { forecast, UsageService } from "./service.js";
@@ -269,4 +270,87 @@ it.each([false, true])("refreshes just the selected account (paired=%s)", async 
   await service.snapshot(true, paired);
   expect(load).toHaveBeenCalledTimes(2);
   await service.close();
+});
+
+// The new weekly window ends at 2_000_000_000 seconds in report().
+const pollAt = 2_000_000_000_000 - 7 * 86_400_000;
+const previousReset = new Date(pollAt + 6 * 86_400_000).toISOString();
+
+it("releases a Codex wait when a fresh weekly quota replaces the exhausted window", async () => {
+  const dir = await home();
+  vi.spyOn(Date, "now").mockReturnValue(pollAt);
+  const a = account("one");
+  a.status = "cooldown";
+  a.updatedAt = new Date(pollAt - 60_000).toISOString();
+  a.cooldownUntil = previousReset;
+  const service = new UsageService(
+    dir,
+    () => [a],
+    async () => codexLimits(report(0)),
+    (_, next) => { a.status = next.status; },
+  );
+  try {
+    const snapshot = await service.snapshot();
+    expect(snapshot.accounts[0]?.windows[0]?.remaining).toBe(100);
+    expect(a.status).toBe("ready");
+  } finally {
+    await service.close();
+  }
+});
+
+it.each(["empty", "same window", "other pool", "late poll", "missing reset", "short wait"] as const)(
+  "preserves the Codex cooldown on an inconclusive reading: %s",
+  async (scenario) => {
+    const dir = await home();
+    const a = account("one");
+    a.status = "cooldown";
+    a.updatedAt = new Date(pollAt - 60_000).toISOString();
+    a.cooldownUntil = scenario === "same window" ? new Date(2_000_000_000_000).toISOString() : previousReset;
+    const rows = codexLimits(report(0));
+    if (scenario === "short wait") {
+      a.cooldownUntil = new Date(pollAt + 60_000).toISOString();
+      rows[0]!.resetsAt = pollAt + 3 * 86_400_000;
+    }
+    if (scenario === "empty") rows.push({ ...rows[0]!, id: "codex:300", periodMinutes: 300, remaining: 0 });
+    if (scenario === "other pool") rows[0]!.id = "other:10080";
+    if (scenario === "missing reset") rows[0]!.resetsAt = null;
+    let now = pollAt;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const service = new UsageService(dir, () => [a], async () => rows, (_, next) => { a.status = next.status; });
+    const pending = service.snapshot();
+    if (scenario === "late poll") {
+      now += 1000;
+      service.observe("codex", a.id, report(100));
+    }
+    await pending;
+    await service.close();
+    expect(a.status).toBe("cooldown");
+  },
+);
+
+it("does not clear a newer cooldown with an earlier Codex probe", async () => {
+  const homeDir = await home();
+  const a = account("default-codex");
+  a.status = "cooldown";
+  a.cooldownUntil = previousReset;
+  const state = AccountsStateSchema.parse({});
+  state.providers.codex.accounts = [a];
+  await writeFile(join(homeDir, "accounts.json"), JSON.stringify(state));
+  const manager = await AccountManager.create({
+    homeDir,
+    getConfig: () => DaemonConfigSchema.parse({}),
+    autoDiscoverOnStart: false,
+  });
+  try {
+    const newer = await manager.setAccountRuntimeStatus("codex", a.id, {
+      status: "cooldown",
+      cooldownUntil: new Date(2000000000000).toISOString(),
+    });
+    await manager.resetCooldown("codex", a.id, a);
+    expect(manager.getAccount("codex", a.id)).toEqual(newer);
+    await manager.resetCooldown("codex", a.id, newer);
+    expect(manager.getAccount("codex", a.id)).toMatchObject({ status: "ready", cooldownUntil: null });
+  } finally {
+    await manager.dispose();
+  }
 });

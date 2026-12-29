@@ -143,7 +143,7 @@ const ACCEPTED_MODES: Record<ProviderId, readonly PermissionMode[]> = {
 
 /** The access modes a provider can run in, from the one that may do most. */
 export function accessModesFor(provider: AccessProvider): PermissionMode[] {
-  if (provider === "copilot") return ["auto", "ask", "plan"];
+  if (provider === "copilot" || provider === "opencode") return ["auto", "ask", "plan"];
   if (provider === "fx") return ["auto", "review", "ask"];
   return isBuiltinProvider(provider) ? [...ACCEPTED_MODES[provider]] : ["ask"];
 }
@@ -158,7 +158,7 @@ const OFFERED_MODES: Record<ProviderId, readonly PermissionMode[]> = {
 };
 
 export function offeredModes(provider: AccessProvider): PermissionMode[] {
-  if (provider === "copilot") return ["plan", "ask", "auto"];
+  if (provider === "copilot" || provider === "opencode") return ["plan", "ask", "auto"];
   if (provider === "fx") return ["ask", "review", "auto"];
   return isBuiltinProvider(provider) ? [...OFFERED_MODES[provider]] : ["ask"];
 }
@@ -243,6 +243,8 @@ export function modeText(
     };
     return fxModes[mode] ?? { label: mode, detail: "" };
   }
+  if (provider === "opencode" && mode === "plan") return MODE_PLAN;
+  if (provider === "opencode" && mode === "auto") return { label: "Allow all", detail: MODE_NEVER_ASKS };
   if (!isBuiltinProvider(provider)) return { label: "Ask first", detail: MODE_BEFORE_CHANGES };
   return MODE_TEXT[provider][mode] ?? { label: mode, detail: "" };
 }

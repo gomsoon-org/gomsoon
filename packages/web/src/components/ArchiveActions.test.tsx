@@ -24,3 +24,16 @@ it("shows the project impact before removing it", () => {
   expect(html).toContain("branches will stay on disk");
   expect(html).not.toContain("secret-preview");
 });
+
+it("confirms all descendants and only warns about stopping running tasks", () => {
+  const dialog = (running: number) => renderToStaticMarkup(<ArchiveDialog {...props}
+    action={{ kind: "tree", id: "1", name: "Fix bug", preview: { chats: 7, running, token: "secret" } }} />);
+  expect(dialog(0)).toContain("Archive all 7 chats?");
+  expect(dialog(0)).toContain("all 6 subagent chats");
+  expect(dialog(0)).not.toContain("stop");
+  expect(dialog(1)).toContain("1 running task will stop");
+  expect(dialog(1)).toContain("aria-describedby");
+  expect(dialog(1)).toContain("Stop and archive all");
+  expect(dialog(2)).toContain("2 running tasks will stop");
+  expect(dialog(2)).not.toContain("secret");
+});

@@ -953,7 +953,11 @@ export class AccountManager {
     });
   }
 
-  resetCooldown(provider: ProviderId, accountId: string): Promise<ProviderAccount> {
+  resetCooldown(
+    provider: ProviderId,
+    accountId: string,
+    observed?: ProviderAccount,
+  ): Promise<ProviderAccount> {
     this.assertNotDisposed();
     assertValidAccountId(accountId);
     return this.enqueueTransaction((draft) => {
@@ -963,6 +967,18 @@ export class AccountManager {
         throw new AccountNotFoundError(provider, accountId);
       }
       const existing = pool.accounts[idx]!;
+      // Recheck inside the transaction: a turn may have set a new limit during the poll.
+      if (
+        observed &&
+        (!existing.enabled ||
+          existing.status !== "cooldown" ||
+          existing.updatedAt !== observed.updatedAt ||
+          existing.createdAt !== observed.createdAt ||
+          existing.cooldownUntil !== observed.cooldownUntil ||
+          this.inFlightAccountAuth.has(accountKey(provider, accountId)))
+      ) {
+        return { changed: false, value: structuredClone(existing) };
+      }
       if (existing.status === "reauth_required" || existing.status === "authenticating") {
         throw new AccountConflictError(
           `Cannot reset cooldown for account '${accountId}' while status is '${existing.status}'`,

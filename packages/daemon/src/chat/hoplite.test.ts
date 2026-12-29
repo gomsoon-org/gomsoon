@@ -283,6 +283,28 @@ describe("Hoplite chats", () => {
     expect(await chat.prompts()).toEqual([]);
   });
 
+  it("says why the CLI exited, in the model list and in a chat", async () => {
+    const noise = Array.from({ length: 40 }, (_, i) => `hoplite acp: line ${i}`).join("\n");
+    const chat = await start({ crash: `${noise}\n\u001b[31mHoplite needs Node.js 22 or newer\u001b[0m` });
+    expect(await chat.providerRegistry.discoverProvider(chat.provider)).toMatchObject({
+      available: false, error: { message: expect.stringContaining("Hoplite needs Node.js 22 or newer") },
+    });
+    await chat.turn("hello");
+    const { error } = chat.state();
+    expect(error).toContain("exited with status 1");
+    expect(error).toContain("Hoplite needs Node.js 22 or newer");
+    expect(error).not.toContain("line 0\n");
+    expect(error).not.toContain("\u001b");
+  });
+
+  it("does not repeat what the CLI wrote when the agent has saved secrets", async () => {
+    const chat = await start({ crash: "bad key s3cret-value" }, {}, { MY_API_KEY: "s3cret-value" });
+    await chat.turn("hello");
+    expect(chat.state().error).toContain("exited with status 1");
+    expect(chat.state().error).not.toContain("bad key");
+    expect(JSON.stringify(await chat.providerRegistry.discoverProvider(chat.provider))).not.toContain("bad key");
+  });
+
   it("names the missing project instead of the provider's internal ID", async () => {
     const chat = await start({ noProject: true });
     await chat.turn("hello");
