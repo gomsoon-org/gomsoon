@@ -19,9 +19,23 @@ export type TeamNavigation = {
   selected?: Session & { target?: Target };
 };
 
-type Index = { runs: Map<string, { seq: number; chat: string; active: boolean }>; owner: boolean; loading: boolean; chats: Map<string, { seq: number; body: Chat }>; error?: boolean; opened?: boolean };
+export type OwnerHistory = {
+  events: TeamEvent[];
+  append: (page: TeamEvent[]) => void;
+};
 
-// Keep only titles and routing keys. Messages and attachments belong to the open conversation.
+type Index = {
+  ownerHistory?: OwnerHistory;
+  runs: Map<string, { seq: number; chat: string; active: boolean }>;
+  owner: boolean;
+  loading: boolean;
+  chats: Map<string, { seq: number; body: Chat }>;
+  error?: boolean;
+  opened?: boolean;
+};
+
+// The host already reads the full log to build the index. Reuse its contiguous
+// prefix for this connection only. Never retain a guest's replay here.
 export function useTeamIndex(status: TeamStatus | null, enabled: boolean, retry: number) {
   const sessions = JSON.stringify(!enabled || !status ? [] : [
     ...status.owned.filter(o => !o.ended).map(o => ({ share: o.share, owner: true })),
@@ -48,6 +62,8 @@ export function useTeamIndex(status: TeamStatus | null, enabled: boolean, retry:
     function receive(entry: Index, events: TeamEvent[]) {
       let changed = false;
       for (const event of events) {
+        if (entry.ownerHistory && event.seq === entry.ownerHistory.events.length + 1)
+          entry.ownerHistory.events.push(event);
         if (event.type === "state" && event.body.of === "run") {
           const { run, chat, state } = event.body;
           if ((entry.runs.get(run)?.seq ?? -1) < event.seq) {
@@ -77,6 +93,7 @@ export function useTeamIndex(status: TeamStatus | null, enabled: boolean, retry:
       void (async () => {
         try {
           if (owner) {
+            entry.ownerHistory = { events: [], append: page => { if (live()) receive(entry, page); } };
             await call("owner.open", { share });
             if (!live()) return;
             entry.opened = true;

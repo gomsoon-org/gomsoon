@@ -230,8 +230,12 @@ export async function replay(
   if (current()) await liveRequest(session, "history", { of: "pending" });
 }
 
-export async function replayOwned(share: string, receive: (events: TeamEvent[]) => void, current: () => boolean) {
-  let after = 0;
+export async function replayOwned(
+  share: string,
+  receive: (events: TeamEvent[]) => void,
+  current: () => boolean,
+  after = 0,
+) {
   while (current()) {
     const page = await sendTeam(request(share, "history", { of: "events", after, limit: 500 }));
     if (!current()) return;
