@@ -185,6 +185,8 @@ export interface Application {
 }
 
 export interface TeamState {
+  /** Survives withdrawal and re-enrollment. */
+  everGrantedAI?: boolean;
   version: 1;
   share: string;
   project: string;

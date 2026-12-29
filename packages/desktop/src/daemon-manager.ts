@@ -16,6 +16,15 @@ import {
 import type { Vault } from "@gomsoon/daemon/dist/shared-projects/invite.js";
 import { unlockTeam } from "./team/unlock.js";
 
+/** Leave custom installations (including an explicit opt-out) entirely alone. */
+export function teamEnvironment(packaged: boolean, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!packaged || env.GOMSOON_TEAM_SIGNALING_URL !== undefined) return {};
+  return {
+    GOMSOON_TEAM_SIGNALING_URL: "wss://relay.gomsoon.com/signal",
+    ...(env.GOMSOON_TEAM_STUN_URLS === undefined ? { GOMSOON_TEAM_STUN_URLS: "stun:relay.gomsoon.com:3478" } : {}),
+  };
+}
+
 const STARTUP_TIMEOUT_MS = 15_000;
 const POLL_INTERVAL_MS = 100;
 const STOP_TIMEOUT_MS = 3_500;
@@ -134,7 +143,8 @@ export async function ensureDesktopDaemon(
   const runnerPath = resolveRunnerPath();
   const { teamFolder, teamStorage } = options;
   let key: Buffer | undefined;
-  if (teamFolder && teamStorage && process.env.GOMSOON_TEAM_SIGNALING_URL) {
+  const defaults = teamEnvironment(isPackaged, process.env);
+  if (teamFolder && teamStorage && (process.env.GOMSOON_TEAM_SIGNALING_URL ?? defaults.GOMSOON_TEAM_SIGNALING_URL)) {
     try {
       key = await unlockTeam(teamFolder, teamStorage);
     } catch {
@@ -153,6 +163,7 @@ export async function ensureDesktopDaemon(
     stdio: [key ? "pipe" : "ignore", "ignore", "ignore"],
     env: {
       ...process.env,
+      ...defaults,
       ELECTRON_RUN_AS_NODE: "1",
       GOMSOON_HOME: homeDir,
       GOMSOON_TEAM_KEY_FOLDER: key ? teamFolder : "",

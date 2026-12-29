@@ -36,7 +36,7 @@ export function direct(kind: string): boolean {
 
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
-/** No setup server is built in: without one written out, team connections are off. */
+/** The desktop supplies its defaults. A standalone daemon needs explicit configuration. */
 export function readTeamConfig(env: Record<string, string | undefined>): TeamConfig | undefined {
   const signaling = env["GOMSOON_TEAM_SIGNALING_URL"];
   if (!signaling) return;
@@ -770,6 +770,8 @@ export interface TeamApp {
   close(): void;
 }
 export interface TeamAppOptions {
+  /** The desktop only needs an incoming connection for existing shares or when inviting. */
+  hasShares?: () => Promise<boolean>;
   env: Record<string, string | undefined>;
   /** Where this computer's own team keys are kept. */
   folder: string;
@@ -794,10 +796,14 @@ export function startTeam(options: TeamAppOptions): TeamApp | undefined {
   let host: TeamHost | undefined;
   let held: { id: string; url: string } | undefined;
   let closed = false;
-  const hosting = sealed(join(folder, "route.key"), vault, generateRelayRouteSecret).then((routeSecret) => {
+  let opening: Promise<void> | undefined;
+  const listen = () => opening ??= sealed(join(folder, "route.key"), vault, generateRelayRouteSecret).then((routeSecret) => {
     if (options.env["GOMSOON_TEAM_OPERATOR_ROUTE"] === deriveRelayRouteId(routeSecret)) operator = routeSecret;
     if (!closed) host = peer.host({ routeSecret, onMember, onClaim });
   });
+  const hosting = options.hasShares && !options.env["GOMSOON_TEAM_OPERATOR_ROUTE"]
+    ? options.hasShares().then(active => active ? listen() : undefined)
+    : listen();
   return {
     hosting,
     ordinary: () => operator ? ordinary : undefined,
@@ -808,6 +814,7 @@ export function startTeam(options: TeamAppOptions): TeamApp | undefined {
     },
     link: async (share, invite, secret) => {
       await hosting;
+      await listen();
       if (!host) throw new TeamConnectError("unavailable");
       return host.link(share, invite, secret);
     },

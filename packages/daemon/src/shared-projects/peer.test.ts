@@ -946,6 +946,22 @@ describe("team connections", () => {
       expect(sent).not.toHaveBeenCalled();
     });
 
+    it("does not register an unused desktop before the first invite", async () => {
+      const sent = vi.spyOn(WebSocket.prototype, "send");
+      const started = startTeam({
+        env: { GOMSOON_TEAM_SIGNALING_URL: signaling }, folder: join(dir, "idle"), vault,
+        hasShares: async () => false, engine: async () => page(net).engine, onMember: () => {},
+      })!;
+      try {
+        await started.hosting;
+        expect(sent).not.toHaveBeenCalled();
+        expect(await started.link(share, "invite-1", SECRET)).toContain("gomsoon://");
+      } finally {
+        started.close();
+        sent.mockRestore();
+      }
+    });
+
     it("keeps its device and its route from one start to the next", async () => {
       const links: string[] = [];
       for (let start = 0; start < 2; start += 1) {

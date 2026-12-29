@@ -215,7 +215,7 @@ export const RELEASES: Release[] = [
     changes: [
       "Find chats under each repository. When you send the first message, choose the main folder or a new worktree.",
       "Resume interrupted chats when Gomsoon restarts, or turn off automatic recovery and choose which chats to resume.",
-      "Try experimental workspace sharing between Macs with a configured team signaling endpoint. The host Mac must stay online.",
+      "Try experimental workspace sharing between Macs using built-in connection setup. The host Mac must stay online.",
     ],
   },
   {
@@ -365,7 +365,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: "Can I share a project with a teammate?",
-    a: "Experimental sharing connects two Macs directly through a setup process that requires a signaling server. Shared tasks use Codex on Linux. The host chooses who can run tasks. Those tasks use the host’s plan.",
+    a: "Experimental sharing connects two Macs directly with built-in connection setup. Shared tasks use Codex on Linux. The host chooses who can run tasks. Those tasks use the host’s plan.",
   },
   {
     q: "What happens when an account reaches its limit?",

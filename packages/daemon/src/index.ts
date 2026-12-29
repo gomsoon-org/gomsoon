@@ -1162,6 +1162,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     url: URL,
     readBody: (options?: { allowEmpty?: boolean }) => Promise<unknown>,
     options: {
+      localOwner?: boolean;
       maxDiffPatchBytes?: number;
       viewSession?: (session: ChatSessionState) => ChatSessionState;
     } = {},
@@ -1310,7 +1311,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         };
       }
       try {
-        const session = await chatRuntime.createSession(parsed.data);
+        const session = await chatRuntime.createSession(parsed.data, { localOwner: options.localOwner });
         return { status: 201, body: { session: viewSession(session) } };
       } catch (err) {
         if (err instanceof ChatWorkspaceNotFoundError) {
@@ -1407,7 +1408,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         };
       }
       try {
-        const session = await chatRuntime.updateSettings(sessionId, parsed.data);
+        const session = await chatRuntime.updateSettings(sessionId, parsed.data, options.localOwner);
         return { status: 200, body: { session: viewSession(session) } };
       } catch (err) {
         if (err instanceof ChatSettingsHeldError) {
@@ -1536,7 +1537,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         // Devices widen access through a settings change, never through a message.
         const result = handoffCommand.test(parsed.data.prompt)
           ? await transferChat(sessionId, parsed.data)
-          : await chatRuntime.sendTurn(sessionId, parsed.data, { noWiderAccess: true });
+          : await chatRuntime.sendTurn(sessionId, parsed.data, { noWiderAccess: true, localOwner: options.localOwner });
         return {
           status: 202,
           body: { session: viewSession(result.session), turnId: result.turnId },
@@ -1629,6 +1630,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           permissionId,
           parsed.data.decision,
           parsed.data.confirmedForm,
+          options.localOwner,
         );
         return { status: 200, body: { permission } };
       } catch (err) {
@@ -2584,6 +2586,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (event.type === "chat_session_updated" && event.session.archivedAt) {
         ptyManager.closeChat(event.session.sessionId);
       }
+      if (event.type === "chat_turn_finished") sharing.finished(event.sessionId);
       agentTools.onChatEvent(event);
       worktrees?.onChatEvent(event);
       schedules?.onChatEvent(event);
@@ -3345,6 +3348,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
 
     const agentResponse = await handleAgentApi(method, url, (bodyOptions) =>
       readJsonBody(req, bodyOptions),
+      { localOwner: isLocalLoopbackAuthorized(req, originOptions) },
     );
     if (agentResponse) {
       sendJson(req, res, agentResponse.status, agentResponse.body);

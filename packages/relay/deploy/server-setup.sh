@@ -16,6 +16,7 @@ if [[ -n ${SSH_CONNECTION:-} ]]; then ufw allow "${SSH_CONNECTION##* }/tcp" >/de
 ufw allow 80/tcp >/dev/null
 ufw allow 443/tcp >/dev/null
 # The firewall's log would hold full client addresses.
+ufw allow proto udp from 0.0.0.0/0 to any port 3478 >/dev/null
 ufw logging off >/dev/null
 ufw --force enable >/dev/null
 

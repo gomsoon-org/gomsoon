@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import {
   TeamRequestSchema, type Actor, type TeamEvent, type TeamRequest, type TeamResponse,
 } from "@gomsoon/protocol";
-import { aiChange, readAI } from "./ai-access.js";
+import { aiChange, readAI, reserveSharedWork } from "./ai-access.js";
 import { endedChanges, discardEnded, heldChange, type HeldChange } from "./conflicts.js";
 import { openAttachment, openDownload, openEnded, openHeld, type Download } from "./download.js";
 import { allowDestination, allowedDestinations, dismissDestination } from "./egress.js";
@@ -18,7 +18,7 @@ import { allHistory, chatPage, recordHistory, refreshHistory } from "./history.j
 import { listAllowed } from "./ignore.js";
 import { committed, digestOf, openShares, TeamError } from "./journal.js";
 import { grantOnce, startOnce, withdrawOnce } from "./ledger.js";
-import { actorFor, authorized, endShare, leave, removeMember } from "./roster.js";
+import { actorFor, authorized, canRunAI, endShare, leave, removeMember } from "./roster.js";
 import type { SharePreview, StartCancellation } from "./share.js";
 import { replay, onQuestion } from "./timeline.js";
 import { createTree } from "./trees.js";
@@ -32,6 +32,14 @@ const HELD_FILES = 2_000;
 const REMEMBERED = 1_000;
 
 const ownerOnly = new Set<TeamRequest["action"]>(["invite", "approve", "revoke", "end", "grantFile", "grantOrigin"]);
+
+// Readers can inspect the project, ask about their own access and leave.
+// New actions must opt in here before they are available to a reader.
+const readerActions = new Set<TeamRequest["action"]>([
+  "history", "files", "download", "attachment", "held", "heldFile", "aiAccess", "leave", "typing",
+  // These always return unsupported, including for readers.
+  "login", "logout",
+]);
 
 /** Only a live connection can type, be sent a file's bytes or be told what waits. */
 export interface Live {
@@ -66,8 +74,10 @@ export function teamRequest(actor: Actor, message: unknown): TeamRequest {
   if (!parsed.success) throw new TeamError("invalid");
   const request = parsed.data;
   // Sharing a project is the host's own path, and claiming is the connection's handshake.
+  const unsupportedConsent = request.action === "consent" && request.body.to !== "permission";
   if (request.share !== actor.share || !authorized(actor) || request.action === "share" ||
-      request.action === "claim" || (ownerOnly.has(request.action) && actor.role !== "owner")) {
+      request.action === "claim" || (actor.role !== "owner" &&
+        (ownerOnly.has(request.action) || (!unsupportedConsent && !readerActions.has(request.action) && !canRunAI(actor))))) {
     throw new TeamError("not_allowed");
   }
   return request;
@@ -155,7 +165,14 @@ export async function perform(actor: Actor, request: TeamRequest, sink: Sink): P
       return void await reply("accepted", { seq: events.at(-1)?.seq ?? body.after, run: null });
     }
     case "send":
-    case "retry":
+    case "retry": {
+      const release = actor.role === "owner" ? reserveSharedWork(actor.share) : undefined;
+      try {
+        return void await sink.answer(await accepted(await accept(actor, request)));
+      } finally {
+        release?.();
+      }
+    }
     case "cancel":
     case "resolve":
       return void await sink.answer(await accepted(await accept(actor, request)));

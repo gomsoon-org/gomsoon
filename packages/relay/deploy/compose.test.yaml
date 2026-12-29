@@ -13,3 +13,7 @@ services:
       - "127.0.0.1::443"
     environment:
       GOMSOON_RELAY_UPSTREAM: relay:8787
+
+  signaling:
+    network_mode: "service:caddy"
+    restart: "no"

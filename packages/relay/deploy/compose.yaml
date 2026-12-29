@@ -1,9 +1,9 @@
-# Both services use the host network, so the relay sees each client's real address. With Docker's
+# The services use the host network, so the relay sees each client's real address. With Docker's
 # port publishing, IPv6 clients would all appear to come from one address and share one limit.
 name: gomsoon-relay
 services:
   relay:
-    build:
+    build: &build
       context: ../../..
       dockerfile: packages/relay/deploy/Dockerfile
       args:
@@ -28,6 +28,28 @@ services:
       options:
         max-size: 10m
         max-file: "3"
+
+  signaling:
+    build: *build
+    network_mode: host
+    init: true
+    command: ["node", "packages/relay/dist/signaling/bin.js"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.25
+    environment:
+      GOMSOON_SIGNALING_TEST_CONNECTIONS: "10"
+      GOMSOON_SIGNALING_TEST_PER_MINUTE: "100"
+      GOMSOON_STUN_PORT: "3478"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(8788,'127.0.0.1').on('connect',()=>process.exit(0))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging: *logging
 
   caddy:
     image: caddy:2-alpine

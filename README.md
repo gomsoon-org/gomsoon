@@ -40,7 +40,7 @@
 
 Invite a teammate to read the project history and continue a shared chat. Owners can let individual members run Codex against the host’s existing plan. Tasks run in separate Linux environments on the host Mac. If changes conflict, review them together before applying them.
 
-Both Macs need a configured signaling server and a direct connection. Keep the host awake and online. **Only grant AI access to people you trust. Their tasks consume your plan without further approval.** Review files, past chats, attachments and command output before inviting anyone.
+The desktop apps handle connection setup. The Macs need a direct connection. Keep the host awake and online. **Only grant AI access to people you trust. Their tasks consume your plan without further approval.** Review files, past chats, attachments and command output before inviting anyone.
 
 [Set up a shared project](https://gomsoon.com/docs/shared-projects/)
 
