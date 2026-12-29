@@ -53,3 +53,8 @@ Interrupt the connection during upload and reconnect. Check the Mac for
 one message with the expected files. Open a linked image and text document
 from the reply, then try an unsupported file and a link to a hidden file.
 Both must fail without showing the file contents.
+
+## Owner-only TestFlight delivery
+
+Use the [manual release checklist](TESTFLIGHT.md) for every build. A merge
+does not deliver an iPhone build.
