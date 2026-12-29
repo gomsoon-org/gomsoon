@@ -13,6 +13,17 @@ export interface Release {
 /** Newest first. The first entry decides the download links. */
 export const RELEASES: Release[] = [
   {
+    version: "0.1.87",
+    date: "2026-12-29",
+    summary: "Chat with OpenCode and fx, and see why Hoplite stopped.",
+    changes: [
+      "OpenCode and fx work as agents in your chats, next to the ones you already use.",
+      "When the Hoplite command line tool stops with an error, the chat shows the reason.",
+      "A chat that waits for the weekly Codex limit continues as soon as the limit resets early.",
+      "Archiving a chat with a large worktree takes less time to check.",
+    ],
+  },
+  {
     version: "0.1.83",
     date: "2026-12-29",
     summary: "Add Hoplite from the agent catalog and follow its cloud runs from your Mac or your phone.",
