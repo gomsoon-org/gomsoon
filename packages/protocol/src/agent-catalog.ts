@@ -98,6 +98,7 @@ export const AGENT_CATALOG = [
     kind: "uvx",
   },
   { id: "nova", title: "Nova", installLink: "https://www.compassap.ai/portfolio/nova.html", kind: "npx" },
+  { id: "oh-my-pi", title: "Oh My Pi", installLink: "https://github.com/can1357/oh-my-pi#readme", kind: "standalone" },
   { id: "poolside", title: "Poolside", installLink: "https://docs.poolside.ai/cli/pool", kind: "standalone" },
   { id: "qoder", title: "Qoder CLI", installLink: "https://qoder.com", kind: "npx" },
   {

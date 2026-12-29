@@ -84,7 +84,7 @@ it("covers the reference v0.22.4 IDs once, with host commands matching the insta
   const { AGENT_CATALOG } = await import("@gomsoon/protocol");
   const { commands } = await import("./providers/catalog-commands.js");
   const ids =
-    "amp-acp auggie autohand cline codebuddy-code codewhale cortex-code corust-agent crow-cli cursor deepagents devin dimcode dirac factory-droid fast-agent fx gemini gjc glm-acp-agent goose grok hermes hoplite junie kilo kiro kimi minimax-code minion-code nova poolside qoder qwen-code sigit stakpak traecli vtcode";
+    "amp-acp auggie autohand cline codebuddy-code codewhale cortex-code corust-agent crow-cli cursor deepagents devin dimcode dirac factory-droid fast-agent fx gemini gjc glm-acp-agent goose grok hermes hoplite junie kilo kiro kimi minimax-code minion-code nova oh-my-pi poolside qoder qwen-code sigit stakpak traecli vtcode";
   expect(AGENT_CATALOG.map((entry) => entry.id).sort()).toEqual(ids.split(" ").sort());
   for (const entry of AGENT_CATALOG) {
     expect(new URL(entry.installLink).protocol).toBe("https:");
@@ -98,6 +98,43 @@ it("covers the reference v0.22.4 IDs once, with host commands matching the insta
     else {
       expect(runner).toBe(entry.kind);
       expect(args.join(" ")).toMatch(/(@|==)\d+\.\d+\.\d+/);
+    }
+  }
+});
+
+it("keeps Pi independent and recognizes manual Oh My Pi registrations in either order", async () => {
+  const { DaemonConfigSchema } = await import("@gomsoon/protocol");
+  const { CustomAgents } = await import("./providers/custom.js");
+  const { ProviderRegistry } = await import("./providers/registry.js");
+  for (const manualFirst of [false, true]) {
+    const home = await mkdtemp(join(tmpdir(), "omp-catalog-"));
+    const agents = new CustomAgents(home);
+    const registry = new ProviderRegistry(() => DaemonConfigSchema.parse({}), {
+      identityDirectory: join(home, "identity"), baseEnv: { HOME: home, PATH: home },
+    });
+    try {
+      const add = (executable: string) => agents.save({
+        name: executable, executable, args: ["--mode", "acp"], env: {}, enabled: true,
+      }, registry);
+      const pi = add("pi");
+      if (pi.status !== 200) throw new Error(pi.message);
+      const manual = () => add(join(home, "omp"));
+      const catalog = () => agents.changeCatalog({ id: "oh-my-pi" }, registry);
+      const first = manualFirst ? manual() : catalog();
+      if (first.status !== 200) throw new Error(first.message);
+      expect((manualFirst ? catalog() : manual()).status).toBe(409);
+      expect(first.agent.id).not.toBe(pi.agent.id);
+      expect(registry.buildLaunchSpec(pi.agent.id).args).toEqual(["--mode", "acp"]);
+      expect(registry.buildLaunchSpec(first.agent.id).args).toEqual([
+        ...(manualFirst ? ["--mode", "acp"] : ["acp"]), "--approval-mode", "always-ask",
+      ]);
+      expect(await registry.discoverProvider(first.agent.id)).toMatchObject({
+        available: false, error: { message: expect.stringContaining("Install Oh My Pi") },
+      });
+      expect(new CustomAgents(home).registrations().map(r => r.adapter.id)).toEqual([pi.agent.id, first.agent.id]);
+    } finally {
+      await registry.dispose();
+      await rm(home, { recursive: true, force: true });
     }
   }
 });
