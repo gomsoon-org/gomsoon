@@ -58,7 +58,7 @@ export function destination(source: ChatSessionState, args: string, catalogs: Pr
   return { provider, model, reasoningEffort, instructions: rest.replace(/^--(?:\s+|$)/, "") };
 }
 
-type Port = Pick<ChatRuntimeManager, "peekSession" | "isBusy" | "sendTurn" | "createSession" |
+type Port = Pick<ChatRuntimeManager, "peekSession" | "isReadOnlyAdvance" | "isBusy" | "sendTurn" | "createSession" |
   "handoffContext" | "listSessionSummaries" | "addPluginNote">;
 
 export function handoffs(chat: Port, catalog: () => Promise<ProviderCatalogSnapshot[]>,
@@ -69,7 +69,7 @@ export function handoffs(chat: Port, catalog: () => Promise<ProviderCatalogSnaps
         s.status !== "idle" || s.activeTurnId || chat.isBusy(id) || blocked(id) ||
         s.queue?.length || s.pendingPermissions.length || s.restartRecovery || s.deliveryUnknown ||
         s.pendingSteers?.length || s.pendingDirectoryChange || s.pendingProviderHandoff || s.quotaWait ||
-        (revision !== undefined && s.revision !== revision) ||
+        (revision !== undefined && s.revision !== revision && !chat.isReadOnlyAdvance(id, revision)) ||
         chat.listSessionSummaries().some(c => c.parentSessionId === id && chat.isBusy(c.sessionId)))
       throw new HandoffError("Handoff needs an unchanged, idle, independent project chat.");
     return s;
@@ -134,8 +134,8 @@ export function handoffs(chat: Port, catalog: () => Promise<ProviderCatalogSnaps
                   return warn(id);
                 const task = chat.handoffContext(source, [goal, instructions].filter(Boolean).join("\n"), false);
                 await chat.sendTurn(receiver, { prompt: task }, { noWiderAccess: true });
-                check(id, revision);
-                await archive(id, revision);
+                const unchanged = check(id, revision);
+                await archive(id, unchanged.revision);
               } catch { await warn(id); }
             } });
         } catch { await warn(id); }

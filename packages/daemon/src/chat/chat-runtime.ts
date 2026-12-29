@@ -1905,13 +1905,21 @@ export class ChatRuntimeManager {
     this.options.onEvent?.(event);
   }
 
+  // Only the exact read receipt may advance a handoff past its saved revision.
+  private readonly readRevisions = new WeakMap<ChatSessionState, number>();
+
+  isReadOnlyAdvance(id: string, revision: number): boolean {
+    const state = this.sessions.get(id);
+    return !!state && state.revision === revision + 1 && this.readRevisions.get(state) === state.revision;
+  }
+
   async markResultSeen(id: string): Promise<void> {
     while (this.moving.has(id)) await this.moving.get(id);
     if (this.deleting.has(id) || this.disposed) return;
     const state = this.sessions.get(id);
     if (!state || state.sidebarOutcome !== "done") return;
     delete state.sidebarOutcome;
-    this.bumpRevision(state);
+    this.readRevisions.set(state, this.bumpRevision(state));
     // Do not reorder the sidebar when a user reads a result.
     void this.persistSession(state).catch(() => console.warn("Could not save chat read state"));
     this.emit({ type: "chat_session_updated", session: this.view(state) });
