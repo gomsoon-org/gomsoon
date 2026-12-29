@@ -21,6 +21,7 @@ import { CodexProviderAdapter } from "./codex.js";
 import { toProviderStatusError } from "./errors.js";
 import { GeminiProviderAdapter } from "./gemini.js";
 import { MISTRAL_VIBE_ID, MISTRAL_VIBE_NAME } from "./mistral-vibe.js";
+import { OPENCODE_ID, OPENCODE_NAME } from "./opencode.js";
 import {
   DEFAULT_PROVIDER_BINARIES,
   applyConfiguredModels,
@@ -384,6 +385,7 @@ export class ProviderRegistry {
       [MISTRAL_VIBE_ID]: MISTRAL_VIBE_NAME,
       copilot: "GitHub Copilot",
       fx: "fx",
+      [OPENCODE_ID]: OPENCODE_NAME,
     };
     return Object.entries(this.adapters).map(([provider, adapter]) => {
       if (adapter instanceof CustomAdapter) {

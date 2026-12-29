@@ -110,9 +110,23 @@ Antigravity uses `agy acp --gemini-dir` for additional accounts, with a private 
 
 A turn on an additional account first checks that account's own model list, which is cached for five minutes. A model that the list of the default login does not name, such as an alias, is not checked.
 
+### OpenCode
+
+OpenCode runs over `opencode acp` with the host's own sign-ins and configuration. A model keeps OpenCode's `provider/model` ID, so two backends with a model of the same name stay apart. Discovery opens a temporary session to read the model list and deletes it again. Gomsoon does not switch OpenCode accounts and does not offer effort levels.
+
+OpenCode runs commands and edits without asking unless its configuration says otherwise. Each launch therefore loads a small plugin, written to `provider-identities/opencode-policy` and named in `OPENCODE_CONFIG_CONTENT`, that applies the chat's access mode. In Ask, everything except reading and searching asks, even when the configuration allows it. In Plan, edits are refused and commands ask. Allow all answers OpenCode's questions with yes. A denial in the user's configuration stays in every mode. OpenCode 2's own tools that act without a permission check, such as creating automations, worktrees or other sessions, work only in Allow all. Other OpenCode plugins are trusted code. The tools they add follow OpenCode's rules, which do not check them unless the tool asks.
+
+The plugin also adds an agent with a name that is new for each launch. When OpenCode does not list it, the plugin is not in force and nothing is sent.
+
+OpenCode commands such as `/review` work only in Allow all, because OpenCode runs the shell commands inside a command's template without asking. A message that starts with a slash but names no command, such as a file path, is sent as plain text.
+
+Subagents are off, except in Allow all on OpenCode 1. OpenCode 1 does not forward a subagent's question, which would hang the turn. OpenCode 2 runs subagents in the background, and the process ends with the turn. OpenCode 1 installs an npm package into its configuration folder before the first launch with a plugin, so the first message can take a few minutes.
+
+The built-in provider steps aside for a plugin that registered `opencode` earlier and for an enabled custom agent that runs `opencode acp` without environment values. While it is registered, such a custom agent cannot be added or enabled.
+
 ### Custom ACP agents
 
-On the Mac, open **Settings → Providers & Accounts → Custom → Add agent**. Enter a display name, an absolute executable path or a program on PATH, and one literal argument per line. For example, enter `opencode` and put `acp` on the next field's first line. No shell expands quotes or variables. Only register trusted programs. They run with your local account's access.
+On the Mac, open **Settings → Providers & Accounts → Custom → Add agent**. Enter a display name, an absolute executable path or a program on PATH, and one literal argument per line. For example, enter `my-agent` and put `acp` on the next field's first line. No shell expands quotes or variables. Only register trusted programs. They run with your local account's access.
 
 Put credentials in the environment fields. Each program receives a small base environment and its own overrides. The daemon stores these settings in `custom-agents.json` under its data directory, readable and writable by its owner. The file is not encrypted. Saved values stay masked when editing. The local settings endpoint checks the current revision before replacing an entry. Paired devices receive the display name and available chat controls and cannot read or change the command.
 

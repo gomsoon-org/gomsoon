@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { ModelDescriptorSchema } from "@gomsoon/protocol";
 import { acpAcceptsDirectories } from "../attachments/prompt.js";
 import { ProviderAdapterError } from "./errors.js";
@@ -13,6 +13,7 @@ import {
   isRecord,
   resolveExecutablePath,
   resolveProviderCommand,
+  withPathFallbacks,
 } from "./launch-config.js";
 import { createTimeoutSignal, NdjsonProcessClient } from "./ndjson-rpc.js";
 import type {
@@ -63,14 +64,7 @@ export function mapMistralVibeError(
 export function withLocalBin(env: Record<string, string>): Record<string, string> {
   const home = env["HOME"] || env["USERPROFILE"];
   if (!home) return env;
-  const localBin = join(home, ".local", "bin");
-  const current = env["PATH"] ?? "";
-  const entries = current.split(delimiter).filter((entry) => entry.length > 0);
-  if (entries.includes(localBin)) return env;
-  return {
-    ...env,
-    PATH: entries.length > 0 ? `${current}${delimiter}${localBin}` : localBin,
-  };
+  return withPathFallbacks(env, [join(home, ".local", "bin")]);
 }
 
 /** Whether owners.json gives the ID to another source, whose chats must not be taken over. */

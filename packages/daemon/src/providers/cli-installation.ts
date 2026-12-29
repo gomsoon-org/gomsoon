@@ -10,6 +10,7 @@ import { HOPLITE_ID } from "./hoplite.js";
 import { createProviderEnv, resolveExecutablePath, resolveProviderCommand } from "./launch-config.js";
 import { FX_ID } from "./fx.js";
 import { MISTRAL_VIBE_ID, withLocalBin } from "./mistral-vibe.js";
+import { OPENCODE_ID, withOpenCodeBin } from "./opencode.js";
 
 const execute = promisify(execFile);
 // An executable name alone is ambiguous (for example, multiple packages provide goose).
@@ -21,6 +22,7 @@ const brewPackages = new Map<string, string[]>([
   ["muse", ["muse-code"]],
   ["mistral-vibe", ["mistral-vibe"]],
   ["fx", ["fx-agent"]],
+  ["opencode", ["opencode"]],
   ["grok", ["grok-build"]],
   ["goose", ["block-goose-cli"]],
   ["cursor", ["cursor-cli"]],
@@ -31,6 +33,7 @@ const npmPackages = new Map([
   ["claude", "@anthropic-ai/claude-code"],
   ["codex", "@openai/codex"],
   ["gemini", "@google/gemini-cli"],
+  ["opencode", "opencode-ai"],
 ]);
 
 async function release(url: string) {
@@ -54,9 +57,13 @@ export async function inspectCli(
     : resolveProviderCommand(agent.provider, config);
   if (prefixArgs.length) return "This command uses a custom launcher.";
   const rawEnv = catalog ? baseEnv : createProviderEnv(agent.provider, config, { baseEnv });
-  const env =
+  const withInstallerBin =
     agent.provider === MISTRAL_VIBE_ID || agent.provider === FX_ID || catalog === HOPLITE_ID
-      ? withLocalBin(
+      ? withLocalBin
+      : agent.provider === OPENCODE_ID ? withOpenCodeBin : undefined;
+  const env =
+    withInstallerBin
+      ? withInstallerBin(
           Object.fromEntries(
             Object.entries(rawEnv).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
           ),

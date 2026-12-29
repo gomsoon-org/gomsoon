@@ -1144,3 +1144,15 @@ it("offers fx's own access modes and starts in its default", () => {
   expect(supportedMode("fx", "edits")).toBe("ask");
   expect(offeredModes("fx").map((mode) => modeText("fx", mode).label)).toEqual(["Ask", "Auto", "Full access"]);
 });
+
+it("offers OpenCode the modes its permission rules can express, starting in Ask", async () => {
+  const { isUnrestricted, modeText } = await import("./index.js");
+  expect(accessModesFor("opencode")).toEqual(["auto", "ask", "plan"]);
+  expect(offeredModes("opencode")).toEqual(["plan", "ask", "auto"]);
+  expect(defaultMode("opencode")).toBe("ask");
+  expect(supportedMode("opencode", "edits")).toBe("ask");
+  expect(isUnrestricted("opencode", "auto")).toBe(true);
+  expect(["plan", "ask", "auto"].map((mode) => modeText("opencode", mode as "plan").label)).toEqual([
+    "Plan", "Ask first", "Allow all",
+  ]);
+});

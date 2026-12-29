@@ -127,6 +127,18 @@ import {
   watchHopliteSignIn,
 } from "../providers/hoplite.js";
 import { FX_AUTH_REQUIRED, FX_ID, findFxAgent, isFxSessionBusy } from "../providers/fx.js";
+import {
+  isOpenCodeSignedOut,
+  mapOpenCodeError,
+  OPENCODE_ID,
+  OPENCODE_MISSING_MESSAGE,
+  OPENCODE_NAME,
+  OPENCODE_START_TIMEOUT_MESSAGE,
+  OPENCODE_START_TIMEOUT_MS,
+  openCodeAgent,
+  openCodeAgentFor,
+  openCodePrompt,
+} from "../providers/opencode.js";
 import { agyAcpArgs, agyBaseModel, agyModelId, agyTurnEnv } from "../providers/antigravity.js";
 import { stripUserRequestWrapper } from "../sessions/antigravity-scanner.js";
 import {
@@ -5760,6 +5772,7 @@ export class ChatRuntimeManager {
         throw new Error(MISTRAL_VIBE_INSTALL_HINT);
       }
       if (!resolvedBinary && hoplite) throw new Error(HOPLITE_INSTALL_HINT);
+      if (!resolvedBinary && provider === OPENCODE_ID) throw new Error(OPENCODE_MISSING_MESSAGE);
       binaryPath = resolvedBinary ?? binaryPath;
       modeId = launch.modeId ?? input.mode;
       model = launch.model ?? model;
@@ -5776,7 +5789,9 @@ export class ChatRuntimeManager {
               ? "GitHub Copilot"
               : hoplite
                 ? HOPLITE_NAME
-                : provider;
+                : provider === OPENCODE_ID
+                  ? OPENCODE_NAME
+                  : provider;
     // Other agents keep their ID in protocol errors. A catalog entry's ID says nothing to a person.
     const errorName = hoplite ? HOPLITE_NAME : provider;
 
@@ -5808,7 +5823,7 @@ export class ChatRuntimeManager {
       child.stderr.on("data", watchHopliteSignIn(() => failProcess(new Error(HOPLITE_SIGN_IN_HINT))));
     }
     child.stderr.on("data", (chunk: string) => {
-      if (!isBuiltinProvider(provider) && provider !== MISTRAL_VIBE_ID && provider !== COPILOT_PROVIDER_ID && provider !== FX_ID) return;
+      if (!isBuiltinProvider(provider) && provider !== MISTRAL_VIBE_ID && provider !== COPILOT_PROVIDER_ID && provider !== FX_ID && provider !== OPENCODE_ID) return;
       stderr = appendRollingTail(stderr, chunk, 16_384);
     });
     child.stdin.on("error", () => undefined);
@@ -5858,8 +5873,13 @@ export class ChatRuntimeManager {
     let acpCompact = false;
     let acpAdjustable = false;
     let latestUsage: ChatSessionState["contextUsage"];
+    let openCodeCommands: Set<string> | undefined;
     const contextUpdate = (update: Record<string, unknown>) => {
       if (update.sessionUpdate === "available_commands_update" && Array.isArray(update.availableCommands)) {
+        if (provider === OPENCODE_ID) {
+          openCodeCommands = new Set(update.availableCommands.flatMap((c) =>
+            isRecord(c) && typeof c.name === "string" ? [c.name] : []));
+        }
         const command = provider === "gemini" ? "compress" : "compact";
         acpCompact = (provider === "gemini" || provider === "antigravity") &&
           update.availableCommands.some(c => isRecord(c) && c.name === command);
@@ -5930,6 +5950,9 @@ export class ChatRuntimeManager {
           const mapped = mapMistralVibeError(opts?.acpErrorCode, message, env);
           return Object.assign(new Error(mapped), { acpCode: opts?.acpErrorCode });
         }
+        if (provider === OPENCODE_ID) {
+          return Object.assign(new Error(mapOpenCodeError(opts?.acpErrorCode, message)), { acpCode: opts?.acpErrorCode });
+        }
         const exitStderr = opts?.exitCode !== undefined ? stderr : undefined;
         const finalMessage =
           provider === COPILOT_PROVIDER_ID &&
@@ -5973,8 +5996,13 @@ export class ChatRuntimeManager {
         if (!isBuiltinProvider(provider) && method === "initialize") {
           const timer = setTimeout(() => {
             pendingRpc.delete(id);
-            reject(new Error("The ACP agent did not initialize in time."));
-          }, this.options.getConfig().catalogRefreshTimeoutMs);
+            reject(new Error(provider === OPENCODE_ID
+              ? OPENCODE_START_TIMEOUT_MESSAGE
+              : "The ACP agent did not initialize in time."));
+          }, Math.max(
+            this.options.getConfig().catalogRefreshTimeoutMs,
+            provider === OPENCODE_ID ? OPENCODE_START_TIMEOUT_MS : 0,
+          ));
           pendingRpc.set(id, {
             resolve(value) { clearTimeout(timer); resolve(value); },
             reject(error) { clearTimeout(timer); reject(error); },
@@ -6304,8 +6332,11 @@ export class ChatRuntimeManager {
             const display = preview(update) as Record<string, unknown>;
             const hasRawInput = display["rawInput"] !== undefined && display["rawInput"] !== null;
             const info = hasRawInput ? summarizeInput(display["rawInput"]) : undefined;
-            const contentOutput =
-              display["rawOutput"] !== undefined && display["rawOutput"] !== null
+            // OpenCode puts the text into `content` and only details such as the exit code into `rawOutput`.
+            const openCodeOutput = provider === OPENCODE_ID ? extractAcpContentText(display["content"]) : undefined;
+            const contentOutput = openCodeOutput !== undefined
+              ? truncateText(openCodeOutput)
+              : display["rawOutput"] !== undefined && display["rawOutput"] !== null
                 ? truncateText(
                     typeof display["rawOutput"] === "string"
                       ? display["rawOutput"]
@@ -6408,7 +6439,9 @@ export class ChatRuntimeManager {
       let hasAllowAllOption = false;
       let allowAllValue: string | undefined;
       let resumedAcpSession = false;
+      let openCodeSession: unknown;
       const readModelOption = (response: unknown) => {
+        if (provider === OPENCODE_ID) openCodeSession = response;
         if (isBuiltinProvider(provider) || !isRecord(response) || !Array.isArray(response.configOptions)) return;
         const option = response.configOptions.find(o => isRecord(o) && (o.category === "model" || o.id === "model"));
         if (option && typeof option.id === "string") modelOption = option.id;
@@ -6480,7 +6513,8 @@ export class ChatRuntimeManager {
             (provider === "gemini" && classifyProviderFailureForFallback("gemini", loadErr) !== "other") ||
             (provider === COPILOT_PROVIDER_ID && isCopilotAuthError(loadErr)) ||
             (provider === FX_ID &&
-              ((loadErr as { acpCode?: number }).acpCode === FX_AUTH_REQUIRED || isFxSessionBusy(loadErr)))
+              ((loadErr as { acpCode?: number }).acpCode === FX_AUTH_REQUIRED || isFxSessionBusy(loadErr))) ||
+            (provider === OPENCODE_ID && isOpenCodeSignedOut(loadErr))
           ) {
             throw loadErr;
           }
@@ -6595,6 +6629,12 @@ export class ChatRuntimeManager {
             confirmed = await setAllowAll(COPILOT_ALLOW_ALL_OFF);
           }
         }
+        if (provider === OPENCODE_ID) {
+          const agent = openCodeAgentFor(input.mode, openCodeSession, env);
+          confirmed = agent !== undefined && openCodeAgent(await sendRpc("session/set_config_option", {
+            sessionId: acpSessionId, configId: "mode", value: agent,
+          })) === agent;
+        }
         if (!confirmed) {
           throw new Error(
             `${label} did not switch to the permission this chat is set to, so the message was not sent. Choose another permission and send it again.`,
@@ -6621,8 +6661,19 @@ export class ChatRuntimeManager {
       }
 
       const prompt = recoveredPrompt ?? execOpts.promptOverride ?? input.prompt;
+      let promptText = initialPromptPrefix ? `${initialPromptPrefix}\n\n${prompt}` : prompt;
+      if (provider === OPENCODE_ID && promptText.trimStart().startsWith("/")) {
+        // The command list follows the session response on its own.
+        for (let waited = 0; !openCodeCommands && waited < 1000 && !run.cancelled && !closedError; waited += 25) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        // OpenCode 2, which can delete sessions, always uses its own /compact. In OpenCode 1 a listed one is the user's.
+        const sessionCaps = isRecord(caps) ? caps["sessionCapabilities"] : undefined;
+        if (isRecord(sessionCaps) && sessionCaps["delete"]) openCodeCommands?.delete("compact");
+        promptText = openCodePrompt(promptText, openCodeCommands, input.mode);
+      }
       const blocks = await acpPrompt(
-        initialPromptPrefix ? `${initialPromptPrefix}\n\n${prompt}` : prompt,
+        promptText,
         run.attachments?.images ?? [],
         caps,
       );
