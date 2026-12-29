@@ -740,9 +740,19 @@ export const RenameChatSessionRequestSchema = z.strictObject({
 });
 export type RenameChatSessionRequest = z.infer<typeof RenameChatSessionRequestSchema>;
 
+export const ActivityDisplaySchema = z.enum(["compact", "balanced", "detailed"]);
+export type ActivityDisplay = z.infer<typeof ActivityDisplaySchema>;
+
 export const FollowUpSettingsSchema = z.object({
   behavior: z.enum(["steer", "queue"]),
   sendKey: z.enum(["enter", "modEnter"]),
+  activityDisplay: ActivityDisplaySchema.optional(),
+});
+/** Read-tolerant variant so newer activityDisplay modes never break older clients or saved sessions. */
+export const StoredFollowUpSettingsSchema = z.object({
+  behavior: z.enum(["steer", "queue"]),
+  sendKey: z.enum(["enter", "modEnter"]),
+  activityDisplay: ActivityDisplaySchema.optional().catch(undefined),
 });
 export const FollowUpActionSchema = z.discriminatedUnion("action", [
   FollowUpSettingsSchema.extend({ action: z.literal("settings") }),
@@ -861,6 +871,8 @@ export const ChatThoughtSchema = z.object({
   id: z.string().min(1),
   text: z.string(),
   done: z.boolean().optional(),
+  startedAt: z.string().datetime().optional(),
+  endedAt: z.string().datetime().optional(),
 });
 export type ChatThought = z.infer<typeof ChatThoughtSchema>;
 
@@ -890,6 +902,8 @@ export const ChatMessageSchema = z.object({
   role: z.enum(["user", "assistant", "system"]),
   text: z.string(),
   timestamp: z.string().datetime(),
+  startedAt: z.string().datetime().optional(),
+  endedAt: z.string().datetime().optional(),
   streaming: z.boolean().default(false),
   /** Who wrote a reply. Missing in older chats, where it is the chat's own provider. */
   provider: ChatSessionProviderSchema.optional(),
@@ -1055,7 +1069,7 @@ export const OriginalChatFolderSchema = z.object({
 export const ChatSessionStateSchema = z.object({
   contextUsage: ContextUsageSchema.optional(),
   contextLimit: contextLimit.nullable().optional(),
-  followUpSettings: FollowUpSettingsSchema.optional(),
+  followUpSettings: StoredFollowUpSettingsSchema.optional(),
   queue: z.array(sendTurnFields.extend({ id: z.string() })).optional(),
   queuePaused: z.boolean().optional(),
   pendingSteers: z.array(z.string()).optional(),

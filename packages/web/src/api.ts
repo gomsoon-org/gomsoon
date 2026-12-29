@@ -60,7 +60,7 @@ import type {
   WsClientMessage,
   AttachmentStatus,
 } from "@gomsoon/protocol";
-import { UsageSnapshotSchema, DeleteChatResultSchema, FollowUpSettingsSchema, OlderChatMessagesSchema } from "@gomsoon/protocol";
+import { UsageSnapshotSchema, DeleteChatResultSchema, StoredFollowUpSettingsSchema, OlderChatMessagesSchema } from "@gomsoon/protocol";
 import { olderMessagesPath } from "./older-messages";
 import { checkRemoteMessage, readChat, readSessionPage } from "./remote-messages";
 import {
@@ -521,11 +521,11 @@ export async function sendChatTurn(
 const followUpSettingsPath = "/api/chat/follow-up-settings";
 
 export async function getFollowUpSettings(): Promise<FollowUpSettings> {
-  return FollowUpSettingsSchema.parse(await requestJson(followUpSettingsPath));
+  return StoredFollowUpSettingsSchema.parse(await requestJson(followUpSettingsPath));
 }
 
 export async function updateFollowUpSettings(change: Partial<FollowUpSettings>): Promise<FollowUpSettings> {
-  return FollowUpSettingsSchema.parse(await requestJson(followUpSettingsPath, sending("PATCH", change)));
+  return StoredFollowUpSettingsSchema.parse(await requestJson(followUpSettingsPath, sending("PATCH", change)));
 }
 
 /** Changes what waits to be sent in a chat, or how follow-ups are sent in every chat. */

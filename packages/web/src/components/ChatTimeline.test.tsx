@@ -199,7 +199,7 @@ describe("ChatTimeline account events", () => {
   it("announces a switch and a wait to screen readers without the countdown", () => {
     const announced = (session: Parameters<typeof render>[0]) =>
       [...render(session).matchAll(/role="status">([^<]*)</g)].map((m) => m[1]);
-    expect(announced({ status: "running" })).toEqual(["", "", ""]);
+    expect(announced({ status: "running" })).toEqual(["", "", "", ""]);
     expect(
       announced({
         accountSwitches: [
@@ -221,6 +221,7 @@ describe("ChatTimeline account events", () => {
     expect(announced({ status: "waiting_for_quota", quotaWait: WAIT })).toEqual([
       "",
       expect.stringMatching(/^Waiting for quota until .*\. Work Team resets first\.$/),
+      "",
       "",
     ]);
   });
@@ -470,9 +471,11 @@ it("starts with one input row and one collapsed activity count, keeping failures
     ],
   }] });
   expect(html).toContain('rows="1"');
-  expect(html).toContain("Working · 3 actions");
-  expect(html).toMatch(/<details class="ws-activity">/);
+  expect(html).toContain("Running build");
+  expect(html).toContain("3 actions");
+  expect(html).toMatch(/<details class="ws-activity mode-compact is-live">/);
   expect(html).toContain("failed command");
+  expect(html).toContain("1 failed");
   expect(html).not.toContain('class="ws-tool-card" open=""');
   expect(html).not.toContain("Thinking…");
 });
@@ -482,14 +485,16 @@ it("keeps reporting progress after the last tool and shows the count when all to
     id: "a", role: "assistant" as const, text: "Reply", timestamp: T(1), streaming: true, attachments: [],
     toolCalls: [{ id: "1", name: "Bash", status: "done" as const, summary: "pwd" }],
   };
-  expect(render({ messages: [message] })).toContain("Working · 1 action");
+  const runningHtml = render({ messages: [message] });
+  expect(runningHtml).toContain("Writing…");
+  expect(runningHtml).toContain("1 action");
   const failed = render({ messages: [{ ...message, streaming: false, toolCalls: [
     { id: "2", name: "Bash", status: "error", summary: "check failed" },
   ] }] });
-  expect(failed).toContain("Finished with errors · 1 action");
+  expect(failed).toContain("Finished with errors · Ran 1 command");
   expect(failed).toContain("check failed");
-  expect(failed).toContain('1 failed');
-  expect(failed).toContain('<details class="ws-activity">');
+  expect(failed).toContain("1 failed");
+  expect(failed).toMatch(/<details class="ws-activity mode-compact">/);
 });
 
 it("marks each message with its id, so that a search can jump to it", () => {
@@ -553,14 +558,24 @@ describe("rewind controls", () => {
   });
 });
 
-describe("timeline activity improvements (Q1-C, Q2-C, Q3-B, Q4-A, Q5-C)", () => {
+describe("runtime activity display modes, elapsed time, and docked plan", () => {
+  const startedAt = "2026-04-01T10:00:00.000Z";
+  const endedAt = "2026-04-01T10:00:42.000Z";
   const baseMsg = {
     id: "a-live",
     role: "assistant" as const,
     text: "Working on the fix.",
-    timestamp: T(1),
+    timestamp: startedAt,
+    startedAt,
     attachments: [],
-    thoughts: [{ id: "th-1", text: "Checking parser event mapping.", done: false }],
+    thoughts: [
+      {
+        id: "th-1",
+        text: "Checking parser event mapping.",
+        done: false,
+        startedAt: "2026-04-01T10:00:00.000Z",
+      },
+    ],
     plan: {
       entries: [
         { content: "Extend protocol", status: "completed" as const },
@@ -570,47 +585,113 @@ describe("timeline activity improvements (Q1-C, Q2-C, Q3-B, Q4-A, Q5-C)", () => 
     },
     toolCalls: [
       { id: "t1", name: "read_file", kind: "read" as const, status: "done" as const, summary: "src/index.ts" },
+      { id: "t1b", name: "read_file", kind: "read" as const, status: "done" as const, summary: "src/index.ts" },
       { id: "t2", name: "run_command", kind: "command" as const, status: "running" as const, summary: "pnpm test" },
       { id: "t3", name: "edit_file", kind: "edit" as const, status: "error" as const, summary: "src/ui.tsx" },
     ],
   };
 
-  it("shows a live banner, collapsed thought pill, inline plan card, and collapsed activity drawer while streaming", () => {
+  it("defaults to compact single-line live status with docked plan above composer while streaming", () => {
     const html = render({ messages: [{ ...baseMsg, streaming: true }] });
-    expect(html).toContain('class="ws-live-banner"');
-    expect(html).toContain("Update web timeline (2/3)");
+    expect(html).not.toContain('class="ws-live-banner"');
+    expect(html).not.toContain("Streaming…");
+    expect(html).toMatch(/<details class="ws-activity mode-compact is-live">/);
+    expect(html).not.toMatch(/<summary[^>]*role="status"/);
+    expect(html).toContain("Running pnpm test");
+    expect(html).toContain("4 actions");
+    expect(html).toContain("1 failed");
+    expect(html).toContain('class="ws-tool-badge kind-command"');
+    expect(html).toContain('class="ws-tool-badge kind-edit"');
     expect(html).toContain('class="ws-thought-pill"');
     expect(html).not.toMatch(/<details class="ws-thought-pill" open/);
     expect(html).toContain("Thinking…");
-    expect(html).toContain('class="ws-plan-card"');
-    expect(html).toContain("1 / 3");
-    expect(html).toContain('class="ws-tool-badge kind-command"');
-    expect(html).toContain('class="ws-tool-badge kind-edit"');
-    expect(html).toMatch(/<details class="ws-activity">/);
-    expect(html).toContain("1 failed");
+    expect(html).toContain('class="ws-docked-plan"');
+    expect(html).toContain("Plan 2/3");
+    expect(html).toContain("Update web timeline");
+    expect(html).not.toContain('class="ws-plan-card"');
   });
 
-  it("collapses into a single summary line with failed badge and preserves the inline plan card after completion", () => {
+  it("renders balanced, detailed, and quota-paused states accurately", () => {
+    const balanced = render({
+      followUpSettings: { behavior: "steer", sendKey: "enter", activityDisplay: "balanced" },
+      messages: [{ ...baseMsg, streaming: true }],
+    });
+    expect(balanced).toContain('class="ws-live-row"');
+    expect(balanced).toMatch(/<details class="ws-activity mode-balanced">/);
+
+    const detailed = render({
+      followUpSettings: { behavior: "steer", sendKey: "enter", activityDisplay: "detailed" },
+      messages: [{ ...baseMsg, streaming: true }],
+    });
+    expect(detailed).toContain('class="ws-stream-list"');
+    expect(detailed).toContain('class="ws-turn-footer"');
+
+    const paused = render({
+      status: "waiting_for_quota",
+      quotaWait: {
+        waitToken: "w1",
+        turnId: "turn-1",
+        provider: "claude",
+        targetAccountLabel: "Work",
+        startedAt: T(1),
+        resumeAt: T(9),
+      },
+      messages: [{ ...baseMsg, streaming: true }],
+    });
+    expect(paused).toContain("Paused · waiting for quota");
+    expect(paused).not.toContain("Completed ·");
+    expect(paused).toContain('class="ws-docked-plan"');
+  });
+
+  it("shows elapsed duration, deduplicated file counts, summed thought durations, and collapses completed plans", () => {
     const html = render({
       messages: [
         {
           ...baseMsg,
           streaming: false,
-          thoughts: [{ id: "th-1", text: "Checking parser event mapping.", done: true }],
+          endedAt,
+          thoughts: [
+            {
+              id: "th-1",
+              text: "First thought.",
+              done: true,
+              startedAt: "2026-04-01T10:00:00.000Z",
+              endedAt: "2026-04-01T10:00:04.000Z",
+            },
+            {
+              id: "th-2",
+              text: "Second thought after tool.",
+              done: true,
+              startedAt: "2026-04-01T10:00:30.000Z",
+              endedAt: "2026-04-01T10:00:32.000Z",
+            },
+          ],
+          plan: {
+            entries: [
+              { content: "Extend protocol", status: "completed" as const },
+              { content: "Update web timeline", status: "completed" as const },
+            ],
+          },
           toolCalls: [
             { id: "t1", name: "read_file", kind: "read", status: "done", summary: "src/index.ts" },
+            { id: "t1b", name: "read_file", kind: "read", status: "done", summary: "src/index.ts" },
             { id: "t3", name: "edit_file", kind: "edit", status: "error", summary: "src/ui.tsx" },
           ],
         },
       ],
     });
-    expect(html).not.toContain('class="ws-live-banner"');
-    expect(html).toMatch(/<details class="ws-activity">/);
-    expect(html).not.toMatch(/<details[^>]* open/);
-    expect(html).toContain("Finished with errors · 2 actions");
+    expect(html).not.toContain('class="ws-docked-plan"');
+    expect(html).toContain("Worked for 42s · Read 1 file, edited 1 file");
     expect(html).toContain("1 failed");
-    expect(html).toContain("Thought");
-    expect(html).toContain('class="ws-plan-card"');
+    expect(html).toContain("Thought for 6s");
+    expect(html).toMatch(/<details class="ws-plan-card">/);
+    expect(html).not.toMatch(/<details[^>]* open/);
+
+    const incompletePlan = render({
+      messages: [{ ...baseMsg, streaming: false, endedAt }],
+    });
+    expect(incompletePlan).toMatch(/<details class="ws-plan-card" open="">/);
+    expect(incompletePlan).toContain("1 / 3");
   });
 });
 

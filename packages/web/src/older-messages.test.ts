@@ -196,3 +196,20 @@ it("does not clip a recovered prompt again while completing the reply", () => {
   ] };
   expect(prependOlderMessages({ s1: shown }, shown, page)["s1"]!.messages[0]).toEqual(prompt);
 });
+
+it("preserves head thoughts and startedAt when joining a clipped message", () => {
+  const head = message("r", "head", {
+    startedAt: "2026-04-01T10:00:00.000Z",
+    thoughts: [{ id: "th-1", text: "Earlier reasoning", done: true }],
+  });
+  const tail = message("r", "tail", {
+    endedAt: "2026-04-01T10:00:30.000Z",
+    omitted: { textChars: 4, toolCalls: 0 },
+    thoughts: [{ id: "th-2", text: "Later reasoning", done: true }],
+  });
+  const shown = chat([tail]);
+  const joined = prependOlderMessages({ s1: shown }, shown, { ...end, messages: [head] })["s1"]!.messages[0]!;
+  expect(joined.startedAt).toBe("2026-04-01T10:00:00.000Z");
+  expect(joined.endedAt).toBe("2026-04-01T10:00:30.000Z");
+  expect(joined.thoughts?.map((t) => t.id)).toEqual(["th-1", "th-2"]);
+});

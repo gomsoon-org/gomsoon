@@ -84,6 +84,24 @@ describe("conversation", () => {
   });
 
   it("summarizes failures even during another command", () => {
-    expect(workLabel([call, { ...call, status: "running" }], 0)).toEqual({ text: "Running command", failed: 1 });
+    expect(workLabel([call, { ...call, status: "running" }], 0)).toEqual({
+      text: "Running ls",
+      summary: "Ran 2 commands",
+      failed: 1,
+    });
+  });
+
+  it("deduplicates file paths in read/edit summaries and excludes plan calls", () => {
+    const calls = [
+      { id: "1", name: "read_file", status: "done" as const, summary: "src/a.ts" },
+      { id: "2", name: "read_file", status: "done" as const, summary: "src/a.ts" },
+      { id: "3", name: "edit_file", status: "done" as const, summary: "src/b.ts" },
+      { id: "4", name: "TodoWrite", status: "done" as const, summary: "plan" },
+    ];
+    expect(workLabel(calls, 0)).toEqual({
+      text: "Read 1 file, edited 1 file",
+      summary: "Read 1 file, edited 1 file",
+      failed: 0,
+    });
   });
 });

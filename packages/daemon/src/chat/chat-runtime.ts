@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   ACCESS_RANK,
+  ActivityDisplaySchema,
   FollowUpSettingsSchema,
   MAX_ATTACHMENTS_PER_MESSAGE,
   type FollowUpAction,
@@ -204,19 +205,19 @@ function classifyToolKind(name: string, rawKind?: string): ChatToolKind {
   if (/^(commandexecution|command_execution|bash|shell|exec_command|run_command|terminal)$/i.test(n)) {
     return "command";
   }
-  if (/^(read|read_file|view_file|list_dir|find_by_name|ls)$/i.test(n)) {
+  if (/^(read|read_file|view_file|view_file_outline|view_code_item|read_resource|list_dir|find_by_name|ls)$/i.test(n)) {
     return "read";
   }
-  if (/^(edit|edit_file|write|write_file|multi_edit|replace_file_content|filechange|file_change|notebookedit|apply_patch)$/i.test(n)) {
+  if (/^(edit|edit_file|write|write_file|write_to_file|multi_edit|replace_file_content|multi_replace_file_content|filechange|file_change|notebookedit|apply_patch)$/i.test(n)) {
     return "edit";
   }
-  if (/search|grep|glob|websearch|web_search|fetch/i.test(n)) {
+  if (/search|grep|glob|websearch|web_search|webfetch|web_fetch|fetch/i.test(n)) {
     return "search";
   }
   if (/^(agent|task|invoke_subagent|subagent|swarm|run_workflow)$/i.test(n)) {
     return "subagent";
   }
-  if (/^(update_steps|todowrite|todo_write|plan|update_plan)$/i.test(n)) {
+  if (/^(update_steps|todowrite|todo_write|taskcreate|task_create|taskupdate|task_update|plan|update_plan)$/i.test(n)) {
     return "plan";
   }
   return "other";
@@ -227,7 +228,7 @@ function normalizePlanStatus(raw: unknown): ChatPlanEntry["status"] {
   if (s === "in_progress" || s === "inprogress" || s === "running" || s === "active") return "in_progress";
   if (s === "completed" || s === "done" || s === "complete") return "completed";
   if (s === "failed" || s === "error") return "failed";
-  if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped";
+  if (s === "skipped" || s === "cancelled" || s === "canceled" || s === "deleted" || s === "removed") return "skipped";
   return "pending";
 }
 
@@ -894,7 +895,209 @@ function truncateText(raw: string, max = MAX_TOOL_TEXT_CHARS): string {
   return `${raw.slice(0, max)}\n… [truncated]`;
 }
 
-function summarizeInput(input: unknown): {
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+const SECRET_KEY_RE = /(?:TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|AUTH|COOKIE|PRIVATE[-_]?KEY)/i;
+
+function sanitizeUrlForSummary(raw: string): string {
+  const clipped = raw.slice(0, 1000);
+  if (clipped.startsWith("//")) {
+    try {
+      const parsed = new URL(`https:${clipped}`);
+      return `//${parsed.host}${parsed.pathname}`;
+    } catch {
+      return (clipped.split(/[?#]/, 1)[0] ?? clipped).replace(/^\/\/[^\s/@]+@/, "//[redacted]@");
+    }
+  }
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(clipped)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(clipped)) {
+      const scheme = clipped.slice(0, clipped.indexOf(":") + 1);
+      return `${scheme}[redacted]`;
+    }
+    return (clipped.split(/[?#]/, 1)[0] ?? clipped).replace(/^[^/\s]+@/, "[redacted]@");
+  }
+  try {
+    const parsed = new URL(clipped);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+    if (parsed.host) {
+      return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+    }
+    return `${parsed.protocol}[redacted]`;
+  } catch {
+    return (clipped.split(/[?#]/, 1)[0] ?? clipped).replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[redacted]@");
+  }
+}
+
+function redactUrlUserinfo(s: string): string {
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    let prefixEnd = -1;
+    // Match scheme:// (anchored on valid scheme start)
+    if (/[a-zA-Z]/.test(s[i]!)) {
+      let j = i + 1;
+      while (j < s.length && /[a-zA-Z0-9+.-]/.test(s[j]!)) j++;
+      if (s.startsWith("://", j)) {
+        prefixEnd = j + 3;
+      }
+    } else if (
+      s.startsWith("//", i) &&
+      (i === 0 || /[\s"'`(;,&|]/.test(s[i - 1]!))
+    ) {
+      prefixEnd = i + 2;
+    }
+
+    if (prefixEnd !== -1) {
+      let authEnd = prefixEnd;
+      while (authEnd < s.length && !/[\s/?#"'`]/.test(s[authEnd]!)) authEnd++;
+      const authority = s.slice(prefixEnd, authEnd);
+      const lastAt = authority.lastIndexOf("@");
+      if (lastAt !== -1) {
+        out += s.slice(i, prefixEnd) + "[redacted]@" + authority.slice(lastAt + 1);
+        i = authEnd;
+        continue;
+      }
+      out += s.slice(i, authEnd);
+      i = authEnd;
+      continue;
+    }
+    out += s[i]!;
+    i++;
+  }
+  return out;
+}
+
+function consumeQuotedOrToken(s: string, start: number, stopRe: RegExp): number {
+  if (start >= s.length) return start;
+  const ch = s[start]!;
+  if (ch === '"' || ch === "'" || ch === "`") {
+    let i = start + 1;
+    while (i < s.length) {
+      if (s[i] === "\\" && i + 1 < s.length) {
+        i += 2;
+        continue;
+      }
+      if (s[i] === ch) return i + 1;
+      i++;
+    }
+    return s.length;
+  }
+  let i = start;
+  while (i < s.length && !stopRe.test(s[i]!)) i++;
+  return i;
+}
+
+function redactHeaderValue(s: string, pattern: RegExp, quoteAwareLine: boolean): string {
+  let out = "";
+  let pos = 0;
+  pattern.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = pattern.exec(s)) !== null) {
+    const valStart = m.index + m[0].length;
+    if (valStart < pos) continue;
+    let valEnd = valStart;
+    if (quoteAwareLine) {
+      // Find enclosing quote if header sits inside -H "Cookie: ..." or -H 'Cookie: ...'
+      let enclosingQuote: string | null = null;
+      for (let k = m.index - 1; k >= pos; k--) {
+        const c = s[k]!;
+        if (c === '"' || c === "'") {
+          enclosingQuote = c;
+          break;
+        }
+        if (c === "\n") break;
+      }
+      while (valEnd < s.length) {
+        const c = s[valEnd]!;
+        if (c === "\n") break;
+        if (c === "\\" && valEnd + 1 < s.length) {
+          valEnd += 2;
+          continue;
+        }
+        if (enclosingQuote ? c === enclosingQuote : c === '"' || c === "'") break;
+        valEnd++;
+      }
+    } else {
+      valEnd = consumeQuotedOrToken(s, valStart, /[\s"'`;&|)]/);
+    }
+    out += s.slice(pos, valStart) + "[redacted]";
+    pos = valEnd;
+    pattern.lastIndex = pos;
+  }
+  return out + s.slice(pos);
+}
+
+function redactKeyValueSecrets(s: string): string {
+  const delimRe = /[\s"'`(;,&|?{,:]/;
+  const keyCharRe = /[A-Za-z0-9_-]/;
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const atBoundary = i === 0 || delimRe.test(s[i - 1]!);
+    if (atBoundary && keyCharRe.test(s[i]!)) {
+      let k = i;
+      while (k < s.length && keyCharRe.test(s[k]!) && k - i < 64) k++;
+      if (k - i >= 3 && k < s.length && s[k] === "=") {
+        const key = s.slice(i, k);
+        if (SECRET_KEY_RE.test(key)) {
+          const isQuery = i > 0 && (s[i - 1] === "?" || s[i - 1] === "&");
+          const valEnd = consumeQuotedOrToken(
+            s,
+            k + 1,
+            isQuery ? /[&\s"'`#;&|)]/ : /[\s"'`;&|)]/,
+          );
+          out += `${key}=[redacted]`;
+          i = valEnd;
+          continue;
+        }
+      }
+    }
+    out += s[i]!;
+    i++;
+  }
+  return out;
+}
+
+export function redactSummaryText(raw: string): string {
+  let text = redactUrlUserinfo(raw.slice(0, 1000));
+  text = text.replace(/\b(Bearer|Basic|Token|ApiKey)\s+[A-Za-z0-9._~+/=:-]{8,}/gi, "$1 [redacted]");
+  text = redactHeaderValue(text, /\b(x-api-key)\s*:\s*/gi, false);
+  text = redactHeaderValue(text, /\b(cookie)\s*:\s*/gi, true);
+  text = redactHeaderValue(text, /(?:^|[\s;|&(])(--user(?:\s+|=)|-u(?:\s+|=?))/g, false);
+  text = redactKeyValueSecrets(text);
+  return text;
+}
+
+export function resolveClaudePriorPlan(
+  messages: readonly ChatMessage[],
+  _assistantMessage: ChatMessage,
+  options: {
+    skipNativeResume?: boolean;
+    nativeId?: string | null;
+    planNativeId?: string | null;
+  },
+): ChatPlan | undefined {
+  if (options.skipNativeResume || !options.nativeId) return undefined;
+  if (options.planNativeId && options.planNativeId !== options.nativeId) return undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role !== "assistant") continue;
+    if (m.provider && m.provider !== "claude") return undefined;
+    if (m.plan?.entries.length) return m.plan;
+  }
+  return undefined;
+}
+
+export function summarizeInput(
+  input: unknown,
+  options?: { allowProse?: boolean },
+): {
   summary: string;
   command?: string;
   filePath?: string;
@@ -902,43 +1105,76 @@ function summarizeInput(input: unknown): {
   formatted?: string;
   rawInput?: unknown;
 } {
+  const allowProse = options?.allowProse !== false;
   if (typeof input === "string") {
+    const trimmed = input.trim();
     return {
-      summary: truncateText(input, 200),
+      summary: trimmed ? truncateText(redactSummaryText(trimmed), 200) : "",
       formatted: truncateText(input),
       rawInput: input,
     };
   }
   if (isRecord(input)) {
     const command =
-      typeof input["command"] === "string"
-        ? input["command"]
-        : typeof input["cmd"] === "string"
-          ? input["cmd"]
-          : Array.isArray(input["command"])
-            ? input["command"].map(String).join(" ")
-            : undefined;
-    const filePath =
-      typeof input["file_path"] === "string"
-        ? input["file_path"]
-        : typeof input["path"] === "string"
-          ? input["path"]
-          : undefined;
+      nonEmptyString(input["command"]) ??
+      nonEmptyString(input["cmd"]) ??
+      nonEmptyString(input["CommandLine"]) ??
+      (Array.isArray(input["command"]) && input["command"].length > 0
+        ? nonEmptyString(input["command"].map(String).join(" "))
+        : undefined);
+    // Explicit file targets outrank search patterns so write/edit permission prompts cannot be spoofed.
+    const explicitFileTarget =
+      nonEmptyString(input["file_path"]) ??
+      nonEmptyString(input["Path"]) ??
+      nonEmptyString(input["TargetFile"]) ??
+      nonEmptyString(input["AbsolutePath"]) ??
+      nonEmptyString(input["notebook_path"]);
+    const bareDirOrPath =
+      nonEmptyString(input["path"]) ??
+      nonEmptyString(input["DirectoryPath"]);
+    const filePath = explicitFileTarget ?? bareDirOrPath;
     const cwd =
-      typeof input["cwd"] === "string"
-        ? input["cwd"]
-        : typeof input["workdir"] === "string"
-          ? input["workdir"]
-          : undefined;
+      nonEmptyString(input["cwd"]) ??
+      nonEmptyString(input["workdir"]) ??
+      nonEmptyString(input["Cwd"]);
+    const changePaths = Array.isArray(input["changes"])
+      ? input["changes"]
+          .map((c) => (isRecord(c) ? nonEmptyString(c["path"]) : undefined))
+          .filter((p): p is string => Boolean(p))
+      : [];
+    const rawUrl = nonEmptyString(input["url"]) ?? nonEmptyString(input["Url"]);
+    const safeUrl = rawUrl ? sanitizeUrlForSummary(rawUrl) : undefined;
+    const searchTarget =
+      nonEmptyString(input["pattern"]) ??
+      nonEmptyString(input["query"]) ??
+      nonEmptyString(input["Query"]) ??
+      safeUrl ??
+      nonEmptyString(input["glob"]) ??
+      nonEmptyString(input["SearchDirectory"]) ??
+      nonEmptyString(input["SearchPath"]);
+    const serverName = nonEmptyString(input["server"]) ?? nonEmptyString(input["ServerName"]);
+    const toolName = nonEmptyString(input["tool"]) ?? nonEmptyString(input["ToolName"]);
+    const mcpLabel = serverName && toolName ? `${serverName}/${toolName}` : undefined;
+    const proseLabel = allowProse
+      ? nonEmptyString(input["toolSummary"]) ??
+        nonEmptyString(input["subject"]) ??
+        nonEmptyString(input["Subject"]) ??
+        nonEmptyString(input["Role"]) ??
+        nonEmptyString(input["description"])
+      : undefined;
     const formatted = truncateText(JSON.stringify(input, null, 2));
+    const best =
+      command ??
+      explicitFileTarget ??
+      (changePaths.length > 0 ? changePaths.join(", ") : undefined) ??
+      mcpLabel ??
+      searchTarget ??
+      bareDirOrPath ??
+      proseLabel;
     return {
-      summary: command
-        ? truncateText(command, 200)
-        : filePath
-          ? truncateText(filePath, 200)
-          : truncateText(JSON.stringify(input), 200),
+      summary: best ? truncateText(redactSummaryText(best), 200) : "",
       command,
-      filePath,
+      filePath: filePath ?? changePaths[0],
       cwd,
       formatted,
       rawInput: input,
@@ -1027,6 +1263,8 @@ function cloneState(state: ChatSessionState): ChatSessionState {
     messages: state.messages.map((m) => ({
       ...m,
       toolCalls: m.toolCalls.map((t) => ({ ...t })),
+      ...(m.thoughts ? { thoughts: m.thoughts.map((t) => ({ ...t })) } : {}),
+      ...(m.plan ? { plan: { ...m.plan, entries: m.plan.entries.map((e) => ({ ...e })) } } : {}),
     })),
   };
 }
@@ -1156,14 +1394,40 @@ function attachNdjsonReader(
 
 const RECOVERY_PROMPT = "Resume the interrupted task. Check what already finished before continuing. Do not repeat completed actions.";
 
-function finalizeUnfinishedToolCalls(messages: ChatMessage[]): void {
+export function finalizeUnfinishedToolCalls(
+  messages: ChatMessage[],
+  options?: { endedAt?: string; interrupted?: boolean; stampEndedAt?: boolean },
+): void {
+  const stampEndedAt = options?.stampEndedAt !== false;
+  const endedAt = options?.endedAt ?? new Date().toISOString();
+  const forceInterrupted = options?.interrupted === true;
   for (const msg of messages) {
+    const wasStreaming = msg.streaming;
+    if (stampEndedAt && (wasStreaming || (msg.startedAt && !msg.endedAt))) {
+      msg.endedAt ??= endedAt;
+    }
     msg.streaming = false;
     for (const tc of msg.toolCalls) {
       if (tc.status === "running" || tc.status === "pending") {
         tc.status = "error";
         if (!tc.output) {
           tc.output = "Interrupted before completion";
+        }
+      }
+    }
+    if (msg.thoughts) {
+      for (const th of msg.thoughts) {
+        if (!th.done) {
+          th.done = true;
+          if (stampEndedAt) th.endedAt ??= endedAt;
+        }
+      }
+    }
+    if (msg.plan) {
+      const failed = forceInterrupted || Boolean(msg.interrupted);
+      for (const entry of msg.plan.entries) {
+        if (entry.status === "in_progress") {
+          entry.status = failed ? "failed" : "completed";
         }
       }
     }
@@ -1181,8 +1445,10 @@ function loadedMessages(sess: ChatSessionState): ChatMessage[] {
     // A turn that ended, however it ended, was saved without this flag.
     ...(m.streaming ? { interrupted: true } : {}),
     toolCalls: m.toolCalls.map((t) => ({ ...t })),
+    ...(m.thoughts ? { thoughts: m.thoughts.map((t) => ({ ...t })) } : {}),
+    ...(m.plan ? { plan: { ...m.plan, entries: m.plan.entries.map((e) => ({ ...e })) } } : {}),
   }));
-  finalizeUnfinishedToolCalls(messages);
+  finalizeUnfinishedToolCalls(messages, { stampEndedAt: false });
   return messages;
 }
 
@@ -1376,7 +1642,24 @@ export class ChatRuntimeManager {
       }
     }
     const stored = await readFile(join(options.homeDir, "follow-ups.json"), "utf8").catch(() => null);
-    if (stored) runtime.followUpSettings = FollowUpSettingsSchema.parse(JSON.parse(stored));
+    if (stored) {
+      try {
+        const raw: unknown = JSON.parse(stored);
+        if (isRecord(raw)) {
+          const sanitized = {
+            ...raw,
+            activityDisplay: ActivityDisplaySchema.safeParse(raw["activityDisplay"]).success
+              ? raw["activityDisplay"]
+              : undefined,
+          };
+          const parsed = FollowUpSettingsSchema.safeParse(sanitized);
+          if (parsed.success) runtime.followUpSettings = parsed.data;
+          else console.warn("Ignoring malformed follow-ups.json");
+        }
+      } catch {
+        console.warn("Ignoring malformed follow-ups.json");
+      }
+    }
     for (const state of runtime.sessions.values()) {
       state.followUpSettings = runtime.followUpSettings;
       if (state.pendingSteers?.length) {
@@ -1463,6 +1746,7 @@ export class ChatRuntimeManager {
     return true;
   }
 
+  private readonly claudePlanNativeId = new Map<string, string>();
   private readonly recoveryQueue = new Set<ChatSessionState>();
   private recovering = 0;
 
@@ -2112,6 +2396,7 @@ export class ChatRuntimeManager {
       }
       await unlink(file + ".reservation").catch(() => undefined);
       this.allowedGrantsBySession.delete(id);
+      this.claudePlanNativeId.delete(id);
       try {
         if (!trash) return "kept";
         if (!requested || requested !== await this.deletionFolder(id)) return "protected";
@@ -2353,6 +2638,7 @@ export class ChatRuntimeManager {
         summary: tc.summary,
       })),
     }));
+    finalizeUnfinishedToolCalls(messages, { stampEndedAt: false });
 
     return ChatSessionStateSchema.parse({
       sessionId: imported.id,
@@ -2522,7 +2808,10 @@ export class ChatRuntimeManager {
   // Both the legacy session action and Settings hold the global lock here.
   private async writeFollowUpSettings(change: Partial<FollowUpSettings>) {
     if (this.disposed) throw new Error("Chat runtime closed");
-    const settings = FollowUpSettingsSchema.parse({ ...this.followUpSettings, ...change });
+    const definedChange = Object.fromEntries(
+      Object.entries(change).filter(([, value]) => value !== undefined),
+    ) as Partial<FollowUpSettings>;
+    const settings = FollowUpSettingsSchema.parse({ ...this.followUpSettings, ...definedChange });
     await writeJsonAtomic0600(join(this.options.homeDir, "follow-ups.json"), settings);
     this.followUpSettings = settings;
     for (const chat of this.sessions.values()) {
@@ -2944,6 +3233,7 @@ export class ChatRuntimeManager {
       role: "assistant",
       text: "",
       timestamp: now,
+      startedAt: now,
       streaming: true,
       provider: state.provider,
       toolCalls: [],
@@ -3075,7 +3365,8 @@ export class ChatRuntimeManager {
       state.activeTurnId = null;
       state.quotaWait = null;
       assistantMessage.streaming = false;
-      state.updatedAt = new Date().toISOString();
+      assistantMessage.endedAt = new Date().toISOString();
+      state.updatedAt = assistantMessage.endedAt;
       const rev = this.bumpRevision(state);
       await this.persistSession(state).catch(() => undefined);
       this.emit({
@@ -3106,7 +3397,9 @@ export class ChatRuntimeManager {
       run.waitingForQuota = false;
       this.clearSessionPendingPermissions(sessionId, state!);
       state!.quotaWait = null;
-      finalizeUnfinishedToolCalls([assistantMessage]);
+      finalizeUnfinishedToolCalls([assistantMessage], {
+        interrupted: run.cancelled || state!.status === "error",
+      });
       if (run.cancelled && run.cancelReason === "daemon_restart") assistantMessage.interrupted = true;
       if (run.cancelled) {
         if (run.cancelReason === "daemon_restart") state!.sidebarOutcome = "failed";
@@ -3478,14 +3771,15 @@ export class ChatRuntimeManager {
   ): void {
     const list = (assistantMessage.thoughts ??= []);
     const idx = list.findIndex((t) => t.id === thought.id);
+    const nowIso = new Date().toISOString();
     if (idx === -1) {
       const initial = (thought.text ?? thought.delta ?? "").slice(0, MAX_THOUGHT_CHARS);
-      if (!initial && !thought.done) return;
+      if (!initial.trim()) return;
       list.push({
         textOffset: assistantMessage.text.length,
         id: thought.id,
         text: initial,
-        ...(thought.done !== undefined ? { done: thought.done } : {}),
+        ...(thought.done ? { done: true } : { startedAt: nowIso }),
       });
     } else {
       const existing = list[idx]!;
@@ -3499,6 +3793,7 @@ export class ChatRuntimeManager {
         ...existing,
         text: nextText,
         ...(thought.done !== undefined ? { done: thought.done } : {}),
+        ...(thought.done && existing.startedAt && !existing.endedAt ? { endedAt: nowIso } : {}),
       };
     }
     const current = list[idx === -1 ? list.length - 1 : idx]!;
@@ -3530,6 +3825,32 @@ export class ChatRuntimeManager {
       plan: { textOffset, entries: entries.map((e) => ({ ...e })) },
       revision: rev,
     });
+  }
+
+  private finalizeAttemptOrphans(
+    state: ChatSessionState,
+    assistantMessage: ChatMessage,
+    turnId: string,
+    cancelled = false,
+  ): void {
+    const reason = cancelled ? "Turn stopped by user" : "Interrupted";
+    for (const tc of assistantMessage.toolCalls) {
+      if (tc.status === "running" || tc.status === "pending") {
+        this.upsertToolCall(state, assistantMessage, turnId, {
+          id: tc.id,
+          status: "error",
+          output: tc.output || reason,
+        });
+      }
+    }
+    for (const th of assistantMessage.thoughts ?? []) {
+      if (!th.done) {
+        this.upsertThought(state, assistantMessage, turnId, {
+          id: th.id,
+          done: true,
+        });
+      }
+    }
   }
 
   private persistNativeId(state: ChatSessionState, nativeId: string, accountId?: string): void {
@@ -3596,7 +3917,7 @@ export class ChatRuntimeManager {
             signal: run.abortController.signal,
             write: text => this.appendDelta(state, assistantMessage, run.turnId, text),
             requestPermission: async (toolName, rawInput) => {
-              const info = summarizeInput(rawInput);
+              const info = summarizeInput(rawInput, { allowProse: false });
               const decision = await this.requestPermissionFromUser(state, run.turnId, input.mode, {
                 toolName, summary: info.summary || toolName, input: info.formatted, rawInput,
                 command: info.command, filePath: info.filePath, cwd: info.cwd,
@@ -3639,6 +3960,7 @@ export class ChatRuntimeManager {
           const sep = assistantMessage.text.trim() ? "\n\n" : "";
           this.appendDelta(state, assistantMessage, run.turnId, `${sep}[Turn stopped by user]`);
         }
+        finalizeUnfinishedToolCalls([assistantMessage], { interrupted: true });
         state.status = "idle";
         state.quotaWait = null;
         const rev = this.bumpRevision(state);
@@ -3657,6 +3979,7 @@ export class ChatRuntimeManager {
               run.compacted ? "Context compacted." : "Compaction request finished.");
           }
         }
+        finalizeUnfinishedToolCalls([assistantMessage], { interrupted: false });
         delete state.pendingDirectoryChange;
         delete state.pendingProviderHandoff;
         state.status = "idle";
@@ -3680,6 +4003,7 @@ export class ChatRuntimeManager {
           const sep = assistantMessage.text.trim() ? "\n\n" : "";
           this.appendDelta(state, assistantMessage, run.turnId, `${sep}[Turn stopped by user]`);
         }
+        finalizeUnfinishedToolCalls([assistantMessage], { interrupted: true });
         state.status = "idle";
         state.quotaWait = null;
         const rev = this.bumpRevision(state);
@@ -3696,6 +4020,7 @@ export class ChatRuntimeManager {
       if (err instanceof ModelNotOnAccountError) state.errorAccountLabel = err.accountLabel;
       const cause = err instanceof Error ? (err.cause ?? err) : err;
       console.error("Chat turn failed:", this.sanitizeErrorText(state.provider, String(cause)));
+      finalizeUnfinishedToolCalls([assistantMessage], { interrupted: true });
       state.status = "error";
       state.quotaWait = null;
       state.error = safeMessage;
@@ -3873,6 +4198,9 @@ export class ChatRuntimeManager {
             return await this.executeCodexRoutedAttempt(ctx);
           }
           return await this.executeAcpRoutedAttempt(provider, ctx);
+        } catch (err) {
+          this.finalizeAttemptOrphans(state, assistantMessage, run.turnId, run.cancelled);
+          throw err;
         } finally {
           // Always clear any orphaned pending permissions from a failed/interrupted attempt.
           this.clearSessionPendingPermissions(state.sessionId, state);
@@ -3973,24 +4301,29 @@ export class ChatRuntimeManager {
       setRetry: (retry) => {
         run.retryQuota = retry ?? undefined;
       },
-      attempt: (isRetry) => {
+      attempt: async (isRetry) => {
         const madeProgress =
           assistantMessage.text.trim().length > 0 || assistantMessage.toolCalls.length > 0;
-        return this.runAcpTurn(
-          "antigravity",
-          state,
-          assistantMessage,
-          run,
-          { ...input, model },
-          {
-            quotaGate: new AgyQuotaGate(),
-            ...(isRetry && madeProgress
-              ? {
-                  promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.request ?? input.prompt}`,
-                }
-              : {}),
-          },
-        );
+        try {
+          return await this.runAcpTurn(
+            "antigravity",
+            state,
+            assistantMessage,
+            run,
+            { ...input, model },
+            {
+              quotaGate: new AgyQuotaGate(),
+              ...(isRetry && madeProgress
+                ? {
+                    promptOverride: `Continue fulfilling the previous user request seamlessly.\n\nOriginal request:\n${input.request ?? input.prompt}`,
+                  }
+                : {}),
+            },
+          );
+        } catch (err) {
+          this.finalizeAttemptOrphans(state, assistantMessage, run.turnId, run.cancelled);
+          throw err;
+        }
       },
       ...this.quotaWaitHandlers(state, run, "antigravity"),
     });
@@ -4146,6 +4479,7 @@ export class ChatRuntimeManager {
 
         // Only fall back to context_handoff when no output has been emitted to the user yet.
         if (!producedOutput) {
+          this.finalizeAttemptOrphans(state, assistantMessage, run.turnId, run.cancelled);
           await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
           if (!run.cancelled) {
             onContinuitySelected("context_handoff");
@@ -4421,6 +4755,29 @@ export class ChatRuntimeManager {
     child.stdin.on("error", () => undefined);
 
     let streamedViaDeltas = false;
+    let thinkingSeq = assistantMessage.thoughts?.length ?? 0;
+    const activeThinkingBlocks = new Map<number, string>();
+    const flushActiveThinkingBlocks = (): void => {
+      for (const [, thoughtId] of activeThinkingBlocks) {
+        if (assistantMessage.thoughts?.some((t) => t.id === thoughtId && !t.done)) {
+          this.upsertThought(state, assistantMessage, run.turnId, { id: thoughtId, done: true });
+        }
+      }
+      activeThinkingBlocks.clear();
+    };
+    const claudePlanBlockIds = new Set<string>();
+    const claudeTaskIdToIndex = new Map<string, number>();
+    const priorPlan = resolveClaudePriorPlan(state.messages, assistantMessage, {
+      skipNativeResume: execOpts.skipNativeResume,
+      nativeId: state.nativeId,
+      planNativeId: this.claudePlanNativeId.get(state.sessionId),
+    });
+    let currentPlanEntries: ChatPlanEntry[] | undefined = priorPlan?.entries.length
+      ? priorPlan.entries.map((e) => ({ ...e }))
+      : undefined;
+    if (currentPlanEntries?.length) {
+      currentPlanEntries.forEach((_, idx) => claudeTaskIdToIndex.set(String(idx + 1), idx));
+    }
     let sawToolSinceLastText = false;
     let sawResult = false;
     let sawErrorResult = false;
@@ -4663,7 +5020,33 @@ export class ChatRuntimeManager {
 
           if (type === "stream_event" && isRecord(msg["event"])) {
             const ev = msg["event"];
+            const isSubagentEvent = Boolean(msg["parent_tool_use_id"]);
             if (
+              ev["type"] === "content_block_start" &&
+              isRecord(ev["content_block"]) &&
+              ev["content_block"]["type"] === "tool_use"
+            ) {
+              const block = ev["content_block"];
+              const id = typeof block["id"] === "string" ? block["id"] : "";
+              const name = typeof block["name"] === "string" ? block["name"] : "Tool";
+              if (!isSubagentEvent) flushActiveThinkingBlocks();
+              if (id) {
+                producedAnyOutput = true;
+                commitNativeIdIfReady();
+                execOpts.onFirstOutput?.();
+                sawToolSinceLastText = true;
+                const info = summarizeInput(block["input"]);
+                this.upsertToolCall(state, assistantMessage, run.turnId, {
+                  id,
+                  name,
+                  kind: classifyToolKind(name),
+                  status: "running",
+                  summary: info.summary === "{}" ? "" : info.summary,
+                  input: info.formatted,
+                });
+              }
+            } else if (
+              !isSubagentEvent &&
               ev["type"] === "content_block_delta" &&
               isRecord(ev["delta"]) &&
               ev["delta"]["type"] === "thinking_delta" &&
@@ -4673,17 +5056,31 @@ export class ChatRuntimeManager {
               commitNativeIdIfReady();
               execOpts.onFirstOutput?.();
               const blockIdx = typeof ev["index"] === "number" ? ev["index"] : 0;
+              let thoughtId = activeThinkingBlocks.get(blockIdx);
+              if (!thoughtId) {
+                thoughtId = `claude-think-${++thinkingSeq}`;
+                activeThinkingBlocks.set(blockIdx, thoughtId);
+              }
               this.upsertThought(state, assistantMessage, run.turnId, {
-                id: `claude-think-${assistantMessage.toolCalls.length}-${blockIdx}`,
+                id: thoughtId,
                 delta: ev["delta"]["thinking"],
               });
             } else if (
+              !isSubagentEvent &&
+              (ev["type"] === "message_start" || ev["type"] === "message_stop")
+            ) {
+              flushActiveThinkingBlocks();
+            } else if (
+              !isSubagentEvent &&
               ev["type"] === "content_block_stop" &&
               typeof ev["index"] === "number"
             ) {
-              const id = `claude-think-${assistantMessage.toolCalls.length}-${ev["index"]}`;
-              if (assistantMessage.thoughts?.some((t) => t.id === id && !t.done)) {
-                this.upsertThought(state, assistantMessage, run.turnId, { id, done: true });
+              const thoughtId = activeThinkingBlocks.get(ev["index"]);
+              if (thoughtId) {
+                activeThinkingBlocks.delete(ev["index"]);
+                if (assistantMessage.thoughts?.some((t) => t.id === thoughtId && !t.done)) {
+                  this.upsertThought(state, assistantMessage, run.turnId, { id: thoughtId, done: true });
+                }
               }
             } else if (
               ev["type"] === "content_block_delta" &&
@@ -4691,6 +5088,7 @@ export class ChatRuntimeManager {
               ev["delta"]["type"] === "text_delta" &&
               typeof ev["delta"]["text"] === "string"
             ) {
+              if (!isSubagentEvent) flushActiveThinkingBlocks();
               if (claudeSignals.rateLimitInfo?.status === "rejected") {
                 lastErrorText = `${lastErrorText ?? ""}${ev["delta"]["text"]}`;
               } else {
@@ -4718,8 +5116,9 @@ export class ChatRuntimeManager {
               if (Array.isArray(content)) {
                 for (const block of content) {
                   if (!isRecord(block)) continue;
-                  if (block["type"] === "thinking" && typeof block["thinking"] === "string" && block["thinking"].trim()) {
-                    const alreadyStreamed = assistantMessage.thoughts?.some((t) => t.text === block["thinking"]);
+                  if (!msg["parent_tool_use_id"] && block["type"] === "thinking" && typeof block["thinking"] === "string" && block["thinking"].trim()) {
+                    const clipped = block["thinking"].slice(0, MAX_THOUGHT_CHARS).trim();
+                    const alreadyStreamed = assistantMessage.thoughts?.some((t) => t.text.trim() === clipped);
                     if (!alreadyStreamed) {
                       producedAnyOutput = true;
                       commitNativeIdIfReady();
@@ -4755,12 +5154,70 @@ export class ChatRuntimeManager {
                       name,
                       kind: classifyToolKind(name),
                       status: "running",
-                      summary: info.summary,
+                      summary: info.summary === "{}" ? "" : info.summary,
                       input: info.formatted,
                     });
-                    if (/^todowrite$/i.test(name) && isRecord(block["input"])) {
-                      const entries = extractPlanEntries(block["input"]["todos"]);
-                      if (entries) this.updatePlan(state, assistantMessage, run.turnId, entries);
+                    if (!msg["parent_tool_use_id"] && !claudePlanBlockIds.has(id) && isRecord(block["input"])) {
+                      const commitClaudePlan = (entries: ChatPlanEntry[]) => {
+                        currentPlanEntries = entries;
+                        const planSid = execOpts.skipNativeResume
+                          ? pendingNativeSid
+                          : (pendingNativeSid ?? state.nativeId);
+                        if (planSid) this.claudePlanNativeId.set(state.sessionId, planSid);
+                        this.updatePlan(state, assistantMessage, run.turnId, entries);
+                      };
+                      if (/^todo_?write$/i.test(name)) {
+                        const entries = extractPlanEntries(block["input"]["todos"]);
+                        if (entries) {
+                          claudePlanBlockIds.add(id);
+                          claudeTaskIdToIndex.clear();
+                          entries.forEach((_, idx) => claudeTaskIdToIndex.set(String(idx + 1), idx));
+                          commitClaudePlan(entries);
+                        }
+                      } else if (/^task_?create$/i.test(name)) {
+                        const subject = nonEmptyString(block["input"]["subject"]);
+                        if (subject) {
+                          claudePlanBlockIds.add(id);
+                          const existing = currentPlanEntries ?? [];
+                          const nextIndex = existing.length;
+                          const explicitId = nonEmptyString(block["input"]["id"]) ?? String(nextIndex + 1);
+                          claudeTaskIdToIndex.set(explicitId, nextIndex);
+                          commitClaudePlan([
+                            ...existing,
+                            { content: subject, status: "pending" },
+                          ]);
+                        }
+                      } else if (/^task_?update$/i.test(name)) {
+                        const taskInput = block["input"];
+                        const rawTaskId = taskInput["taskId"];
+                        const key =
+                          typeof rawTaskId === "string" && rawTaskId.trim()
+                            ? rawTaskId.trim()
+                            : typeof rawTaskId === "number" && Number.isInteger(rawTaskId) && rawTaskId >= 1
+                              ? String(rawTaskId)
+                              : null;
+                        const existing = currentPlanEntries;
+                        if (key && existing) {
+                          const mappedIdx = claudeTaskIdToIndex.get(key);
+                          const numericFallback = /^\d+$/.test(key) ? Number(key) - 1 : -1;
+                          const targetIdx = mappedIdx !== undefined ? mappedIdx : numericFallback;
+                          if (targetIdx >= 0 && targetIdx < existing.length) {
+                            claudePlanBlockIds.add(id);
+                            const nextStatus = taskInput["status"];
+                            const nextSubject = nonEmptyString(taskInput["subject"]);
+                            const next = existing.map((e, i) =>
+                              i === targetIdx
+                                ? {
+                                    ...e,
+                                    ...(typeof nextStatus === "string" ? { status: normalizePlanStatus(nextStatus) } : {}),
+                                    ...(nextSubject ? { content: nextSubject } : {}),
+                                  }
+                                : e,
+                            );
+                            commitClaudePlan(next);
+                          }
+                        }
+                      }
                     }
                   }
                 }
@@ -4800,7 +5257,7 @@ export class ChatRuntimeManager {
             if (req["subtype"] === "can_use_tool" && reqId) {
               const toolName =
                 typeof req["tool_name"] === "string" ? req["tool_name"] : "Tool";
-              const info = summarizeInput(req["input"]);
+              const info = summarizeInput(req["input"], { allowProse: false });
               void this.requestPermissionFromUser(state, run.turnId, input.mode, {
                 toolName,
                 summary: info.summary || `Run ${toolName}`,
@@ -4833,6 +5290,7 @@ export class ChatRuntimeManager {
           }
 
           if (type === "result") {
+            flushActiveThinkingBlocks();
             sawResult = true;
             run.finalReply = typeof msg["result"] === "string" ? msg["result"] : undefined;
             if (typeof msg["session_id"] === "string" && msg["session_id"]) {
@@ -4969,6 +5427,7 @@ export class ChatRuntimeManager {
         message: { role: "user", content },
       });
     }).finally(async () => {
+      flushActiveThinkingBlocks();
       inputClosed = true;
       clearTimeout(followUpTimer);
       if (run.steer === steer) run.steer = undefined;
@@ -5051,6 +5510,32 @@ export class ChatRuntimeManager {
       const next = collides ? `${rawId}#${attemptToolNonce}` : rawId;
       attemptToolIdMap.set(rawId, next);
       return next;
+    };
+    const attemptThoughtIdMap = new Map<string, string>();
+    let codexThoughtSeq = assistantMessage.thoughts?.length ?? 0;
+    let activeFallbackThoughtId: string | null = null;
+    const resolveCodexThoughtId = (rawId?: string): string => {
+      if (rawId?.trim()) {
+        const key = `codex-${rawId.trim()}`;
+        const mapped = attemptThoughtIdMap.get(key);
+        if (mapped) return mapped;
+        const collides = assistantMessage.thoughts?.some((t) => t.id === key);
+        const next = collides ? `${key}#${attemptToolNonce}` : key;
+        attemptThoughtIdMap.set(key, next);
+        return next;
+      }
+      if (!activeFallbackThoughtId) {
+        activeFallbackThoughtId = `codex-reason-${++codexThoughtSeq}#${attemptToolNonce}`;
+      }
+      return activeFallbackThoughtId;
+    };
+    const finishCodexThoughts = (): void => {
+      activeFallbackThoughtId = null;
+      for (const thought of assistantMessage.thoughts ?? []) {
+        if (!thought.done) {
+          this.upsertThought(state, assistantMessage, run.turnId, { id: thought.id, done: true });
+        }
+      }
     };
     const confirmations = new Map<unknown, AbortController>();
     let activeThreadId: string | undefined;
@@ -5231,7 +5716,7 @@ export class ChatRuntimeManager {
             const itemId = typeof params["itemId"] === "string" ? params["itemId"] : "";
             const startedItem = itemId ? startedItemsById.get(itemId) : undefined;
             const merged = startedItem ? { ...startedItem, ...params } : params;
-            const info = summarizeInput(merged);
+            const info = summarizeInput(merged, { allowProse: false });
             const reason = typeof params["reason"] === "string" ? params["reason"] : "";
             const summary = reason
               ? `${reason}${info.summary ? ` — ${info.summary}` : ""}`
@@ -5341,9 +5826,9 @@ export class ChatRuntimeManager {
           typeof params["delta"] === "string"
         ) {
           commitCodexNativeId();
-          const itemId = typeof params["itemId"] === "string" ? params["itemId"] : "codex-reason";
+          const itemId = typeof params["itemId"] === "string" ? params["itemId"] : undefined;
           this.upsertThought(state, assistantMessage, run.turnId, {
-            id: `codex-${itemId}`,
+            id: resolveCodexThoughtId(itemId),
             delta: params["delta"],
           });
           return;
@@ -5354,6 +5839,7 @@ export class ChatRuntimeManager {
           return;
         }
         if (method === "item/agentMessage/delta" && typeof params["delta"] === "string") {
+          finishCodexThoughts();
           commitCodexNativeId();
           const needsBreak = sawToolSinceLastText && assistantMessage.text.trim().length > 0;
           sawToolSinceLastText = false;
@@ -5378,7 +5864,7 @@ export class ChatRuntimeManager {
             if (!run.compact) this.recordUsage(state, run, undefined);
           }
           if (item["type"] === "reasoning") {
-            const rawId = typeof item["id"] === "string" ? item["id"] : "codex-reason";
+            const rawId = typeof item["id"] === "string" ? item["id"] : undefined;
             const summaryParts = Array.isArray(item["summary"])
               ? item["summary"]
                   .map((s) => (typeof s === "string" ? s : isRecord(s) && typeof s["text"] === "string" ? s["text"] : ""))
@@ -5388,11 +5874,15 @@ export class ChatRuntimeManager {
                 ? item["text"]
                 : "";
             if (summaryParts || method === "item/completed") {
+              const id = resolveCodexThoughtId(rawId);
               this.upsertThought(state, assistantMessage, run.turnId, {
-                id: `codex-${rawId}`,
+                id,
                 ...(summaryParts ? { text: summaryParts } : {}),
                 done: method === "item/completed",
               });
+              if (method === "item/completed" && !rawId?.trim()) {
+                activeFallbackThoughtId = null;
+              }
             }
             return;
           }
@@ -5405,6 +5895,7 @@ export class ChatRuntimeManager {
           if (steered && item["type"] === "userMessage") sawToolSinceLastText = true;
           if (!CODEX_TOOL_ITEM_TYPES.has(item["type"])) return;
 
+          if (method === "item/started") finishCodexThoughts();
           commitCodexNativeId();
           const rawId = typeof item["id"] === "string" ? item["id"] : `codex-${randomUUID()}`;
           const id = resolveCodexToolId(rawId);
@@ -5626,6 +6117,7 @@ export class ChatRuntimeManager {
         run.anchor = { messageId: "msg-" + run.turnId.slice(5), start: activeTurnId, end: activeTurnId };
       }
     } finally {
+      finishCodexThoughts();
       endSteering();
       // Codex may still be answering a steer sent just before the turn ended.
       if (steering.size > 0 && !run.cancelled && !closedError) {
@@ -5750,6 +6242,32 @@ export class ChatRuntimeManager {
       attemptToolIdMap.set(rawId, next);
       return next;
     };
+    const attemptExecThoughtIdMap = new Map<string, string>();
+    let execThoughtSeq = assistantMessage.thoughts?.length ?? 0;
+    let activeFallbackExecThoughtId: string | null = null;
+    const resolveExecThoughtId = (rawId?: string): string => {
+      if (rawId?.trim()) {
+        const key = `codex-${rawId.trim()}`;
+        const mapped = attemptExecThoughtIdMap.get(key);
+        if (mapped) return mapped;
+        const collides = assistantMessage.thoughts?.some((t) => t.id === key);
+        const next = collides ? `${key}#${attemptToolNonce}` : key;
+        attemptExecThoughtIdMap.set(key, next);
+        return next;
+      }
+      if (!activeFallbackExecThoughtId) {
+        activeFallbackExecThoughtId = `codex-exec-reason-${++execThoughtSeq}#${attemptToolNonce}`;
+      }
+      return activeFallbackExecThoughtId;
+    };
+    const finishExecThoughts = (): void => {
+      activeFallbackExecThoughtId = null;
+      for (const thought of assistantMessage.thoughts ?? []) {
+        if (!thought.done) {
+          this.upsertThought(state, assistantMessage, run.turnId, { id: thought.id, done: true });
+        }
+      }
+    };
     let candidateThreadId: string | null = null;
     let execNativePersisted = false;
     const commitExecNativeId = () => {
@@ -5829,21 +6347,26 @@ export class ChatRuntimeManager {
             const itemType = typeof item["type"] === "string" ? item["type"] : "";
             if (
               itemType === "reasoning" &&
-              typeof item["text"] === "string" &&
-              item["text"].trim()
+              (typeof item["text"] === "string" && item["text"].trim() || msg["type"] === "item.completed")
             ) {
               commitExecNativeId();
-              const rawId = typeof item["id"] === "string" ? item["id"] : `codex-exec-reason`;
+              const rawId = typeof item["id"] === "string" ? item["id"] : undefined;
+              const id = resolveExecThoughtId(rawId);
+              const text = typeof item["text"] === "string" && item["text"].trim() ? item["text"] : undefined;
               this.upsertThought(state, assistantMessage, run.turnId, {
-                id: `codex-${rawId}`,
-                text: item["text"],
+                id,
+                ...(text ? { text } : {}),
                 done: msg["type"] === "item.completed",
               });
+              if (msg["type"] === "item.completed" && !rawId?.trim()) {
+                activeFallbackExecThoughtId = null;
+              }
             } else if (
               msg["type"] === "item.completed" &&
               itemType === "agent_message" &&
               typeof item["text"] === "string"
             ) {
+              finishExecThoughts();
               commitExecNativeId();
               this.appendDelta(state, assistantMessage, run.turnId, item["text"]);
             } else if (
@@ -5851,6 +6374,7 @@ export class ChatRuntimeManager {
               itemType === "file_change" ||
               itemType === "mcp_tool_call"
             ) {
+              if (msg["type"] === "item.started") finishExecThoughts();
               commitExecNativeId();
               const rawId =
                 typeof item["id"] === "string" ? item["id"] : `codex-exec-${randomUUID()}`;
@@ -5915,6 +6439,7 @@ export class ChatRuntimeManager {
         drain.unref();
       });
     }).finally(async () => {
+      finishExecThoughts();
       await terminateProcessGroup(child, 300);
       if (run.child === child) {
         run.child = undefined;
@@ -5991,7 +6516,7 @@ export class ChatRuntimeManager {
           approve: async (toolName, rawInput, requirement) => {
             let args: unknown = rawInput;
             try { args = JSON.parse(rawInput); } catch { /* MSP allows non-JSON arguments. */ }
-            const info = summarizeInput(args);
+            const info = summarizeInput(args, { allowProse: false });
             const decision = await this.requestPermissionFromUser(state, run.turnId, input.mode, {
               toolName, summary: info.summary || toolName, command: info.command, filePath: info.filePath,
               input: info.formatted, rawInput: { rawInput, requirement },
@@ -6298,6 +6823,7 @@ export class ChatRuntimeManager {
       pendingRpc.set(followedRun.rpc, { resolve, reject });
     });
     const withdrawals = new Map<unknown, AbortController>();
+    const acpToolRawInputs = new Map<string, unknown>();
     let remoteRun: Promise<unknown> | undefined;
     let remoteStop: Promise<void> | undefined;
     const threadLink = () => (thread.url ? `: ${thread.url}` : ".");
@@ -6404,6 +6930,12 @@ export class ChatRuntimeManager {
           const known = detailsElsewhere
             ? assistantMessage.toolCalls.find((t) => t.id === toolCall["toolCallId"])
             : undefined;
+          const knownRawInput =
+            detailsElsewhere && typeof toolCall["toolCallId"] === "string"
+              ? acpToolRawInputs.get(toolCall["toolCallId"])
+              : undefined;
+          const knownInfo =
+            knownRawInput !== undefined ? summarizeInput(knownRawInput, { allowProse: false }) : undefined;
           const toolName =
             typeof toolCall["title"] === "string"
               ? toolCall["title"]
@@ -6411,7 +6943,7 @@ export class ChatRuntimeManager {
                 ? toolCall["kind"]
                 : (known?.name ?? "Tool");
           const optionsList = Array.isArray(params["options"]) ? params["options"] : [];
-          const info = summarizeInput(preview(toolCall["rawInput"] ?? toolCall));
+          const info = summarizeInput(preview(toolCall["rawInput"] ?? toolCall), { allowProse: false });
           // Preserve the original arguments for the private grant key. Only the preview is masked.
           // The daemon applies the access mode to its own tools.
           const isOwnTool =
@@ -6423,10 +6955,10 @@ export class ChatRuntimeManager {
             ? Promise.resolve("allow_once")
             : this.requestPermissionFromUser(state, run.turnId, input.mode, {
                 toolName: clean(toolName),
-                summary: clean(known?.summary || info.summary || `Approve ${toolName}`),
-                command: info.command && clean(info.command),
-                filePath: info.filePath && clean(info.filePath),
-                cwd: info.cwd && clean(info.cwd),
+                summary: clean(knownInfo?.summary || info.summary || `Approve ${toolName}`),
+                command: (knownInfo?.command ?? info.command) && clean((knownInfo?.command ?? info.command)!),
+                filePath: (knownInfo?.filePath ?? info.filePath) && clean((knownInfo?.filePath ?? info.filePath)!),
+                cwd: (knownInfo?.cwd ?? info.cwd) && clean((knownInfo?.cwd ?? info.cwd)!),
                 input: clean(known?.input ?? info.formatted ?? ""),
                 // Call IDs can repeat across turns, so without the input a grant covers one turn.
                 rawInput: detailsElsewhere
@@ -6586,6 +7118,7 @@ export class ChatRuntimeManager {
                     : "running";
             const display = preview(update) as Record<string, unknown>;
             const hasRawInput = display["rawInput"] !== undefined && display["rawInput"] !== null;
+            if (hasRawInput) acpToolRawInputs.set(id, display["rawInput"]);
             const info = hasRawInput ? summarizeInput(display["rawInput"]) : undefined;
             // OpenCode puts the text into `content` and only details such as the exit code into `rawOutput`.
             const openCodeOutput = provider === OPENCODE_ID ? extractAcpContentText(display["content"]) : undefined;
@@ -7041,6 +7574,7 @@ export class ChatRuntimeManager {
       const refused = execOpts.quotaGate?.take();
       if (refused) throw new AgyQuotaError(refused);
     } finally {
+      finishAcpThought();
       run.steer = undefined;
       await terminateProcessGroup(child, 300);
       if (run.child === child) {

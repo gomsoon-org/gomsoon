@@ -136,41 +136,103 @@ export function conversation(messages: readonly ChatMessage[]) {
 export function inferToolKind(call: Pick<ChatToolCall, "name" | "kind">): ChatToolKind {
   if (call.kind) return call.kind;
   const n = call.name.trim().toLowerCase();
-  if (/^(commandexecution|bash|shell|exec_command|run_command|terminal)$/.test(n)) return "command";
-  if (/^(read|read_file|view_file|view_file_outline|view_code_item|read_resource)$/.test(n)) return "read";
-  if (/^(edit|write|filechange|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|notebookedit)$/.test(n)) {
+  if (/^(commandexecution|command_execution|bash|shell|exec_command|run_command|terminal)$/.test(n)) return "command";
+  if (/^(read|read_file|view_file|view_file_outline|view_code_item|read_resource|list_dir|find_by_name|ls)$/.test(n)) return "read";
+  if (/^(edit|edit_file|write|write_file|write_to_file|multi_edit|replace_file_content|multi_replace_file_content|filechange|file_change|notebookedit|apply_patch)$/.test(n)) {
     return "edit";
   }
-  if (/search|grep|glob|find_by_name|list_dir/.test(n)) return "search";
-  if (/^(agent|task|invoke_subagent|subagent)$/.test(n)) return "subagent";
-  if (/^(todowrite|update_steps|update_plan|plan)$/.test(n)) return "plan";
+  if (/search|grep|glob|websearch|web_search|webfetch|web_fetch|fetch/.test(n)) return "search";
+  if (/^(agent|task|invoke_subagent|subagent|swarm|run_workflow)$/.test(n)) return "subagent";
+  if (/^(update_steps|todowrite|todo_write|taskcreate|task_create|taskupdate|task_update|plan|update_plan)$/.test(n)) return "plan";
   return "other";
 }
 
-const KIND_WORK_LABEL: Record<ChatToolKind, string> = {
-  command: "command",
-  read: "file read",
-  edit: "edit",
-  search: "search",
-  subagent: "subagent",
-  plan: "plan",
-  other: "tool call",
-};
+function shortTarget(raw: string, max = 64): string {
+  const oneLine = raw.replace(/\s+/g, " ").trim();
+  if (!oneLine) return "";
+  if (oneLine.length <= max) return oneLine;
+  return `${oneLine.slice(0, max - 1)}…`;
+}
+
+function shortPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1]! : trimmed;
+}
+
+export function activeActionLabel(call: ChatToolCall): string {
+  const kind = inferToolKind(call);
+  const rawSummary = call.summary.trim();
+  const summary = rawSummary.startsWith("{") || rawSummary.startsWith("[") ? "" : rawSummary;
+  if (kind === "command") return summary ? `Running ${shortTarget(summary)}` : "Running command";
+  if (kind === "read") return summary ? `Reading ${shortPath(summary)}` : "Reading file";
+  if (kind === "edit") return summary ? `Editing ${shortPath(summary)}` : "Editing file";
+  if (kind === "search") return summary ? `Searching ${shortTarget(summary, 48)}` : "Searching";
+  if (kind === "subagent") return summary ? `Running subagent: ${shortTarget(summary, 48)}` : "Running subagent";
+  if (kind === "plan") return "Updating plan";
+  return summary ? `Running ${shortTarget(summary)}` : `Running ${call.name}`;
+}
+
+export function formatElapsed(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return "<1s";
+  const totalSec = Math.floor(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m`;
+  return `${mins}m ${String(secs).padStart(2, "0")}s`;
+}
 
 export function workLabel(calls: ChatToolCall[], notes: number) {
   const active = calls.findLast(c => c.status === "running" || c.status === "pending");
   const failed = calls.filter(c => c.status === "error").length;
-  const label = (call: ChatToolCall) => KIND_WORK_LABEL[inferToolKind(call)];
-  const counts = new Map<string, number>();
+  const readFiles = new Set<string>();
+  const editFiles = new Set<string>();
+  let readFallback = 0;
+  let editFallback = 0;
+  let commands = 0;
+  let searches = 0;
+  let subagents = 0;
+  let others = 0;
+
   for (const c of calls) {
-    const name = label(c);
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+    const kind = inferToolKind(c);
+    if (kind === "plan") continue;
+    const key = c.summary.trim();
+    if (kind === "read") {
+      if (key) readFiles.add(key);
+      else readFallback++;
+    } else if (kind === "edit") {
+      if (key) editFiles.add(key);
+      else editFallback++;
+    } else if (kind === "command") {
+      commands++;
+    } else if (kind === "search") {
+      searches++;
+    } else if (kind === "subagent") {
+      subagents++;
+    } else {
+      others++;
+    }
   }
-  if (notes) counts.set("update", notes);
-  const summary = [...counts].map(([name, count]) => {
-    const suffix = count === 1 ? "" : name === "search" ? "es" : "s";
-    return count + " " + name + suffix;
-  });
-  const text = active ? "Running " + label(active) : summary.join(" · ");
-  return { failed, text };
+
+  const parts: string[] = [];
+  const reads = readFiles.size + readFallback;
+  const edits = editFiles.size + editFallback;
+  if (reads > 0) parts.push(`read ${reads} ${reads === 1 ? "file" : "files"}`);
+  if (edits > 0) parts.push(`edited ${edits} ${edits === 1 ? "file" : "files"}`);
+  if (commands > 0) parts.push(`ran ${commands} ${commands === 1 ? "command" : "commands"}`);
+  if (searches > 0) parts.push(`${searches} ${searches === 1 ? "search" : "searches"}`);
+  if (subagents > 0) parts.push(`${subagents} ${subagents === 1 ? "subagent" : "subagents"}`);
+  if (others > 0) parts.push(`${others} ${others === 1 ? "tool call" : "tool calls"}`);
+  if (notes > 0 && parts.length === 0) parts.push(`${notes} ${notes === 1 ? "update" : "updates"}`);
+
+  const summary = parts.length > 0
+    ? parts[0]!.charAt(0).toUpperCase() + parts[0]!.slice(1) + (parts.length > 1 ? `, ${parts.slice(1).join(", ")}` : "")
+    : "";
+  const text = active ? activeActionLabel(active) : summary;
+  return { failed, text, summary };
 }
