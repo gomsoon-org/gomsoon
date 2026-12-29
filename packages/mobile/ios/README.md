@@ -115,3 +115,20 @@ The relay reads an optional JSON file at `GOMSOON_RELAY_APNS_CREDENTIALS_FILE`
 (Compose mounts `secrets/apns.json`) with string fields `keyId`, `teamId`
 and `privateKey` (PEM). Keep it outside version control. Without it Apple
 delivery is unavailable. Validate locked-device delivery separately in #245.
+
+## Reconcile notifications across phones
+
+A foreground banner and a tap each need a live check with the paired Mac.
+The phone snapshots delivered notifications before reading its own active IDs
+from the Mac. It removes stale and duplicate copies on foreground or reconnect.
+Opening an active ID claims it across phones without approving a request.
+An older Mac without active IDs cannot validate a tap. Update the Mac first.
+
+Run `pnpm --filter @gomsoon/daemon exec vitest run src/notifications` and
+`pnpm --filter @gomsoon/web exec vitest run src/notifications/phone.test.ts`.
+For the simulator check, pair two separate installs to an isolated daemon.
+With synthetic registrations enable completion alerts on just one phone.
+Reconnect both and compare their choices. Resolve a request while one is
+offline and replay the old alert. It must not navigate after reconnect or
+after pairing again. A generic system alert may remain while suspended
+until the next foreground reconciliation. Live APNs delivery is tracked in #245.

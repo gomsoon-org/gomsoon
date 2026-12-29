@@ -16,6 +16,7 @@ import {
 
 function start(): PhoneNotifications {
   const phone = createPhoneNotifications({
+    ios: Capacitor.getPlatform() === "ios",
     plugin: registerPlugin<PhonePlugin>("Push"),
     request: requestPhoneNotifications,
     storage: window.localStorage,

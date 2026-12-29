@@ -15,6 +15,7 @@ const two = { deviceId: "dev-2", hostName: "Laptop" };
 
 function setup(
   options: {
+    ios?: boolean;
     available?: boolean;
     permission?: "granted" | "prompt" | "denied";
     /** What Android answers when asked. */
@@ -24,14 +25,18 @@ function setup(
   } = {},
 ) {
   const calls: string[] = [];
+  const removed: string[] = [];
   const phone = {
+    delivered: [] as { deliveredId: string; notificationId: string }[],
     available: options.available ?? true,
     permission: options.permission ?? "prompt",
     token: "token-1",
   };
   const listeners = new Map<string, (event: never) => void>();
   const plugin: PhonePlugin = {
-    status: async () => ({ available: phone.available, permission: phone.permission }),
+    present: async ({ allow, deferred }) => void calls.push("present " + (deferred ? "silent" : allow)),
+    removeDelivered: async ({ ids }) => void removed.push(...ids),
+    status: async () => ({ delivered: phone.delivered, available: phone.available, permission: phone.permission }),
     requestPermission: async () => {
       calls.push("ask");
       if (phone.permission === "prompt") phone.permission = options.answer ?? "granted";
@@ -46,7 +51,7 @@ function setup(
     openSettings: async () => void calls.push("settings"),
     addListener: async (name, listener) => void listeners.set(name, listener as never),
   };
-  const mac = { preferences: { ...OFF, ...options.preferences }, fails: null as Error | null };
+  const mac = { activeIds: ["n1", "n2"], preferences: { ...OFF, ...options.preferences }, fails: null as Error | null };
   const request = vi.fn(async (method: string, path: string, body?: unknown): Promise<unknown> => {
     calls.push(`${method} ${path}`);
     if (mac.fails) throw mac.fails;
@@ -54,13 +59,20 @@ function setup(
     if (method === "PUT") mac.preferences = { ...mac.preferences, enabled: true };
     if (method === "DELETE") mac.preferences = { ...mac.preferences, enabled: false };
     if (method === "PATCH") mac.preferences = { ...mac.preferences, ...(body as object) };
-    return { preferences: mac.preferences };
+    if (path === "/api/push/open") {
+      const { id } = body as { id: string };
+      const opened = mac.activeIds.includes(id);
+      mac.activeIds = mac.activeIds.filter((entry) => entry !== id);
+      return { opened };
+    }
+    return { preferences: mac.preferences, activeIds: [...mac.activeIds] };
   });
   const stored = new Map<string, string>(
     options.offered ? [["gomsoon.pushOffered.v1", options.offered]] : [],
   );
   const opened: unknown[] = [];
   const notifications = createPhoneNotifications({
+    ios: options.ios,
     plugin,
     request,
     storage: {
@@ -70,7 +82,7 @@ function setup(
     open: (target) => opened.push(target),
   });
   const emit = (name: string, event: unknown) => listeners.get(name)!(event as never);
-  return { notifications, calls, phone, mac, request, stored, opened, emit };
+  return { removed, notifications, calls, phone, mac, request, stored, opened, emit };
 }
 
 describe("turning notifications on after pairing", () => {
@@ -254,15 +266,98 @@ describe("a phone with notifications on", () => {
 
 it("defers a cold iPhone tap until the paired Mac answers and drops other pairings", async () => {
   const h = setup({ preferences: { enabled: true }, permission: "granted" });
-  const tap = { type: "chat", id: "chat-1", deviceId: one.deviceId };
+  const tap = { notificationId: "n1", type: "chat", id: "chat-1", deviceId: one.deviceId };
   h.emit("open", tap);
   expect(h.opened).toEqual([]);
   await h.notifications.connected(one);
   expect(h.opened).toEqual([{ type: "chat", chatId: "chat-1" }]);
-  h.emit("open", { ...tap, id: "chat-2" });
+  h.emit("open", { ...tap, id: "chat-2", notificationId: "n2" });
+  await vi.waitFor(() => expect(h.opened).toHaveLength(2));
   expect(h.opened).toHaveLength(2);
   await h.notifications.connected(two);
   h.emit("open", tap);
   expect(h.opened).toHaveLength(2);
-  expect(h.request.mock.calls.every(([, path]) => path === "/api/push")).toBe(true);
+  expect(h.request.mock.calls.every(([, path]) => path === "/api/push" || path === "/api/push/open")).toBe(true);
+});
+
+it("checks delayed iPhone taps against the Mac and reconciles duplicate delivered alerts", async () => {
+  const h = setup({ preferences: { enabled: true }, permission: "granted" });
+  h.phone.delivered = [
+    { deliveredId: "first", notificationId: "live" }, { deliveredId: "copy", notificationId: "live" },
+    { deliveredId: "old", notificationId: "resolved" },
+  ];
+  h.mac.activeIds = ["live"];
+  await h.notifications.connected(one);
+  expect(h.removed).toEqual(["copy", "old"]);
+  const tap = { type: "schedule", id: "job", deviceId: one.deviceId };
+  h.emit("open", { ...tap, notificationId: "resolved" });
+  await h.notifications.refresh();
+  expect(h.opened).toEqual([]);
+  h.notifications.disconnected();
+  h.emit("open", { ...tap, notificationId: "live" });
+  expect(h.opened).toEqual([]);
+  await h.notifications.connected(one);
+  h.emit("open", { ...tap, notificationId: "live" });
+  await h.notifications.refresh();
+  expect(h.opened).toEqual([{ type: "schedule", scheduleId: "job" }]);
+});
+
+it("drops a queued change when the phone pairs again and refuses an old tap after denial", async () => {
+  const h = setup({ preferences: { enabled: true }, permission: "granted" });
+  await h.notifications.connected(one);
+  const change = h.notifications.choose("finished", true);
+  await h.notifications.connected(two);
+  await change;
+  expect(h.mac.preferences.finished).toBe(false);
+  h.phone.permission = "denied";
+  h.emit("open", { type: "chat", id: "hidden", deviceId: two.deviceId, notificationId: "live" });
+  await h.notifications.refresh();
+  expect(h.opened).toEqual([]);
+});
+
+it("allows only current iPhone banners and fails closed when validation goes offline", async () => {
+  const h = setup({ ios: true, preferences: { enabled: true }, permission: "granted" });
+  await h.notifications.connected(one);
+  const notice = { deviceId: one.deviceId, notificationId: "n1", validationId: "banner" };
+  h.emit("validate", notice);
+  await vi.waitFor(() => expect(h.calls.at(-1)).toBe("present true"));
+  h.emit("validate", { ...notice, notificationId: "resolved" });
+  await vi.waitFor(() => expect(h.calls.at(-1)).toBe("present false"));
+  h.mac.fails = new Error("offline");
+  h.emit("validate", notice);
+  await vi.waitFor(() => expect(h.calls.at(-1)).toBe("present silent"));
+  h.emit("open", { type: "chat", id: "missing-pairing" });
+  expect(h.opened).toEqual([]);
+});
+
+it("cannot open the old chat if pairing changes during a tap", async () => {
+  const h = setup({ ios: true, preferences: { enabled: true }, permission: "granted" });
+  await h.notifications.connected(one);
+  let resolve!: (value: { opened: boolean }) => void;
+  const reply = new Promise<{ opened: boolean }>((done) => { resolve = done; });
+  h.request.mockResolvedValueOnce({ preferences: h.mac.preferences, activeIds: ["n1"] })
+    .mockReturnValueOnce(reply);
+  h.emit("open", { type: "chat", id: "old", deviceId: one.deviceId, notificationId: "n1" });
+  await vi.waitFor(() => expect(h.request.mock.calls.at(-1)?.[1]).toBe("/api/push/open"));
+  const next = h.notifications.connected(two);
+  resolve({ opened: true });
+  await next;
+  expect(h.opened).toEqual([]);
+});
+
+it("retries the same tap after a lost claim reply, even if the alert is no longer listed", async () => {
+  const h = setup({ ios: true, preferences: { enabled: true }, permission: "granted" });
+  await h.notifications.connected(one);
+  h.request.mockResolvedValueOnce({ preferences: h.mac.preferences, activeIds: ["n1"] })
+    .mockRejectedValueOnce(new Error("lost reply"));
+  h.emit("open", { type: "chat", id: "chat", deviceId: one.deviceId, notificationId: "n1" });
+  await vi.waitFor(() => expect(h.notifications.state().error).toBe("lost reply"));
+  h.notifications.disconnected();
+  h.request.mockResolvedValueOnce({ preferences: h.mac.preferences, activeIds: [] })
+    .mockResolvedValueOnce({ opened: true });
+  await h.notifications.connected(one);
+  expect(h.opened).toEqual([{ type: "chat", chatId: "chat" }]);
+  const claims = h.request.mock.calls.filter(([, path]) => path === "/api/push/open");
+  expect(claims).toHaveLength(2);
+  expect(claims[0]?.[2]).toEqual(claims[1]?.[2]);
 });
