@@ -3,7 +3,7 @@ import { Sheet } from "./Sheet";
 import { TeamChat } from "./TeamChat";
 import { Changes } from "./Changes";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { WorkspaceRecord } from "@gomsoon/protocol";
+import type { TeamApprovalTarget, WorkspaceRecord } from "@gomsoon/protocol";
 import { Connection, JoinPanel } from "./JoinPanel";
 import { MemberAccess, MemberPanel } from "./MemberPanel";
 import {
@@ -268,7 +268,7 @@ interface TeamParts {
   panel?: ReactNode;
 }
 
-export function useTeam(projects: Project[], selected: Project | null, enabled: boolean): TeamParts {
+export function useTeam(projects: Project[], selected: Project | null, enabled: boolean, approval?: TeamApprovalTarget): TeamParts {
   const [statusError, setStatusError] = useState(false);
   const [lateNotice, setLateNotice] = useState("");
   const [status, setStatus] = useState<TeamStatus | null>(null);
@@ -295,6 +295,14 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
     setRoom(undefined);
     setView(undefined);
   }, []);
+  const reviewed = useRef<TeamApprovalTarget | undefined>(undefined);
+  useEffect(() => {
+    if (!enabled || !approval || reviewed.current === approval) return;
+    reviewed.current = approval;
+    setRoom(undefined);
+    setView({ kind: "owner", share: approval.share });
+    refresh();
+  }, [enabled, approval]);
   const ownerId = room?.owner ? room.share : view?.kind === "owner" ? view.share : undefined;
   const enter = (share: string, owner: boolean) => {
     setRoom({ share, owner });
@@ -654,6 +662,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
           <MemberPanel
             key={share}
             share={share}
+            approval={approval?.share === share ? approval : undefined}
             claims={claims[share] ?? []}
             origins={origins[share] ?? []}
             preview={previews[share]}

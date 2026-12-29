@@ -510,3 +510,71 @@ describe("a phone whose pairing is revoked", () => {
     expect(phones.registered()).toBe(false);
   });
 });
+
+describe("changes while a phone delivery is pending", () => {
+  it.each([503, 410])("uses a refreshed address after the old one returns %i", async (status) => {
+    const { phones, answers, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    answers.push(async () => {
+      await phones.register("dev-a", { ...phoneA, token: phoneB.token });
+      return status;
+    });
+    expect(await phones.send(failed)).toEqual({ sent: true });
+    expect(requests.map((r) => r.token)).toEqual([phoneA.token, phoneB.token]);
+    expect(requests[1]!.data).toEqual(requests[0]!.data);
+  });
+
+  it("never retries across a new device key", async () => {
+    const { phones, answers, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    answers.push(async () => {
+      await phones.register("dev-a", phoneB);
+      return 503;
+    });
+    expect(await phones.send(failed)).toMatchObject({ sent: false });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("stops retries and queued alerts when their category is disabled", async () => {
+    const { phones, answers, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    answers.push(async () => {
+      await phones.setPreferences("dev-a", { failed: false });
+      return 503;
+    });
+    await Promise.all([phones.send(failed), phones.send({ ...failed, id: "n-2" })]);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("can take back a seen alert again after the relay was unavailable", async () => {
+    const { phones, answers, requests } = await setup({ delays: [] });
+    await phones.register("dev-a", phoneA);
+    await phones.send(failed);
+    answers.push(503);
+    for (let i = 0; i < 3; i++) await phones.settle({ chatId: "chat-1" });
+    expect(requests.filter((r) => r.quiet)).toHaveLength(2);
+  });
+});
+
+it("tries the replacement even when the last attempt lost its address", async () => {
+  const { phones, answers, requests } = await setup({ delays: [] });
+  await phones.register("dev-a", phoneA);
+  answers.push(async () => {
+    await phones.register("dev-a", { ...phoneA, token: phoneB.token });
+    return 410;
+  });
+  expect(await phones.send(failed)).toEqual({ sent: true });
+  expect(requests.map((r) => r.token)).toEqual([phoneA.token, phoneB.token]);
+});
+
+it("can dismiss an uncertain first attempt after the category is disabled", async () => {
+  const { phones, answers, requests } = await setup();
+  await phones.register("dev-a", phoneA);
+  answers.push(async () => {
+    await phones.setPreferences("dev-a", { failed: false });
+    throw new Error("lost response");
+  });
+  await phones.send(failed);
+  await phones.settle({ id: failed.id });
+  expect(requests[1]?.quiet).toBe(true);
+});

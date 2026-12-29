@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { dirname, join, resolve } from "node:path";
-import type { Actor, TeamEvent, TeamResponse, TeamTyping } from "@gomsoon/protocol";
+import type { Actor, TeamApprovalTarget, TeamEvent, TeamResponse, TeamTyping } from "@gomsoon/protocol";
 import type { LoginItemHost } from "./login-item.js";
 import type { Notification, NotificationDelivery, NotificationSender } from "./notifications/types.js";
 import type { OwnerDesk } from "./team/commands.js";
@@ -40,13 +40,14 @@ export interface DesktopBridgeHost {
   userIsHere: () => boolean;
   loginItem: LoginItemHost;
   sharedUpdate(update: SharedUpdate): void;
-  sharedNotify(title: string, body: string): void;
+  sharedNotify(title: string, body: string, target?: TeamApprovalTarget): void;
   /** Internal wiring used by startDesktopBridge. */
   _attach(
     sendReq: ((method: string, params?: unknown) => Promise<unknown>) | undefined,
     sendEvent?: (event: string, data: unknown) => void,
   ): void;
   _setUserActive(active: boolean): void;
+  _opened(id: string): void;
 }
 
 export interface BridgeableDaemon {
@@ -68,7 +69,7 @@ export interface DesktopBridgeServer {
 }
 
 export interface DesktopBridgeClientHandlers {
-  sendNotification?: (notification: Notification) => Promise<NotificationDelivery>;
+  sendNotification?: (notification: Notification, opened: () => void) => Promise<NotificationDelivery>;
   readLoginItem?: () => LoginItemReading | undefined | Promise<LoginItemReading | undefined>;
   writeLoginItem?: (openAtLogin: boolean) => LoginItemReading | undefined | Promise<LoginItemReading | undefined>;
 }
@@ -93,7 +94,7 @@ export interface DesktopBridgeClient {
     wake(): void;
     openLink(url: string): void;
     onUpdate(listener: (update: SharedUpdate) => void): () => void;
-    onNotify(listener: (title: string, body: string) => void): () => void;
+    onNotify(listener: (title: string, body: string, target?: TeamApprovalTarget) => void): () => void;
   };
   team: {
     serve(actor: Actor, channel: Frames): () => void;
@@ -266,10 +267,16 @@ export function createDesktopBridgeHost(): DesktopBridgeHost {
   let sendEvent: ((event: string, data: unknown) => void) | undefined;
   let userActive = false;
 
+  // Match the desktop retention limit. Only callbacks stay here, never notification bodies.
+  const clicks = new Map<string, () => void>();
   const notificationSender: NotificationSender = {
-    async send(notification: Notification): Promise<NotificationDelivery> {
+    async send(notification, opened): Promise<NotificationDelivery> {
       if (!sendReq) return { sent: false, reason: "desktop_disconnected" };
       try {
+        if (opened) {
+          clicks.set(notification.id, opened);
+          if (clicks.size > 100) clicks.delete(clicks.keys().next().value!);
+        }
         const res = (await sendReq("desktop.notification.send", notification)) as NotificationDelivery | undefined;
         return res && typeof res.sent === "boolean" ? res : { sent: false, reason: "desktop_unavailable" };
       } catch {
@@ -300,11 +307,17 @@ export function createDesktopBridgeHost(): DesktopBridgeHost {
     userIsHere: () => !!sendReq && userActive,
     loginItem,
     sharedUpdate: (update) => sendEvent?.("shared.update", update),
-    sharedNotify: (title, body) => sendEvent?.("shared.notify", { title, body }),
+    sharedNotify: (title, body, target) => sendEvent?.("shared.notify", { title, body, target }),
     _attach(next, events) {
+      clicks.clear();
       sendReq = next;
       sendEvent = events;
       if (!next) userActive = false;
+    },
+    _opened(id) {
+      const opened = clicks.get(id);
+      clicks.delete(id);
+      opened?.();
     },
     _setUserActive(active: boolean) {
       userActive = active;
@@ -361,6 +374,9 @@ export async function startDesktopBridge(options: {
       async (method, params) => {
         const p = (params ?? {}) as Record<string, unknown>;
         switch (method) {
+          case "desktop.notification.opened":
+            if (typeof p["id"] === "string") host._opened(p["id"]);
+            return { ok: true };
           case "daemon.info":
             return info;
           case "daemon.shutdown":
@@ -545,7 +561,7 @@ export async function connectDesktopBridge(
 
   const closeListeners = new Set<() => void>();
   const updateListeners = new Set<(update: SharedUpdate) => void>();
-  const notifyListeners = new Set<(title: string, body: string) => void>();
+  const notifyListeners = new Set<(title: string, body: string, target?: TeamApprovalTarget) => void>();
   const destinationListeners = new Set<(share: string, message: TeamResponse) => void>();
   const ownerListeners = new Map<string, (message: TeamEvent | TeamTyping | TeamResponse) => void>();
   const serveChannels = new Map<string, Frames>();
@@ -555,8 +571,12 @@ export async function connectDesktopBridge(
     async (method, params) => {
       const p = (params ?? {}) as Record<string, unknown>;
       switch (method) {
-        case "desktop.notification.send":
-          return handlers.sendNotification ? handlers.sendNotification(params as Notification) : { sent: false };
+        case "desktop.notification.send": {
+          const notification = params as Notification;
+          return handlers.sendNotification?.(notification, () => {
+            void peer.request("desktop.notification.opened", { id: notification.id }).catch(() => undefined);
+          }) ?? { sent: false };
+        }
         case "desktop.loginItem.read":
           return handlers.readLoginItem ? (await handlers.readLoginItem()) ?? null : null;
         case "desktop.loginItem.write":
@@ -570,7 +590,7 @@ export async function connectDesktopBridge(
       if (event === "shared.update") {
         for (const fn of [...updateListeners]) fn(data as SharedUpdate);
       } else if (event === "shared.notify") {
-        for (const fn of [...notifyListeners]) fn(String(d["title"]), String(d["body"]));
+        for (const fn of [...notifyListeners]) fn(String(d["title"]), String(d["body"]), d["target"] as TeamApprovalTarget | undefined);
       } else if (event === "team.owner.destination") {
         for (const fn of [...destinationListeners]) {
           fn(String(d["share"]), d["message"] as TeamResponse);

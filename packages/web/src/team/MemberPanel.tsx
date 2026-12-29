@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import type { TeamEvent } from "@gomsoon/protocol";
+import { useEffect, useCallback, useState } from "react";
+import type { TeamApprovalTarget, TeamEvent } from "@gomsoon/protocol";
 import { Code } from "./JoinPanel";
 import {
   call,
@@ -29,17 +29,19 @@ export function roster(events: TeamEvent[]) {
 }
 
 export function Claim({
+  focus,
   claim,
   decide,
   busy,
 }: {
+  focus?: (row: HTMLDivElement | null) => void;
   claim: Body<"claimant">;
   decide: (approve: boolean) => void;
   busy?: boolean;
 }) {
   const [verified, setVerified] = useState(false);
   return (
-    <div className="team-row">
+    <div className="team-row" ref={focus}>
       <b>
         <bdi>{claim.name}</bdi>
       </b>
@@ -66,6 +68,7 @@ export function Claim({
 }
 
 export function Destination({
+  focus,
   origin,
   requester,
   run,
@@ -73,6 +76,7 @@ export function Destination({
   busy,
   decide,
 }: {
+  focus?: (row: HTMLDivElement | null) => void;
   origin: string;
   requester: string;
   run: string;
@@ -81,7 +85,7 @@ export function Destination({
   decide: (allow: boolean) => void;
 }) {
   return (
-    <div className="team-row">
+    <div className="team-row" ref={focus}>
       <b>{origin}</b>
       <small>
         Requested by {requester} · Run {run}
@@ -136,6 +140,7 @@ async function loadAccess(share: string) {
 }
 
 export function MemberPanel({
+  approval,
   share,
   claims,
   origins,
@@ -148,6 +153,7 @@ export function MemberPanel({
   resolveOrigin,
 }: {
   share: string;
+  approval?: TeamApprovalTarget;
   claims: Body<"claimant">[];
   origins: Body<"origin">[];
   preview?: Preview;
@@ -158,6 +164,11 @@ export function MemberPanel({
   ended: () => void;
   resolveOrigin: (origin: string) => void;
 }) {
+  const focusRequest = useCallback((row: HTMLDivElement | null) => {
+    if (!row || !approval) return;
+    const frame = requestAnimationFrame(() => row.scrollIntoView({ block: "center" }));
+    return () => cancelAnimationFrame(frame);
+  }, [approval]);
   const [access, setAccess] = useState<Awaited<ReturnType<typeof loadAccess>>>();
   const [revision, setRevision] = useState(0);
   const [failure, setFailure] = useState("");
@@ -214,6 +225,8 @@ export function MemberPanel({
       {claims.map((c) => (
         <Claim
           key={JSON.stringify([c.invite, c.device, c.code])}
+          focus={approval && "device" in approval && approval.device === c.device &&
+            approval.invite === c.invite ? focusRequest : undefined}
           claim={c}
           busy={busy}
           decide={(approve) =>
@@ -394,6 +407,8 @@ export function MemberPanel({
               .map((o) => (
                 <Destination
                   key={o.origin}
+                  focus={approval && "origin" in approval && approval.origin === o.origin &&
+                    approval.run === o.run ? focusRequest : undefined}
                   origin={o.origin}
                   requester={access.people.find((p) => p.member === o.member)?.name ?? o.member}
                   run={o.run}

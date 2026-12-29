@@ -1,6 +1,7 @@
 import {
   TeamRequestSchema,
   TeamResponseSchema,
+  type TeamApprovalTarget,
   type TeamEvent,
   type TeamRequest,
   type TeamResponse,
@@ -34,6 +35,7 @@ export type Update =
   | { type: "invitation"; link: string | null };
 
 interface Bridge {
+  onReview?(listener: (target: TeamApprovalTarget) => void): () => void;
   call(input: unknown): Promise<{ ok: true; value: unknown } | { ok: false; code: string } | undefined>;
   onUpdate(listener: (update: Update) => void): () => void;
 }

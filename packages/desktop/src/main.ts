@@ -20,7 +20,8 @@ import { logToFile } from "./log-file.js";
 import { loginItemFor, startedAtLogin } from "./login-item.js";
 import { systemPermission } from "./notification-permission.js";
 import { notificationSound, serveNotificationSound, type NotificationSound } from "./notification-sound.js";
-import { macNotificationSender, targetFragment } from "./notifications.js";
+import type { TeamApprovalTarget } from "@gomsoon/protocol";
+import { notificationWindow, macNotificationSender, targetFragment } from "./notifications.js";
 import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
 import { createQuitLifecycle } from "./quit-lifecycle.js";
@@ -41,7 +42,20 @@ let stopIdleSync: (() => void) | undefined;
 let stopDaemonCloseWatch: (() => void) | undefined;
 let mainWindow: BrowserWindow | undefined;
 let pendingDeepLinkUrl: string | undefined;
-let pendingTargetFragment: string | undefined;
+let localWindow: BrowserWindow | undefined;
+let opening = Promise.resolve();
+const loading = new WeakMap<BrowserWindow, Promise<void>>();
+
+async function withinDeadline<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Window unavailable")), 10_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 /** A team link holds an invite secret: it goes to the team side only, never into the app's page. */
 let pendingTeamLink: string | undefined;
 let stopTeamListeners: (() => void) | undefined;
@@ -101,22 +115,45 @@ function notifications(): ReturnType<typeof macNotificationSender> {
   }));
 }
 
-/** Brings the app forward, on what the notification was about if it names something. */
-function openTarget(target: NotificationTarget | undefined): void {
-  const fragment = target && targetFragment(target);
-  app.focus({ steal: true });
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-    if (fragment) setWindowFragment(mainWindow, fragment);
-    return;
-  }
-  pendingTargetFragment = fragment;
-  if (daemonClient) void createMainWindow(daemonClient.port);
+function openTarget(target?: NotificationTarget, approval?: TeamApprovalTarget): void {
+  // Serialize taps so a slower first window load cannot replace a later selection.
+  opening = opening.then(async () => {
+    if (!daemonClient && startupPromise) await withinDeadline(startupPromise);
+    if (!daemonClient) return;
+    const port = daemonClient.port;
+    const origin = new URL(process.env["GOMSOON_WEB_DEV_URL"] || `http://127.0.0.1:${port}/`).origin;
+    const remote = async (win: BrowserWindow) => {
+      if (win.isDestroyed() || !win.webContents.getURL().startsWith(origin + "/")) return true;
+      return withinDeadline<boolean>(
+        win.webContents.executeJavaScript("Boolean(localStorage.getItem('gomsoon.remoteHost.v1'))"),
+      ).catch(() => true);
+    };
+    const local = async () => {
+      const existing = localWindow;
+      if (existing && !(await remote(existing))) return existing;
+      return withinDeadline(createAppWindow(port, "local"));
+    };
+    const fragment = target && targetFragment(target);
+    const choose = async () => {
+      const main = mainWindow ?? await withinDeadline(createAppWindow(port));
+      const ready = loading.get(main);
+      if (ready) await withinDeadline(ready);
+      return fragment || approval ? notificationWindow(main, remote, local) : main;
+    };
+    // A window may close or fail to load between the tap and delivery.
+    const window = await choose().catch(local);
+    if (window.isDestroyed() || !window.webContents.getURL().startsWith(origin + "/")) return;
+    app.focus({ steal: true });
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    if (approval) window.webContents.send("gomsoon:review", approval);
+    else if (fragment) setWindowFragment(window, fragment);
+  }).catch(() => console.warn("Could not open the notification target"));
 }
 
-async function createMainWindow(daemonPort: number): Promise<void> {
+async function createAppWindow(daemonPort: number, role: "primary" | "local" = "primary"): Promise<BrowserWindow> {
+  const local = role === "local";
   const window = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -124,15 +161,19 @@ async function createMainWindow(daemonPort: number): Promise<void> {
     minHeight: 600,
     title: "Gomsoon",
     webPreferences: {
+      // A separate in-memory partition cannot inherit or overwrite the remote pairing.
+      ...(local ? { partition: "notification-" + randomUUID() } : {}),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
       preload: join(currentDir, "preload.cjs"),
     },
   });
-  mainWindow = window;
+  if (local) localWindow = window;
+  else mainWindow = window;
   window.webContents.setWindowOpenHandler((details) => openOutside(details, (url) => shell.openExternal(url)));
   window.on("closed", () => {
+    if (localWindow === window) localWindow = undefined;
     if (mainWindow === window) mainWindow = undefined;
   });
 
@@ -162,18 +203,23 @@ async function createMainWindow(daemonPort: number): Promise<void> {
   });
   serveNotificationSound(window.webContents, origin, sound());
   serveDesktopSettings(window.webContents, origin, settings());
-  await window.loadURL(page);
+  const ready = window.loadURL(page);
+  loading.set(window, ready);
+  try {
+    await ready;
+  } catch (error) {
+    if (!window.isDestroyed()) window.destroy();
+    throw error;
+  } finally {
+    loading.delete(window);
+  }
 
-  if (pendingDeepLinkUrl) {
+  if (!local && pendingDeepLinkUrl) {
     const url = pendingDeepLinkUrl;
     pendingDeepLinkUrl = undefined;
     forwardDeepLinkToWindow(window, url);
   }
-  if (pendingTargetFragment) {
-    const fragment = pendingTargetFragment;
-    pendingTargetFragment = undefined;
-    setWindowFragment(window, fragment);
-  }
+  return window;
 }
 
 app.on("open-url", (event, url) => {
@@ -182,7 +228,7 @@ app.on("open-url", (event, url) => {
     if (daemonClient) daemonClient.shared.openLink(url);
     else pendingTeamLink = url;
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
-    else if (daemonClient) void createMainWindow(daemonClient.port);
+    else if (daemonClient) void createAppWindow(daemonClient.port);
     return;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -191,7 +237,7 @@ app.on("open-url", (event, url) => {
   } else {
     pendingDeepLinkUrl = url;
     if (daemonClient) {
-      void createMainWindow(daemonClient.port);
+      void createAppWindow(daemonClient.port);
     }
   }
 });
@@ -270,7 +316,7 @@ app.whenReady().then(async () => {
       teamStorage: safeStorage,
       signal: controller.signal,
       handlers: {
-        sendNotification: (notification) => notifications().send(notification),
+        sendNotification: (notification, opened) => notifications().send(notification, opened),
         readLoginItem: () => loginItem?.read(),
         writeLoginItem: (openAtLogin) => {
           if (!loginItem) return undefined;
@@ -350,17 +396,16 @@ app.whenReady().then(async () => {
       beforeInstall: () => quitLifecycle.prepareForUpdateInstall(),
     });
   }
-  // Started at login, the app only runs schedules until someone opens it or follows a link.
-  if (!startedAtLogin(app) || pendingDeepLinkUrl || pendingTargetFragment || pendingTeamLink) {
-    pendingTeamLink = undefined;
-    await createMainWindow(daemonClient.port);
-  }
-
   app.on("activate", () => {
     if (!mainWindow && daemonClient) {
-      void createMainWindow(daemonClient.port);
+      void createAppWindow(daemonClient.port);
     }
   });
+  // Started at login, the app only runs schedules until someone opens it or follows a link.
+  if (!startedAtLogin(app) || pendingDeepLinkUrl || pendingTeamLink) {
+    pendingTeamLink = undefined;
+    if (!mainWindow) await createAppWindow(daemonClient.port).catch(() => console.warn("Could not load the main window"));
+  }
 });
 
 app.on("window-all-closed", () => {
@@ -371,13 +416,16 @@ app.on("window-all-closed", () => {
 
 /** Only the app's own page is told: not another window, and nothing it was led to. */
 function tellPage(appOrigin: string, update: SharedUpdate): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const page = mainWindow.webContents;
-  if (page.getURL().startsWith(`${appOrigin}/`)) page.send("gomsoon:team-update", update);
+  for (const window of [mainWindow, localWindow]) {
+    if (!window || window.isDestroyed() || (window === localWindow && update.type === "invitation")) continue;
+    const page = window.webContents;
+    if (page.getURL().startsWith(`${appOrigin}/`)) page.send("gomsoon:team-update", update);
+  }
 }
 
-function notifyTeam(title: string, body: string): void {
-  void notifications().send({ id: randomUUID(), kind: "agent_message", title, body });
+function notifyTeam(title: string, body: string, target?: TeamApprovalTarget): void {
+  void notifications().send({ id: randomUUID(), kind: "agent_message", title, body }, undefined,
+    target ? () => openTarget(undefined, target) : undefined);
 }
 
 async function chooseSave(name: string): Promise<string | undefined> {

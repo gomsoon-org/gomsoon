@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { RunningDaemon } from "../index.js";
 import { openGuest } from "../team/guest.js";
 import { committed, TeamError } from "../team/journal.js";
-import { TeamRequestSchema, type TeamEvent, type TeamResponse, type TeamTyping } from "@gomsoon/protocol";
+import { TeamRequestSchema, type TeamApprovalTarget, type TeamEvent, type TeamResponse, type TeamTyping } from "@gomsoon/protocol";
 import { teamMember, writeWhole, type FileAction, type MemberUpdate } from "./member.js";
 import { startTeam, type TeamApp, type TeamAppOptions } from "./peer.js";
 
@@ -29,7 +29,7 @@ export type SharedReply = { ok: true; value: unknown } | { ok: false; code: stri
 export interface SharedOptions extends Pick<TeamAppOptions, "env" | "folder" | "vault" | "engine"> {
   daemon: RunningDaemon["team"];
   tell(update: SharedUpdate): void;
-  notify(title: string, body: string): void;
+  notify(title: string, body: string, target: TeamApprovalTarget): void;
   retryMs?: number;
 }
 
@@ -84,14 +84,18 @@ export function startShared(options: SharedOptions): Shared {
       const claim = JSON.stringify([share, body.invite, body.device]);
       if (announced.has(claim)) continue;
       announced.add(claim);
-      notify("Someone is waiting to join", `${body.name} asks to join a shared project.`);
+      notify("Someone is waiting to join", `${body.name} asks to join a shared project.`, {
+        share, invite: body.invite, device: body.device,
+      });
     }
   }
 
   // Heard from the daemon itself, so that the owner is told with no connection open.
   const stopHearing = daemon.owner.onDestination((share, message) => {
     if (message.type !== "origin") return;
-    notify("A shared run needs your approval", `A command in a shared project asks to reach ${message.body.origin}`);
+    notify("A shared run needs your approval", `A command in a shared project asks to reach ${message.body.origin}`, {
+      share, origin: message.body.origin, run: message.body.run,
+    });
     // An open connection of the owner's brings the page the same message.
     if (!owned.has(share)) tell({ type: "owner", share, message });
   });
