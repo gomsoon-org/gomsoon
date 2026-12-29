@@ -22,13 +22,16 @@
 
 ## Shared projects (experimental)
 
-The desktop app shows sharing controls when configured with a team signaling endpoint
-(`GOMSOON_TEAM_SIGNALING_URL`). The host Mac keeps the project and must stay online.
+Packaged desktop apps use `wss://relay.gomsoon.com/signal` for setup and
+`stun:relay.gomsoon.com:3478` for IPv4 address discovery. A custom
+`GOMSOON_TEAM_SIGNALING_URL` replaces these defaults. Configure discovery separately
+with `GOMSOON_TEAM_STUN_URLS` when using a custom endpoint. The host Mac keeps the project and must stay online.
 Signaling sets up a direct connection. If the two Macs cannot connect directly, the app
 does not relay project data through the signaling server.
 
 - Choose **Share…** in the workspace header. Review the files, chat history, command output and attachments before inviting someone you trust. The project includes its worktrees, including ones added later. Check the joining device and code before approving it.
 - Members can download permitted files. Only members granted AI access may start tasks on the host’s plan. Account order and automatic switching follow the host’s project settings. Shared runs use an isolated Linux environment. The current provider path is Codex. Live account and multi-provider support still need release verification.
+- A new share starts with readers. The owner can continue normal desktop chats in the approved folder. Readers see completed messages, attachments and command output. Granting AI access or running a shared task closes this personal execution path for the rest of the share, including after withdrawal. An earlier task may have changed files in the project.
 - Use **Team** to manage access and shared chats. Personal chat actions cannot move chats into or out of a shared folder or delete a shared chat. Review conflicting edits together before applying them. Changes made outside Gomsoon, including deletions, remain the host’s responsibility.
 - Ending sharing stops access. It cannot recall files already downloaded by a member.
 

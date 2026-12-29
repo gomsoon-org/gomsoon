@@ -104,6 +104,7 @@ export function startShared(options: SharedOptions): Shared {
   try {
     team = startTeam({
       env, folder, vault, engine,
+      hasShares: async () => (await daemon.owner.shares()).some(item => !item.ended),
       onMember: (actor, channel, ended) => {
         ended.addEventListener("abort", daemon.serve(actor, channel), { once: true });
       },

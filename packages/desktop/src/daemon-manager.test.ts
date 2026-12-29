@@ -131,3 +131,15 @@ it("keeps team hosting unlocked across desktop disconnects but starts locked wit
     else process.env.GOMSOON_TEAM_SIGNALING_URL = old;
   }
 }, 30000);
+
+it("supplies discovery only to packaged apps without a custom endpoint", async () => {
+  const { teamEnvironment } = await import("./daemon-manager.js");
+  expect(teamEnvironment(false, {})).toEqual({});
+  expect(teamEnvironment(true, {})).toEqual({
+    GOMSOON_TEAM_SIGNALING_URL: "wss://relay.gomsoon.com/signal",
+    GOMSOON_TEAM_STUN_URLS: "stun:relay.gomsoon.com:3478",
+  });
+  expect(teamEnvironment(true, { GOMSOON_TEAM_SIGNALING_URL: "wss://example.org/signal" })).toEqual({});
+  expect(teamEnvironment(true, { GOMSOON_TEAM_SIGNALING_URL: "" })).toEqual({});
+  expect(teamEnvironment(true, { GOMSOON_TEAM_STUN_URLS: "" })).not.toHaveProperty("GOMSOON_TEAM_STUN_URLS");
+});

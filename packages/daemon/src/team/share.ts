@@ -1,12 +1,13 @@
 /**
  * Turning a project into a shared one, on the host alone, and the gate that
- * keeps the host's personal work out of it from then on.
+ * separates local owner chats from shared execution.
  *
  * Which folders are shared is written down before a share exists, so that no
  * moment leaves a shared folder open. Only an entry that was never confirmed,
  * and has no record, is dropped. When the list cannot be read, every folder is
  * closed.
  */
+import { configureLocalChatGuard, startingSharedWork } from "./ai-access.js";
 import { configureHostCatalogs, hostRuntime, type HostAI } from "./host-ai.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
@@ -20,7 +21,7 @@ import { AttachmentError, AttachmentStore, safeFileName } from "../attachments/s
 import { describeGit } from "../worktrees/describe.js";
 import { configureTeamFiles, guarded } from "./files.js";
 import {
-  attachmentRef, configureTeamHistory, follow, sentFiles, startingHistory, teamFile,
+  attachmentRef, configureTeamHistory, follow, itemsOf, sentFiles, startingHistory, teamFile,
   type Entry, type HistoryChat, type HistoryTree,
 } from "./history.js";
 import { insideGit, surveyFolder } from "./ignore.js";
@@ -89,6 +90,8 @@ export interface SharingHost {
 
 /** One shared project, as the host keeps it. Never leaves the host. */
 interface Scope {
+  /** Only new shares have a known history of write permissions. */
+  ownerChats?: string[];
   share: string;
   /** The workspace that was shared. */
   project: string;
@@ -259,10 +262,27 @@ export function createSharing(host: SharingHost) {
   const ended = (scope: Scope) => committed(scope.share)?.ended === true;
   const active = () => scopes.filter((scope) => !ended(scope));
 
-  /** Whether a folder is shared. What is shared is never run with the host's own access. */
+  /** Whether a folder is shared. Most operations remain blocked even on a read-only share. */
   const shared = (folder: string): boolean => lost || active().some((scope) => matches(scope, folder));
   /** The same, or about to be: no new personal work may begin there. */
   const blocks = (folder: string): boolean => shared(folder) || (pending !== undefined && matches(pending, folder));
+  // A former writer may have left executable files behind. Revoking access does
+  // not make a previously writable project safe for the owner's personal tools.
+  function localScope(folder: string) {
+    if (lost || unknown || closing || (pending && matches(pending, folder))) return;
+    const found = active().filter(scope => matches(scope, folder));
+    const scope = found[0];
+    if (found.length !== 1 || !scope || !Array.isArray(scope.ownerChats) || scope.unconfirmed || startingSharedWork(scope.share)) return;
+    const record = committed(scope.share);
+    if (!record || record.project !== scope.project || record.everGrantedAI || record.runs?.length || record.publications.length ||
+        record.members.some(m => m.role !== "owner" && m.aiAccess)) return;
+    const tree = scope.trees.find(t => t.folder === folder && !t.below);
+    const current = folderIdentity(folder);
+    if (!tree || !current || current.id !== tree.id || current.birth !== tree.birth || real(folder) !== folder) return;
+    if (scope.repository && (identity(scope.repository) !== scope.repositoryId || !isWorktreeOf(folder, scope))) return;
+    return { scope, tree };
+  }
+
   /** The same for setup commands, which can write outside the folder they run in. */
   const blocksSetup = (place: { folder: string; repository: string }): boolean =>
     lost || [...active(), ...(pending ? [pending] : [])].some((scope) => reaches(scope, place));
@@ -284,6 +304,10 @@ export function createSharing(host: SharingHost) {
       return scope.repository ? "repo:" + scope.repository : scope.project;
     }) : host.runtime;
     configureHostCatalogs(runtime?.catalogs);
+    configureLocalChatGuard(share => {
+      const scope = active().find(s => s.share === share);
+      return !!scope && host.chats.list().some(chat => host.chats.isBusy(chat.id) && matches(scope, chat.cwd));
+    });
     turns = createTurns({
       read: readInTurn,
       append,
@@ -380,6 +404,35 @@ export function createSharing(host: SharingHost) {
       if (!own.has(chat.chat)) continue;
       const archived = host.chats.isArchived(chat.chat);
       if (archived !== chat.archived) changes.push({ type: "chat", body: { ...chat, archived } });
+    }
+    // Only chats explicitly continued here enter the log. Do not ingest late
+    // imports, unrelated workspaces or a partially streamed response.
+    if (scope.ownerChats?.length) {
+      const known = new Set(saved.flatMap(event => {
+        if (event.type !== "chat") return [];
+        const b = event.body;
+        return b.of === "message" ? [b.message] : b.of === "tool" ? [b.call] : [];
+      }));
+      for (const id of scope.ownerChats) {
+        if (host.chats.isBusy(id)) continue;
+        const chat = await host.chats.read(id);
+        if (!chat || chat.state.sessionId !== id || chat.state.activeTurnId) continue;
+        const tree = scope.trees.find(t => t.folder === chat.state.cwd && !t.below);
+        if (!tree || !(await treeRoot(scope.project, tree.tree))) continue;
+        const files = new Map<string, ChatAttachment>();
+        for (const file of new Set(sentFiles(chat.state))) {
+          const stored = await storedFile(id, file);
+          if (stored) files.set(file, stored);
+        }
+        if (host.chats.isBusy(id)) continue;
+        for (const body of itemsOf({ ...chat, tree: tree.tree, archived: host.chats.isArchived(id), files }, {
+          tree: tree.tree, name: "", state: "active", folders: [tree.folder, tree.spelled], files: new Set(),
+        })) {
+          if (body.of === "chat" ? chats.has(id) : body.of === "message" ? known.has(body.message)
+            : body.of === "tool" ? known.has(body.call) : true) continue;
+          changes.push({ type: "chat", body });
+        }
+      }
     }
     if (!changes.length) return saved;
     const events = follow(share, saved, changes);
@@ -646,7 +699,7 @@ export function createSharing(host: SharingHost) {
       if (found.records.some(({ state, sent }) => sentFiles(state).join() !== sent)) throw new TeamError("stale");
 
       const share = `share-${randomUUID()}`;
-      const scope: Scope = { ...found.scope, share };
+      const scope: Scope = { ...found.scope, share, ownerChats: [] };
       const history = startingHistory(share, found.anchor.name, trees, found.records);
       await mkdir(dirname(historyFile(share)), { recursive: true, mode: 0o700 });
       await chmod(dirname(historyFile(share)), 0o700);
@@ -681,6 +734,25 @@ export function createSharing(host: SharingHost) {
   return {
     shared,
     blocks,
+    allowsOwnerChat: (folder: string) => !!localScope(folder),
+    async trackOwnerChat(folder: string, id: string) {
+      if (!blocks(folder)) return;
+      await listed(async () => {
+        const local = localScope(folder);
+        if (!local) throw new TeamError("not_allowed");
+        const { scope } = local;
+        if (scope.ownerChats!.includes(id)) return;
+        const ownerChats = [...scope.ownerChats!, id];
+        await save(scopesFile, scopes.map(s => s === scope ? { ...scope, ownerChats } : s));
+        scope.ownerChats = ownerChats;
+      });
+    },
+    finished(id: string) {
+      const scope = active().find(s => s.ownerChats?.includes(id));
+      if (scope && !closing) void host.chats.waitForIdle(id).then(() => {
+        if (!closing && !ended(scope)) return readInTurn(scope.share);
+      }).catch(() => console.warn("Could not refresh a shared chat"));
+    },
     blocksSetup,
     /** What the worktree service asks. With nothing shared there is nothing to say. */
     trees: {
@@ -799,6 +871,7 @@ export function createSharing(host: SharingHost) {
       // Before the record closes: what runs have done is collected and saved first.
       await turns?.close();
       configureTeamTurns(undefined);
+      configureLocalChatGuard();
       configureHostCatalogs();
       configureTeamTrees(undefined);
       configureTeamHistory(undefined);

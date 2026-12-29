@@ -12,7 +12,7 @@ order: 130
 ## A device cannot connect
 
 1. For Android, check that the host is awake and Remote access is enabled. Check notification permissions separately on each device.
-2. For shared projects, check the signaling address on both Macs and direct network connectivity. Phone pairing cannot connect a second Mac.
+2. For shared projects, keep the host awake and check that both Macs can connect directly. Phone pairing cannot connect a second Mac.
 
 ## Find the next check
 

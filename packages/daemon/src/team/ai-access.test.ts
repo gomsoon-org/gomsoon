@@ -86,6 +86,22 @@ describe("permission to use the host's AI", () => {
     expect(await ask(owner, {})).toMatchObject({ body: { allowed: true, catalogs: [catalog] } });
   });
 
+  it("keeps readers from changing project state, including after withdrawal", async () => {
+    const owner = await shared();
+    const member = await joined(owner);
+    const requests = [
+      { action: "createTree", body: { from: "ws-1", name: "Draft" } },
+      { action: "archive", body: { tree: "ws-1", chat: "chat-1" } },
+      { action: "restore", body: { tree: "ws-1", chat: "chat-1" } },
+      { action: "cancel", body: { run: "run-1" } },
+    ].map(item => ({ version: 1, share: member.share, request: randomUUID(), ...item }));
+    for (const request of requests) expect(() => teamRequest(member, request)).toThrow("not_allowed");
+    await allow(owner, member);
+    for (const request of requests) expect(teamRequest(member, request)).toEqual(request);
+    await forbid(owner, member);
+    for (const request of requests) expect(() => teamRequest(member, request)).toThrow("not_allowed");
+  });
+
   it("is given by the owner alone, and to members alone", async () => {
     const owner = await shared();
     const member = await joined(owner);

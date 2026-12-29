@@ -24,5 +24,10 @@
 }
 
 {$GOMSOON_RELAY_DOMAIN} {
-	reverse_proxy {$GOMSOON_RELAY_UPSTREAM:127.0.0.1:8787}
+	handle /signal {
+		reverse_proxy 127.0.0.1:8788
+	}
+	handle {
+		reverse_proxy {$GOMSOON_RELAY_UPSTREAM:127.0.0.1:8787}
+	}
 }

@@ -30,6 +30,9 @@ import { startDaemon, type RunningDaemon } from "../index.js";
 import { listAllowed } from "./ignore.js";
 import { treeView } from "./files.js";
 import { attachmentFile, chatPage, history, startingHistory, visibleIds } from "./history.js";
+import { perform, teamRequest } from "./commands.js";
+import { aiChange } from "./ai-access.js";
+import { approveInvite, createInvite, enroll } from "./enrollment.js";
 import { actorFor, endShare } from "./roster.js";
 import { createSharing } from "./share.js";
 import { callTeamTool, teamTools } from "./tools.js";
@@ -275,6 +278,13 @@ async function importChat(h: Harness, nativeId: string, cwd: string, texts: stri
 }
 
 const owner = async (share: string) => (await actorFor(share, "host"))!;
+async function enableWriter(share: string) {
+  const host = await owner(share);
+  const { invite, secret } = await createInvite(host);
+  await enroll(share, invite, "writer-device", "Writer", secret);
+  await approveInvite(host, invite, "writer-device");
+  await aiChange(host, (await actorFor(share, "writer-device"))!.member, true)();
+}
 const ID = (digit: string) => digit.repeat(32);
 
 async function upload(h: Harness, chat: string, uploadId: string, name: string, text: string): Promise<void> {
@@ -783,6 +793,7 @@ describe("a start that does not finish", () => {
   it("keeps everything closed while a share's record is not on the list or cannot be checked", async () => {
     const h = await start();
     const share = await h.share();
+    await enableWriter(share);
     const list = join(h.home, "team-shares.json");
     const saved = await readFile(list, "utf8");
     const status = async (workspaceId: string) =>
@@ -830,6 +841,45 @@ describe("a start that does not finish", () => {
 });
 
 describe("after sharing starts", () => {
+  it("lets the local owner continue and start chats while sharing with a reader", async () => {
+    const h = await start();
+    const chat = await h.chat(h.workspaceId);
+    await h.turn(chat, "before");
+    const share = await h.share();
+    const host = await owner(share);
+    const { invite, secret } = await createInvite(host);
+    await enroll(share, invite, "reader-device", "Reader", secret);
+    await approveInvite(host, invite, "reader-device");
+    const reader = (await actorFor(share, "reader-device"))!;
+    const release = join(h.root, "release");
+    expect((await h.send(chat, `HOLD ${release}`)).status).toBe(202);
+    await expect(aiChange(host, reader.member, true)()).rejects.toMatchObject({ code: "unavailable" });
+    const teamTurn = teamRequest(host, {
+      version: 1, share, request: "parallel", action: "send",
+      body: { tree: h.workspaceId, chat: null, provider: "codex", text: "parallel", mode: "auto" },
+    });
+    await expect(perform(host, teamTurn, { event: () => {}, answer: () => {} }))
+      .rejects.toMatchObject({ code: "unavailable" });
+    await writeFile(release, "");
+    await eventually(async () => !(await h.state(chat)).activeTurnId);
+    await h.turn(chat, "continued");
+    const added = await h.chat(h.workspaceId);
+    await h.turn(added, "new local chat");
+    const seen = await eventually(async () => {
+      const events = await history(reader, 0);
+      return messages(events).some(m => m.text === "claude says: new local chat") && events;
+    });
+    expect(messages(seen).map(m => m.text)).toEqual(expect.arrayContaining(["before", "continued", "new local chat"]));
+    await h.restart();
+    expect(await history(reader, 0)).toEqual(seen);
+    await h.turn(added, "still local");
+    await eventually(async () => messages(await history(reader, 0)).some(m => m.text === "claude says: still local"));
+    await aiChange(host, reader.member, true)();
+    expect((await h.send(chat, "unsafe")).status).toBe(409);
+    await aiChange(host, reader.member, false)();
+    expect((await h.send(chat, "still unsafe")).status).toBe(409);
+  }, 30_000);
+
   it("keeps personal moves and deletions separate from shared chats", async () => {
     const h = await start();
     const shared = await h.chat(h.workspaceId);
@@ -846,12 +896,12 @@ describe("after sharing starts", () => {
     expect((await move(other, null)).status).toBe(200);
   }, 30_000);
 
-  it("runs no shared prompt with personal access, and leaves other work alone", async () => {
+  it("runs no writable shared prompt with personal access, and leaves other work alone", async () => {
     const h = await start();
     const shared = await h.chat(h.workspaceId);
     await h.turn(shared, "before");
     const caller = await h.chat(h.otherId, "full");
-    await h.share();
+    await enableWriter(await h.share());
 
     const turn = await h.send(shared, "after");
     expect(turn).toMatchObject({ status: 409, body: { error: "shared_project" } });
@@ -913,11 +963,12 @@ describe("after sharing starts", () => {
     expect(await h.ran()).toContain("unrelated");
   }, 60_000);
 
-  it("stays closed after a restart and keeps the same history", async () => {
+  it("keeps writable shares closed after a restart and keeps the same history", async () => {
     const h = await start();
     const shared = await h.chat(h.workspaceId);
     await h.turn(shared, "before");
     const share = await h.share();
+    await enableWriter(share);
     const before = await history(await owner(share), 0);
 
     await h.restart();

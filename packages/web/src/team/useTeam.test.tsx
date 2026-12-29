@@ -34,6 +34,9 @@ it("opens the requested project without approving a pending claim", async () => 
   vi.stubGlobal("gomsoonDesktop", { team: { call, onUpdate: () => () => {} } });
   HTMLDialogElement.prototype.showModal = vi.fn();
   HTMLDialogElement.prototype.close = vi.fn();
+  const previous = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  const scroll = vi.fn();
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scroll });
   const approval = { share: "s1", invite: "i1", device: "d1" };
   function View() {
     return useTeam([project], project, true, approval).panel;
@@ -42,11 +45,15 @@ it("opens the requested project without approving a pending claim", async () => 
   const root = createRoot(host);
   try {
     await act(async () => root.render(<View />));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    expect(scroll).toHaveBeenCalledWith({ block: "center" });
     expect(host.textContent).toContain("Approve Guest");
     expect(host.querySelector("input[type=checkbox]:checked")).toBeNull();
     expect(call.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ action: "approve" }));
   } finally {
     act(() => root.unmount());
+    if (previous) Object.defineProperty(Element.prototype, "scrollIntoView", previous);
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     vi.unstubAllGlobals();
   }
 });

@@ -6,7 +6,7 @@ order: 60
 
 ## Before you invite anyone
 
-1. Arrange a compatible signaling server. There is no default endpoint. Finish any running tasks and quit Gomsoon. If the daemon stays running after quit, use Quit and Stop Daemon. Set `GOMSOON_TEAM_SIGNALING_URL` to its secure address (for example, `wss://team.example.org/signal`) in the launch environment of both desktop apps, then start Gomsoon.
+1. Open Gomsoon on both Macs. Connection setup is included. The Macs can use different networks.
 2. Keep the host Mac awake and online. The Macs need a direct connection. The signaling service sets up the connection but cannot relay project files if it fails.
 3. Finish private tasks and pause automations. Select Share… and review files, command output, attachments and chat history, including archived conversations. Sharing includes future chats and worktrees.
 
@@ -17,6 +17,8 @@ order: 60
 1. After reviewing the scope, confirm and choose Start sharing. The host may need to download a Linux image.
 2. Under Manage members, choose Invite another member and Copy link. Send it privately. The link works once and expires after 24 hours.
 3. On the second Mac, open the invitation, enter your name and choose Request access. Compare the six digits over a separate channel. The owner should approve only a matching request.
+
+On a new project shared with readers, the owner can keep using regular desktop chats. Readers see completed messages, attachments and command output. Once you grant AI access or run a team task, use team chat until sharing ends. Removing a member cannot undo changes to the project.
 
 ## Run a task together
 
