@@ -104,7 +104,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     if (prompt.startsWith("FORM ")) {
       return out({ id: "form", method: "mcpServer/elicitation/request", params: {
         threadId: "codex-thread-1", turnId: prompt.endsWith("STALE") ? "old" : "t1",
-        serverName: "google_helper", mode: "form",
+        serverName: prompt === "FORM OTHER" ? "other_server" : "google_helper", mode: "form",
         _meta: prompt.endsWith("MIXED") ? { codex_approval_kind: "mcp_tool_call" } : null,
         message: "Update sheet", requestedSchema: { type: "object", required: ["approval_choice"],
           properties: { approval_choice: { type: "string", title: "Allow this change?",
@@ -732,10 +732,12 @@ describe("built-in agent tools", () => {
         ? { action: "accept", content: { approval_choice: "ALLOW_ONCE" } }
         : { action: "decline" });
     }
-    for (const prompt of ["FORM ALWAYS", "FORM MIXED", "FORM STALE"]) {
+    for (const prompt of ["FORM ALWAYS", "FORM MIXED", "FORM STALE", "FORM OTHER"]) {
       await h.api("POST", path + "/turns", { prompt });
       expect(JSON.parse((await idle(h, caller)).messages.at(-1)!.text)).toEqual({ action: "decline" });
     }
+    await h.api("POST", path + "/turns", { prompt: "APPROVE google_helper" });
+    expect((await idle(h, caller)).messages.at(-1)!.text).toBe("approval accept");
   });
 
   it("asks the user before Codex runs a tool of the user's own MCP server", async () => {

@@ -246,7 +246,19 @@ describe("schedules in a running daemon", () => {
       return JSON.parse((await readFile(threads, "utf8")).trim().split("\n").at(-1)!);
     };
 
-    expect(await sent()).toMatchObject({ sandbox: "danger-full-access", approvalPolicy: "never" });
+    expect(await sent()).toMatchObject({
+      sandbox: "danger-full-access",
+      approvalPolicy: {
+        granular: {
+          sandbox_approval: false,
+          rules: false,
+          skill_approval: false,
+          request_permissions: false,
+          mcp_elicitations: true,
+        },
+      },
+      approvalsReviewer: "user",
+    });
 
     expect((await h.api("PATCH", `/api/schedules/${id}`, { mode: "auto" })).status).toBe(200);
     expect(await sent()).toMatchObject({

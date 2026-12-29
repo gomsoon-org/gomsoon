@@ -545,6 +545,30 @@ interface ProviderTurnExecutionOptions {
 /** What Codex's workspace sandbox is held to in every mode but full access. */
 const CODEX_CLOSED_WORKSPACE = { network_access: false, writable_roots: [] as string[] };
 
+/**
+ * Codex's `"never"` approvalPolicy declines MCP elicitations before they reach Gomsoon.
+ * Granular approval with only `mcp_elicitations` enabled keeps full/auto modes free of
+ * Codex command/file/rule/skill prompts while still forwarding Google Helper confirmation forms.
+ */
+const CODEX_ELICITATION_ONLY_APPROVAL = {
+  granular: {
+    sandbox_approval: false,
+    rules: false,
+    skill_approval: false,
+    request_permissions: false,
+    mcp_elicitations: true,
+  },
+} as const;
+
+type CodexApprovalPolicy = "untrusted" | "on-request" | typeof CODEX_ELICITATION_ONLY_APPROVAL;
+
+function codexApprovalPolicyMatches(reported: unknown, expected: CodexApprovalPolicy): boolean {
+  if (typeof expected === "string") return reported === expected;
+  if (!isRecord(reported) || !isRecord(reported["granular"])) return false;
+  const got = reported["granular"];
+  return Object.entries(expected.granular).every(([key, value]) => got[key] === value);
+}
+
 // Live web search reaches the web from inside any sandbox, so outside full access it is held to
 // cached results. A config that turns search off stays off, whatever a project config says.
 async function codexWebSearchSetting(env: Record<string, string>): Promise<"cached" | "disabled"> {
@@ -5188,6 +5212,8 @@ export class ChatRuntimeManager {
               }).then((decision) => answer(decision !== "deny"));
               return;
             }
+            writeNdjson(child, { id: msg["id"], result: { action: "decline" } });
+            return;
           }
 
           // Never silently drop unknown server->client requests (prevents hung turns).
@@ -5366,17 +5392,18 @@ export class ChatRuntimeManager {
     try {
       await sendRpc("initialize", {
         clientInfo: { name: "gomsoon", version: "0.1.0" },
-        // Naming the writable folders of a thread is an experimental part of the protocol.
-        capabilities: input.mode === "full" ? {} : { experimentalApi: true },
+        // Granular approvalPolicy and writable workspace roots both require experimentalApi.
+        capabilities: { experimentalApi: true },
       });
       writeNdjson(child, { method: "initialized", params: {} });
 
-      // Verified against codex 0.179.0 app-server JSON schema + ephemeral thread/start:
-      // AskForApproval accepts "untrusted" | "on-request" | "never".
+      // Verified against codex 0.180.0 app-server JSON schema:
+      // AskForApproval accepts "untrusted" | "on-request" | { granular: ... } | "never".
+      // Use granular mcp_elicitations in auto/full so Google Helper forms still reach Gomsoon.
       // Use "untrusted" in ask mode so untrusted commands/writes prompt instead of silently running in workspace-write.
-      const approvalPolicy =
+      const approvalPolicy: CodexApprovalPolicy =
         input.mode === "auto" || input.mode === "full"
-          ? "never"
+          ? CODEX_ELICITATION_ONLY_APPROVAL
           : input.mode === "ask"
             ? "untrusted"
             : "on-request";
@@ -5419,7 +5446,7 @@ export class ChatRuntimeManager {
         // A thread keeps the writable folders of earlier turns unless they are named again.
         ...(input.mode === "full" ? {} : { runtimeWorkspaceRoots: [state.cwd] }),
         // The person approves, unless the chat is in the mode where Codex's own reviewer does.
-        ...(approvalPolicy === "never" ? {} : { approvalsReviewer }),
+        approvalsReviewer,
       };
 
       let threadRes: unknown;
@@ -5450,8 +5477,8 @@ export class ChatRuntimeManager {
       }
       const { approvalPolicy: policy, approvalsReviewer: reviewer } = isRecord(threadRes) ? threadRes : {};
       if (
-        (typeof policy === "string" && policy !== approvalPolicy) ||
-        (approvalPolicy !== "never" && typeof reviewer === "string" && reviewer !== approvalsReviewer)
+        (policy !== undefined && !codexApprovalPolicyMatches(policy, approvalPolicy)) ||
+        (typeof reviewer === "string" && reviewer !== approvalsReviewer)
       ) {
         throw new Error(
           "Codex did not use the permission this chat is set to, so the message was not sent. Choose another permission and send it again.",
