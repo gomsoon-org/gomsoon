@@ -112,6 +112,16 @@ Antigravity uses `agy acp --gemini-dir` for additional accounts, with a private 
 
 A turn on an additional account first checks that account's own model list, which is cached for five minutes. A model that the list of the default login does not name, such as an alias, is not checked.
 
+### Agent catalog
+
+The [bundled inventory](../packages/protocol/src/agent-catalog.ts) contains all 38 IDs from the v0.22.4 reference catalog plus Oh My Pi. Its 39 rows comprise 24 standalone commands, 12 npx entries, two uvx entries and one built-in entry. The [host command table](../packages/daemon/src/providers/catalog-commands.ts) supplies arguments and environment overrides. A release can change the table for new registrations. Existing entries retain their saved commands.
+
+The [twelve provider integrations](PROVIDERS.md#host-setup-for-the-twelve-integrations) overlap this inventory. On a fresh host, Gemini CLI uses the existing adapter instead of the reference npx command. The standalone fx row resolves to the registered fx adapter. Hoplite and Oh My Pi acquire their specialized behavior through ACP registration. The other 35 rows use general ACP support. The remaining eight integrations are outside the catalog.
+
+Desktop and paired clients use `GET /api/agent-catalog` for host status. A paired device can post an ID to add or include an `enabled` flag to toggle an existing catalog registration. The daemon checks pairing and resolves the ID locally. Unknown IDs, extra command fields and duplicate additions fail. A matching manual command can already own the row. A new registration gets a stable `acp-` ID that chats and schedules keep across restarts. The catalog ID is a lookup key, not a replacement for that stored provider ID.
+
+[Provider plugins](../packages/plugin-sdk/README.md#coding-agents-without-acp) register independently through `gomsoon.providers.add`. The host binds the ID to its source. Removing an integration leaves the transcript associated with its original ID. A plugin receives a stable session ID and implements its own conversation recovery.
+
 ### Provider capabilities
 
 Model catalogs keep effort identifiers separate from display names. ACP discovery reads dependent choices in a temporary session. Each turn checks the selected model's options again and verifies a change before sending text. A label never becomes a command argument. Muse uses per-turn reasoning tiers and its session compaction method. Hoplite uses its thread compaction extension and follows the resulting run.

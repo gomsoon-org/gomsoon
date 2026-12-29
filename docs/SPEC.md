@@ -11,14 +11,14 @@
 
 ## v0.1 scope
 
-1. Local daemon and provider adapters for Claude Code, Codex, Gemini CLI, and Antigravity (`agy`), with dynamic model listing from each CLI, per-provider environment variables, `appendSystemPrompt`, and agent profiles.
+1. The local daemon runs [twelve integrations](PROVIDERS.md), catalog and custom ACP commands, and plugin agents. Desktop and paired clients share the host’s provider IDs and supported model controls. Configure custom commands and credentials on the host. Provider settings include environment variables, `appendSystemPrompt` and agent profiles.
 2. Native session discovery and bulk import of active sessions from `~/.claude`, `~/.codex`, and `~/.gemini/antigravity-cli`.
 3. Server-synced sidebar state (project order, workspace order, pinned workspaces, and visibility toggles) shared across desktop and mobile.
 4. Workspace chat view with streaming output, tool call display, permission prompts, git diff viewer, and an embedded PTY terminal.
 5. Settings page with keyword search.
 6. End-to-end encrypted relay pairing via QR code with automatic reconnect after sleep or reboot. Paired devices run agents, approve permissions, read diffs, and use terminals; API keys, provider accounts, profiles, daemon settings, and pairing are managed only on the Mac.
 7. macOS DMG and Android APK release builds.
-8. Several subscription accounts per provider in one priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider. Antigravity accepts the default `agy` login and additional personal Google accounts. Each has one cooldown across models. A switch starts a fresh conversation with recent context, the current request and any partial progress. Only the default login is scanned for native imports.
+8. Claude Code, Codex, Gemini CLI and Antigravity each have their own account priority order. When an account reaches its quota or its login expires, the turn continues on the next account. When every usable account is out of quota, the turn waits for the earliest reset and resumes. Fallback and waiting can each be turned off per provider. Antigravity accepts the default `agy` login and additional personal Google accounts. Each has one cooldown across models. A switch starts a fresh conversation with recent context, the current request and any partial progress. Only the default login is scanned for native imports.
 
 ## Shared projects (experimental)
 
@@ -98,7 +98,7 @@ Two buttons under the message box choose what a chat runs on. One opens the AI, 
 - Permissions have the names each CLI gives them, listed from least to most permissive. New chats start where the CLI starts at a terminal: Claude Code in Auto (in Manual for a model without auto mode), Codex in Default permissions, Antigravity and Gemini CLI in Default. Chats from before keep what they ran with, under its real name.
 - A turn does not run when the CLI does not take the chosen permission or model. The message can be put back in the box from the error.
 - Only what can be picked now is offered: AIs whose CLI is installed and signed in, the models the CLI lists, and the effort levels of the model. A chosen model that the CLI no longer lists gives way to the CLI's default, on show before anything is sent.
-- Pickers list Claude Code, Codex, Antigravity, then Gemini CLI. Show effort only when the selected model supports it. Keep the provider's display name verbatim, falling back to the exact wire value. Never substitute a global scale.
+- Pickers include Claude Code, Codex, Antigravity, Gemini CLI and registered providers. Show effort only when the selected model supports it. Keep the provider's display name verbatim, falling back to the exact wire value. Never substitute a global scale.
 - Each device remembers the last choice for each provider and applies it to new chats, including full access. The AI last switched to is the one new chats start with.
 - A message never gives a chat more access than it has. Only a change to the setting does, so a device with an old view cannot bring back full access.
 - With no model or effort picked, the composer names the CLI's own default and sends it. A chat that began elsewhere, such as an imported one, keeps the model it has. Codex keeps that model for the conversation, so Gomsoon records and shows it once the conversation starts.
@@ -109,7 +109,7 @@ Two buttons under the message box choose what a chat runs on. One opens the AI, 
 
 ## Agent tools
 
-Every agent that Gomsoon starts gets an MCP server with tools for agents, workspaces, providers, permission requests, and terminals. It is added next to the MCP servers the user has configured. An agent can start an agent on another provider, and gets a message in its own chat when that agent finishes, fails, or needs input.
+Agents with Gomsoon MCP integration get an MCP server with tools for agents, workspaces, providers, permission requests, and terminals. It is added next to the MCP servers the user has configured. An agent can start an agent on another provider, and gets a message in its own chat when that agent finishes, fails, or needs input.
 
 - A new agent runs in its caller's access mode or a stricter one, and full access is the least strict. In plan mode the tools can only read.
 - Google Helper confirmation forms in Codex always ask the user, even in full access and scheduled runs. Only Allow once and Deny are available. A tool grant never answers a form.
@@ -194,7 +194,7 @@ The Mac app notifies when an agent finishes, fails, or waits for permission, and
 
 ## Plugins
 
-A plugin is a program the user adds to the daemon from a folder or a GitHub repository. It can give agents tools, add screens, cards and commands to the app, answer them, react to agent and schedule events, keep data, list agents, workspaces and providers, start agents and send notifications. [The guide](../packages/plugin-sdk/README.md) describes how to write one.
+A plugin is a program the user adds to the daemon from a folder or a GitHub repository. It can register a coding provider, give agents tools, add screens, cards and commands to the app, answer them, react to agent and schedule events, keep data, list agents, workspaces and providers, start agents and send notifications. [The guide](../packages/plugin-sdk/README.md) describes how to write one.
 
 - Plugins are trusted code. They run with the user's access; Gomsoon does not sandbox them.
 - A switch turns all plugins on or off. It is off until the user turns it on, and installing from the app turns it on after the user confirms.

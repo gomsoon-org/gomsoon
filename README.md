@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  Run Claude Code, Codex, Antigravity and Gemini CLI on your Mac. Set account priorities for each project, review changes from Android and try shared projects with a teammate.
+  Run coding agents on your Mac and add more from the catalog. Set account priorities for each project, review changes from Android and try shared projects with a teammate.
 </p>
 
 <p align="center">
@@ -48,7 +48,7 @@ The desktop apps handle connection setup. The Macs need a direct connection. Kee
 
 Open **Settings → Providers & Accounts** on your Mac or paired Android phone to update agent CLIs on the Mac. Gomsoon checks for new versions at startup and hourly. Choose **Update** to start immediately, even during a chat. Gomsoon does not restart running agents. Expand **View all CLI versions** to see missing tools and installations that need a manual update. Supported installations include native Claude Code, recognized Homebrew installations and global npm installations of Claude Code, Codex and Gemini CLI.
 
-For private chats, set the order for each provider in **Settings → Providers & Accounts**. Override it for a repository or workspace. If one account reaches its limit, Gomsoon tries the next. When all usable accounts run out, it waits for the earliest reset and resumes. You can turn switching and waiting off separately.
+For private chats with Claude Code, Codex, Antigravity or Gemini CLI, set the account order in **Settings → Providers & Accounts**. Override it for a repository or workspace. If one account reaches its limit, Gomsoon tries the next. When all usable accounts run out, it waits for the earliest reset and resumes. You can turn switching and waiting off separately.
 
 Open **Usage** to pin limits and compare history. If recent readings suggest you’ll run out before reset, Gomsoon estimates how long you have left. Changing the display order here leaves routing unchanged.
 
@@ -126,14 +126,14 @@ See [gomsoon.com/features](https://gomsoon.com/features/) for the full list and 
 
 ### Prerequisites
 
-On your Mac, install and sign in to at least one of these command line tools:
+Choose an agent from the [provider setup and troubleshooting guide](docs/PROVIDERS.md). For example, install and sign in to one of these tools on your Mac:
 
 - Claude Code (`claude`)
 - Codex (`codex`)
 - Antigravity (`agy`)
 - Gemini CLI (`gemini`)
 
-You do not need new accounts or separate API keys. Check your provider's terms before adding multiple accounts.
+For other agents, open **Settings → Providers & Accounts → Catalog** on the Mac or a paired phone. Install required tools and configure credentials on the Mac. Check your provider's terms before adding multiple accounts.
 
 ### Install on Mac
 
