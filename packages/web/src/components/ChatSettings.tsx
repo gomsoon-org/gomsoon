@@ -77,12 +77,16 @@ export function ChatSettings({
   const modes = modeChoices(provider, snapshot(provider), choice.mode, picked.model);
   const mode = usedMode(modes, choice.mode);
   const unrestricted = isUnrestricted(provider, mode);
-  const effort = picked.effort && effortLabel(picked.effort);
+  const effort = picked.effort && effortLabel(picked.effort, picked.model);
 
   const pickModel = (model: ModelDescriptor) =>
     onPick(
       seen,
-      changeModel(seen, model, seen === provider ? picked.effort : shared ? undefined : rememberedEffort(seen, snapshot(seen))),
+      changeModel(
+        seen, model,
+        seen === provider ? picked.effort : shared ? undefined : rememberedEffort(seen, snapshot(seen)),
+        seen === provider ? picked.model?.id : undefined,
+      ),
     );
   const pickEffort = (level: string) => {
     if (picked.model) onPick(provider, pickRequest(provider, picked.model, level));
@@ -200,7 +204,7 @@ export function ChatSettings({
                   aria-pressed={level === picked.effort}
                   onClick={() => pickEffort(level)}
                 >
-                  {effortLabel(level)}
+                  {effortLabel(level, picked.model)}
                 </button>
               ))}
             </div>

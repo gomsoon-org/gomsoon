@@ -81,14 +81,14 @@ describe("fx provider adapter", () => {
     await expect(discover(reads, home)).rejects.toMatchObject({ code: "binary_not_found" });
   }, 30_000);
 
-  it("lists models without the effort levels a turn cannot set", async () => {
+  it("lists effort levels from the selected model", async () => {
     const home = await tempDir();
     await installAgent(home);
     const result = await discover(home, home);
     expect(result.attachmentSupport).toBe("images");
     expect(result.models).toEqual([
-      expect.objectContaining({ id: "m1", provider: "fx", isDefault: true, supportsReasoningEffort: false, reasoningLevels: [] }),
-      expect.objectContaining({ id: "m2", provider: "fx", isDefault: false, supportsReasoningEffort: false, reasoningLevels: [] }),
+      expect.objectContaining({ id: "m1", provider: "fx", isDefault: true, supportsReasoningEffort: true, reasoningLevels: ["low"] }),
+      expect.objectContaining({ id: "m2", provider: "fx", isDefault: false, supportsReasoningEffort: true, reasoningLevels: ["deep_v2"], reasoningLabels: { deep_v2: "Deep v2" } }),
     ]);
   });
 

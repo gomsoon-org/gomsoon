@@ -53,6 +53,17 @@ it("rejects an active resume and releases a host that ignores cancellation", asy
       nativeId: "01947516-d320-7000-8000-000000000001", prompt: "first",
       opened() {}, append() {}, tool() {}, approve: async () => false,
     };
+    const catalog = await museAdapter.discoverModels({ config });
+    expect(catalog.models[0]).toMatchObject({ reasoningLevels: ["high"], reasoningLabels: { high: "Think Deeply" } });
+    await expect(runMuseTurn({ ...spec, reasoningEffort: "low" }, options)).rejects.toThrow(/effort/);
+    const readings: number[] = [];
+    await runMuseTurn({ ...spec, reasoningEffort: "high" }, {
+      ...options, prompt: "check effort", usage: (used) => readings.push(used),
+    });
+    expect(readings).toEqual([125]);
+    let compacted = false;
+    await runMuseTurn(spec, { ...options, compact: () => { compacted = true; } });
+    expect(compacted).toBe(true);
     await expect(runMuseTurn({ ...spec, env: { ...spec.env, MUSE_BUSY: "1" } }, options))
       .rejects.toThrow(/still active/);
     await expect(runMuseTurn({ ...spec, env: { ...spec.env, MUSE_IGNORE_CANCEL: "1" } }, {

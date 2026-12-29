@@ -71,22 +71,27 @@ function usualEffort(listed: readonly string[]): string | undefined {
  * the one a new session starts with.
  */
 export function parseAgyModels(stdout: string): ModelDescriptor[] {
-  const models = new Map<string, { label: string; levels: string[] }>();
+  const models = new Map<string, { label: string; levels: string[]; names: Map<string, string> }>();
   for (const line of stdout.split("\n")) {
     const [id, label] = line.split("\t").map((part) => part.trim());
     if (!id || !label) continue;
-    const effort = EFFORT_LABEL.exec(label)?.[1]?.toLowerCase();
+    const name = EFFORT_LABEL.exec(label)?.[1];
+    const effort = name?.toLowerCase();
     const isVariant = effort !== undefined && id.endsWith(`-${effort}`);
     const baseId = isVariant ? id.slice(0, -(effort.length + 1)) : id;
     const model = models.get(baseId) ?? {
       label: isVariant ? label.replace(EFFORT_LABEL, "").trim() : label,
       levels: [],
+      names: new Map<string, string>(),
     };
-    if (isVariant) model.levels.push(effort);
+    if (isVariant && name) {
+      model.levels.push(effort);
+      model.names.set(effort, name);
+    }
     models.set(baseId, model);
   }
 
-  return [...models].map(([id, { label, levels }], index) =>
+  return [...models].map(([id, { label, levels, names }], index) =>
     ModelDescriptorSchema.parse({
       id,
       label,
@@ -94,6 +99,7 @@ export function parseAgyModels(stdout: string): ModelDescriptor[] {
       isDefault: index === 0,
       defaultReasoningLevel: usualEffort(levels),
       supportsReasoningEffort: levels.length > 0,
+      reasoningLabels: Object.fromEntries(names),
       reasoningLevels: [...levels].sort((a, b) => EFFORTS.indexOf(a) - EFFORTS.indexOf(b)),
     }),
   );

@@ -63,7 +63,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     return result(null);
   }
   if (method === "session/set_config_option" && params.configId === "engine" && params.value === "small")
-    return result({ configOptions: config.configOptions });
+    return result({ configOptions: config.configOptions.map(o => o.id === params.configId ? { ...o, currentValue: params.value } : o) });
   if (method === "session/set_mode" && config.modes) return result({});
   if (method === "session/cancel") {
     if (config.lateRequest) askPermission("late");

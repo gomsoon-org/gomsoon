@@ -205,6 +205,18 @@ describe("Hoplite registration", () => {
 });
 
 describe("Hoplite chats", () => {
+  it("compacts the original thread through the extension without sending a chat message", async () => {
+    const chat = await start();
+    await chat.turn("first");
+    const usage = chat.state().contextUsage!;
+    expect(usage.compact).toBe(true);
+    await chat.runtime.updateSettings(chat.sessionId, { contextChange: { id: usage.id, value: "compact" } });
+    await chat.runtime.waitForIdle(chat.sessionId);
+    expect(await chat.methods()).toContain("_hoplite/thread/compact");
+    expect(await chat.prompts()).toHaveLength(1);
+    expect(chat.reply()).toBe("Context compacted.");
+  });
+
   it("streams a reply, follows up on the same thread and keeps the history over a restart", async () => {
     const chat = await start();
     await chat.turn("first");

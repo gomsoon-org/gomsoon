@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ModelDescriptorSchema } from "@gomsoon/protocol";
 import { acpAcceptsDirectories } from "../attachments/prompt.js";
 import { ProviderAdapterError } from "./errors.js";
-import { parseGeminiAcpCatalog } from "./gemini.js";
+import { discoverAcpModels } from "./gemini.js";
 import {
   composeAgentSystemPrompt,
   createProviderEnv,
@@ -235,17 +235,8 @@ export const mistralVibeAdapter: ProviderAdapter = {
           ? ("images" as const)
           : ("none" as const);
 
-      // Expose only supported model fields; ACP turns do not wire per-turn reasoning effort yet.
-      const models = parseGeminiAcpCatalog(sessionResponse).map((model) =>
-        ModelDescriptorSchema.parse({
-          id: model.id,
-          label: model.label,
-          provider: MISTRAL_VIBE_ID,
-          description: model.description,
-          isDefault: model.isDefault,
-          supportsReasoningEffort: false,
-          reasoningLevels: [],
-        }),
+      const models = (await discoverAcpModels(client, sessionResponse, signal)).map((model) =>
+        ModelDescriptorSchema.parse({ ...model, provider: MISTRAL_VIBE_ID }),
       );
 
       return { binaryPath, models, attachmentSupport };

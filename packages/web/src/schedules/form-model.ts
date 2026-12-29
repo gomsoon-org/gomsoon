@@ -201,14 +201,13 @@ export function modelChoices(
   return choices;
 }
 
-/** The effort a run gets when the schedule names none, where the CLI says so. */
-export function usualEffort(
+/** The selected model, or the provider default when the schedule names none. */
+export function effortModel(
   catalogs: readonly ProviderCatalogSnapshot[],
   current: { provider: ChatSessionProvider; model: string },
-): string | undefined {
+) {
   const models = catalogs.find((c) => c.provider === current.provider)?.models ?? [];
-  const model = models.find((m) => (current.model ? m.id === current.model : m.isDefault));
-  return model?.defaultReasoningLevel;
+  return models.find((m) => (current.model ? m.id === current.model : m.isDefault));
 }
 
 export function effortLevels(

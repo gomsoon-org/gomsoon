@@ -14,7 +14,7 @@ import {
   readCodexModelPages,
 } from "./codex.js";
 import { ProviderAdapterError } from "./errors.js";
-import { GeminiProviderAdapter, parseGeminiAcpCatalog } from "./gemini.js";
+import { discoverAcpModels, GeminiProviderAdapter, parseGeminiAcpCatalog } from "./gemini.js";
 
 async function createFakeCli(dir: string, name: string, jsBody: string): Promise<string> {
   const scriptPath = join(dir, name);
@@ -631,6 +631,15 @@ describe("Gemini provider adapter", () => {
       await rm(tempDir, { recursive: true, force: true });
       tempDir = undefined;
     }
+  });
+
+  it("marks unqueried legacy models without copying the initial effort", async () => {
+    const models = await discoverAcpModels({ request: async () => { throw new Error("unexpected"); } }, {
+      sessionId: "legacy", models: { currentModelId: "a", availableModels: [{ modelId: "a" }, { modelId: "b" }] },
+      configOptions: [{ id: "effort", category: "thought_level", options: [{ value: "deep" }] }],
+    }, new AbortController().signal);
+    expect(models[0]?.reasoningLevels).toEqual(["deep"]);
+    expect(models[1]).toMatchObject({ effortDiscoveryFailed: true, reasoningLevels: [] });
   });
 
   it("parses Gemini ACP session/new models and falls back to configOptions", () => {

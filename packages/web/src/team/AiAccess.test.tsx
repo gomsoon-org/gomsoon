@@ -78,7 +78,7 @@ it.each([true, false])("uses only host access and the selected settings per send
   expect(host.textContent).not.toMatch(/Personal usage|Usage & history/);
   await click(owner ? "Claude Code" : "Antigravity");
   await click(provider + " model");
-  await click("High");
+  await click("high");
   await click("Done");
   await act(async () => host.querySelector<HTMLButtonElement>(".ws-pick-mode")!.click());
   await click("Plan");

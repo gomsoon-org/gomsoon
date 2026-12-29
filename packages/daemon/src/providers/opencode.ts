@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { ModelDescriptorSchema, type PermissionMode } from "@gomsoon/protocol";
 import { acpAcceptsDirectories } from "../attachments/prompt.js";
 import { ProviderAdapterError } from "./errors.js";
-import { parseGeminiAcpCatalog } from "./gemini.js";
+import { discoverAcpModels } from "./gemini.js";
 import {
   composeAgentSystemPrompt,
   createProviderEnv,
@@ -163,16 +163,14 @@ export class OpenCodeProviderAdapter implements ProviderAdapter {
       deletes = isRecord(caps["sessionCapabilities"]) && isRecord(caps["sessionCapabilities"]["delete"]);
       const session = await client.request("session/new", { cwd, mcpServers: [] }, rpc);
       if (isRecord(session) && typeof session["sessionId"] === "string") sessionId = session["sessionId"];
+      const discovered = await discoverAcpModels(client, session, signal);
       if (sessionId && deletes) {
         await client.request("session/delete", { sessionId }, rpc).then(() => { sessionId = undefined; }, () => undefined);
       }
 
       // The ID is OpenCode's own `provider/model`, which keeps apart models that share a name.
-      const models = parseGeminiAcpCatalog(session).map(({ id, label, isDefault }) =>
-        ModelDescriptorSchema.parse({
-          id, label, isDefault, description: id, provider: OPENCODE_ID,
-          supportsReasoningEffort: false, reasoningLevels: [],
-        }),
+      const models = discovered.map((model) =>
+        ModelDescriptorSchema.parse({ ...model, description: model.id, provider: OPENCODE_ID }),
       );
       if (!models.length) throw fail("auth_required", OPENCODE_SIGNED_OUT_MESSAGE);
       const prompt = caps["promptCapabilities"];

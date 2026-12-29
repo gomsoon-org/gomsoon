@@ -98,7 +98,7 @@ describe("GitHub Copilot provider adapter", () => {
     ]);
   });
 
-  it("does not expose unsupported reasoning levels even if ACP advertises them", async () => {
+  it("keeps reasoning levels advertised by ACP", async () => {
     const { script } = await writeFixture();
     const result = await copilotAdapter.discoverModels({
       config: DaemonConfigSchema.parse({
@@ -109,13 +109,13 @@ describe("GitHub Copilot provider adapter", () => {
     expect(result.models).toEqual([
       expect.objectContaining({
         id: "claude-sonnet-4.5",
-        supportsReasoningEffort: false,
-        reasoningLevels: [],
+        supportsReasoningEffort: true,
+        reasoningLevels: ["low", "medium"],
       }),
       expect.objectContaining({
         id: "gpt-5",
-        supportsReasoningEffort: false,
-        reasoningLevels: [],
+        supportsReasoningEffort: true,
+        reasoningLevels: ["low", "medium"],
       }),
     ]);
   });

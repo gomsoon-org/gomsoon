@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { ModelDescriptorSchema, type PermissionMode } from "@gomsoon/protocol";
 import { acpAcceptsDirectories } from "../attachments/prompt.js";
 import { ProviderAdapterError } from "./errors.js";
-import { parseGeminiAcpCatalog } from "./gemini.js";
+import { discoverAcpModels } from "./gemini.js";
 import {
   composeAgentSystemPrompt,
   createProviderEnv,
@@ -153,16 +153,8 @@ export class CopilotProviderAdapter implements ProviderAdapter {
           ? ("images" as const)
           : ("none" as const);
 
-      const models = parseGeminiAcpCatalog(sessionResponse).map(({ id, label, description, isDefault }) =>
-        ModelDescriptorSchema.parse({
-          id,
-          label,
-          description,
-          isDefault,
-          provider: COPILOT_PROVIDER_ID,
-          supportsReasoningEffort: false,
-          reasoningLevels: [],
-        }),
+      const models = (await discoverAcpModels(client, sessionResponse, signal)).map((model) =>
+        ModelDescriptorSchema.parse({ ...model, provider: COPILOT_PROVIDER_ID }),
       );
 
       return {

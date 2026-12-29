@@ -63,11 +63,19 @@ describe("the model and effort a chat shows and sends", () => {
     expect(turnModel("codex", codex, { model: "gone", effort: "max" })).toEqual({ model: "big", reasoningEffort: "medium" });
   });
 
+  it("keeps the saved wire value during an incomplete discovery", () => {
+    const partial = { ...model("small"), effortDiscoveryFailed: true };
+    expect(changeModel("opencode", partial, "deep_v2", "small").reasoningEffort).toBe("deep_v2");
+    expect(changeModel("opencode", partial, "deep_v2", "other").reasoningEffort).toBeNull();
+    expect(turnModel("opencode", [partial], { model: "small", effort: "deep_v2" }))
+      .toEqual({ model: "small", reasoningEffort: "deep_v2" });
+  });
+
   it("offers only the levels the model has", () => {
     expect(pickedModel("codex", codex, { model: "small", effort: "max" }).effort).toBe("low");
     expect(pickedModel("codex", codex, { model: "small", effort: "high" }).effort).toBe("high");
     expect(turnModel("claude", [model("haiku")], { model: "haiku", effort: "max" })).toEqual({ model: "haiku", reasoningEffort: null });
-    expect(pickedModel("gemini", codex, {}).efforts).toEqual([]);
+    expect(pickedModel("gemini", codex, {}).efforts).toEqual(["medium", "max"]);
   });
 
   it("knows a model by the short name the CLI also takes", () => {

@@ -94,7 +94,7 @@ Two buttons under the message box choose what a chat runs on. One opens the AI, 
 - Permissions have the names each CLI gives them, listed from least to most permissive. New chats start where the CLI starts at a terminal: Claude Code in Auto (in Manual for a model without auto mode), Codex in Default permissions, Antigravity and Gemini CLI in Default. Chats from before keep what they ran with, under its real name.
 - A turn does not run when the CLI does not take the chosen permission or model. The message can be put back in the box from the error.
 - Only what can be picked now is offered: AIs whose CLI is installed and signed in, the models the CLI lists, and the effort levels of the model. A chosen model that the CLI no longer lists gives way to the CLI's default, on show before anything is sent.
-- Pickers list Claude Code, Codex, Antigravity, then Gemini CLI. The Gemini CLI has no effort setting.
+- Pickers list Claude Code, Codex, Antigravity, then Gemini CLI. Show effort only when the selected model supports it. Keep the provider's display name verbatim, falling back to the exact wire value. Never substitute a global scale.
 - Each device remembers the last choice for each provider and applies it to new chats, including full access. The AI last switched to is the one new chats start with.
 - A message never gives a chat more access than it has. Only a change to the setting does, so a device with an old view cannot bring back full access.
 - With no model or effort picked, the composer names the CLI's own default and sends it. A chat that began elsewhere, such as an imported one, keeps the model it has. Codex keeps that model for the conversation, so Gomsoon records and shows it once the conversation starts.

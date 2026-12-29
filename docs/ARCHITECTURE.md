@@ -110,9 +110,15 @@ Antigravity uses `agy acp --gemini-dir` for additional accounts, with a private 
 
 A turn on an additional account first checks that account's own model list, which is cached for five minutes. A model that the list of the default login does not name, such as an alias, is not checked.
 
+### Provider capabilities
+
+Model catalogs keep effort identifiers separate from display names. ACP discovery reads dependent choices in a temporary session. Each turn checks the selected model's options again and verifies a change before sending text. A label never becomes a command argument. Muse uses per-turn reasoning tiers and its session compaction method. Hoplite uses its thread compaction extension and follows the resulting run.
+
+See [provider coverage](PROVIDERS.md). Before adding a provider, apply the [provider ticket checklist](agents/issue-tracker.md#provider-tickets).
+
 ### OpenCode
 
-OpenCode runs over `opencode acp` with the host's own sign-ins and configuration. A model keeps OpenCode's `provider/model` ID, so two backends with a model of the same name stay apart. Discovery opens a temporary session to read the model list and deletes it again. Gomsoon does not switch OpenCode accounts and does not offer effort levels.
+OpenCode runs over `opencode acp` with the host's own sign-ins and configuration. A model keeps OpenCode's `provider/model` ID, so two backends with a model of the same name stay apart. Discovery opens a temporary session to read the model list and deletes it again. Gomsoon does not switch OpenCode accounts. OpenCode 1 can have a user command named compact. The context control must never invoke that command.
 
 OpenCode runs commands and edits without asking unless its configuration says otherwise. Each launch therefore loads a small plugin, written to `provider-identities/opencode-policy` and named in `OPENCODE_CONFIG_CONTENT`, that applies the chat's access mode. In Ask, everything except reading and searching asks, even when the configuration allows it. In Plan, edits are refused and commands ask. Allow all answers OpenCode's questions with yes. A denial in the user's configuration stays in every mode. OpenCode 2's own tools that act without a permission check, such as creating automations, worktrees or other sessions, work only in Allow all. Other OpenCode plugins are trusted code. The tools they add follow OpenCode's rules, which do not check them unless the tool asks.
 

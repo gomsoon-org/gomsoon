@@ -25,13 +25,20 @@ async function openHost(spec: ProviderLaunchSpec, signal: AbortSignal, shutdownT
   return { client, binary };
 }
 
+type MuseModel = Awaited<ReturnType<MuseClient["listModels"]>>["models"][number];
+
+function tiers(model: MuseModel) {
+  return model.reasoningEffortVariants?.length ? model.reasoningEffortVariants.map(v => v.tier)
+    : Array.isArray(model.variants) ? model.variants : [];
+}
+
 export const museAdapter: ProviderAdapter = {
   id: "muse",
-  buildLaunchSpec({ config, baseEnv, model }) {
+  buildLaunchSpec({ config, baseEnv, model, reasoningEffort }) {
     const { binary, prefixArgs } = resolveProviderCommand("muse", config);
     return {
       provider: "muse", command: binary, args: [...prefixArgs, "serve"],
-      env: createProviderEnv("muse", config, { baseEnv }), model,
+      env: createProviderEnv("muse", config, { baseEnv }), model, reasoningEffort,
       supportsAppendSystemPrompt: false, systemPromptDelivery: "prepend_first_prompt",
       protocolParams: { transport: "msp" },
     };
@@ -46,9 +53,17 @@ export const museAdapter: ProviderAdapter = {
     try {
       signal.throwIfAborted();
       const catalog = await client.listModels();
-      return { binaryPath: binary, models: catalog.models.map(model => ModelDescriptorSchema.parse({
-        provider: "muse", id: model.modelId, label: model.displayLabel || model.modelId, isDefault: model.isDefault,
-      })) };
+      const models = catalog.models.map(model => {
+        const variants = model.reasoningEffortVariants ?? [];
+        const levels = tiers(model);
+        return ModelDescriptorSchema.parse({
+          provider: "muse", id: model.modelId, label: model.displayLabel || model.modelId, isDefault: model.isDefault,
+          reasoningLevels: levels, supportsReasoningEffort: levels.length > 0,
+          reasoningLabels: Object.fromEntries(variants.map(v => [v.tier, v.description || v.tier])),
+          defaultReasoningLevel: model.defaultReasoningEffort,
+        });
+      });
+      return { binaryPath: binary, models };
     } catch {
       throw new Error("Could not list Muse Code models. " + setupHint);
     } finally {
@@ -69,6 +84,8 @@ export async function runMuseTurn(spec: ProviderLaunchSpec, options: {
   timeoutMs: number;
   interruptGraceMs: number;
   prompt: string;
+  compact?: () => void;
+  usage?: (used: number, window: number) => void;
   opened: (id: string) => void;
   append: (text: string) => void;
   tool: (call: Pick<ChatToolCall, "id" | "name" | "status">) => void;
@@ -84,6 +101,7 @@ export async function runMuseTurn(spec: ProviderLaunchSpec, options: {
   startup.addEventListener("abort", close, { once: true });
   try {
     startup.throwIfAborted();
+    if (options.compact && !nativeId) throw new Error("Muse Code needs the original session to compact.");
     const model = spec.model ? { modelId: spec.model } : {};
     const session = nativeId
       ? await client.resumeSession({ sessionId: nativeId, ...model })
@@ -119,9 +137,20 @@ export async function runMuseTurn(spec: ProviderLaunchSpec, options: {
       options.append(lastMessage && lastMessage !== id ? "\n\n" + text : text);
       lastMessage = id;
     }
+    let compactId: string | undefined;
+    const early = new Map<string, string>();
+    let finish!: (outcome: string) => void;
+    const completion = new Promise<string>(resolve => { finish = resolve; });
     client.onNotification(({ method, params }) => {
       if (!isRecord(params) || params.sessionId !== session.sessionId || signal.aborted) return;
+      if (method === "session/contextUsage" && typeof params.usedTokens === "number" && typeof params.windowTokens === "number")
+        options.usage?.(params.usedTokens, params.windowTokens);
       const item = params.item;
+      if (options.compact && method === "item/completed" && isRecord(item) && item.kind === "compaction" &&
+          typeof item.outcome === "string" && item.trigger !== "auto") {
+        if (typeof item.commandId !== "string" || item.commandId === compactId) finish(item.outcome);
+        else if (!compactId) early.set(item.commandId, item.outcome);
+      }
       if (isRecord(item) && item.kind === "toolCall" && typeof item.itemId === "string") {
         options.tool({
           id: item.itemId, name: typeof item.tool === "string" ? item.tool : "Tool",
@@ -138,8 +167,26 @@ export async function runMuseTurn(spec: ProviderLaunchSpec, options: {
         append(params.itemId, params.delta);
       }
     });
+    if (options.compact) {
+      const result = await session.compact();
+      if (result.status === "noop") return;
+      if (result.status !== "accepted") throw new Error("Muse Code declined compaction.");
+      compactId = result.commandId;
+      const outcome = early.get(compactId) ?? await Promise.race([completion, client.closed]);
+      if (outcome === "compacted") options.compact();
+      else if (outcome !== "noop") throw new Error("Muse Code did not finish compaction.");
+      return;
+    }
+    let reasoningEffort;
+    if (spec.reasoningEffort) {
+      const catalog = await client.listModels({ sessionId: session.sessionId });
+      const selected = catalog.models.find(m => spec.model ? m.modelId === spec.model : m.isActive)
+        ?? (!spec.model && !nativeId ? catalog.models.find(m => m.isDefault) : undefined);
+      reasoningEffort = selected && tiers(selected).find(tier => tier === spec.reasoningEffort);
+      if (!reasoningEffort) throw new Error("Muse Code does not offer this effort for the selected model.");
+    }
     const { outcome, finalText } = await Promise.race([
-      session.run(options.prompt, { signal }),
+      session.run(options.prompt, { signal, reasoningEffort }),
       client.closed.then(() => { throw new Error("Muse Code closed before the turn finished. Check the host and permission choices."); }),
     ]);
     if (outcome.kind !== "completed" || outcome.params.terminal !== "completed") {

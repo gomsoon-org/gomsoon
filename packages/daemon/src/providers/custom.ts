@@ -9,7 +9,7 @@ import { commands } from "./catalog-commands.js";
 import { z } from "zod";
 import { acpAcceptsDirectories } from "../attachments/prompt.js";
 import { ProviderAdapterError } from "./errors.js";
-import { parseGeminiAcpCatalog } from "./gemini.js";
+import { discoverAcpModels } from "./gemini.js";
 import {
   HOPLITE_ID,
   HOPLITE_INSTALL_HINT,
@@ -388,15 +388,14 @@ export class CustomAdapter implements ProviderAdapter {
         : isRecord(caps.promptCapabilities) && caps.promptCapabilities.image === true
           ? ("images" as const)
           : ("none" as const);
-      const models = parseGeminiAcpCatalog(session).map(({ id, label, isDefault }) => ({
+      const models = (await discoverAcpModels(client, session, signal)).map(({ id, label, isDefault, supportsReasoningEffort, reasoningLevels, reasoningLabels, effortDiscoveryFailed, defaultReasoningLevel }) => ({
         id,
         label,
         isDefault,
         provider: this.id,
-        supportsReasoningEffort: false,
-        reasoningLevels: [],
+        supportsReasoningEffort, reasoningLevels, reasoningLabels, effortDiscoveryFailed, defaultReasoningLevel,
       }));
-      if (models.some((m) => this.secrets.some((s) => [m.id, m.label].some((v) => v.includes(s)))))
+      if (models.some((m) => this.secrets.some((s) => [m.id, m.label, ...m.reasoningLevels, ...Object.values(m.reasoningLabels ?? {})].some((v) => v.includes(s)))))
         throw new Error();
       return { binaryPath: command, models, attachmentSupport };
     } catch (error) {
