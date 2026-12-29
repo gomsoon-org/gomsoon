@@ -5,6 +5,7 @@
  */
 import { lstat, readdir, readFile, realpath, rmdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { drainFolders } from "./archive-scan.js";
 import { resolveFilterNeutralizationEnv, runGit } from "../git/run-git.js";
 import { OWNER_FILE } from "./create.js";
 import {
@@ -200,14 +201,12 @@ async function assertNothingDependsOnIt(path: string): Promise<void> {
   const inside: string[] = [];
   let unconfirmed = false;
   const pending = [path, join(gitDir, "modules")];
-  while (pending.length > 0) {
-    const folder = pending.pop()!;
-    const entries = await readdir(folder, { withFileTypes: true }).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return [];
-        throw new WorktreeUnreadableError(path, error.message);
-      },
-    );
+  const read = (folder: string) =>
+    readdir(folder, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw new WorktreeUnreadableError(path, error.message);
+    });
+  for await (const { folder, entries } of drainFolders(pending, read)) {
     for (const entry of entries) {
       if (entry.isDirectory()) pending.push(join(folder, entry.name));
     }

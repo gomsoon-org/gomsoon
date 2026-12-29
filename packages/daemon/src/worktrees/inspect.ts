@@ -5,6 +5,7 @@
 import { createHash, type Hash } from "node:crypto";
 import { lstat, readdir, readlink, realpath } from "node:fs/promises";
 import { join } from "node:path";
+import { drainFolders } from "./archive-scan.js";
 import { resolveFilterNeutralizationEnv, runGit } from "../git/run-git.js";
 import { WorktreeUnreadableError } from "./errors.js";
 
@@ -437,9 +438,8 @@ async function firstPresent(gitDir: string): Promise<string | null> {
 export async function nestedRepositories(root: string, submodules = new Set<string>()): Promise<string[]> {
   const found: string[] = [];
   const pending = [""];
-  while (pending.length > 0) {
-    const folder = pending.pop()!;
-    const entries = await readdir(join(root, folder), { withFileTypes: true });
+  const read = (folder: string) => readdir(join(root, folder), { withFileTypes: true });
+  for await (const { folder, entries } of drainFolders(pending, read)) {
     if (folder && entries.some((entry) => entry.name === ".git")) {
       if (!submodules.has(folder)) found.push(folder);
       continue;
