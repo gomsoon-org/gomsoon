@@ -46,6 +46,11 @@ precondition(PushEnvelope.tokenPrefix(profile: nil) == "apns:")
 precondition(PushEnvelope.tokenPrefix(profile: Data()) == nil)
 let key = Data(base64Encoded: readLine()!)!
 let message = readLine()!
+let alert = PushEnvelope.open(message, key: key)!
+precondition(alert.id == "notice")
+precondition(alert.matches(chatId: "private-chat"))
+precondition(!alert.matches(chatId: "other"))
+precondition(!alert.matches(chatId: nil))
 precondition(PushEnvelope.open(message, key: key)?.target?.chatId == "private-chat")
 precondition(PushEnvelope.open(message, key: Data(count: 32)) == nil)
 var bytes = Data(base64Encoded: message)!
