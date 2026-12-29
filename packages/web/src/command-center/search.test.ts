@@ -67,9 +67,9 @@ it("keeps quoted filters in sync and prefers active sessions on ties",()=>{
 
 describe("sidebar projects in unified search", () => {
   const projects = [
-    {id: "other", name: "old-mac-by"},
-    {id: "repo:voice", name: "Mac-by-voice"},
-    {id: "empty", name: "mac-by"},
+    {id: "other", workspaceId: "other", name: "old-mac-by"},
+    {id: "repo:voice", workspaceId: "voice", name: "Mac-by-voice"},
+    {id: "empty", workspaceId: "empty", name: "mac-by"},
   ];
   const sessions = [{id: "chat", title: "mac-by", provider: "codex" as const,
     workspaceName: "Mac-by-voice", updatedAt: "2026-01-01"}];

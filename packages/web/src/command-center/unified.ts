@@ -2,7 +2,7 @@ import {filterChat,inPeriod,parseQuery,textRank,tokenPattern,type FilterKey,type
 import {buildCommandCenterSections,type BuildCommandCenterSectionsInput,type CommandCenterItem,type CommandCenterSessionSummary} from "./search";
 export const tabs=["all","sessions","messages","actions","settings"] as const;
 export type Tab=typeof tabs[number];
-export type SearchProject = { id: string; name: string };
+export type SearchProject = { id: string; name: string; workspaceId: string; newWorktreeOnSend?: true };
 export type Result={kind:"project"; id:string; project:SearchProject}|CommandCenterItem|{kind:"message"; id:string; hit:MessageHit; session:CommandCenterSessionSummary};
 interface Group{id:Tab|"projects";title:string;items:Result[];totalCount:number}
 export function withFilter(raw:string,key:FilterKey,value:string){

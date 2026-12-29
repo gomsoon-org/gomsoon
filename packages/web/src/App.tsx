@@ -1261,6 +1261,13 @@ export function App() {
     setBanner({ kind: "info", text: `Moved "${moved.title}".` });
   }, [chatSessionsMap]);
 
+  const focusSearchDraft = useRef(false);
+  useEffect(() => {
+    if (!focusSearchDraft.current || commandCenterOpen || !draftSession) return;
+    focusSearchDraft.current = false;
+    document.querySelector<HTMLTextAreaElement>(".ws-chat-surface textarea.ws-textarea")?.focus();
+  }, [commandCenterOpen, draftSession]);
+
   const openPendingDraft = useCallback(
     (workspaceId: string | null, newWorktreeOnSend?: true) => {
       setSendError(null);
@@ -2354,7 +2361,16 @@ export function App() {
         resume={resumeSearch}
         project={selectedWorkspace?.name??""}
         projects={commandCenterOpen ? repositoryBlocks(sidebarController.projected.projectGroups, worktrees.places)
-          .map(block => ({id: block.id, name: block.kind === "repository" ? block.name : block.group.project.name})) : []}
+          .map(block => block.kind === "repository"
+            ? { id: block.id, name: block.name, workspaceId: block.groups[0]!.project.id, newWorktreeOnSend: true as const }
+            : { id: block.id, name: block.group.project.name, workspaceId: block.id }) : []}
+        onNewProjectChat={({ workspaceId, newWorktreeOnSend }) => {
+          setArchiveOpen(false);
+          setMobileOpen(false);
+          setFind(null);
+          focusSearchDraft.current = true;
+          openPendingDraft(workspaceId, newWorktreeOnSend);
+        }}
         onSelectProject={id => {
           if (activeView === "settings") setActiveView("workspace");
           setArchiveOpen(false);
