@@ -17,6 +17,8 @@ export type ToolAccess = "read" | "write";
 export interface ToolCaller {
   /** The chat whose agent is calling. */
   callerSessionId: string;
+  /** Bound to the calling turn, never to a later turn of the same chat. */
+  requestSelfArchive?: () => void;
   provider: ChatSessionProvider;
   /** Access mode of the turn that is calling. */
   mode: PermissionMode;

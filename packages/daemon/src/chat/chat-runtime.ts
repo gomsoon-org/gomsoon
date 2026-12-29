@@ -3070,6 +3070,11 @@ export class ChatRuntimeManager {
       }
       resolveRunDeferred();
       if (savedReply && !run.cancelled && !this.disposed && state!.status === "idle" && !assistantMessage.hostError) {
+        // The token is already closed. Only this turn's saved reply can trigger its archive.
+        if (!options.onSavedReply && !state!.queue?.length) {
+          void run.agentTools?.archiveAfterReply?.(revision)
+            .catch(() => console.warn("Could not archive chat after reply"));
+        }
         void options.onSavedReply?.(run.finalReply ?? assistantMessage.text, revision)
           .catch(() => console.warn("Could not complete chat transfer"));
       }

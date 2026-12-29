@@ -321,11 +321,11 @@ async function callTool(h: Harness, callerId: string, name: string, args: unknow
 const notes = (state: ChatSessionState) =>
   state.messages.filter((m) => m.role === "user" && m.text.startsWith("[Gomsoon]"));
 
-async function mcp(h: Harness, headers: Record<string, string>, method = "tools/list") {
+async function mcp(h: Harness, headers: Record<string, string>, method = "tools/list", params?: unknown) {
   return fetch(`http://127.0.0.1:${h.daemon.port}/mcp`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json", ...headers },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
 }
 
@@ -692,6 +692,51 @@ describe("built-in agent tools", () => {
     });
     const child = await idle(h, childId);
     expect(child.messages.at(-1)!.text).toContain("permission allow");
+  });
+
+  it("archives its own chat after saving the answer and leaves its child running", async () => {
+    const h = await start();
+    const caller = await chat(h, "claude");
+    const release = join(h.root, "release");
+    const child = await callTool(h, caller, "create_agent", {
+      provider: "claude", prompt: `HOLD ${release}`,
+    });
+    const result = await callTool(h, caller, "archive_agent", { agentId: caller });
+    expect(result.data).toEqual({ archiveAfterReply: true });
+    await waitFor(async () => (await session(h, caller)).archivedAt, "self archive");
+    const saved = await session(h, caller);
+    expect(saved.activeTurnId).toBeFalsy();
+    expect(saved.messages.at(-1)!.text).toContain("archiveAfterReply");
+    await writeFile(release, "");
+    expect((await idle(h, child.data.agentId)).messages.at(-1)!.text).toBe("released");
+  });
+
+  it("keeps self cancellation and plan-mode self archive blocked", async () => {
+    const h = await start();
+    const caller = await chat(h, "claude");
+    expect((await callTool(h, caller, "cancel_agent", { agentId: caller })).text).toContain("own chat");
+    const planner = await chat(h, "claude", "plan");
+    expect((await callTool(h, planner, "archive_agent", { agentId: planner })).text).toContain("plan mode");
+    expect((await session(h, planner)).archivedAt).toBeFalsy();
+  });
+
+  it("does not carry repeated self archive requests into queued work", async () => {
+    const h = await start();
+    const caller = await chat(h, "claude");
+    const turns = `/api/chat/sessions/${caller}/turns`;
+    const release = join(h.root, "release");
+    await h.api("POST", turns, { prompt: `HOLD ${release}` });
+    const token = await waitFor(async () => (await h.log())[0]?.["token"] as string, "token");
+    for (let i = 0; i < 2; i++) {
+      const response = await mcp(h, { authorization: `Bearer ${token}` }, "tools/call", {
+        name: "archive_agent", arguments: { agentId: caller },
+      });
+      expect(await response.text()).toContain("archiveAfterReply");
+    }
+    expect((await h.api("POST", turns, { prompt: "continue", behavior: "queue" })).status).toBe(202);
+    await writeFile(release, "");
+    await waitFor(async () => (await session(h, caller)).messages.at(-1)?.text === "claude says: continue", "queued reply");
+    expect((await idle(h, caller)).archivedAt).toBeFalsy();
   });
 
   it("keeps the work of agents whose caller is archived", async () => {
