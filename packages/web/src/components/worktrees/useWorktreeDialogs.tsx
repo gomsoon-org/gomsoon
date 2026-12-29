@@ -80,7 +80,7 @@ export function useWorktreeDialogs({
 
   /** Archives at once when nothing would be lost or stopped, and asks otherwise. */
   const archive = useCallback(
-    async (workspaceId: string, archiveChat?: () => void) => {
+    async (workspaceId: string, archiveChat?: () => Promise<void>) => {
       // A late duplicate preview would replace the dialog already being confirmed,
       // so its success callback could no longer close it.
       if (previewing.current.has(workspaceId)) return;
@@ -91,7 +91,7 @@ export function useWorktreeDialogs({
         const removal = await fetchWorkspaceRemoval(workspaceId);
         // Preserve the chat undo window unless this action needs the worktree warning.
         if (archiveChat && (removal.chats !== 1 || !removal.removesFolder || !removal.needsConfirmation)) {
-          archiveChat();
+          await archiveChat();
           return;
         }
         if (removal.needsConfirmation) {

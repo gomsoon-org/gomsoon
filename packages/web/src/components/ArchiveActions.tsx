@@ -58,13 +58,18 @@ export function ArchiveDialog({ action, busy, close, confirm }: {
 
 type Archived = { id: string; group?: { token: string; chats: number } };
 
-export function useArchiveActions(reload: () => void, title: (id: string) => string) {
+type Outcome = Confirmation | Archived | "handled" | null;
+
+export function useArchiveActions(reload: () => void | Promise<void>, title: (id: string) => string) {
   const [action, setAction] = useState<Confirmation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [undo, setUndo] = useState<Archived & { until: number } | null>(null);
   const [seconds, setSeconds] = useState(10);
+  const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
   const generation = useRef(0);
+  const asking = useRef(action);
+  asking.current = action;
 
   useEffect(() => {
     if (!undo) return;
@@ -82,9 +87,10 @@ export function useArchiveActions(reload: () => void, title: (id: string) => str
     setUndo(null);
     setBusy(false);
     setError("");
+    setLeaving(new Set());
   }
 
-  async function run(operation: () => Promise<Confirmation | Archived | (() => void) | null>) {
+  async function run(operation: () => Promise<Confirmation | null>) {
     if (busy) return;
     const current = generation.current;
     setBusy(true);
@@ -92,38 +98,60 @@ export function useArchiveActions(reload: () => void, title: (id: string) => str
     try {
       const next = await operation();
       if (current !== generation.current) return;
-      if (typeof next === "function") return next;
-      if (next && "kind" in next) {
-        setAction(next);
-        return;
-      }
-      setAction(null);
-      if (next) {
-        setSeconds(10);
-        setUndo({ ...next, until: Date.now() + 10_000 });
-      }
-      reload();
+      setAction(next);
+      if (!next) void reload();
     } catch (err) {
       if (current !== generation.current) return;
       setAction(null);
       setError(err instanceof Error ? err.message : "Could not complete this action.");
-      reload();
+      void reload();
     } finally {
       if (current === generation.current) setBusy(false);
     }
   }
 
-  async function startArchive(id: string, single: () => void) {
-    const fallback = await run(async () => {
-      const { tree } = await previewArchiveTree(id);
-      if (tree) return { kind: "tree", id, name: title(id), preview: tree };
-      return single;
-    });
-    fallback?.();
+  /** Takes the chats off the list at once. They are back when it fails or has to ask first. */
+  async function leave(ids: string[], operation: () => Promise<Outcome>) {
+    const current = generation.current;
+    setError("");
+    setLeaving(prev => new Set([...prev, ...ids]));
+    try {
+      const next = await operation();
+      if (current !== generation.current || next === "handled") return;
+      if (next && "kind" in next) {
+        // Never swap the question under the user's pointer.
+        if (asking.current) setError(`“${next.name}” is still running. Archive it again to stop it.`);
+        else setAction(next);
+        return;
+      }
+      if (next) {
+        setSeconds(10);
+        setUndo({ ...next, until: Date.now() + 10_000 });
+      }
+      await reload();
+    } catch (err) {
+      if (current !== generation.current) return;
+      setError(err instanceof Error ? err.message : "Could not complete this action.");
+      void reload();
+    } finally {
+      if (current === generation.current) {
+        setLeaving(prev => new Set([...prev].filter(id => !ids.includes(id))));
+      }
+    }
   }
 
-  function archive(id: string, stop = false) {
-    return run(async () => {
+  /** `instant` when nothing suggests that the user has to be asked first. */
+  function startArchive(id: string, single: () => Promise<void>, instant: boolean) {
+    return leave(instant ? [id] : [], async () => {
+      const { tree } = await previewArchiveTree(id);
+      if (tree) return { kind: "tree", id, name: title(id), preview: tree };
+      await single();
+      return "handled";
+    });
+  }
+
+  function archive(id: string, stop = false, instant = true) {
+    return leave(instant ? [id] : [], async () => {
       try {
         await archiveChat(id, stop);
       } catch (error) {
@@ -134,6 +162,24 @@ export function useArchiveActions(reload: () => void, title: (id: string) => str
         throw error;
       }
       return { id };
+    });
+  }
+
+  function confirm(shown: Confirmation) {
+    if (shown.kind === "project") {
+      return run(async () => {
+        await removeProject(shown.ids, shown.preview.token);
+        return null;
+      });
+    }
+    setAction(null);
+    asking.current = null;
+    if (shown.kind === "chat") return archive(shown.id, true);
+    const { ids, token, chats } = shown.preview;
+    // An older Mac does not name the children.
+    return leave(ids ?? [shown.id], async () => {
+      const { undo } = await archiveTree(shown.id, token);
+      return { id: shown.id, group: { token: undo, chats } };
     });
   }
 
@@ -170,14 +216,7 @@ export function useArchiveActions(reload: () => void, title: (id: string) => str
 
   const dialogs = action && (
     <ArchiveDialog action={action} busy={busy} close={() => setAction(null)}
-      confirm={() => action.kind === "chat" ? archive(action.id, true) : run(async () => {
-        if (action.kind === "tree") {
-          const { undo } = await archiveTree(action.id, action.preview.token);
-          return { id: action.id, group: { token: undo, chats: action.preview.chats } };
-        }
-        await removeProject(action.ids, action.preview.token);
-        return null;
-      })} />
+      confirm={() => void confirm(action)} />
   );
-  return { startArchive, archive, restore, preview, dialogs, notice, reset, forget: (id: string) => setUndo(prev => prev?.id === id ? null : prev) };
+  return { startArchive, archive, leaving, restore, preview, dialogs, notice, reset, forget: (id: string) => setUndo(prev => prev?.id === id ? null : prev) };
 }

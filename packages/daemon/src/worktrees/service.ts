@@ -600,17 +600,22 @@ export class WorktreeService {
     }
   }
 
+  /** Whether git ignores something in the folder, such as installed packages. */
+  async holdsIgnored(record: WorkspaceRecord): Promise<boolean> {
+    return !!(await mustGit(record.cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]));
+  }
+
+  private inUse(record: WorkspaceRecord): boolean {
+    return this.deciding.has(record.id) || this.deps.removing.hasToolIn(record.cwd) ||
+      this.affected(record.id).length !== 1 || this.deps.workspaces.allWorkspaces().some(
+        w => w.id !== record.id && isWithin(w.cwd, record.cwd));
+  }
+
   /** Never run cleanup hooks or discard ignored files on a sidebar action. */
-  async canRelease(record: WorkspaceRecord, refreshRemote = true): Promise<boolean> {
-    if (!record.worktree || this.deciding.has(record.id) || this.deps.removing.hasToolIn(record.cwd) ||
-        this.affected(record.id).length !== 1 || this.deps.workspaces.allWorkspaces().some(
-          w => w.id !== record.id && isWithin(w.cwd, record.cwd))) return false;
+  async canRelease(record: WorkspaceRecord): Promise<boolean> {
+    if (!record.worktree || this.inUse(record)) return false;
     try {
-      const check = await this.removal(record.id, false, { refreshRemote });
-      return check.removesFolder && !!check.branch && !check.teardown && !check.keptReason &&
-        !check.changed.length && !check.untracked.length && !check.operation &&
-        !check.submodules.length && !check.repositories.length && !check.commits.count &&
-        !(await mustGit(record.cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]));
+      return !(await this.holdsIgnored(record)) && holdsNothing(await this.removal(record.id));
     } catch {
       return false;
     }
@@ -663,8 +668,9 @@ export class WorktreeService {
       const asked = this.workspace(workspaceId);
       release = this.deps.removing.hold(asked.cwd, Boolean(asked.worktree));
       const removal = await this.removal(workspaceId, byAgent);
-      if (idleOnly && (!removal.branch || removal.needsConfirmation ||
-          !(await this.canRelease(asked, false)) || this.activity([asked], asked.cwd).chats.length)) {
+      if (idleOnly && (!asked.worktree || removal.needsConfirmation || !holdsNothing(removal) ||
+          (await this.holdsIgnored(asked).catch(() => true)) || this.inUse(asked) ||
+          this.activity([asked], asked.cwd).chats.length)) {
         return { status: "blocked", removal };
       }
       const cleanup = removal.teardown;
@@ -834,6 +840,12 @@ export class WorktreeService {
       await new Promise((resolve) => setTimeout(resolve, TERMINAL_EXIT_MS));
     }
   }
+}
+
+function holdsNothing(check: WorkspaceRemoval): boolean {
+  return check.removesFolder && !!check.branch && !check.teardown && !check.keptReason &&
+    !check.changed.length && !check.untracked.length && !check.operation &&
+    !check.submodules.length && !check.repositories.length && !check.commits.count;
 }
 
 function ownedWorktree({ id, cwd, worktree }: WorkspaceRecord): OwnedWorktree | null {

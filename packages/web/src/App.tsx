@@ -442,7 +442,7 @@ export function App() {
       }),
   );
   const archives = useArchiveActions(
-    () => activeHostKeyRef.current ? sessionList.restart() : void loadStateFromHttp(),
+    () => activeHostKeyRef.current ? sessionList.restart() : loadStateFromHttp(),
     id => chatSessionsMap[id]?.title ?? importedSessions.find(s => s.id === id)?.title ?? "this chat",
   );
   const forgetChat = useCallback((id: string) => {
@@ -488,7 +488,7 @@ export function App() {
       name: session.title,
       parentId: session.parentId,
       status: sidebarStatus(session),
-      archived: false,
+      archived: archives.leaving.has(session.id),
       createdAt: chatSessionsMap[session.id]?.createdAt ?? session.updatedAt,
       updatedAt: session.updatedAt,
     }));
@@ -526,7 +526,7 @@ export function App() {
       })),
       workspaces: [...activeEntries, ...archivedChats, ...archivedEntries],
     };
-  }, [workspaces, unifiedSessions, importedSessions, chatSessionsMap]);
+  }, [workspaces, unifiedSessions, importedSessions, chatSessionsMap, archives.leaving]);
 
   const sidebarController = useDaemonSidebarSync(undefined, importedCatalog);
   const selectedSessionId = sidebarController.selectedWorkspaceId;
@@ -1762,20 +1762,22 @@ export function App() {
   });
 
   function archiveTask(id: string) {
-    void archives.startArchive(id, () => archiveSingleTask(id));
+    const task = unifiedSessions.find(s => s.id === id);
+    // Running tasks and parents are asked about first.
+    const instant = !!task && ["idle", "error"].includes(task.status) && !unifiedSessions.some(s => s.parentId === id);
+    void archives.startArchive(id, () => archiveSingleTask(id, instant), instant);
   }
 
-  function archiveSingleTask(id: string) {
+  function archiveSingleTask(id: string, instant: boolean): Promise<void> {
     const workspaceId = chatSessionsMap[id]?.workspaceId ?? importedSessions.find(s => s.id === id)?.workspaceId;
     // Use the worktree preview for a whole task. A sibling still using the
     // checkout keeps its own chat and working files.
     if (workspaceId && worktrees.places.get(workspaceId)?.managed && !listPartial &&
         !unifiedSessions.some(s => s.workspaceId === workspaceId && s.id !== id)) {
       setMobileOpen(false);
-      void worktrees.archive(workspaceId, () => void archives.archive(id));
-    } else {
-      void archives.archive(id);
+      return worktrees.archive(workspaceId, () => archives.archive(id, false, instant));
     }
+    return archives.archive(id, false, instant);
   }
 
   async function openDeletion(id: string, title: string) {
