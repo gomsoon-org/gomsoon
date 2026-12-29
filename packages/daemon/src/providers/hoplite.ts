@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { isRecord } from "./launch-config.js";
 import { withLocalBin } from "./mistral-vibe.js";
 
@@ -49,6 +50,15 @@ export function watchHopliteSignIn(onMissing: () => void): (chunk: string | Buff
     // Enough for a notice that is still arriving.
     tail = tail.slice(-23);
   };
+}
+
+/**
+ * The end of what the CLI wrote before it exited, to follow the exit status. Only for an agent without
+ * saved secrets, which the output could repeat.
+ */
+export function hopliteExitReason(stderr: string): string {
+  const lines = stripVTControlCharacters(stderr).split("\n").map((line) => line.trim()).filter(Boolean);
+  return lines.length ? `: ${lines.slice(-5).join("\n").slice(-1_000)}` : "";
 }
 
 export function isMissingHopliteProject(message: string): boolean {

@@ -119,6 +119,7 @@ import {
   HOPLITE_TRANSPORT,
   HopliteReplay,
   type HopliteThread,
+  hopliteExitReason,
   hopliteQuestion,
   hopliteRunEnd,
   hopliteRunFailure,
@@ -5798,7 +5799,11 @@ export class ChatRuntimeManager {
         typeof value === "string" ? clean(value) : value));
     };
     let stderr = "";
+    let hopliteStderr = "";
     child.stderr.setEncoding("utf8");
+    if (hoplite && !sensitive.length) {
+      child.stderr.on("data", (chunk: string) => { hopliteStderr = appendRollingTail(hopliteStderr, chunk, 16_384); });
+    }
     if (hoplite) {
       child.stderr.on("data", watchHopliteSignIn(() => failProcess(new Error(HOPLITE_SIGN_IN_HINT))));
     }
@@ -6359,7 +6364,7 @@ export class ChatRuntimeManager {
     child.once("close", (code) =>
       failProcess(
         buildAcpFailure(
-          stderr.trim() || `${errorName} ACP exited with status ${code ?? "unknown"}`,
+          stderr.trim() || `${errorName} ACP exited with status ${code ?? "unknown"}${hopliteExitReason(hopliteStderr)}`,
           { exitCode: code },
         ),
       ),
@@ -6368,7 +6373,7 @@ export class ChatRuntimeManager {
       const drain = setTimeout(() => {
         failProcess(
           buildAcpFailure(
-            stderr.trim() || `${errorName} ACP exited with status ${code ?? "unknown"}`,
+            stderr.trim() || `${errorName} ACP exited with status ${code ?? "unknown"}${hopliteExitReason(hopliteStderr)}`,
             { exitCode: code },
           ),
         );
