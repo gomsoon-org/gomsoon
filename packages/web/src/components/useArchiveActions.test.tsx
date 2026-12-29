@@ -21,7 +21,9 @@ let actions: ReturnType<typeof useArchiveActions>;
 const reload = vi.fn(async () => {});
 
 function Harness() {
-  actions = useArchiveActions(reload, id => `Chat ${id}`);
+  actions = useArchiveActions({
+    reload, title: id => `Chat ${id}`, family: id => id === "a" ? ["a", "b", "c"] : [id],
+  });
   return <>{actions.notice}{actions.dialogs}</>;
 }
 
@@ -90,6 +92,19 @@ it("brings the chat back and says why when it could not be archived", async () =
   expect(node.textContent).toContain("Disk is full");
 });
 
+it("keeps the reason on screen when another archive goes on", async () => {
+  const preview = later<{ tree: null }>();
+  api.previewArchiveTree.mockResolvedValueOnce({ tree: null }).mockReturnValueOnce(preview.promise);
+  const first = later();
+  api.archiveChat.mockReturnValueOnce(first.promise).mockResolvedValue({ ok: true });
+  await start("a");
+  await start("b");
+  await act(async () => first.reject(new Error("Disk is full")));
+  await act(async () => preview.resolve({ tree: null }));
+  expect(api.archiveChat).toHaveBeenLastCalledWith("b", false);
+  expect(node.textContent).toContain("Disk is full");
+});
+
 it("brings a running chat back while it asks to stop it", async () => {
   api.archiveChat.mockRejectedValueOnce(conflict("This task is running")).mockReturnValue(new Promise(() => {}));
   await start("a");
@@ -123,7 +138,7 @@ it("does not replace a question that is being answered", async () => {
 });
 
 it("keeps a parent listed until its children are confirmed, then hides them all", async () => {
-  api.previewArchiveTree.mockResolvedValue({ tree: { chats: 3, running: 1, token: "t", ids: ["a", "b", "c"] } });
+  api.previewArchiveTree.mockResolvedValue({ tree: { chats: 3, running: 1, token: "t" } });
   const done = later<{ undo: string }>();
   api.archiveTree.mockReturnValue(done.promise);
   await start("a", false);

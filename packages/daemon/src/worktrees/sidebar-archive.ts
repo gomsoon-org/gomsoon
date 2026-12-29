@@ -7,7 +7,7 @@ import type { AgentToolsService } from "../agent-tools/service.js";
 import type { ChatRuntimeManager } from "../chat/chat-runtime.js";
 import type { SessionImportService } from "../sessions/session-importer.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
-import { FolderQueue } from "./folder-queue.js";
+import { OverlapQueue } from "./overlap-queue.js";
 import { isWithin, type RemovingFolders } from "./removing.js";
 import { WorktreeRequestError, type WorktreeService } from "./service.js";
 
@@ -28,7 +28,8 @@ export class SidebarArchive {
   private previews = new Map<string, TreePlan>();
   private timers = new Map<string, NodeJS.Timeout>();
   private undos = new Map<string, Map<string, string>>();
-  private readonly queue = new FolderQueue();
+  private readonly chatTurns = new OverlapQueue((a, b) => a === b);
+  private readonly folderTurns = new OverlapQueue((a, b) => isWithin(a, b) || isWithin(b, a));
   private cleanups = Promise.resolve();
 
   constructor(
@@ -57,27 +58,30 @@ export class SidebarArchive {
       this.folders.listImportedSessions({ includeArchived: true }).find(s => s.id === id);
   }
 
-  /** What an action on these chats may touch. Each chat counts itself, as it may have no folder. */
-  private places(ids: string[]) {
+  private foldersOf(ids: string[]) {
     return ids.flatMap(id => {
       const chat = this.chat(id);
-      return [`chat:${id}`, chat?.cwd, chat && this.folders.getWorkspace(chat.workspaceId)?.cwd]
-        .filter((place): place is string => !!place);
+      return chat ? [chat.cwd, this.folders.getWorkspace(chat.workspaceId)?.cwd] : [];
+    }).filter((cwd): cwd is string => !!cwd);
+  }
+
+  /**
+   * An Undo and a cleanup must never race to re-open and remove the same checkout. The chats are
+   * held first, so that actions on one chat keep their order even if it moves to another folder.
+   */
+  private exclusive<T>(ids: string[], work: () => Promise<T>, folders: string[] = []): Promise<T> {
+    return this.chatTurns.run(ids, async () => {
+      for (;;) {
+        const held = [...folders, ...this.foldersOf(ids)];
+        const done = await this.folderTurns.run(held, async () =>
+          // A chat can move while this waits.
+          this.foldersOf(ids).every(cwd => held.includes(cwd)) ? { value: await work() } : null);
+        if (done) return done.value;
+      }
     });
   }
 
-  // An Undo and a cleanup must never race to re-open and remove the same checkout.
-  private async onChats<T>(ids: string[], work: () => Promise<T>): Promise<T> {
-    for (;;) {
-      const places = this.places(ids);
-      const done = await this.queue.run(places, async () =>
-        // A chat can move to another folder while this waits.
-        this.places(ids).every(place => places.includes(place)) ? { value: await work() } : null);
-      if (done) return done.value;
-    }
-  }
-
-  private projectPlaces(workspaceIds: string[]) {
+  private onProject<T>(workspaceIds: string[], work: () => Promise<T>) {
     const selected = new Set(workspaceIds);
     const chats = [
       ...this.runtime.listSessionSummaries()
@@ -85,7 +89,7 @@ export class SidebarArchive {
       ...this.folders.listImportedSessions().filter(s => selected.has(s.workspaceId)).map(s => s.id),
     ];
     const folders = this.folders.listWorkspaces().filter(w => selected.has(w.id)).map(w => w.cwd);
-    return [...new Set([...folders, ...this.places(chats)])];
+    return this.exclusive([...new Set(chats)], work, folders);
   }
 
   async handle(path: string, body: unknown) {
@@ -101,39 +105,39 @@ export class SidebarArchive {
   private async act(path: string, body: unknown) {
     if (path === "/api/archive/tree-preview") {
       const { sessionId } = chat.parse(body);
-      const plan = this.treePlan(sessionId);
+      // An Undo that is still under way brings the children back after their parent.
+      const plan = await this.chatTurns.run([sessionId], async () => this.treePlan(sessionId));
       if (!plan) return { tree: null };
       const token = randomUUID();
       this.previews.set(token, plan);
       setTimeout(() => this.previews.delete(token), 300_000).unref();
-      return { tree: { chats: plan.ids.length, running: plan.running.size, token, ids: plan.ids } };
+      return { tree: { chats: plan.ids.length, running: plan.running.size, token } };
     }
     if (path === "/api/archive/tree") {
       const { sessionId, token } = chat.extend({ token: z.string() }).parse(body);
-      return this.onChats(this.previews.get(token)?.ids ?? [sessionId], () => this.archiveTree(sessionId, token));
+      return this.exclusive(this.previews.get(token)?.ids ?? [sessionId], () => this.archiveTree(sessionId, token));
     }
     if (path === "/api/archive/tree-undo") {
       const { token } = z.object({ token: z.string() }).parse(body);
       const entries = this.undos.get(token);
       if (!entries) throw new WorktreeRequestError(409, "Undo expired. Restore chats from Archived.");
-      await this.onChats([...entries.keys()], () => this.restoreTree(entries));
+      await this.exclusive([...entries.keys()], () => this.restoreTree(entries));
       return ok;
     }
     if (path === "/api/archive/chat" || path === "/api/archive/restore") {
       const { sessionId, stop } = chat.parse(body);
-      await this.onChats([sessionId], () =>
+      await this.exclusive([sessionId], () =>
         path.endsWith("/restore") ? this.restore(sessionId) : this.archive(sessionId, !!stop, true));
       return ok;
     }
     const { workspaceIds, token } = project.parse(body);
-    const places = this.projectPlaces(workspaceIds);
     if (path === "/api/archive/preview") {
       // Waits for what is under way, but does not hold up others while it only looks.
-      await this.queue.run(places, async () => {});
+      await this.onProject(workspaceIds, async () => {});
       return (await this.plan(workspaceIds)).summary;
     }
     if (path !== "/api/archive/remove" || !token) throw new WorktreeRequestError(400, "Invalid request");
-    await this.queue.run(places, () => this.remove(workspaceIds, token));
+    await this.onProject(workspaceIds, () => this.remove(workspaceIds, token));
     return ok;
   }
 
@@ -293,7 +297,7 @@ export class SidebarArchive {
   private async cleanUp(folderId: string, pending: NonNullable<WorkspaceRecord["releaseAfter"]>) {
     const place = this.folders.getWorkspace(folderId)?.cwd;
     if (!place) return;
-    await this.queue.run([place], async () => {
+    await this.folderTurns.run([place], async () => {
       const folder = this.folders.getWorkspace(folderId);
       if (!folder || folder.archivedAt || folder.releaseAfter?.at !== pending.at) return;
       // Installed packages keep most folders. That is quick to see, unlike the full examination.

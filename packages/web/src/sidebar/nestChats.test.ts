@@ -1,6 +1,6 @@
 import type { WorkspaceSummary } from "@gomsoon/protocol";
 import { describe, expect, it } from "vitest";
-import { moveAmongSiblings, nestByParent } from "./nestChats";
+import { moveAmongSiblings, nestByParent, withDescendants } from "./nestChats";
 
 const chat = (id: string, parentId?: string): WorkspaceSummary => ({
   id,
@@ -15,6 +15,12 @@ const chat = (id: string, parentId?: string): WorkspaceSummary => ({
 const shape = (rows: WorkspaceSummary[]) => nestByParent(rows).map((r) => `${r.ws.id}:${r.depth}`);
 
 describe("chats started by other chats", () => {
+  it("finds a chat with all chats below it, even in a loop", () => {
+    const rows = [chat("leaf", "child"), chat("child", "root"), chat("root", "leaf"), chat("other")];
+    expect(withDescendants(rows, "root")).toEqual(["root", "child", "leaf"]);
+    expect(withDescendants(rows, "other")).toEqual(["other"]);
+  });
+
   it("puts a chat under the chat that started it, keeping the list's order among siblings", () => {
     const rows = [chat("notes"), chat("test", "cause"), chat("logs", "cause"), chat("cause")];
     expect(shape(rows)).toEqual(["notes:0", "cause:0", "test:1", "logs:1"]);

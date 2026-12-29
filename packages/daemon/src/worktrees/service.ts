@@ -518,11 +518,7 @@ export class WorktreeService {
     return this.removal(workspaceId);
   }
 
-  async removal(
-    workspaceId: string,
-    agent = false,
-    { refreshRemote = true }: { refreshRemote?: boolean } = {},
-  ): Promise<WorkspaceRemoval> {
+  async removal(workspaceId: string, agent = false): Promise<WorkspaceRemoval> {
     const record = this.workspace(workspaceId);
     let found: Inspection | null = null;
     let keptReason: string | undefined;
@@ -533,7 +529,6 @@ export class WorktreeService {
         if (
           found &&
           found.unpushed.count > 0 &&
-          refreshRemote &&
           (await this.remoteSync.refresh(owned.path, owned.commonDir, owned.base, "archive"))
         ) {
           found = await examineWorktree(owned);
@@ -714,7 +709,8 @@ export class WorktreeService {
       if (remove) {
         try {
           if (idleOnly) {
-            if (this.activity(gone, record.cwd).chats.length || this.deps.removing.hasToolIn(record.cwd)) {
+            // Cleanup commands may have been added since the first look.
+            if ((await planCleanup(record)) || this.activity(gone, record.cwd).chats.length || this.deps.removing.hasToolIn(record.cwd)) {
               return { status: "blocked", removal };
             }
             await this.deps.workspaces.rememberCheckout(record.id, removal.branch!);

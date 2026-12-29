@@ -1300,7 +1300,7 @@ function archiveRequest<T = { ok: true }>(action: string, body: object) {
   return requestJson<T>(`/api/archive/${action}`, { method: "POST", body: JSON.stringify(body) });
 }
 
-export type ArchiveTreePreview = Pick<RemovalPreview, "chats" | "running" | "token"> & { ids?: string[] };
+export type ArchiveTreePreview = Pick<RemovalPreview, "chats" | "running" | "token">;
 export const previewArchiveTree = (sessionId: string) =>
   archiveRequest<{ tree: ArchiveTreePreview | null }>("tree-preview", { sessionId });
 export const archiveTree = (sessionId: string, token: string) =>

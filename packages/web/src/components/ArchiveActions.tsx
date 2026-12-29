@@ -60,7 +60,12 @@ type Archived = { id: string; group?: { token: string; chats: number } };
 
 type Outcome = Confirmation | Archived | "handled" | null;
 
-export function useArchiveActions(reload: () => void | Promise<void>, title: (id: string) => string) {
+export function useArchiveActions({ reload, title, family }: {
+  reload: () => void | Promise<void>;
+  title: (id: string) => string;
+  /** The chat and all chats below it. */
+  family: (id: string) => string[];
+}) {
   const [action, setAction] = useState<Confirmation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -113,7 +118,6 @@ export function useArchiveActions(reload: () => void | Promise<void>, title: (id
   /** Takes the chats off the list at once. They are back when it fails or has to ask first. */
   async function leave(ids: string[], operation: () => Promise<Outcome>) {
     const current = generation.current;
-    setError("");
     setLeaving(prev => new Set([...prev, ...ids]));
     try {
       const next = await operation();
@@ -142,6 +146,7 @@ export function useArchiveActions(reload: () => void | Promise<void>, title: (id
 
   /** `instant` when nothing suggests that the user has to be asked first. */
   function startArchive(id: string, single: () => Promise<void>, instant: boolean) {
+    setError("");
     return leave(instant ? [id] : [], async () => {
       const { tree } = await previewArchiveTree(id);
       if (tree) return { kind: "tree", id, name: title(id), preview: tree };
@@ -173,11 +178,11 @@ export function useArchiveActions(reload: () => void | Promise<void>, title: (id
       });
     }
     setAction(null);
+    setError("");
     asking.current = null;
     if (shown.kind === "chat") return archive(shown.id, true);
-    const { ids, token, chats } = shown.preview;
-    // An older Mac does not name the children.
-    return leave(ids ?? [shown.id], async () => {
+    const { token, chats } = shown.preview;
+    return leave(family(shown.id), async () => {
       const { undo } = await archiveTree(shown.id, token);
       return { id: shown.id, group: { token: undo, chats } };
     });
@@ -218,5 +223,5 @@ export function useArchiveActions(reload: () => void | Promise<void>, title: (id
     <ArchiveDialog action={action} busy={busy} close={() => setAction(null)}
       confirm={() => void confirm(action)} />
   );
-  return { startArchive, archive, leaving, restore, preview, dialogs, notice, reset, forget: (id: string) => setUndo(prev => prev?.id === id ? null : prev) };
+  return { startArchive, archive, leave, leaving, restore, preview, dialogs, notice, reset, forget: (id: string) => setUndo(prev => prev?.id === id ? null : prev) };
 }

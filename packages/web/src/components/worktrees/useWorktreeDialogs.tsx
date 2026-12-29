@@ -31,6 +31,7 @@ export function useWorktreeDialogs({
   openChat,
   reload,
   notify,
+  hideWhile,
 }: {
   workspaces: readonly WorkspaceRecord[];
   providerPicker: ReactNode;
@@ -38,6 +39,8 @@ export function useWorktreeDialogs({
   openChat: (workspaceId: string) => Promise<void>;
   reload: () => Promise<void>;
   notify: (banner: { kind: "info" | "error"; text: string }) => void;
+  /** Keeps the workspace's chats off the list until the work ends. */
+  hideWhile: (workspaceId: string, work: () => Promise<void>) => Promise<void>;
 }) {
   const [creatingIn, setCreatingIn] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingRemoval | null>(null);
@@ -126,38 +129,42 @@ export function useWorktreeDialogs({
 
   const confirm = useCallback(
     async (shown: PendingRemoval, teardown?: TeardownDecision) => {
-      setRemoving(true);
       setFailure(null);
-      // Only the dialog that was answered changes, not one opened since.
-      const replace = (next: PendingRemoval | null) =>
-        setPending((current) => (current === shown ? next : current));
-      // In the dialog while it is the one that was answered, and as a notice otherwise.
-      const report = (text: string, of = shown) => {
-        if (shownNow.current === shown) setFailure({ of, text });
-        else notify({ kind: "error", text: `Could not archive: ${text}` });
-      };
-      try {
-        await archiveWorkspace(shown.workspaceId, shown.removal.confirmation, teardown);
-        replace(null);
-        await reload();
-      } catch (error) {
-        const latest = await look(shown.workspaceId).catch(() => null);
-        if (latest === "gone") {
-          replace(null);
-          await reload();
-        } else if (latest && latest.confirmation !== shown.removal.confirmation) {
-          const { failure: text, ...rest } = failedArchive(latest, error);
-          const next = { ...shown, ...rest };
-          if (text) report(text, next);
-          replace(next);
-        } else {
-          report(message(error));
+      // Cleanup commands can take a minute, so the dialog shows that they run.
+      if (teardown === "run") setRemoving(true);
+      else setPending(null);
+      // In the dialog, unless another one was opened since, and as a notice then.
+      const ask = (next: PendingRemoval, text?: string) => {
+        if (shownNow.current !== shown && shownNow.current !== null) {
+          notify({ kind: "error", text: `Could not archive: ${text || "The folder changed. Try again."}` });
+          return;
         }
-      } finally {
-        setRemoving(false);
-      }
+        setPending(next);
+        if (text) setFailure({ of: next, text });
+      };
+      const close = () => setPending((current) => (current === shown ? null : current));
+      await hideWhile(shown.workspaceId, async () => {
+        try {
+          await archiveWorkspace(shown.workspaceId, shown.removal.confirmation, teardown);
+          close();
+          await reload();
+        } catch (error) {
+          const latest = await look(shown.workspaceId).catch(() => null);
+          if (latest === "gone") {
+            close();
+            await reload();
+          } else if (latest && latest.confirmation !== shown.removal.confirmation) {
+            const { failure: text, ...rest } = failedArchive(latest, error);
+            ask({ ...shown, ...rest }, text ?? undefined);
+          } else {
+            ask(shown, message(error));
+          }
+        } finally {
+          setRemoving(false);
+        }
+      });
     },
-    [notify, reload],
+    [hideWhile, notify, reload],
   );
 
   const dialogs = (

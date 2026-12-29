@@ -224,7 +224,44 @@ it("keeps a folder with ignored files without examining it", async () => {
   } finally { h.service.close(); }
 });
 
-it("stops the parent first and then its children together", async () => {
+it("keeps the order of actions on a chat that moves while it waits", async () => {
+  const h = folders({ a: "/w/a", x: "/w/a", b: "/w/b" });
+  try {
+    await h.act("chat", "a");
+    await h.cleanUp("a");
+    const archive = h.act("chat", "x");
+    expect(await settled(archive)).toBe(false);
+    Object.assign(h.rows.get("x")!, { cwd: "/w/b", workspaceId: "/w/b" });
+    const restore = h.act("restore", "x");
+    await settled(restore);
+    h.cleanups[0]!.finish();
+    expect((await archive).status).toBe(200);
+    expect((await restore).status).toBe(200);
+    expect(h.log).toEqual(["cleaned /w/a", "restore x"]);
+    expect(h.rows.get("x")!.archivedAt).toBeUndefined();
+  } finally { h.service.close(); }
+});
+
+it("asks about the children again when an Undo is still bringing them back", async () => {
+  const h = setup();
+  try {
+    const token = ((await h.archive()).body as { undo: string }).undo;
+    let finish!: () => void;
+    const childIsBack = new Promise<void>(resolve => { finish = resolve; });
+    h.restore.mockImplementation(async id => {
+      if (id === "child") await childIsBack;
+      delete h.rows.get(id)!.archivedAt;
+    });
+    const undo = h.service.handle("/api/archive/tree-undo", { token });
+    await vi.waitFor(() => expect(h.rows.get("root")!.archivedAt).toBeUndefined());
+    const preview = h.service.handle("/api/archive/tree-preview", { sessionId: "root" });
+    finish();
+    expect((await undo).status).toBe(200);
+    expect((await preview).body).toMatchObject({ tree: { chats: 2 } });
+  } finally { h.service.close(); }
+});
+
+it("stops the running parent first and then its children together", async () => {
   const rows = new Map(["root", "a", "b", "c"].map(id => [id, {
     sessionId: id, parentSessionId: id === "root" ? undefined : "root", archivedAt: undefined as string | undefined,
   }]));
@@ -232,7 +269,9 @@ it("stops the parent first and then its children together", async () => {
   const service = new SidebarArchive(...([
     { listImportedSessions: () => [], getWorkspace: () => undefined },
     {
-      checkArchiveTurn: () => {}, archiveTurnId: () => null, isBusy: () => false,
+      checkArchiveTurn: () => {},
+      archiveTurnId: (id: string) => rows.get(id)!.archivedAt ? null : `turn of ${id}`,
+      isBusy: (id: string) => !rows.get(id)!.archivedAt,
       listSidebarSummaries: () => [...rows.values()], peekSession: (id: string) => rows.get(id),
       isArchived: (id: string) => !!rows.get(id)?.archivedAt,
     },
@@ -243,8 +282,8 @@ it("stops the parent first and then its children together", async () => {
   ] as unknown as ConstructorParameters<typeof SidebarArchive>));
   try {
     const { body } = await service.handle("/api/archive/tree-preview", { sessionId: "root" });
-    const { tree } = body as { tree: { ids: string[]; token: string } };
-    expect(tree.ids).toEqual(["root", "a", "b", "c"]);
+    const { tree } = body as { tree: { running: number; token: string } };
+    expect(tree.running).toBe(4);
     const archive = service.handle("/api/archive/tree", { sessionId: "root", token: tree.token });
     await vi.waitFor(() => expect([...stops.keys()]).toEqual(["root"]));
     stops.get("root")!();
