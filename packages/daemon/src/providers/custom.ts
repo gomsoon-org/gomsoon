@@ -23,6 +23,7 @@ import {
 } from "./hoplite.js";
 import { isRecord, resolveExecutablePath } from "./launch-config.js";
 import { createTimeoutSignal, NdjsonProcessClient } from "./ndjson-rpc.js";
+import { isHostOpenCode, OPENCODE_ID } from "./opencode.js";
 import type { ProviderAdapter, ProviderDiscoveryOptions, BuildProviderLaunchOptions } from "./types.js";
 import type { ProviderRegistry } from "./registry.js";
 
@@ -122,6 +123,10 @@ export class CustomAgents {
         ...agent,
         env: Object.fromEntries(Object.keys(agent.env).map((k) => [k, null])),
       }));
+  }
+
+  runsOpenCode(): boolean {
+    return this.agents.some((agent) => agent.enabled && isHostOpenCode(agent));
   }
 
   private manualMatch(entry: (typeof AGENT_CATALOG)[number]) {
@@ -237,6 +242,9 @@ export class CustomAgents {
       Object.keys(env).length === 0
     ) {
       return { status: 409, message: "fx is already integrated on this host." } as const;
+    }
+    if (fields.enabled && registry.has(OPENCODE_ID) && isHostOpenCode({ ...fields, env })) {
+      return { status: 409, message: "OpenCode is already integrated on this host." } as const;
     }
     const resolved = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v ?? old?.env[k]]));
     const command = { ...fields, env: resolved as Record<string, string> };

@@ -1162,6 +1162,7 @@ describe("built-in agent tools", () => {
       "mistral-vibe",
       "copilot",
       "fx",
+      "opencode",
     ]);
     const antigravity = providers.data.providers[2];
     expect(antigravity.models).toEqual([

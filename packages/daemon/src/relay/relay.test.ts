@@ -4,6 +4,7 @@ import { mistralVibeFixture } from "../chat/mistral-vibe-fixture.js";
 import { copilotFixture } from "../chat/copilot-fixture.js";
 import { installHoplite } from "../chat/hoplite-fixture.js";
 import { fxFixture } from "../chat/fx-fixture.js";
+import { opencodeFixture } from "../chat/opencode-fixture.js";
 import { cursorFixture, registeredFixture } from "../chat/registered-fixture.js";
 import { execFileSync } from "node:child_process";
 import { createDecipheriv, randomBytes } from "node:crypto";
@@ -555,6 +556,133 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
       "copilot[gpt-5|off]:follow-up",
       "tool:reject_once-id",
       "tool:allow_once-id",
+    ]) {
+      expect(desktopHistory).toContain(text);
+    }
+    client.channel.close();
+  }, 20000);
+
+  it("runs OpenCode over ACP on paired mobile and desktop and preserves history after reconnect", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-opencode-relay-"));
+    tempDirs.push(root);
+    const script = join(root, "opencode.mjs");
+    await writeFile(script, opencodeFixture);
+    relay = await startRelay({ host: "127.0.0.1", port: 0 });
+    const relayUrl = `ws://${relay.host}:${relay.port}/relay`;
+    const start = async () => {
+      daemon = await startDaemon({
+        homeDir: join(root, "home"),
+        config: {
+          host: "127.0.0.1",
+          port: 0,
+          relayUrl,
+          providers: { opencode: ProviderConfigSchema.parse({ command: [process.execPath, script] }) },
+        },
+        autoDiscoverDefaultAccounts: false,
+      });
+      const offer = parsePairingUri(daemon.createPairingOffer().uri);
+      await waitUntil(() => daemon!.getRelayStatus().status === "connected");
+      return offer;
+    };
+    const offer = await start();
+    let client = await connectEncryptedClient(offer);
+    const send = (frame: unknown) => client.channel.send(JSON.stringify(frame));
+    await send({ type: "pair_redeem", inviteToken: offer.inviteToken, deviceName: "Phone" });
+    const { deviceToken } = await client.waitForMessage((m) => m.type === "auth_ok");
+    let seq = 0;
+    const rpc = async (method: string, path: string, body?: unknown) => {
+      const id = String(++seq);
+      await send({ type: "rpc_request", id, method, path, body });
+      return client.waitForMessage((m) => m.type === "rpc_response" && m.id === id);
+    };
+
+    expect((await rpc("GET", "/api/providers/opencode/models")).body).toMatchObject({
+      available: true,
+      displayName: "OpenCode",
+      accessModes: ["auto", "ask", "plan"],
+      models: expect.arrayContaining([expect.objectContaining({ id: "beta/shared-model" })]),
+    });
+
+    const work = await rpc("POST", "/api/workspaces", { cwd: root });
+    const workspaceId = (work.body as { workspace: { id: string } }).workspace.id;
+    const made = await rpc("POST", "/api/chat/sessions", {
+      workspaceId,
+      provider: "opencode",
+      model: "beta/shared-model",
+      mode: "ask",
+    });
+    const sessionId = (made.body as { session: { sessionId: string } }).session.sessionId;
+    const path = "/api/chat/sessions/" + sessionId;
+
+    const mobileTurn = async (prompt: string, decision?: "allow_once" | "deny") => {
+      const sent = await rpc("POST", path + "/turns", { prompt });
+      const { turnId } = sent.body as { turnId: string };
+      if (decision) {
+        const msg = await client.waitForMessage(
+          (m) =>
+            m.type === "chat_permission_requested" &&
+            (m.permission as { turnId: string }).turnId === turnId,
+        );
+        const permId = (msg.permission as { id: string }).id;
+        await rpc("POST", `${path}/permissions/${permId}`, { decision });
+      }
+      if (prompt === "hang") {
+        await client.waitForMessage((m) => m.type === "chat_turn_delta" && m.turnId === turnId);
+        expect((await rpc("POST", path + "/cancel", { turnId })).body).toEqual({ cancelled: true });
+      }
+      const done = await client.waitForMessage(
+        (m) => m.type === "chat_turn_finished" && m.turnId === turnId,
+      );
+      expect(done.status).toBe(prompt === "hang" ? "cancelled" : "completed");
+    };
+
+    await mobileTurn("first");
+    client.channel.close();
+    await daemon!.close();
+    await start();
+    client = await connectEncryptedClient(offer);
+    await send({ type: "device_auth", deviceToken });
+    await client.waitForMessage((m) => m.type === "auth_ok");
+
+    await mobileTurn("follow-up");
+    await mobileTurn("use-tool", "deny");
+    await mobileTurn("use-tool", "allow_once");
+    await mobileTurn("hang");
+
+    const local = async (route: string, body: unknown) => {
+      const response = await fetch(`http://127.0.0.1:${daemon!.port}/api/chat/sessions${route}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(response.ok).toBe(true);
+      return response.json();
+    };
+    const created = await local("", {
+      workspaceId,
+      provider: "opencode",
+      model: "beta/shared-model",
+      mode: "ask",
+    });
+    const localPath = "/" + created.session.sessionId;
+    for (const prompt of ["desktop", "follow-up", "hang"]) {
+      const { turnId } = await local(localPath + "/turns", { prompt });
+      await client.waitForMessage((m) => m.type === "chat_turn_delta" && m.turnId === turnId);
+      if (prompt === "hang") {
+        expect(await local(localPath + "/cancel", { turnId })).toEqual({ cancelled: true });
+      }
+      const done = await client.waitForMessage(
+        (m) => m.type === "chat_turn_finished" && m.turnId === turnId,
+      );
+      expect(done.status).toBe(prompt === "hang" ? "cancelled" : "completed");
+    }
+
+    const desktopHistory = await (await fetch(`http://127.0.0.1:${daemon!.port}${path}`)).text();
+    for (const text of [
+      "opencode[beta/shared-model|build]:first",
+      "opencode[beta/shared-model|build]:follow-up",
+      "tool:reject",
+      "tool:once",
     ]) {
       expect(desktopHistory).toContain(text);
     }

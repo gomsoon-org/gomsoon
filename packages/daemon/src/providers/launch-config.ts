@@ -21,6 +21,7 @@ export const DEFAULT_PROVIDER_BINARIES: Readonly<Record<ChatSessionProvider, str
   "mistral-vibe": "vibe-acp",
   copilot: "copilot",
   fx: "fx",
+  opencode: "opencode",
 };
 
 // Parent session identifiers that must not leak into spawned provider CLIs.
@@ -30,6 +31,14 @@ const PARENT_SESSION_ENV_VARS = [
   "CLAUDE_CODE_SSE_PORT",
   "CLAUDE_AGENT_SDK_VERSION",
 ] as const;
+
+/** Adds folders behind the PATH entries, so that anything the user put on PATH still comes first. */
+export function withPathFallbacks(env: Record<string, string>, folders: readonly string[]): Record<string, string> {
+  const current = env["PATH"] ?? "";
+  const entries = current.split(delimiter).filter(Boolean);
+  const missing = folders.filter((folder) => !entries.includes(folder));
+  return missing.length ? { ...env, PATH: [...(entries.length ? [current] : []), ...missing].join(delimiter) } : env;
+}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
