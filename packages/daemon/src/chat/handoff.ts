@@ -43,16 +43,18 @@ export function destination(source: ChatSessionState, args: string, catalogs: Pr
   }
   if (/^(gpt|claude|gemini|astra|luna|sol|opus|sonnet|haiku)\b|^\d+\.\d+/i.test(rest))
     throw new HandoffError("Unknown model. Check the provider catalog.");
-  const effort = /^(low|medium|high|xhigh|max|ultra|persistent)(?:\s+|$)/i.exec(rest);
-  if (effort) {
-    reasoningEffort = effort[1]!.toLowerCase();
-    rest = rest.slice(effort[0].length);
-  }
   const catalog = catalogs.find(c => c.provider === provider);
   if (!catalog?.enabled || !catalog.available) throw new HandoffError("Destination provider unavailable.");
   const selected = catalog.models.find(m => m.id === model);
-  if (effort && !selected?.reasoningLevels?.includes(effort[1]!.toLowerCase()))
+  const token = rest.split(/\s+/, 1)[0]!;
+  const level = selected?.reasoningLevels.find(value => value === token)
+    ?? selected?.reasoningLevels.find(value => value.toLowerCase() === token.toLowerCase());
+  if (level && token !== "--") {
+    reasoningEffort = level;
+    rest = rest.slice(token.length).trimStart();
+  } else if (/^(low|medium|high|xhigh|max|ultra|persistent)$/i.test(token)) {
     throw new HandoffError("Unsupported effort for this model.");
+  }
   return { provider, model, reasoningEffort, instructions: rest.replace(/^--(?:\s+|$)/, "") };
 }
 

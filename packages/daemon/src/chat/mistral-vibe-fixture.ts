@@ -130,6 +130,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       params.configId === "model" &&
       configOptions[0].options.some((opt) => opt.value === params.value);
     if (!valid) return fail(-32602, "Unknown config option");
+    configOptions[0].currentValue = params.value;
     return reply({ configOptions });
   }
 

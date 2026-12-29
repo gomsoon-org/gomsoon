@@ -44,7 +44,8 @@ const session = () => ({
       options: [{ value: "m1", name: "Model 1" }, { value: "m2", name: "Model 2" }],
     },
     { id: "mode", category: "mode", type: "select", currentValue: mode, options: MODES.map((value) => ({ value, name: value })) },
-    { id: "effort", category: "thought_level", type: "select", currentValue: "low", options: [{ value: "low", name: "Low" }] },
+    { id: "effort", category: "thought_level", type: "select", currentValue: model === "m1" ? "low" : "deep_v2",
+      options: model === "m1" ? [{ value: "low", name: "Low" }] : [{ value: "deep_v2", name: "Deep v2" }] },
   ],
   modes: { currentModeId: mode, availableModes: MODES.map((id) => ({ id, name: id })) },
 });

@@ -7,7 +7,7 @@ import { ModelDescriptorSchema, type PermissionMode } from "@gomsoon/protocol";
 import { acpAcceptsDirectories } from "../attachments/prompt.js";
 import type { CustomAgents } from "./custom.js";
 import { ProviderAdapterError } from "./errors.js";
-import { parseGeminiAcpCatalog } from "./gemini.js";
+import { discoverAcpModels } from "./gemini.js";
 import {
   composeAgentSystemPrompt,
   createProviderEnv,
@@ -173,11 +173,8 @@ export const fxAdapter: ProviderAdapter = {
       return {
         binaryPath,
         attachmentSupport: acpAcceptsDirectories(caps) ? "files" : prompt["image"] === true ? "images" : "none",
-        // fx lists effort levels for the current model only, and a turn does not set them.
-        models: parseGeminiAcpCatalog(session).map(({ id, label, description, isDefault }) =>
-          ModelDescriptorSchema.parse({
-            id, label, description, isDefault, provider: FX_ID, supportsReasoningEffort: false, reasoningLevels: [],
-          }),
+        models: (await discoverAcpModels(client, session, signal)).map((model) =>
+          ModelDescriptorSchema.parse({ ...model, provider: FX_ID }),
         ),
       };
     } catch (error) {

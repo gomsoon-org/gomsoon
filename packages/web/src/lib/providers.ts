@@ -38,18 +38,9 @@ export function installedProviders(
   return choices;
 }
 
-const EFFORT_NAMES: Record<string, string> = {
-  none: "None",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "XHigh",
-  max: "Max",
-};
-
-/** The CLI names the levels, so one this list does not know is shown with a capital letter. */
-export function effortLabel(level: string): string {
-  return EFFORT_NAMES[level] ?? level.charAt(0).toUpperCase() + level.slice(1);
+export function effortLabel(level: string, model?: ModelDescriptor): string {
+  const labels = model?.reasoningLabels;
+  return labels && Object.hasOwn(labels, level) ? labels[level]! : level;
 }
 
 /**
@@ -67,7 +58,7 @@ export function modelOptions(
     const perEffort = model.reasoningLevels.map((level) => ({
       ...model,
       id: `${model.id}-${level}`,
-      label: `${model.label} (${effortLabel(level)})`,
+      label: `${model.label} (${effortLabel(level, model)})`,
     }));
     return model.id === current ? [model, ...perEffort] : perEffort;
   });

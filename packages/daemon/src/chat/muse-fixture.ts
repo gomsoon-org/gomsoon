@@ -23,7 +23,7 @@ for await (const line of createInterface({ input:process.stdin })) {
   if (!method) continue;
   const reply = result => send({id,result});
   if (method === "initialize") reply({schema:{version:1,fingerprint:"fixture"},grantedCapabilities:[],sessionDurability:"durable",serverInfo:{name:"muse",version:"1.5.5"}});
-  else if (method === "model/list") reply({models:[{modelId:"test-model",displayLabel:"Test",isDefault:true}]});
+  else if (method === "model/list") reply({models:[{modelId:"test-model",displayLabel:"Test",isDefault:true,defaultReasoningEffort:"high",reasoningEffortVariants:[{tier:"high",description:"Think Deeply"}]}]});
   else if (method === "session/start" || method === "session/resume") {
     if (p.modelId !== "test-model") process.exit(3);
     if (method === "session/start" && (p.approvalMode !== "promptUnmatched" || !p.workspaceRoot)) process.exit(4);
@@ -33,7 +33,12 @@ for await (const line of createInterface({ input:process.stdin })) {
   } else if (method === "session/setApprovalMode") {
     if (p.mode !== "promptUnmatched") process.exit(6);
     reply({commandId:p.commandId,status:"accepted",effectiveMode:{mode:p.mode}});
+  } else if (method === "session/compact") {
+    reply({commandId:p.commandId,status:"accepted"});
+    event("item/completed",{item:{itemId:"compact",kind:"compaction",commandId:p.commandId,status:"completed",outcome:"compacted",revision:1,turnId:null}});
   } else if (method === "turn/start") {
+    event("session/contextUsage",{usedTokens:125,windowTokens:5000,pressure:"low"});
+    if (p.input[0].text === "check effort" && p.reasoningEffort !== "high") process.exit(9);
     prompt = p.input[0].text;
     reply({commandId:p.commandId,turnId,startedNewTurn:true,disposition:"started",status:"accepted"});
     event("turn/started",{commandId:p.commandId});

@@ -113,9 +113,14 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     return;
   }
   if (method === "session/set_config_option") {
+    if (params.configId === "model") configOptions[0].currentValue = params.value;
     return config.retiredModel ? fail(-32602, "This model is no longer offered") : reply({ configOptions });
   }
   // Only this stops a run that this client did not prompt.
+  if (method === "_hoplite/thread/compact") {
+    reply({ result: { threadId: sessionId, runId: "compact-1", status: "running" } });
+    return send({ method: "_hoplite/run_status", params: { sessionId, runId: "compact-1", status: "completed" } });
+  }
   if (method === "_hoplite/thread/stop") {
     const { runId } = config.activeRun;
     log({ stopped: sessionId });

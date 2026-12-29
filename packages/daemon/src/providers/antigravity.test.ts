@@ -29,6 +29,7 @@ describe("parseAgyModels", () => {
         provider: "antigravity",
         supportsReasoningEffort: true,
         reasoningLevels: ["low", "high", "xhigh"],
+        reasoningLabels: {low: "Low", high: "High", xhigh: "XHigh"},
       },
       {
         id: "gemini-pro-orchestrator-neon",

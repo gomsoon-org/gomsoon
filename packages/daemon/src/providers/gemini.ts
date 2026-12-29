@@ -48,6 +48,7 @@ interface AcpConfigOption {
 
 function extractReasoningFromMeta(meta: Record<string, unknown> | undefined): {
   levels: string[];
+  labels?: Record<string, string>;
   defaultLevel?: string;
 } {
   if (!meta) {
@@ -60,6 +61,7 @@ function extractReasoningFromMeta(meta: Record<string, unknown> | undefined): {
     return { levels: [] };
   }
 
+  const labels = new Map<string, string>();
   const levels: string[] = [];
   const seen = new Set<string>();
   let defaultLevel: string | undefined;
@@ -78,12 +80,14 @@ function extractReasoningFromMeta(meta: Record<string, unknown> | undefined): {
     }
     seen.add(level);
     levels.push(level);
+    const name = item["name"] ?? item["label"];
+    if (typeof name === "string" && name.trim()) labels.set(level, name);
     if (item["default"] === true && !defaultLevel) {
       defaultLevel = level;
     }
   }
 
-  return { levels, defaultLevel };
+  return { levels, labels: Object.fromEntries(labels), defaultLevel };
 }
 
 function parseAcpConfigOptions(raw: unknown): AcpConfigOption[] {
@@ -115,7 +119,9 @@ function parseAcpConfigOptions(raw: unknown): AcpConfigOption[] {
           message: `Invalid Gemini ACP configOption '${item["id"]}': 'options' must be an array`,
         });
       }
-      options = item["options"].map((opt) => {
+      options = item["options"].flatMap((group) =>
+        isRecord(group) && Array.isArray(group["options"]) ? group["options"] : [group],
+      ).map((opt) => {
         if (!isRecord(opt) || typeof opt["value"] !== "string" || opt["value"].length === 0) {
           throw new ProviderAdapterError({
             code: "catalog_parse_error",
@@ -144,17 +150,17 @@ function parseAcpConfigOptions(raw: unknown): AcpConfigOption[] {
   });
 }
 
-function extractSessionReasoning(configOptions: AcpConfigOption[]): {
-  levels: string[];
-  defaultLevel?: string;
-} {
-  const thoughtOption = configOptions.find(
-    (opt) =>
-      opt.category === "thought_level" ||
-      opt.category === "reasoning" ||
-      opt.id === "thought_level" ||
-      opt.id === "reasoning_effort",
-  );
+export function acpEffort(response: unknown) {
+  if (!isRecord(response) || !Array.isArray(response["configOptions"])) return;
+  const option = response["configOptions"].find((opt) => isRecord(opt) &&
+    (!opt["type"] || opt["type"] === "select") && !["mode", "model", "allow_all"].includes(String(opt["id"])) &&
+    (opt["category"] === "thought_level" || opt["category"] === "reasoning" ||
+      (!opt["category"] && ["thought_level", "reasoning_effort", "effort", "thinking", "reasoning"].includes(String(opt["id"])))));
+  if (!isRecord(option)) return;
+  return parseAcpConfigOptions([option])[0];
+}
+
+function extractSessionReasoning(thoughtOption?: AcpConfigOption) {
   if (!thoughtOption?.options?.length) {
     return { levels: [] };
   }
@@ -163,7 +169,8 @@ function extractSessionReasoning(configOptions: AcpConfigOption[]): {
     thoughtOption.currentValue && levels.includes(thoughtOption.currentValue)
       ? thoughtOption.currentValue
       : undefined;
-  return { levels, defaultLevel };
+  const labels = Object.fromEntries(thoughtOption.options.map(opt => [opt.value, opt.name || opt.value]));
+  return { levels, labels, defaultLevel };
 }
 
 export function parseGeminiAcpCatalog(rawResponse: unknown): ModelDescriptor[] {
@@ -176,7 +183,7 @@ export function parseGeminiAcpCatalog(rawResponse: unknown): ModelDescriptor[] {
   }
 
   const configOptions = parseAcpConfigOptions(rawResponse["configOptions"]);
-  const sessionReasoning = extractSessionReasoning(configOptions);
+  const sessionReasoning = extractSessionReasoning(acpEffort(rawResponse));
 
   const rawModels = rawResponse["models"];
   if (rawModels !== undefined && rawModels !== null) {
@@ -238,6 +245,7 @@ export function parseGeminiAcpCatalog(rawResponse: unknown): ModelDescriptor[] {
           isDefault: currentModelId !== undefined && entry.modelId === currentModelId,
           supportsReasoningEffort: levels.length > 0,
           reasoningLevels: levels,
+          reasoningLabels: metaReasoning.levels.length ? metaReasoning.labels : sessionReasoning.labels,
           defaultReasoningLevel,
         });
       });
@@ -272,9 +280,49 @@ export function parseGeminiAcpCatalog(rawResponse: unknown): ModelDescriptor[] {
         opt.value === modelConfigOption.currentValue,
       supportsReasoningEffort: levels.length > 0,
       reasoningLevels: levels,
+      reasoningLabels: metaReasoning.levels.length ? metaReasoning.labels : sessionReasoning.labels,
       defaultReasoningLevel,
     });
   });
+}
+
+/** Query dependent choices only in the disposable discovery session. Never send a prompt. */
+export async function discoverAcpModels(client: Pick<NdjsonProcessClient, "request">, session: unknown, signal: AbortSignal) {
+  const models = parseGeminiAcpCatalog(session);
+  if (!isRecord(session) || typeof session.sessionId !== "string") return models;
+  const options = parseAcpConfigOptions(session.configOptions);
+  const selector = options.find(o => o.category === "model" || o.id === "model");
+  // Metadata alone does not give us a writable option. Read the complete state
+  // for each model, even when the initial model has no selector for effort.
+  for (const model of models) {
+    const initial = selector ? model.id === selector.currentValue : model.isDefault;
+    let effort = initial ? acpEffort(session) : undefined;
+    if (!selector && !initial) model.effortDiscoveryFailed = true;
+    if (selector && !initial) {
+      try {
+        const result = await client.request("session/set_config_option", {
+          sessionId: session.sessionId, configId: selector.id, value: model.id,
+        }, { signal, jsonrpc: "2.0" });
+        if (isRecord(result) && parseAcpConfigOptions(result.configOptions)
+          .some(o => o.id === selector.id && o.currentValue === model.id)) {
+          effort = acpEffort(result);
+        } else {
+          model.effortDiscoveryFailed = true;
+        }
+      } catch (error) {
+        // Keep a saved choice on a partial response. A broken transport still fails discovery.
+        if (!signal.aborted && (!(error instanceof ProviderAdapterError) ||
+            (error.rpcCode === undefined && error.code !== "catalog_parse_error"))) throw error;
+        model.effortDiscoveryFailed = true;
+      }
+    }
+    const current = extractSessionReasoning(effort);
+    model.reasoningLevels = current.levels;
+    model.supportsReasoningEffort = current.levels.length > 0;
+    model.defaultReasoningLevel = current.defaultLevel;
+    model.reasoningLabels = current.labels;
+  }
+  return models;
 }
 
 function appendAcpFlag(prefixArgs: string[]): string[] {
@@ -343,7 +391,7 @@ export class GeminiProviderAdapter implements ProviderAdapter {
 
       return {
         binaryPath,
-        models: parseGeminiAcpCatalog(sessionResponse),
+        models: await discoverAcpModels(client, sessionResponse, signal),
       };
     } finally {
       cleanup();

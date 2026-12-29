@@ -87,6 +87,62 @@ describe.each([
   ["OpenCode 2", {}],
   ["OpenCode 1", { OPENCODE_FIXTURE_V1: "1" }],
 ] as [string, Record<string, string>][])("%s over ACP", (_name, version) => {
+  it("refuses a successful response naming the wrong model", async () => {
+    const chat = await start({ ...version, STICKY_MODEL: "1" });
+    const id = await chat.create("ask", "beta/shared-model");
+    await chat.turn(id, "hello");
+    expect(await chat.methods()).not.toContain("session/prompt");
+    expect(chat.state(id).error).toMatch(/model/);
+  });
+
+  it("requires an acknowledged model even without an effort", async () => {
+    const chat = await start({ ...version, EMPTY_MODEL_RESPONSE: "1" });
+    const id = await chat.create("ask", "beta/shared-model");
+    await chat.turn(id, "hello");
+    expect(await chat.methods()).not.toContain("session/prompt");
+  });
+
+  it("never applies the previous model's choices after an incomplete switch", async () => {
+    const chat = await start({ ...version, EMPTY_MODEL_RESPONSE: "1" });
+    const id = await chat.create("ask", "beta/shared-model");
+    await chat.runtime.sendTurn(id, { prompt: "hello", reasoningEffort: "low" });
+    await chat.runtime.waitForIdle(id);
+    expect(await chat.methods()).not.toContain("session/prompt");
+    expect(await chat.options("effort")).toEqual([]);
+  });
+
+  it("sets the vendor effort on each turn after selecting a model", async () => {
+    const chat = await start(version);
+    const id = await chat.create("ask", "beta/shared-model");
+    await chat.runtime.sendTurn(id, { prompt: "hello", reasoningEffort: "low" });
+    await chat.runtime.waitForIdle(id);
+    await chat.turn(id, "again");
+    expect(await chat.options("effort")).toEqual(["low", "low"]);
+    expect(chat.reply(id).text).toContain("again");
+  });
+
+  it("withholds the prompt when the vendor ignores an effort change", async () => {
+    const chat = await start({ ...version, OPENCODE_STICKY_EFFORT: "1" });
+    const id = await chat.create();
+    await chat.runtime.sendTurn(id, { prompt: "hello", reasoningEffort: "low" });
+    await chat.runtime.waitForIdle(id);
+    expect(chat.state(id).error).toMatch(/effort/i);
+    expect(await chat.methods()).not.toContain("session/prompt");
+  });
+
+  it("distinguishes native compaction from a user command", async () => {
+    const chat = await start({ ...version, OPENCODE_LISTS_COMPACT: "1" });
+    const id = await chat.create();
+    await chat.turn(id, "hello");
+    const usage = chat.state(id).contextUsage!;
+    expect(usage.compact).toBe(!version["OPENCODE_FIXTURE_V1"]);
+    if (!usage.compact) return;
+    await chat.runtime.updateSettings(id, { contextChange: { id: usage.id, value: "compact" } });
+    await chat.runtime.waitForIdle(id);
+    expect(chat.reply(id).text).toContain("/compact");
+    expect(await chat.methods()).toContain("session/load");
+  });
+
   it("streams a reply, resumes the same session on a follow-up, and records usage", async () => {
     const chat = await start(version);
     const sessionId = await chat.create("ask", "beta/shared-model");

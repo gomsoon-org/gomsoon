@@ -74,6 +74,7 @@ const model = (id: string, label: string, reasoningLevels: string[]): ModelDescr
   isDefault: false,
   supportsReasoningEffort: reasoningLevels.length > 0,
   reasoningLevels,
+  reasoningLabels: { low: "Low", high: "High", xhigh: "XHigh" },
 });
 
 describe("modelOptions", () => {

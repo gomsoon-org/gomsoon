@@ -31,3 +31,9 @@ gh issue create --title "Ticket title" --body-file ticket.md \
   `gh issue edit NUMBER --add-blocked-by BLOCKER`.
 
 Pull requests are for code review. Track new requests in issues.
+
+## Provider tickets
+
+For every new or changed provider, compare each existing Gomsoon control with the vendor's current CLI, protocol and SDK. Include model selection, effort, permissions, attachments, streaming, tools, cancellation, resume, context usage and compaction, accounts, usage, schedules and paired clients. Record the evidence, version and verification steps in the ticket. An omitted checkbox never waives supported behavior.
+
+Require the vendor's exact display names and wire values. Exercise a model change, a resumed chat, a rejected setting and an unsupported feature. Verify the outbound request and outcome on desktop and paired mobile. If the current transport lacks a feature, check other official interfaces and document the specific blocker. Track vendor-only features separately.

@@ -298,7 +298,7 @@ const picked = (html: string) =>
 describe("ChatTimeline chat settings", () => {
   it("shows the chat's AI, model, effort and permission, and marks full access", () => {
     const html = render({ provider: "codex", model: "gpt-a", reasoningEffort: "high", mode: "full" }, [CODEX]);
-    expect(picked(html)).toEqual(["Codex, GPT A, High", "Full access"]);
+    expect(picked(html)).toEqual(["Codex, GPT A, high", "Full access"]);
     expect(html).toContain("ws-composer-box full-access");
     expect(render({ provider: "codex", mode: "auto" }, [CODEX])).not.toContain("full-access");
   });
@@ -309,7 +309,7 @@ describe("ChatTimeline chat settings", () => {
   });
 
   it("names the default before the first message, and no model for a chat that has its own", () => {
-    expect(picked(render({ provider: "codex", messages: [] }, [CODEX]))[0]).toBe("Codex, GPT A, Low");
+    expect(picked(render({ provider: "codex", messages: [] }, [CODEX]))[0]).toBe("Codex, GPT A, low");
     expect(picked(render({ provider: "codex", importedAt: T(1) }, [CODEX]))[0]).toBe("Codex, Current model");
     expect(picked(render({ provider: "codex" }, [CODEX]))[0]).toBe("Codex, Current model");
   });
@@ -334,7 +334,7 @@ describe("ChatTimeline chat settings", () => {
     heldChoices.delete("s1");
     // Once on show, and once in a live region that was there before.
     expect(waiting.match(/>Switches to Codex on your next message</g)).toHaveLength(2);
-    expect(picked(waiting)).toEqual(["Codex, GPT A, High", "Auto-review"]);
+    expect(picked(waiting)).toEqual(["Codex, GPT A, high", "Auto-review"]);
 
     const message = (id: string, role: "user" | "assistant", provider?: ChatSessionProvider) => ({
       id, role, provider, text: id, timestamp: T(1), streaming: false, toolCalls: [],

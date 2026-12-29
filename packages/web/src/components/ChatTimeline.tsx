@@ -475,7 +475,7 @@ export function ChatTimeline({
   const writingFollowUp = phone && busy && hasMessage;
   const hiddenNames = writingFollowUp
     ? [
-      [picked.label, picked.effort && effortLabel(picked.effort)].filter(Boolean).join(" "),
+      [picked.label, picked.effort && effortLabel(picked.effort, picked.model)].filter(Boolean).join(" "),
       !isUnrestricted(provider, mode) && modeText(provider, mode).label,
     ].filter(Boolean).join(" · ") : null;
   useEffect(() => {

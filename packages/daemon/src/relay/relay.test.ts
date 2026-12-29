@@ -600,7 +600,7 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
       available: true,
       displayName: "OpenCode",
       accessModes: ["auto", "ask", "plan"],
-      models: expect.arrayContaining([expect.objectContaining({ id: "beta/shared-model" })]),
+      models: expect.arrayContaining([expect.objectContaining({ id: "beta/shared-model", reasoningLabels: { low: "Low", default: "Default" } })]),
     });
 
     const work = await rpc("POST", "/api/workspaces", { cwd: root });
@@ -609,6 +609,7 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
       workspaceId,
       provider: "opencode",
       model: "beta/shared-model",
+      reasoningEffort: "low",
       mode: "ask",
     });
     const sessionId = (made.body as { session: { sessionId: string } }).session.sessionId;
@@ -662,6 +663,7 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
       workspaceId,
       provider: "opencode",
       model: "beta/shared-model",
+      reasoningEffort: "low",
       mode: "ask",
     });
     const localPath = "/" + created.session.sessionId;

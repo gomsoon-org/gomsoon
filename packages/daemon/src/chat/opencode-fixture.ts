@@ -86,13 +86,14 @@ const MODELS = [
 ];
 let sessionId = "ses_fixture1";
 let currentMode = env.OPENCODE_START_MODE || "build";
+let effort = "default";
 let currentModel = "alpha/shared-model";
 let promptId = null;
 const configOptions = () => [
   { id: "model", name: "Model", category: "model", type: "select", currentValue: currentModel,
     options: env.OPENCODE_NO_MODELS === "1" ? [] : MODELS },
-  { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: "default",
-    options: [{ value: "low", name: "Low" }, { value: "default", name: "Default" }] },
+  ...(env.NO_INITIAL_EFFORT && currentModel === MODELS[0].value ? [] : [{ id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: effort,
+    options: [{ value: "low", name: "Low" }, { value: "default", name: "Default" }] }]),
   { id: "mode", name: "Session Mode", category: "mode", type: "select", currentValue: currentMode,
     options: [...agents.keys()].map((value) => ({ value, name: value })) },
 ];
@@ -167,7 +168,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       if (env.OPENCODE_STICKY_MODE !== "1") currentMode = params.value;
     } else if (params.configId === "model") {
       if (!MODELS.some((m) => m.value === params.value)) return fail(-32602, "model not found: " + params.value);
-      currentModel = params.value;
+      if (env.MALFORMED_MODEL) return result({ configOptions: [{ id: "effort", options: 1 }] });
+      if (env.MODEL_ERROR) return fail(-32603, "model unavailable");
+      if (!env.STICKY_MODEL) currentModel = params.value;
+      if (env.EMPTY_MODEL_RESPONSE) return result({});
+    } else if (params.configId === "effort") {
+      if (!env.OPENCODE_STICKY_EFFORT) effort = params.value;
     } else return fail(-32602, "unknown config option: " + params.configId);
     return result({ configOptions: configOptions() });
   }

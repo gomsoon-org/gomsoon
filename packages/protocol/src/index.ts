@@ -36,6 +36,9 @@ export const ModelDescriptorSchema = z.object({
   isDefault: z.boolean().default(false),
   supportsReasoningEffort: z.boolean().default(false),
   reasoningLevels: z.array(z.string()).default([]),
+  reasoningLabels: z.record(z.string(), z.string()).optional(),
+  /** The provider could not confirm this model’s choices. Keep a saved value until the next refresh. */
+  effortDiscoveryFailed: z.boolean().optional(),
   /** The effort the CLI runs the model with when none is chosen. */
   defaultReasoningLevel: z.string().optional(),
   /** Other names the CLI takes for the model, such as `opus`. */
@@ -58,6 +61,7 @@ export const ProviderProfileModelSchema = z.object({
   isDefault: z.boolean().optional(),
   supportsReasoningEffort: z.boolean().optional(),
   reasoningLevels: z.array(z.string()).optional(),
+  reasoningLabels: z.record(z.string(), z.string()).optional(),
   defaultReasoningLevel: z.string().optional(),
 });
 export type ProviderProfileModel = z.infer<typeof ProviderProfileModelSchema>;

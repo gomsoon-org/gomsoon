@@ -301,6 +301,7 @@ function toModelDescriptor(
     isDefault: entry.isDefault ?? false,
     supportsReasoningEffort,
     reasoningLevels,
+    reasoningLabels: entry.reasoningLabels,
     defaultReasoningLevel: entry.defaultReasoningLevel,
   });
 }

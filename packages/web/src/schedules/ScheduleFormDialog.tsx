@@ -16,7 +16,7 @@ import {
   initialForm,
   modelChoices,
   modelValue,
-  usualEffort,
+  effortModel,
   pickModel,
   timeZoneChoices,
   toRequest,
@@ -103,7 +103,8 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
 
   const preset = CRON_PRESETS.find((p) => p.cron === form.cron.trim())?.cron;
   const levels = effortLevels(catalogs, form);
-  const usual = usualEffort(catalogs, form);
+  const selectedModel = effortModel(catalogs, form);
+  const usual = selectedModel?.defaultReasoningLevel;
   const folders = folderChoices(workspaces, form.cwd);
 
   const submit = async (event: FormEvent) => {
@@ -284,10 +285,10 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
                   value={form.reasoningEffort}
                   onChange={(e) => change({ reasoningEffort: e.target.value })}
                 >
-                  <option value="">{usual ? `Default (${effortLabel(usual)})` : "Default effort"}</option>
+                  <option value="">{usual ? `Default (${effortLabel(usual, selectedModel)})` : "Default effort"}</option>
                   {levels.map((level) => (
                     <option key={level} value={level}>
-                      {effortLabel(level)}
+                      {effortLabel(level, selectedModel)}
                     </option>
                   ))}
                 </select>

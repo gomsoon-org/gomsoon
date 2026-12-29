@@ -300,6 +300,19 @@ describe("OpenCode launch", () => {
 });
 
 describe("OpenCode discovery", () => {
+  it.each(["MODEL_ERROR", "MALFORMED_MODEL"])("retains the other models after %s", async (error) => {
+    const { adapter, config, env } = await setup();
+    const found = await adapter.discoverModels({ config, baseEnv: env({ [error]: "1" }) });
+    expect(found.models.map(model => model.reasoningLevels)).toEqual([["low", "default"], []]);
+    expect(found.models[1]?.effortDiscoveryFailed).toBe(true);
+  });
+
+  it("discovers variants even if the initial model has none", async () => {
+    const { adapter, config, env } = await setup();
+    const found = await adapter.discoverModels({ config, baseEnv: env({ NO_INITIAL_EFFORT: "1" }) });
+    expect(found.models.map(model => model.reasoningLevels)).toEqual([[], ["low", "default"]]);
+  });
+
   it("keeps the backend in the identity of models that share a name", async () => {
     const { adapter, config, env } = await setup();
     const found = await adapter.discoverModels({ config, baseEnv: env() });
@@ -308,7 +321,8 @@ describe("OpenCode discovery", () => {
       { id: "alpha/shared-model", label: "Alpha / Shared", isDefault: true },
       { id: "beta/shared-model", label: "Beta / Shared", isDefault: false },
     ]);
-    expect(found.models.every((m) => m.provider === "opencode" && !m.supportsReasoningEffort)).toBe(true);
+    expect(found.models[0]).toMatchObject({ reasoningLevels: ["low", "default"], reasoningLabels: { low: "Low", default: "Default" } });
+    expect(found.models.every((m) => m.provider === "opencode" && m.supportsReasoningEffort)).toBe(true);
   });
 
   it.each([

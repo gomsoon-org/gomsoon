@@ -32,9 +32,8 @@ interface ModelPick {
   effort?: string;
 }
 
-/** The Gemini CLI has no effort setting. */
-function levelsOf(provider: ChatSessionProvider, model: ModelDescriptor | undefined): string[] {
-  return provider === "gemini" ? [] : (model?.reasoningLevels ?? []);
+function levelsOf(model: ModelDescriptor | undefined): string[] {
+  return model?.reasoningLevels ?? [];
 }
 
 /** agy names the effort in the model ID, so its IDs are taken apart to be shown. */
@@ -78,14 +77,15 @@ export function pickedModel(
   if (!choice.model && choice.keepsOwnModel) return { label: "Current model", efforts: [] };
   const found = choice.model ? findModel(provider, models, choice.model) : undefined;
   const model = found?.model ?? usualModel(models)!;
-  const efforts = levelsOf(provider, model);
+  const efforts = levelsOf(model);
   const gone = choice.model !== undefined && !found;
   const wanted = gone ? undefined : (found?.effort ?? choice.effort);
   return {
     model,
     label: model.label,
     efforts,
-    effort: [wanted, model.defaultReasoningLevel].find((level) => level && efforts.includes(level)),
+    effort: model.effortDiscoveryFailed ? wanted
+      : [wanted, model.defaultReasoningLevel].find((level) => level && efforts.includes(level)),
   };
 }
 
@@ -116,8 +116,10 @@ export function changeModel(
   provider: ChatSessionProvider,
   model: ModelDescriptor,
   effort?: string,
+  currentModelId?: string,
 ): UpdateChatSettingsRequest {
-  const levels = levelsOf(provider, model);
+  if (model.effortDiscoveryFailed && model.id === currentModelId) return pickRequest(provider, model, effort);
+  const levels = levelsOf(model);
   const next = [effort, model.defaultReasoningLevel].find((level) => level && levels.includes(level));
   return pickRequest(provider, model, next);
 }

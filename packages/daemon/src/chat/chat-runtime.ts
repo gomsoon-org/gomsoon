@@ -1,3 +1,4 @@
+import { acpEffort } from "../providers/gemini.js";
 import { acpUsage, claudeUsage, codexUsage, ContextDefaultSchema, supportsAgyWindow, type ContextDefault } from "./context.js";
 import { legacyHandoff, nextChatTitle, transferPrefix } from "./handoff.js";
 import { applyRewind, journal, prepareRewind, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
@@ -1630,7 +1631,7 @@ export class ChatRuntimeManager {
     const { sessionId, contextUsage: usage } = state;
     if (this.sessions.get(sessionId) !== state || this.disposed || this.deleting.has(sessionId) ||
         this.moving.has(sessionId) || state.archivedAt || state.status === "waiting_for_quota" ||
-        !usage || change.id !== usage.id || !isBuiltinProvider(state.provider) || state.pendingProviderHandoff)
+        !usage || change.id !== usage.id || (!isBuiltinProvider(state.provider) && change.value !== "compact") || state.pendingProviderHandoff)
       throw new ChatSettingsHeldError("Context changed. Check the latest usage and try again.");
     const value = change.value;
     if (value === "compact") {
@@ -5752,6 +5753,11 @@ export class ChatRuntimeManager {
       if (this.disposed || run.cancelled) return;
       if (launch.protocolParams?.transport === "msp" && provider === "muse") {
         const turn = runMuseTurn({ ...launch, env: withSessionEnv(withToolToken(launch.env, null), state) }, {
+          compact: run.compact ? () => { run.compacted = true; } : undefined,
+          usage: (used, size) => {
+            const usage = acpUsage({ used, size }, false, true);
+            if (usage) this.recordUsage(state, run, usage);
+          },
           cwd: this.launchDirectory(state), prompt: input.prompt, nativeId: state.nativeId ?? undefined,
           signal: run.abortController.signal, timeoutMs: this.options.getConfig().catalogRefreshTimeoutMs,
           interruptGraceMs: INTERRUPT_GRACE_MS,
@@ -5886,6 +5892,8 @@ export class ChatRuntimeManager {
     let hasAgentTools = false;
     const earlyContext = new Map<string, Record<string, unknown>[]>();
     let acpCompact = false;
+    let nativeOpenCodeCompact = false;
+    let effortConfig: unknown;
     let acpAdjustable = false;
     let latestUsage: ChatSessionState["contextUsage"];
     let openCodeCommands: Set<string> | undefined;
@@ -5896,8 +5904,12 @@ export class ChatRuntimeManager {
             isRecord(c) && typeof c.name === "string" ? [c.name] : []));
         }
         const command = provider === "gemini" ? "compress" : "compact";
-        acpCompact = (provider === "gemini" || provider === "antigravity") &&
-          update.availableCommands.some(c => isRecord(c) && c.name === command);
+        // OpenCode 1 lists user commands only. A user-defined /compact shadows the built-in.
+        const nativeCommand = provider === "gemini" || provider === "antigravity" ||
+          provider === COPILOT_PROVIDER_ID || provider === MISTRAL_VIBE_ID || provider === FX_ID;
+        acpCompact = hoplite || (provider === OPENCODE_ID
+          ? nativeOpenCodeCompact || !openCodeCommands?.has("compact")
+          : nativeCommand && update.availableCommands.some(c => isRecord(c) && c.name === command));
         if (latestUsage && latestUsage.compact !== acpCompact) {
           latestUsage = { ...latestUsage, compact: acpCompact };
           this.recordUsage(state, run, latestUsage);
@@ -6070,7 +6082,7 @@ export class ChatRuntimeManager {
         writeNdjson(child, {
           jsonrpc: "2.0",
           // Hoplite's cancel stops only a run that this process prompted.
-          ...(resumed?.follow ? { id: nextId++, method: "_hoplite/thread/stop" } : { method: "session/cancel" }),
+          ...(resumed?.follow || (hoplite && run.compact && followedRun) ? { id: nextId++, method: "_hoplite/thread/stop" } : { method: "session/cancel" }),
           params: { sessionId: acpSessionId },
         });
       }
@@ -6235,6 +6247,8 @@ export class ChatRuntimeManager {
 
         if (method === "session/update" && isRecord(params.update) && typeof params.sessionId === "string") {
           const update = params.update;
+          if (update.sessionUpdate === "config_option_update" && params.sessionId === acpSessionId &&
+              Array.isArray(update.configOptions)) effortConfig = update;
           if (update.sessionUpdate === "available_commands_update" ||
               (!loadingHistory && update.sessionUpdate === "usage_update")) {
             if (params.sessionId === acpSessionId) contextUpdate(update);
@@ -6438,6 +6452,9 @@ export class ChatRuntimeManager {
         isRecord(initRes) && isRecord(initRes["agentCapabilities"])
           ? initRes["agentCapabilities"]
           : null;
+      const sessionCaps = caps?.["sessionCapabilities"];
+      nativeOpenCodeCompact = provider === OPENCODE_ID && isRecord(sessionCaps) && !!sessionCaps["delete"];
+      acpCompact = nativeOpenCodeCompact || hoplite;
       acpAdjustable = provider === "antigravity" && isRecord(initRes) && supportsAgyWindow(initRes.agentInfo);
       if (provider === "antigravity" && !acpAdjustable) run.contextLimit = null;
       const version = isRecord(initRes) ? initRes["protocolVersion"] : undefined;
@@ -6456,8 +6473,9 @@ export class ChatRuntimeManager {
       let resumedAcpSession = false;
       let openCodeSession: unknown;
       const readModelOption = (response: unknown) => {
+        effortConfig = response;
         if (provider === OPENCODE_ID) openCodeSession = response;
-        if (isBuiltinProvider(provider) || !isRecord(response) || !Array.isArray(response.configOptions)) return;
+        if (provider === "antigravity" || !isRecord(response) || !Array.isArray(response.configOptions)) return;
         const option = response.configOptions.find(o => isRecord(o) && (o.category === "model" || o.id === "model"));
         if (option && typeof option.id === "string") modelOption = option.id;
         if (provider === COPILOT_PROVIDER_ID) {
@@ -6659,10 +6677,12 @@ export class ChatRuntimeManager {
 
       const sendsPrompt = resumed?.follow === undefined && resumed?.answer === undefined;
       if (model && sendsPrompt && !run.cancelled && !closedError) {
+        const current = isRecord(effortConfig) ? effortConfig.models : undefined;
+        if (modelOption || !isRecord(current) || current.currentModelId !== model) effortConfig = undefined;
         const selection = modelOption
           ? sendRpc("session/set_config_option", { sessionId: acpSessionId, configId: modelOption, value: model })
           : sendRpc("session/set_model", { sessionId: acpSessionId, modelId: model });
-        await selection.catch((err) => {
+        const selected = await selection.catch((err) => {
           if (run.cancelled || closedError) throw err;
           if (provider === "antigravity" && isAgyAccountFailure(err)) throw err;
           if (provider === "gemini" && classifyProviderFailureForFallback("gemini", err) !== "other") throw err;
@@ -6673,6 +6693,30 @@ export class ChatRuntimeManager {
             `${label} did not accept the model ${model}, so the message was not sent. Choose another model and send it again.`,
           );
         });
+        if (isRecord(selected) && Array.isArray(selected.configOptions)) effortConfig = selected;
+        if (modelOption) {
+          const options = isRecord(effortConfig) ? effortConfig.configOptions : undefined;
+          const reported = Array.isArray(options) && options.find(o => isRecord(o) && o.id === modelOption);
+          if (!isRecord(reported) || reported.currentValue !== model)
+            throw new Error(`${label} did not switch to the requested model. The message was not sent.`);
+        }
+      }
+
+      if (sendsPrompt && !run.compact && input.reasoningEffort && provider !== "antigravity") {
+        const value = input.reasoningEffort;
+        // Legacy set_model can deliver its options in a separate notification.
+        for (let waited = 0; !modelOption && !effortConfig && waited < 1000 && !run.cancelled && !closedError; waited += 25)
+          await new Promise(resolve => setTimeout(resolve, 25));
+        const option = acpEffort(effortConfig);
+        const refused = () => new Error(`${label} did not accept this effort. Choose another level before sending.`);
+        if (!option?.options?.some(o => o.value === value)) throw refused();
+        if (option.currentValue !== value || (model && !modelOption)) {
+          const result = await sendRpc("session/set_config_option", {
+            sessionId: acpSessionId, configId: option.id, value,
+          });
+          const applied = acpEffort(result);
+          if (applied?.id !== option.id || applied.currentValue !== value) throw refused();
+        }
       }
 
       const prompt = recoveredPrompt ?? execOpts.promptOverride ?? input.prompt;
@@ -6683,9 +6727,16 @@ export class ChatRuntimeManager {
           await new Promise((resolve) => setTimeout(resolve, 25));
         }
         // OpenCode 2, which can delete sessions, always uses its own /compact. In OpenCode 1 a listed one is the user's.
-        const sessionCaps = isRecord(caps) ? caps["sessionCapabilities"] : undefined;
-        if (isRecord(sessionCaps) && sessionCaps["delete"]) openCodeCommands?.delete("compact");
+        if (nativeOpenCodeCompact) {
+          openCodeCommands ??= new Set();
+          openCodeCommands.delete("compact");
+        }
         promptText = openCodePrompt(promptText, openCodeCommands, input.mode);
+      }
+      if (run.compact && provider !== "gemini" && provider !== "antigravity") {
+        for (let waited = 0; !acpCompact && waited < 1000 && !run.cancelled && !closedError; waited += 25)
+          await new Promise(resolve => setTimeout(resolve, 25));
+        if (!acpCompact || promptText !== "/compact") throw new Error("Native compaction is unavailable for this chat.");
       }
       const blocks = await acpPrompt(
         promptText,
@@ -6700,7 +6751,18 @@ export class ChatRuntimeManager {
         }
         await this.persistSession(state);
       }
-      let activePrompt = resumed?.follow ? followRun(resumed.follow)
+      const compactThread = async () => {
+        if (thread.activeRun) throw new Error("Wait for the Hoplite run to finish before compacting.");
+        const reply = await sendRpc("_hoplite/thread/compact", { sessionId: acpSessionId });
+        const result = isRecord(reply) ? reply.result : undefined;
+        if (!isRecord(result) || typeof result.runId !== "string") throw new Error("Hoplite did not start compaction.");
+        const end = hopliteRunEnd(result.status) ?? await followRun(result.runId);
+        if (!isRecord(end) || end.stopReason !== "end_turn") throw new Error("Hoplite did not finish compaction.");
+        run.compacted = true;
+        return end;
+      };
+      let activePrompt = hoplite && run.compact ? compactThread()
+        : resumed?.follow ? followRun(resumed.follow)
         : resumed?.answer !== undefined ? Promise.resolve(appendText(clean(resumed.answer)))
         : sendRpc("session/prompt", {
           sessionId: acpSessionId,
