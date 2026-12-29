@@ -17,7 +17,7 @@ afterEach(async () => {
 });
 
 /** Writes down every request Gomsoon sends it, and finishes each turn on its own. */
-const fakeCodex = (log: string, sandbox: object | null, reviewer: string | null) => `#!/usr/bin/env node
+const fakeCodex = (log: string, sandbox: object | null, reviewer: string | null, policy?: unknown) => `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 import readline from "node:readline";
 const log = (entry) => appendFileSync(${JSON.stringify(log)}, JSON.stringify(entry) + "\\n");
@@ -47,7 +47,7 @@ if (args.includes("exec")) {
     if (msg.method === "thread/start" || msg.method === "thread/resume") {
       log({ method: msg.method, params: msg.params });
       const model = msg.params.model ?? "configured-model";
-      return say({ id: msg.id, result: { thread: { id: "codex-thread-1" }, model, reasoningEffort: "max", sandbox: ${JSON.stringify(sandbox)}, approvalsReviewer: ${JSON.stringify(reviewer)} } });
+      return say({ id: msg.id, result: { thread: { id: "codex-thread-1" }, model, reasoningEffort: "max", sandbox: ${JSON.stringify(sandbox)}, approvalsReviewer: ${JSON.stringify(reviewer)}, ...(${policy === undefined ? "null" : JSON.stringify({ approvalPolicy: policy })}) } });
     }
     if (msg.method === "thread/compact/start") {
       if (process.argv.includes("--refuse-compact")) return say({ id: msg.id, error: { message: "refused" } });
@@ -80,12 +80,13 @@ async function setup(
   reportedSandbox: object | null = null,
   reportedReviewer: string | null = null,
   refuseCompact = false,
+  reportedPolicy?: unknown,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "gomsoon-modes-"));
   dirs.push(dir);
   const log = join(dir, "requests.ndjson");
   const cli = join(dir, "fake-codex.mjs");
-  await writeFile(cli, fakeCodex(log, reportedSandbox, reportedReviewer), "utf8");
+  await writeFile(cli, fakeCodex(log, reportedSandbox, reportedReviewer, reportedPolicy), "utf8");
   // Never the developer's own Codex config.
   await writeFile(join(dir, "config.toml"), codexConfig, "utf8");
   process.env["CODEX_HOME"] = dir;
@@ -182,13 +183,28 @@ describe("Codex context controls", () => {
   });
 });
 
+const ELICITATION_ONLY = {
+  granular: {
+    sandbox_approval: false,
+    rules: false,
+    skill_approval: false,
+    request_permissions: false,
+    mcp_elicitations: true,
+  },
+};
+
 describe("Codex access modes", () => {
   it("opens the network and the whole disk in full access only, and closes them on the next turn", async () => {
     const { runtime, turn } = await setup();
     const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex", mode: "auto" });
 
     const full = await turn(runtime, sessionId, { mode: "full" });
-    expect(full.thread.params).toMatchObject({ sandbox: "danger-full-access", approvalPolicy: "never" });
+    expect(full.init.params).toMatchObject({ capabilities: { experimentalApi: true } });
+    expect(full.thread.params).toMatchObject({
+      sandbox: "danger-full-access",
+      approvalPolicy: ELICITATION_ONLY,
+      approvalsReviewer: "user",
+    });
     expect(sandboxOverride(full.thread.params)).toBeUndefined();
 
     // The same conversation, back inside the workspace.
@@ -197,7 +213,8 @@ describe("Codex access modes", () => {
     expect(auto.thread.params).toMatchObject({
       threadId: "codex-thread-1",
       sandbox: "workspace-write",
-      approvalPolicy: "never",
+      approvalPolicy: ELICITATION_ONLY,
+      approvalsReviewer: "user",
     });
     expect(sandboxOverride(auto.thread.params)).toEqual(CLOSED);
 
@@ -286,6 +303,37 @@ describe("Codex access modes", () => {
   it("sends nothing when Codex reports another reviewer than the chat's", async () => {
     const { runtime, dir } = await setup("app-server", "", null, "auto_review");
     const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex", mode: "edits" });
+    await runtime.sendTurn(sessionId, SendTurnRequestSchema.parse({ prompt: "go" }));
+    await runtime.waitForIdle(sessionId);
+    expect(runtime.peekSession(sessionId)!.error).toContain("did not use the permission");
+    expect(await readFile(join(dir, "requests.ndjson"), "utf8")).not.toContain("turn/start");
+  });
+
+  it("accepts matching granular approval policy in full and auto modes across start and resume", async () => {
+    const { runtime, turn } = await setup("app-server", "", null, "user", false, ELICITATION_ONLY);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex", mode: "full" });
+    await turn(runtime, sessionId, { mode: "full" });
+    expect(runtime.peekSession(sessionId)).toMatchObject({ status: "idle", error: null });
+    const resumed = await turn(runtime, sessionId, { mode: "auto" });
+    expect(resumed.thread.method).toBe("thread/resume");
+    expect(runtime.peekSession(sessionId)).toMatchObject({ status: "idle", error: null });
+  });
+
+  it("sends nothing in full access when Codex reports auto_review instead of user", async () => {
+    const { runtime, dir } = await setup("app-server", "", null, "auto_review", false, ELICITATION_ONLY);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex", mode: "full" });
+    await runtime.sendTurn(sessionId, SendTurnRequestSchema.parse({ prompt: "go" }));
+    await runtime.waitForIdle(sessionId);
+    expect(runtime.peekSession(sessionId)!.error).toContain("did not use the permission");
+    expect(await readFile(join(dir, "requests.ndjson"), "utf8")).not.toContain("turn/start");
+  });
+
+  it.each([
+    "never",
+    { granular: { sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: false } },
+  ])("sends nothing in full access when Codex reports another approval policy: %o", async (reportedPolicy) => {
+    const { runtime, dir } = await setup("app-server", "", null, null, false, reportedPolicy);
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex", mode: "full" });
     await runtime.sendTurn(sessionId, SendTurnRequestSchema.parse({ prompt: "go" }));
     await runtime.waitForIdle(sessionId);
     expect(runtime.peekSession(sessionId)!.error).toContain("did not use the permission");
