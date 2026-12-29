@@ -1,7 +1,7 @@
+import { hasAndroidPlugin } from "./phone-platform";
 import { findUpdate, RELEASES_URL } from "@gomsoon/protocol";
 import { App as CapacitorApp } from "@capacitor/app";
 import { registerPlugin } from "@capacitor/core";
-import { isNativeMobileRuntime } from "../api";
 
 const CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
@@ -158,7 +158,7 @@ export function startAppUpdates(): AppUpdates | null {
   let updates: AppUpdates;
   if (desktop) {
     updates = createDesktopUpdates(desktop);
-  } else if (isNativeMobileRuntime()) {
+  } else if (hasAndroidPlugin("AppUpdate")) {
     const plugin = registerPlugin<AppUpdatePlugin>("AppUpdate");
     updates = createAndroidUpdates({
       currentVersion: async () => (await CapacitorApp.getInfo()).version,

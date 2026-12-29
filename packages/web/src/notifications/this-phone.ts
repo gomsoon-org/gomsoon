@@ -1,8 +1,8 @@
+import { hasAndroidPlugin } from "../lib/phone-platform";
 /** The notifications of the phone this page runs on, or null anywhere else. */
 import { registerPlugin } from "@capacitor/core";
 import { useSyncExternalStore } from "react";
 import {
-  isNativeMobileRuntime,
   requestPhoneNotifications,
   subscribeRemoteConnectionStatus,
   subscribeRemoteHost,
@@ -40,7 +40,7 @@ function start(): PhoneNotifications {
   return phone;
 }
 
-export const thisPhone: PhoneNotifications | null = isNativeMobileRuntime() ? start() : null;
+export const thisPhone: PhoneNotifications | null = hasAndroidPlugin("Push") ? start() : null;
 
 export function usePhoneNotifications(phone: PhoneNotifications) {
   return useSyncExternalStore(phone.subscribe, phone.state);
