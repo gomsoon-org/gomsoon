@@ -1,6 +1,7 @@
 import type {
   AccountKind,
   AgentProfile,
+  ChatToolCall,
   DaemonConfig,
   ModelDescriptor,
   ChatSessionProvider,
@@ -90,4 +91,19 @@ export interface ProviderAdapter {
   isInstalled?(options: Pick<ProviderDiscoveryOptions, "config" | "baseEnv">): Promise<boolean>;
   buildLaunchSpec(options: BuildProviderLaunchOptions): ProviderLaunchSpec;
   dispose?(): Promise<void>;
+}
+
+export interface NativeTurn {
+  cwd: string;
+  nativeId?: string;
+  signal: AbortSignal;
+  timeoutMs: number;
+  interruptGraceMs: number;
+  prompt: string;
+  compact?: () => void;
+  usage?: (used: number, window: number) => void;
+  opened: (id: string) => void;
+  append: (text: string) => void;
+  tool: (call: Pick<ChatToolCall, "id" | "name" | "status">) => void;
+  approve: (tool: string, args: string, requirement: unknown) => Promise<boolean>;
 }

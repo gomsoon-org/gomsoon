@@ -17,6 +17,7 @@ export const DEFAULT_PROVIDER_BINARIES: Readonly<Record<ChatSessionProvider, str
   codex: "codex",
   gemini: "gemini",
   antigravity: "agy",
+  pi: "pi",
   muse: "muse",
   "mistral-vibe": "vibe-acp",
   copilot: "copilot",

@@ -1288,6 +1288,7 @@ describe("built-in agent tools", () => {
       "codex",
       "antigravity",
       "gemini",
+      "pi",
       "muse",
       "mistral-vibe",
       "copilot",

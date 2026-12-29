@@ -1,8 +1,8 @@
 import { MuseClient, SchemaCompatibilityError } from "@muse-code/sdk";
-import { ModelDescriptorSchema, type ChatToolCall } from "@gomsoon/protocol";
+import { ModelDescriptorSchema } from "@gomsoon/protocol";
 import { createProviderEnv, resolveExecutablePath, resolveProviderCommand, isRecord } from "./launch-config.js";
 import { ProviderAdapterError } from "./errors.js";
-import type { ProviderAdapter, ProviderLaunchSpec } from "./types.js";
+import type { NativeTurn, ProviderAdapter, ProviderLaunchSpec } from "./types.js";
 
 const setupHint = "Install Muse Code on the host, sign in there and check that muse serve is available on PATH.";
 const clientInfo = { name: "gomsoon", version: "0.1.0" };
@@ -77,20 +77,7 @@ export function withMuse(entries: readonly { source: string; adapter: ProviderAd
   return entries.some(entry => entry.adapter.id === "muse") ? entries : [...entries, { source: "gomsoon:muse", adapter: museAdapter }];
 }
 
-export async function runMuseTurn(spec: ProviderLaunchSpec, options: {
-  cwd: string;
-  nativeId?: string;
-  signal: AbortSignal;
-  timeoutMs: number;
-  interruptGraceMs: number;
-  prompt: string;
-  compact?: () => void;
-  usage?: (used: number, window: number) => void;
-  opened: (id: string) => void;
-  append: (text: string) => void;
-  tool: (call: Pick<ChatToolCall, "id" | "name" | "status">) => void;
-  approve: (tool: string, args: string, requirement: unknown) => Promise<boolean>;
-}) {
+export async function runMuseTurn(spec: ProviderLaunchSpec, options: NativeTurn) {
   const { signal, nativeId, timeoutMs } = options;
   const startup = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   const { client } = await openHost(spec, startup, timeoutMs, options.cwd);
