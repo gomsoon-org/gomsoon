@@ -2101,6 +2101,21 @@ export class ChatRuntimeManager {
     if (this.options.sharing?.blocks(folder)) throw new ChatSharedError();
   }
 
+  /** The visible turn can clear before its final writes have drained. */
+  archiveTurnId(id: string): string | null {
+    return this.activeTurns.get(id)?.turnId ?? this.sessions.get(id)?.activeTurnId ?? null;
+  }
+
+  /** Do not wait for a move or cancel a replacement turn under an earlier confirmation. */
+  checkArchiveTurn(id: string, expected: string | null): void {
+    const state = this.sessions.get(id);
+    const turn = this.archiveTurnId(id);
+    if (!state || state.archivedAt || this.moving.has(id) || this.deleting.has(id) ||
+        (turn && turn !== expected)) {
+      throw new ChatTurnConflictError(id);
+    }
+  }
+
   async archiveSession(sessionId: string, guard?: { revision: number; revoke: () => void }): Promise<void> {
     while (this.moving.has(sessionId)) await this.moving.get(sessionId);
     if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);

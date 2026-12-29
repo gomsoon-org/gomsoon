@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { assertOwned } from "./remove.js";
 import { z } from "zod";
@@ -15,8 +15,16 @@ const chat = z.object({ sessionId: z.string().min(1), stop: z.boolean().optional
 const ok = { ok: true };
 const changed = "Project activity changed. Review the project again before removing it.";
 
+type TreePlan = {
+  root: string;
+  ids: string[];
+  running: Map<string, string | null>;
+};
+
 export class SidebarArchive {
+  private previews = new Map<string, TreePlan>();
   private timers = new Map<string, NodeJS.Timeout>();
+  private undos = new Map<string, Map<string, string>>();
   private queue = Promise.resolve();
 
   constructor(
@@ -50,6 +58,26 @@ export class SidebarArchive {
   async handle(path: string, body: unknown) {
     try {
       return { status: 200, body: await this.serial(async () => {
+        if (path === "/api/archive/tree-preview") {
+          const { sessionId } = chat.parse(body);
+          const plan = this.treePlan(sessionId);
+          if (!plan) return { tree: null };
+          const token = randomUUID();
+          this.previews.set(token, plan);
+          setTimeout(() => this.previews.delete(token), 300_000).unref();
+          return { tree: { chats: plan.ids.length, running: plan.running.size, token } };
+        }
+        if (path === "/api/archive/tree") {
+          const { sessionId, token } = chat.extend({ token: z.string() }).parse(body);
+          return this.archiveTree(sessionId, token);
+        }
+        if (path === "/api/archive/tree-undo") {
+          const { token } = z.object({ token: z.string() }).parse(body);
+          const entries = this.undos.get(token);
+          if (!entries) throw new WorktreeRequestError(409, "Undo expired. Restore chats from Archived.");
+          await this.restoreTree(entries);
+          return ok;
+        }
         if (path === "/api/archive/chat" || path === "/api/archive/restore") {
           const { sessionId, stop } = chat.parse(body);
           if (path.endsWith("/restore")) await this.restore(sessionId);
@@ -73,6 +101,110 @@ export class SidebarArchive {
     return this.runtime.isBusy(id) || this.agents.isAwaiting(id);
   }
 
+  private activeTree(root: string, sessions: ReturnType<ChatRuntimeManager["listSidebarSummaries"]>) {
+    // Follow parent links even through archived chats, without reopening them.
+    const children = new Map<string, string[]>();
+    for (const { sessionId, parentSessionId } of sessions) {
+      if (!parentSessionId) continue;
+      const group = children.get(parentSessionId) ?? [];
+      group.push(sessionId);
+      children.set(parentSessionId, group);
+    }
+    const tree = new Set([root]);
+    for (const id of tree) for (const child of children.get(id) ?? []) tree.add(child);
+    return [...tree].filter(id => !this.runtime.isArchived(id));
+  }
+
+  private treePlan(root: string): TreePlan | null {
+    const sessions = this.runtime.listSidebarSummaries();
+    const parent = sessions.find(s => s.sessionId === root);
+    if (!parent || parent.parentSessionId || parent.archivedAt) return null;
+    const ids = this.activeTree(root, sessions);
+    if (ids.length < 2) return null;
+    for (const id of ids) this.refuseShared(id);
+    const running = new Map<string, string | null>();
+    for (const id of ids) {
+      if (this.busy(id)) running.set(id, this.runtime.archiveTurnId(id));
+    }
+    return { root, ids, running };
+  }
+
+  private approvedActivity(plan: TreePlan, id: string, turn: string | null) {
+    // An agent can finish its own turn but still be waiting for a child.
+    return plan.running.has(id) && (plan.running.get(id) === turn ||
+      (turn === null && !this.runtime.isBusy(id) && this.agents.isAwaiting(id)));
+  }
+
+  private async archiveTree(root: string, token: string) {
+    const approved = this.previews.get(token);
+    this.previews.delete(token);
+    const plan = this.treePlan(root);
+    const members = new Set(approved?.ids);
+    if (!approved || approved.root !== root || !plan || plan.ids.length !== members.size ||
+        plan.ids.some(id => !members.has(id)) ||
+        [...plan.running].some(([id, turn]) => !this.approvedActivity(approved, id, turn))) {
+      throw new WorktreeRequestError(409, "The chats changed. Review them again before archiving.");
+    }
+    const archived = new Map<string, string>();
+    const folders = new Map<string, string>();
+    let stopped = false;
+    try {
+      // Stop parents before their children can notify them of completion.
+      for (const id of plan.ids) {
+        if (this.runtime.isArchived(id)) continue;
+        const current = this.runtime.peekSession(id);
+        const turn = this.runtime.archiveTurnId(id);
+        if (!current || (this.busy(id) && !this.approvedActivity(plan, id, turn))) {
+          throw new WorktreeRequestError(409, "The running tasks changed. Review the chats again.");
+        }
+        this.refuseShared(id);
+        if (this.busy(id)) stopped = true;
+        if (this.agents.isAwaiting(id)) await this.agents.stopWaiting(id);
+        // Only record our own archive after the last asynchronous consent check.
+        this.refuseShared(id);
+        this.runtime.checkArchiveTurn(id, turn);
+        try {
+          await this.agents.archiveChat(id);
+          folders.set(current.workspaceId, id);
+        } finally {
+          const at = this.runtime.peekSession(id)?.archivedAt;
+          if (at) archived.set(id, at);
+        }
+      }
+      for (const [folder, id] of folders) await this.delayRelease(folder, id);
+      if (this.activeTree(root, this.runtime.listSidebarSummaries()).length) {
+        throw new WorktreeRequestError(409, "The chats changed. Review them again before archiving.");
+      }
+    } catch (error) {
+      let reason = error instanceof Error ? error.message : "Archive failed.";
+      try {
+        await this.restoreTree(archived);
+      } catch (restoreError) {
+        reason += " " + (restoreError instanceof Error ? restoreError.message : "Restore failed.");
+      }
+      if (stopped) reason += " Stopped tasks were not restarted.";
+      throw new WorktreeRequestError(409, reason);
+    }
+    const undo = randomUUID();
+    this.undos.set(undo, archived);
+    setTimeout(() => this.undos.delete(undo), 60_000).unref();
+    return { undo };
+  }
+
+  private async restoreTree(entries: Map<string, string>) {
+    const failures: string[] = [];
+    for (const [id, at] of entries) {
+      if (this.runtime.peekSession(id)?.archivedAt !== at) continue;
+      try {
+        await this.restore(id);
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : "Restore failed.");
+      }
+    }
+    if (failures.length) throw new WorktreeRequestError(409,
+      `Could not restore ${failures.length} chat(s). ${failures[0]} Retry from Archived.`);
+  }
+
   private async archive(id: string, stop: boolean, delay: boolean) {
     const live = this.runtime.peekSession(id);
     const imported = this.folders.listImportedSessions({ includeArchived: true }).find(s => s.id === id);
@@ -84,8 +216,12 @@ export class SidebarArchive {
     if (this.agents.isAwaiting(id)) await this.agents.stopWaiting(id);
     if (live) await this.agents.archiveChat(id);
     else await this.agents.setImportedArchived(id, true);
-    const folder = this.folders.getWorkspace(session.workspaceId);
-    if (!delay || !folder?.worktree || folder.archivedAt) return;
+    if (delay) await this.delayRelease(session.workspaceId, id);
+  }
+
+  private async delayRelease(workspaceId: string, id: string) {
+    const folder = this.folders.getWorkspace(workspaceId);
+    if (!folder?.worktree || folder.archivedAt) return;
     const pending = { chatId: id, at: Date.now() + 10_000 };
     await this.folders.scheduleRelease(folder.id, pending);
     this.schedule(folder.id, pending);

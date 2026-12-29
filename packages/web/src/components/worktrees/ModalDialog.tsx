@@ -5,6 +5,7 @@ export function ModalDialog({
   open,
   title,
   role,
+  describedBy,
   busy,
   onClose,
   children,
@@ -12,6 +13,7 @@ export function ModalDialog({
   open: boolean;
   title: string;
   role?: "alertdialog";
+  describedBy?: string | undefined;
   /** Something is under way that closing would not stop. */
   busy?: boolean;
   onClose: () => void;
@@ -35,6 +37,7 @@ export function ModalDialog({
       className="gm-dialog"
       role={role}
       aria-label={title}
+      aria-describedby={describedBy}
       // A second Escape closes a dialog whatever `cancel` says, so the key is stopped too.
       onKeyDown={(event) => busy && event.key === "Escape" && event.preventDefault()}
       onCancel={(event) => busy && event.preventDefault()}

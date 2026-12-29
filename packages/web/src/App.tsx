@@ -1744,6 +1744,10 @@ export function App() {
   });
 
   function archiveTask(id: string) {
+    void archives.startArchive(id, () => archiveSingleTask(id));
+  }
+
+  function archiveSingleTask(id: string) {
     const workspaceId = chatSessionsMap[id]?.workspaceId ?? importedSessions.find(s => s.id === id)?.workspaceId;
     // Use the worktree preview for a whole task. A sibling still using the
     // checkout keeps its own chat and working files.
