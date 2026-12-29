@@ -6,7 +6,7 @@ import {
   type SidebarWorkspaceSort,
   type WorkspaceSummary,
 } from "@gomsoon/protocol";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   ArchiveIcon,
   CheckIcon,
@@ -70,7 +70,7 @@ function positionMenu(menu: HTMLDivElement | null) {
   menu.style.top = `${Math.max(4, Math.min(rect.bottom, innerHeight - menu.offsetHeight - 4))}px`;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   controller, revealProject, onProjectRevealed,
   archivePanel,
   onToggleArchive,
@@ -1050,4 +1050,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

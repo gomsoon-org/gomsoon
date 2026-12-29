@@ -1329,6 +1329,7 @@ dialog.gm-dialog[open] {
 }
 
 .ws-textarea {
+  field-sizing: content;
   width: 100%;
   resize: none;
   border: none;

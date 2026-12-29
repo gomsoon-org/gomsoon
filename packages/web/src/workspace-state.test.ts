@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatSessionState } from "@gomsoon/protocol";
 import {
   applyChatWsEvent,
+  listedChats,
   mergeNewerSessionSnapshot,
   mergeSidebarSessions,
   sidebarStatus,
@@ -47,6 +48,42 @@ function makeSession(overrides: Partial<ChatSessionState> = {}): ChatSessionStat
 }
 
 describe("workspace-state", () => {
+  describe("what the lists show", () => {
+    const chats = { "chat-1": makeSession(), "chat-2": makeSession({ sessionId: "chat-2" }) };
+    const known = listedChats({}, chats);
+
+    it("stays the same while a reply streams", () => {
+      const next = applyChatWsEvent(chats, {
+        type: "chat_turn_delta", sessionId: "chat-1", turnId: "turn-1", messageId: "m2", delta: "lo", revision: 6,
+      });
+      expect(next["chat-1"]!.messages[1]!.text).toBe("Hello");
+      expect(listedChats(known, next)).toBe(known);
+    });
+
+    it.each<[string, Partial<ChatSessionState>]>([
+      ["title", { title: "Renamed" }],
+      ["status", { status: "idle" }],
+      ["project", { projectId: "p2" }],
+      ["parent", { parentSessionId: "chat-2" }],
+      ["time", { updatedAt: "2026-12-22T12:00:00.000Z" }],
+      ["archived mark", { archivedAt: "2026-12-22T12:00:00.000Z" }],
+      ["open permissions", { pendingPermissions: [] }],
+    ])("changes with a new %s", (_, change) => {
+      const next = { ...chats, "chat-1": { ...chats["chat-1"], ...change } };
+      expect(listedChats(known, next)).toBe(next);
+    });
+
+    it("changes when a chat is added, removed or replaced by another", () => {
+      const { "chat-1": first, "chat-2": second } = chats;
+      const others: Record<string, ChatSessionState>[] = [
+        { ...chats, "chat-3": second }, { "chat-1": first }, { "chat-1": first, "chat-3": second },
+      ];
+      for (const next of others) {
+        expect(listedChats(known, next)).toBe(next);
+      }
+    });
+  });
+
   it("updates only the current turn's context without replacing messages", () => {
     const live = makeSession();
     const input = { "chat-1": live };
