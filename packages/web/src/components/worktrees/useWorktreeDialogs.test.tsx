@@ -16,9 +16,16 @@ const preview: WorkspaceRemoval = {
 
 let dialogs: ReturnType<typeof useWorktreeDialogs>;
 const reload = vi.fn(async () => {});
+const notify = vi.fn();
+let hidden: string[] = [];
+async function hideWhile(workspaceId: string, work: () => Promise<void>) {
+  hidden.push(workspaceId);
+  await work();
+  hidden = hidden.filter((id) => id !== workspaceId);
+}
 function TestApp() {
   dialogs = useWorktreeDialogs({
-    workspaces: [], providerPicker: null, openChat: async () => {}, reload, notify: vi.fn(),
+    workspaces: [], providerPicker: null, openChat: async () => {}, reload, notify, hideWhile,
   });
   return dialogs.dialogs;
 }
@@ -27,6 +34,7 @@ const container = document.createElement("div");
 let root: ReturnType<typeof createRoot>;
 beforeEach(async () => {
   vi.resetAllMocks();
+  hidden = [];
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   root = createRoot(container);
@@ -55,12 +63,42 @@ it("closes after confirmation even when archive was clicked twice before the pre
     first.resolve(preview);
   });
   await act(async () => container.querySelector<HTMLButtonElement>(".danger")!.click());
-  expect(container.textContent).toContain("Working…");
+  expect(container.querySelector("dialog[open]")).toBeNull();
+  expect(hidden).toEqual(["ws"]);
   await act(async () => late.resolve({ ...preview }));
   await act(async () => deletion.resolve());
   expect(container.querySelector("dialog[open]")).toBeNull();
   expect(archiveWorkspace).toHaveBeenCalledTimes(1);
   expect(reload).toHaveBeenCalledTimes(1);
+  expect(hidden).toEqual([]);
+});
+
+it("shows that cleanup commands run until they end", async () => {
+  const deletion = deferred<void>();
+  vi.mocked(fetchWorkspaceRemoval).mockResolvedValue({ ...preview, teardown: { commands: ["make clean"] } });
+  vi.mocked(archiveWorkspace).mockReturnValueOnce(deletion.promise);
+  await act(async () => dialogs.archive("ws"));
+  await act(async () => container.querySelector<HTMLInputElement>("input[type=radio]")!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>(".danger")!.click());
+  expect(archiveWorkspace).toHaveBeenCalledWith("ws", "a.b", "run");
+  expect(container.textContent).toContain("Working…");
+  expect(hidden).toEqual(["ws"]);
+  await act(async () => deletion.resolve());
+  expect(container.querySelector("dialog[open]")).toBeNull();
+});
+
+it("reports a failed deletion as a notice when another question is open", async () => {
+  let fail!: (error: Error) => void;
+  vi.mocked(fetchWorkspaceRemoval).mockResolvedValue(preview);
+  vi.mocked(archiveWorkspace).mockReturnValueOnce(new Promise<void>((_, reject) => { fail = reject; }));
+  await act(async () => dialogs.archive("ws"));
+  await act(async () => container.querySelector<HTMLButtonElement>(".danger")!.click());
+  await act(async () => dialogs.archive("other"));
+  await act(async () => fail(new Error("busy")));
+  expect(notify).toHaveBeenCalledWith({ kind: "error", text: "Could not archive: busy" });
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.querySelector("dialog[open]")).not.toBeNull();
+  expect(hidden).toEqual([]);
 });
 
 it("allows a fresh attempt after preview failure and leaves a rejected deletion visible", async () => {

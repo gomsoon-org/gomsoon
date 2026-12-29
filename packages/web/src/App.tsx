@@ -111,6 +111,8 @@ import { teamBridge } from "./team/client";
 import { useTeam } from "./team/SharePanel";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
 import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
+import { latestLoad } from "./lib/latest-load";
+import { withDescendants } from "./sidebar/nestChats";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
 import {
   newChatSettings,
@@ -441,10 +443,11 @@ export function App() {
         if (list) setListPartial(false);
       }),
   );
-  const archives = useArchiveActions(
-    () => activeHostKeyRef.current ? sessionList.restart() : void loadStateFromHttp(),
-    id => chatSessionsMap[id]?.title ?? importedSessions.find(s => s.id === id)?.title ?? "this chat",
-  );
+  const archives = useArchiveActions({
+    reload: () => activeHostKeyRef.current ? sessionList.restart() : loadStateFromHttp(),
+    title: id => chatSessionsMap[id]?.title ?? importedSessions.find(s => s.id === id)?.title ?? "this chat",
+    family: id => withDescendants(unifiedSessions, id),
+  });
   const forgetChat = useCallback((id: string) => {
     failedSends.succeeded(id);
     setDeleted(prev => new Set(prev).add(id));
@@ -488,7 +491,7 @@ export function App() {
       name: session.title,
       parentId: session.parentId,
       status: sidebarStatus(session),
-      archived: false,
+      archived: archives.leaving.has(session.id),
       createdAt: chatSessionsMap[session.id]?.createdAt ?? session.updatedAt,
       updatedAt: session.updatedAt,
     }));
@@ -526,7 +529,7 @@ export function App() {
       })),
       workspaces: [...activeEntries, ...archivedChats, ...archivedEntries],
     };
-  }, [workspaces, unifiedSessions, importedSessions, chatSessionsMap]);
+  }, [workspaces, unifiedSessions, importedSessions, chatSessionsMap, archives.leaving]);
 
   const sidebarController = useDaemonSidebarSync(undefined, importedCatalog);
   const selectedSessionId = sidebarController.selectedWorkspaceId;
@@ -645,17 +648,18 @@ export function App() {
     selectPersonal(team.leaveRoom, setActiveView);
   }, [team.leaveRoom]);
 
-  const loadStateFromHttp = useCallback(async () => {
-    // A paired Mac's hello brings all of this, and its changes are sent as they happen.
-    if (getActiveRemoteHost()) return;
-    const hostGeneration = hostGenerationRef.current;
-    try {
-      const [wsList, sessionList, chatList, termList] = await Promise.all([
+  const [loadLists] = useState(() => latestLoad(
+    async () => {
+      const hostGeneration = hostGenerationRef.current;
+      const lists = await Promise.all([
         fetchWorkspaces(),
         fetchImportedSessions(true),
         fetchChatSessions(),
         fetchTerminals(),
       ]);
+      return { hostGeneration, lists };
+    },
+    ({ hostGeneration, lists: [wsList, sessionList, chatList, termList] }) => {
       // The active host changed while loading; these results belong to the previous one.
       if (hostGeneration !== hostGenerationRef.current) return;
       setWorkspaces(wsList);
@@ -668,10 +672,17 @@ export function App() {
         return next;
       });
       setTerminals(termList);
+    },
+  ));
+  const loadStateFromHttp = useCallback(async () => {
+    // A paired Mac's hello brings all of this, and its changes are sent as they happen.
+    if (getActiveRemoteHost()) return;
+    try {
+      await loadLists();
     } catch {
       // Daemon might be starting; WS reconnect will hydrate once online.
     }
-  }, []);
+  }, [loadLists]);
 
   // Drop everything that belongs to the previous host as soon as the active host changes, so one
   // machine's config, chats, or terminals are never shown as another's (P2-M8).
@@ -1759,23 +1770,31 @@ export function App() {
     openChat: async (id) => openPendingDraft(id),
     reload: loadStateFromHttp,
     notify: setBanner,
+    hideWhile: (workspaceId, work) =>
+      archives.leave(unifiedSessions.filter(s => s.workspaceId === workspaceId).map(s => s.id), async () => {
+        await work();
+        return "handled";
+      }),
   });
 
   function archiveTask(id: string) {
-    void archives.startArchive(id, () => archiveSingleTask(id));
+    const task = unifiedSessions.find(s => s.id === id);
+    // Running tasks and parents are asked about first.
+    const instant = !!task && ["idle", "error"].includes(task.status) &&
+      withDescendants(unifiedSessions, id).length === 1;
+    void archives.startArchive(id, () => archiveSingleTask(id, instant), instant);
   }
 
-  function archiveSingleTask(id: string) {
+  function archiveSingleTask(id: string, instant: boolean): Promise<void> {
     const workspaceId = chatSessionsMap[id]?.workspaceId ?? importedSessions.find(s => s.id === id)?.workspaceId;
     // Use the worktree preview for a whole task. A sibling still using the
     // checkout keeps its own chat and working files.
     if (workspaceId && worktrees.places.get(workspaceId)?.managed && !listPartial &&
         !unifiedSessions.some(s => s.workspaceId === workspaceId && s.id !== id)) {
       setMobileOpen(false);
-      void worktrees.archive(workspaceId, () => void archives.archive(id));
-    } else {
-      void archives.archive(id);
+      return worktrees.archive(workspaceId, () => archives.archive(id, false, instant));
     }
+    return archives.archive(id, false, instant);
   }
 
   async function openDeletion(id: string, title: string) {

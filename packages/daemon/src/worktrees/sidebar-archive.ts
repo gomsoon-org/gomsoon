@@ -7,6 +7,7 @@ import type { AgentToolsService } from "../agent-tools/service.js";
 import type { ChatRuntimeManager } from "../chat/chat-runtime.js";
 import type { SessionImportService } from "../sessions/session-importer.js";
 import type { PtyTerminalManager } from "../terminal/pty-manager.js";
+import { OverlapQueue } from "./overlap-queue.js";
 import { isWithin, type RemovingFolders } from "./removing.js";
 import { WorktreeRequestError, type WorktreeService } from "./service.js";
 
@@ -17,6 +18,8 @@ const changed = "Project activity changed. Review the project again before remov
 
 type TreePlan = {
   root: string;
+  /** Parents come before their children. */
+  levels: string[][];
   ids: string[];
   running: Map<string, string | null>;
 };
@@ -25,7 +28,9 @@ export class SidebarArchive {
   private previews = new Map<string, TreePlan>();
   private timers = new Map<string, NodeJS.Timeout>();
   private undos = new Map<string, Map<string, string>>();
-  private queue = Promise.resolve();
+  private readonly chatTurns = new OverlapQueue((a, b) => a === b);
+  private readonly folderTurns = new OverlapQueue((a, b) => isWithin(a, b) || isWithin(b, a));
+  private cleanups = Promise.resolve();
 
   constructor(
     private folders: SessionImportService,
@@ -48,48 +53,48 @@ export class SidebarArchive {
     this.timers.clear();
   }
 
-  // An Undo and a cleanup must never race to re-open and remove the same checkout.
-  private serial<T>(run: () => Promise<T>) {
-    const result = this.queue.then(run);
-    this.queue = result.then(() => {}, () => {});
-    return result;
+  private chat(id: string) {
+    return this.runtime.peekSession(id) ??
+      this.folders.listImportedSessions({ includeArchived: true }).find(s => s.id === id);
+  }
+
+  private foldersOf(ids: string[]) {
+    return ids.flatMap(id => {
+      const chat = this.chat(id);
+      return chat ? [chat.cwd, this.folders.getWorkspace(chat.workspaceId)?.cwd] : [];
+    }).filter((cwd): cwd is string => !!cwd);
+  }
+
+  /**
+   * An Undo and a cleanup must never race to re-open and remove the same checkout. The chats are
+   * held first, so that actions on one chat keep their order even if it moves to another folder.
+   */
+  private exclusive<T>(ids: string[], work: () => Promise<T>, folders: string[] = []): Promise<T> {
+    return this.chatTurns.run(ids, async () => {
+      for (;;) {
+        const held = [...folders, ...this.foldersOf(ids)];
+        const done = await this.folderTurns.run(held, async () =>
+          // A chat can move while this waits.
+          this.foldersOf(ids).every(cwd => held.includes(cwd)) ? { value: await work() } : null);
+        if (done) return done.value;
+      }
+    });
+  }
+
+  private onProject<T>(workspaceIds: string[], work: () => Promise<T>) {
+    const selected = new Set(workspaceIds);
+    const chats = [
+      ...this.runtime.listSessionSummaries()
+        .filter(s => selected.has(s.workspaceId) || (s.projectId && selected.has(s.projectId))).map(s => s.sessionId),
+      ...this.folders.listImportedSessions().filter(s => selected.has(s.workspaceId)).map(s => s.id),
+    ];
+    const folders = this.folders.listWorkspaces().filter(w => selected.has(w.id)).map(w => w.cwd);
+    return this.exclusive([...new Set(chats)], work, folders);
   }
 
   async handle(path: string, body: unknown) {
     try {
-      return { status: 200, body: await this.serial(async () => {
-        if (path === "/api/archive/tree-preview") {
-          const { sessionId } = chat.parse(body);
-          const plan = this.treePlan(sessionId);
-          if (!plan) return { tree: null };
-          const token = randomUUID();
-          this.previews.set(token, plan);
-          setTimeout(() => this.previews.delete(token), 300_000).unref();
-          return { tree: { chats: plan.ids.length, running: plan.running.size, token } };
-        }
-        if (path === "/api/archive/tree") {
-          const { sessionId, token } = chat.extend({ token: z.string() }).parse(body);
-          return this.archiveTree(sessionId, token);
-        }
-        if (path === "/api/archive/tree-undo") {
-          const { token } = z.object({ token: z.string() }).parse(body);
-          const entries = this.undos.get(token);
-          if (!entries) throw new WorktreeRequestError(409, "Undo expired. Restore chats from Archived.");
-          await this.restoreTree(entries);
-          return ok;
-        }
-        if (path === "/api/archive/chat" || path === "/api/archive/restore") {
-          const { sessionId, stop } = chat.parse(body);
-          if (path.endsWith("/restore")) await this.restore(sessionId);
-          else await this.archive(sessionId, !!stop, true);
-          return ok;
-        }
-        const { workspaceIds, token } = project.parse(body);
-        if (path === "/api/archive/preview") return (await this.plan(workspaceIds)).summary;
-        if (path !== "/api/archive/remove" || !token) throw new WorktreeRequestError(400, "Invalid request");
-        await this.remove(workspaceIds, token);
-        return ok;
-      }) };
+      return { status: 200, body: await this.act(path, body) };
     } catch (error) {
       const status = error instanceof z.ZodError ? 400 :
         error instanceof WorktreeRequestError ? error.statusCode : 409;
@@ -97,10 +102,50 @@ export class SidebarArchive {
     }
   }
 
+  private async act(path: string, body: unknown) {
+    if (path === "/api/archive/tree-preview") {
+      const { sessionId } = chat.parse(body);
+      // An Undo that is still under way brings the children back after their parent.
+      const plan = await this.chatTurns.run([sessionId], async () => this.treePlan(sessionId));
+      if (!plan) return { tree: null };
+      const token = randomUUID();
+      this.previews.set(token, plan);
+      setTimeout(() => this.previews.delete(token), 300_000).unref();
+      return { tree: { chats: plan.ids.length, running: plan.running.size, token } };
+    }
+    if (path === "/api/archive/tree") {
+      const { sessionId, token } = chat.extend({ token: z.string() }).parse(body);
+      return this.exclusive(this.previews.get(token)?.ids ?? [sessionId], () => this.archiveTree(sessionId, token));
+    }
+    if (path === "/api/archive/tree-undo") {
+      const { token } = z.object({ token: z.string() }).parse(body);
+      const entries = this.undos.get(token);
+      if (!entries) throw new WorktreeRequestError(409, "Undo expired. Restore chats from Archived.");
+      await this.exclusive([...entries.keys()], () => this.restoreTree(entries));
+      return ok;
+    }
+    if (path === "/api/archive/chat" || path === "/api/archive/restore") {
+      const { sessionId, stop } = chat.parse(body);
+      await this.exclusive([sessionId], () =>
+        path.endsWith("/restore") ? this.restore(sessionId) : this.archive(sessionId, !!stop, true));
+      return ok;
+    }
+    const { workspaceIds, token } = project.parse(body);
+    if (path === "/api/archive/preview") {
+      // Waits for what is under way, but does not hold up others while it only looks.
+      await this.onProject(workspaceIds, async () => {});
+      return (await this.plan(workspaceIds)).summary;
+    }
+    if (path !== "/api/archive/remove" || !token) throw new WorktreeRequestError(400, "Invalid request");
+    await this.onProject(workspaceIds, () => this.remove(workspaceIds, token));
+    return ok;
+  }
+
   private busy(id: string) {
     return this.runtime.isBusy(id) || this.agents.isAwaiting(id);
   }
 
+  /** The active chats under `root`, level by level. */
   private activeTree(root: string, sessions: ReturnType<ChatRuntimeManager["listSidebarSummaries"]>) {
     // Follow parent links even through archived chats, without reopening them.
     const children = new Map<string, string[]>();
@@ -110,23 +155,29 @@ export class SidebarArchive {
       group.push(sessionId);
       children.set(parentSessionId, group);
     }
-    const tree = new Set([root]);
-    for (const id of tree) for (const child of children.get(id) ?? []) tree.add(child);
-    return [...tree].filter(id => !this.runtime.isArchived(id));
+    const levels: string[][] = [];
+    const seen = new Set<string>();
+    for (let level = [root]; level.length;) {
+      for (const id of level) seen.add(id);
+      levels.push(level.filter(id => !this.runtime.isArchived(id)));
+      level = level.flatMap(id => children.get(id) ?? []).filter(id => !seen.has(id));
+    }
+    return levels;
   }
 
   private treePlan(root: string): TreePlan | null {
     const sessions = this.runtime.listSidebarSummaries();
     const parent = sessions.find(s => s.sessionId === root);
     if (!parent || parent.parentSessionId || parent.archivedAt) return null;
-    const ids = this.activeTree(root, sessions);
+    const levels = this.activeTree(root, sessions);
+    const ids = levels.flat();
     if (ids.length < 2) return null;
     for (const id of ids) this.refuseShared(id);
     const running = new Map<string, string | null>();
     for (const id of ids) {
       if (this.busy(id)) running.set(id, this.runtime.archiveTurnId(id));
     }
-    return { root, ids, running };
+    return { root, levels, ids, running };
   }
 
   private approvedActivity(plan: TreePlan, id: string, turn: string | null) {
@@ -148,31 +199,36 @@ export class SidebarArchive {
     const archived = new Map<string, string>();
     const folders = new Map<string, string>();
     let stopped = false;
+    const stop = async (id: string) => {
+      if (this.runtime.isArchived(id)) return;
+      const current = this.runtime.peekSession(id);
+      const turn = this.runtime.archiveTurnId(id);
+      if (!current || (this.busy(id) && !this.approvedActivity(plan, id, turn))) {
+        throw new WorktreeRequestError(409, "The running tasks changed. Review the chats again.");
+      }
+      this.refuseShared(id);
+      if (this.busy(id)) stopped = true;
+      if (this.agents.isAwaiting(id)) await this.agents.stopWaiting(id);
+      // Only record our own archive after the last asynchronous consent check.
+      this.refuseShared(id);
+      this.runtime.checkArchiveTurn(id, turn);
+      try {
+        await this.agents.archiveChat(id);
+        folders.set(current.workspaceId, id);
+      } finally {
+        const at = this.runtime.peekSession(id)?.archivedAt;
+        if (at) archived.set(id, at);
+      }
+    };
     try {
       // Stop parents before their children can notify them of completion.
-      for (const id of plan.ids) {
-        if (this.runtime.isArchived(id)) continue;
-        const current = this.runtime.peekSession(id);
-        const turn = this.runtime.archiveTurnId(id);
-        if (!current || (this.busy(id) && !this.approvedActivity(plan, id, turn))) {
-          throw new WorktreeRequestError(409, "The running tasks changed. Review the chats again.");
-        }
-        this.refuseShared(id);
-        if (this.busy(id)) stopped = true;
-        if (this.agents.isAwaiting(id)) await this.agents.stopWaiting(id);
-        // Only record our own archive after the last asynchronous consent check.
-        this.refuseShared(id);
-        this.runtime.checkArchiveTurn(id, turn);
-        try {
-          await this.agents.archiveChat(id);
-          folders.set(current.workspaceId, id);
-        } finally {
-          const at = this.runtime.peekSession(id)?.archivedAt;
-          if (at) archived.set(id, at);
-        }
+      for (const level of plan.levels) {
+        // All of a level ends before a failure rolls it back.
+        const failed = (await Promise.allSettled(level.map(stop))).find(r => r.status === "rejected");
+        if (failed) throw failed.reason;
       }
       for (const [folder, id] of folders) await this.delayRelease(folder, id);
-      if (this.activeTree(root, this.runtime.listSidebarSummaries()).length) {
+      if (this.activeTree(root, this.runtime.listSidebarSummaries()).flat().length) {
         throw new WorktreeRequestError(409, "The chats changed. Review them again before archiving.");
       }
     } catch (error) {
@@ -231,18 +287,27 @@ export class SidebarArchive {
     clearTimeout(this.timers.get(folderId));
     const timer = setTimeout(() => {
       this.timers.delete(folderId);
-      void this.serial(async () => {
-        const folder = this.folders.getWorkspace(folderId);
-        if (folder?.archivedAt || folder?.releaseAfter?.at !== pending.at) return;
-        if (this.runtime.isArchived(pending.chatId)) {
-          this.refuseShared(pending.chatId);
-          const result = await this.trees.archive(folderId, { idleOnly: true });
-          if (result.status === "archived") return;
-        }
-        await this.folders.scheduleRelease(folderId, undefined);
-      }).catch(error => console.warn("Kept checkout after archiving chat", error));
+      // One at a time, as each reads the whole folder.
+      this.cleanups = this.cleanups.then(() => this.cleanUp(folderId, pending))
+        .catch(error => console.warn("Kept checkout after archiving chat", error));
     }, Math.max(0, pending.at - Date.now()));
     this.timers.set(folderId, timer.unref());
+  }
+
+  private async cleanUp(folderId: string, pending: NonNullable<WorkspaceRecord["releaseAfter"]>) {
+    const place = this.folders.getWorkspace(folderId)?.cwd;
+    if (!place) return;
+    await this.folderTurns.run([place], async () => {
+      const folder = this.folders.getWorkspace(folderId);
+      if (!folder || folder.archivedAt || folder.releaseAfter?.at !== pending.at) return;
+      // Installed packages keep most folders. That is quick to see, unlike the full examination.
+      if (this.runtime.isArchived(pending.chatId) && !(await this.trees.holdsIgnored(folder).catch(() => false))) {
+        this.refuseShared(pending.chatId);
+        const result = await this.trees.archive(folderId, { idleOnly: true });
+        if (result.status === "archived") return;
+      }
+      await this.folders.scheduleRelease(folderId, undefined);
+    });
   }
 
   private async restore(id: string) {

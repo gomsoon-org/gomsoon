@@ -120,3 +120,175 @@ it("recognizes the same turn while it drains its last writes", async () => {
     expect((await h.archive()).status).toBe(200);
   } finally { h.service.close(); }
 });
+
+function folders(paths: Record<string, string>) {
+  const rows = new Map(Object.entries(paths).map(([id, cwd]) =>
+    [id, { sessionId: id, workspaceId: cwd, cwd, archivedAt: undefined as string | undefined }]));
+  const records = new Map(Object.values(paths).map(cwd =>
+    [cwd, { id: cwd, cwd, worktree: {}, releaseAfter: undefined as { chatId: string; at: number } | undefined }]));
+  const cleanups: { folder: string; finish: () => void }[] = [];
+  const log: string[] = [];
+  const holdsIgnored = vi.fn(async () => false);
+  const service = new SidebarArchive(...([
+    {
+      listImportedSessions: () => [],
+      getWorkspace: (id: string) => records.get(id),
+      allWorkspaces: () => [...records.values()],
+      scheduleRelease: async (id: string, at: undefined) => { records.get(id)!.releaseAfter = at; },
+    },
+    {
+      listSidebarSummaries: () => [...rows.values()],
+      peekSession: (id: string) => rows.get(id),
+      isArchived: (id: string) => !!rows.get(id)?.archivedAt,
+      isBusy: () => false,
+      unarchiveSession: async (id: string) => { log.push(`restore ${id}`); rows.get(id)!.archivedAt = undefined; },
+    },
+    { isAwaiting: () => false, archiveChat: async (id: string) => { rows.get(id)!.archivedAt = "now"; } },
+    {
+      holdsIgnored,
+      archive: (folder: string) => new Promise(resolve => cleanups.push({
+        folder, finish: () => { log.push(`cleaned ${folder}`); resolve({ status: "blocked" }); },
+      })),
+    },
+    {}, {}, () => {},
+  ] as unknown as ConstructorParameters<typeof SidebarArchive>));
+  const act = (action: string, sessionId: string) => service.handle(`/api/archive/${action}`, { sessionId });
+  /** The cleanup that follows an archive, without its ten seconds. */
+  const cleanUp = async (...ids: string[]) => {
+    for (const id of ids) records.get(paths[id]!)!.releaseAfter = { chatId: id, at: Date.now() };
+    service.resume();
+    await vi.waitFor(() => expect(cleanups.length).toBeGreaterThan(0));
+  };
+  return { act, cleanUp, cleanups, holdsIgnored, log, records, rows, service };
+}
+
+const settled = async (work: Promise<unknown>) => {
+  let done = false;
+  void work.then(() => { done = true; });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  return done;
+};
+
+it("archives a chat while another folder is being cleaned up", async () => {
+  const h = folders({ a: "/w/a", b: "/w/b" });
+  try {
+    await h.act("chat", "a");
+    await h.cleanUp("a");
+    expect(await settled(h.act("tree-preview", "b"))).toBe(true);
+    expect(await settled(h.act("chat", "b"))).toBe(true);
+    expect(h.rows.get("b")!.archivedAt).toBe("now");
+  } finally { h.service.close(); }
+});
+
+it.each([["the same folder", "/w/a"], ["a folder inside it", "/w/a/nested"]])(
+  "waits for the cleanup of %s", async (_name, cwd) => {
+    const h = folders({ a: "/w/a", b: cwd });
+    try {
+      await h.act("chat", "a");
+      await h.cleanUp("a");
+      const archive = h.act("chat", "b");
+      const undo = h.act("restore", "a");
+      expect(await settled(archive)).toBe(false);
+      expect(await settled(undo)).toBe(false);
+      expect(h.rows.get("b")!.archivedAt).toBeUndefined();
+      h.cleanups[0]!.finish();
+      expect((await archive).status).toBe(200);
+      expect((await undo).status).toBe(200);
+      expect(h.log).toEqual(["cleaned /w/a", "restore a"]);
+    } finally { h.service.close(); }
+  });
+
+it("cleans up one folder at a time", async () => {
+  const h = folders({ a: "/w/a", b: "/w/b" });
+  try {
+    await h.act("chat", "a");
+    await h.act("chat", "b");
+    await h.cleanUp("a", "b");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(h.cleanups.map(c => c.folder)).toEqual(["/w/a"]);
+    h.cleanups[0]!.finish();
+    await vi.waitFor(() => expect(h.cleanups.map(c => c.folder)).toEqual(["/w/a", "/w/b"]));
+  } finally { h.service.close(); }
+});
+
+it("keeps a folder with ignored files without examining it", async () => {
+  const h = folders({ a: "/w/a" });
+  h.holdsIgnored.mockResolvedValue(true);
+  try {
+    await h.act("chat", "a");
+    h.records.get("/w/a")!.releaseAfter = { chatId: "a", at: Date.now() };
+    h.service.resume();
+    await vi.waitFor(() => expect(h.records.get("/w/a")!.releaseAfter).toBeUndefined());
+    expect(h.holdsIgnored).toHaveBeenCalled();
+    expect(h.cleanups).toEqual([]);
+  } finally { h.service.close(); }
+});
+
+it("keeps the order of actions on a chat that moves while it waits", async () => {
+  const h = folders({ a: "/w/a", x: "/w/a", b: "/w/b" });
+  try {
+    await h.act("chat", "a");
+    await h.cleanUp("a");
+    const archive = h.act("chat", "x");
+    expect(await settled(archive)).toBe(false);
+    Object.assign(h.rows.get("x")!, { cwd: "/w/b", workspaceId: "/w/b" });
+    const restore = h.act("restore", "x");
+    await settled(restore);
+    h.cleanups[0]!.finish();
+    expect((await archive).status).toBe(200);
+    expect((await restore).status).toBe(200);
+    expect(h.log).toEqual(["cleaned /w/a", "restore x"]);
+    expect(h.rows.get("x")!.archivedAt).toBeUndefined();
+  } finally { h.service.close(); }
+});
+
+it("asks about the children again when an Undo is still bringing them back", async () => {
+  const h = setup();
+  try {
+    const token = ((await h.archive()).body as { undo: string }).undo;
+    let finish!: () => void;
+    const childIsBack = new Promise<void>(resolve => { finish = resolve; });
+    h.restore.mockImplementation(async id => {
+      if (id === "child") await childIsBack;
+      delete h.rows.get(id)!.archivedAt;
+    });
+    const undo = h.service.handle("/api/archive/tree-undo", { token });
+    await vi.waitFor(() => expect(h.rows.get("root")!.archivedAt).toBeUndefined());
+    const preview = h.service.handle("/api/archive/tree-preview", { sessionId: "root" });
+    finish();
+    expect((await undo).status).toBe(200);
+    expect((await preview).body).toMatchObject({ tree: { chats: 2 } });
+  } finally { h.service.close(); }
+});
+
+it("stops the running parent first and then its children together", async () => {
+  const rows = new Map(["root", "a", "b", "c"].map(id => [id, {
+    sessionId: id, parentSessionId: id === "root" ? undefined : "root", archivedAt: undefined as string | undefined,
+  }]));
+  const stops = new Map<string, () => void>();
+  const service = new SidebarArchive(...([
+    { listImportedSessions: () => [], getWorkspace: () => undefined },
+    {
+      checkArchiveTurn: () => {},
+      archiveTurnId: (id: string) => rows.get(id)!.archivedAt ? null : `turn of ${id}`,
+      isBusy: (id: string) => !rows.get(id)!.archivedAt,
+      listSidebarSummaries: () => [...rows.values()], peekSession: (id: string) => rows.get(id),
+      isArchived: (id: string) => !!rows.get(id)?.archivedAt,
+    },
+    { isAwaiting: () => false, archiveChat: (id: string) => new Promise<void>(resolve => {
+      stops.set(id, () => { rows.get(id)!.archivedAt = "now"; resolve(); });
+    }) },
+    {}, {}, {}, () => {},
+  ] as unknown as ConstructorParameters<typeof SidebarArchive>));
+  try {
+    const { body } = await service.handle("/api/archive/tree-preview", { sessionId: "root" });
+    const { tree } = body as { tree: { running: number; token: string } };
+    expect(tree.running).toBe(4);
+    const archive = service.handle("/api/archive/tree", { sessionId: "root", token: tree.token });
+    await vi.waitFor(() => expect([...stops.keys()]).toEqual(["root"]));
+    stops.get("root")!();
+    await vi.waitFor(() => expect([...stops.keys()]).toEqual(["root", "a", "b", "c"]));
+    for (const id of ["a", "b", "c"]) stops.get(id)!();
+    expect((await archive).status).toBe(200);
+  } finally { service.close(); }
+});

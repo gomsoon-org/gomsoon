@@ -39,6 +39,13 @@ export function nestByParent(rows: readonly WorkspaceSummary[]): NestedRow[] {
   return out;
 }
 
+/** The chat and all chats below it, parents first. */
+export function withDescendants(rows: readonly { id: string; parentId?: string }[], id: string): string[] {
+  const found = new Set([id]);
+  for (const parent of found) for (const row of rows) if (row.parentId === parent) found.add(row.id);
+  return [...found];
+}
+
 /** The new list order after moving a chat past a sibling, or null when there is none that way. */
 export function moveAmongSiblings(
   nested: readonly NestedRow[],

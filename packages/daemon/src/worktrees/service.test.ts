@@ -116,6 +116,22 @@ it("blocks cleanup before it runs while a plugin still holds the worktree", asyn
   finish();
 });
 
+it("keeps an idle worktree when cleanup commands appear after it was examined", async () => {
+  const { service, workspace } = await setUp(() => [], async () => {});
+  vi.spyOn(service, "holdsIgnored").mockImplementation(async () => {
+    await writeFile(join(sandbox.repo, "gomsoon.json"), JSON.stringify({ worktree: { teardown: "touch cleaned" } }));
+    return false;
+  });
+  expect(await service.archive(workspace.id, { idleOnly: true })).toMatchObject({ status: "blocked" });
+  expect(existsSync(workspace.cwd)).toBe(true);
+});
+
+it("releases an idle worktree that holds nothing", async () => {
+  const { service, workspace } = await setUp(() => [], async () => {});
+  expect(await service.archive(workspace.id, { idleOnly: true })).toMatchObject({ status: "archived" });
+  expect(existsSync(workspace.cwd)).toBe(false);
+});
+
 it("refuses removal while a tool can still write under the folder", async () => {
   const { service, workspace, removing } = await setUp(() => [], async () => {});
   const finish = removing.beginTool(join(workspace.cwd, "sub"));
