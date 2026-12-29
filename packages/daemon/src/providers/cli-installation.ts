@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { valid } from "semver";
 import type { DaemonConfig } from "@gomsoon/protocol";
 import type { Agent, Installation } from "./cli-updates.js";
+import { OMP_ID, withOmpBins } from "./omp.js";
 import { HOPLITE_ID } from "./hoplite.js";
 import { createProviderEnv, resolveExecutablePath, resolveProviderCommand } from "./launch-config.js";
 import { FX_ID } from "./fx.js";
@@ -61,7 +62,7 @@ export async function inspectCli(
   const withInstallerBin =
     agent.provider === MISTRAL_VIBE_ID || agent.provider === FX_ID || catalog === HOPLITE_ID
       ? withLocalBin
-      : agent.provider === OPENCODE_ID ? withOpenCodeBin : undefined;
+      : catalog === OMP_ID ? withOmpBins : agent.provider === OPENCODE_ID ? withOpenCodeBin : undefined;
   const env =
     withInstallerBin
       ? withInstallerBin(

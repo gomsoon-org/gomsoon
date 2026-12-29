@@ -3,6 +3,7 @@ import { type CatalogStatus, ProviderConfigSchema } from "@gomsoon/protocol";
 import { museFixture } from "../chat/muse-fixture.js";
 import { mistralVibeFixture } from "../chat/mistral-vibe-fixture.js";
 import { copilotFixture } from "../chat/copilot-fixture.js";
+import { installOmp } from "../chat/omp-fixture.js";
 import { installHoplite } from "../chat/hoplite-fixture.js";
 import { fxFixture } from "../chat/fx-fixture.js";
 import { opencodeFixture } from "../chat/opencode-fixture.js";
@@ -1009,10 +1010,13 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     }
   }, 20000);
 
-  it("runs Hoplite from the catalog on paired mobile and desktop and keeps its history after a reconnect", async () => {
-    const root = await mkdtemp(join(tmpdir(), "gomsoon-hoplite-relay-"));
+  it.each([
+    ["hoplite", "Hoplite", installHoplite],
+    ["oh-my-pi", "Oh My Pi", installOmp],
+  ] as const)("runs %s from the catalog on paired mobile and desktop and keeps its history after a reconnect", async (catalogId, displayName, install) => {
+    const root = await mkdtemp(join(tmpdir(), "gomsoon-catalog-relay-"));
     tempDirs.push(root);
-    const cli = await installHoplite(root);
+    const cli = await install(root);
     vi.stubEnv("HOME", cli.env.HOME);
     vi.stubEnv("PATH", cli.env.PATH);
     try {
@@ -1046,13 +1050,13 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
           ...(body ? { body: JSON.stringify(body) } : {}),
         })).json();
 
-      const { agents } = (await phone("POST", "/api/agent-catalog", { id: "hoplite" })) as { agents: CatalogStatus[] };
-      const added = agents.find((agent) => agent.id === "hoplite")!;
-      // Found in ~/.local/bin, which is not on PATH.
+      const { agents } = (await phone("POST", "/api/agent-catalog", { id: catalogId })) as { agents: CatalogStatus[] };
+      const added = agents.find((agent) => agent.id === catalogId)!;
+      // Hoplite is found in ~/.local/bin, which is not on PATH.
       expect(added).toMatchObject({ available: true, enabled: true });
       const { provider } = added;
       expect(await phone("GET", `/api/providers/${provider}/models`)).toMatchObject({
-        available: true, displayName: "Hoplite", accessModes: ["ask"],
+        available: true, displayName, accessModes: ["ask"],
       });
 
       const work = (await phone("POST", "/api/workspaces", { cwd: root })) as { workspace: { id: string } };
@@ -1088,12 +1092,40 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
 
       const fromDesktop = await open(desktop);
       for (const [call, chat] of [[phone, fromPhone], [desktop, fromDesktop]] as const) {
+        if (catalogId === "oh-my-pi") {
+          await call("PATCH", chat, { model: "mock/b", reasoningEffort: "high" });
+        }
         expect(await turn(call, chat, "again")).toBe("completed");
+        if (catalogId === "oh-my-pi") {
+          const { session } = await call("GET", chat) as { session: { contextUsage: { id: string } } };
+          expect(session.contextUsage).toMatchObject({ used: 900, window: 32768, compact: true });
+          // The finish notification precedes removal of the active turn.
+          await vi.waitFor(async () => {
+            const changed = await call("PATCH", chat, { contextChange: { id: session.contextUsage.id, value: "compact" } });
+            expect(changed).toHaveProperty("session");
+          }, 5000);
+          await vi.waitFor(async () => {
+            const result = await call("GET", chat);
+            expect(result).toMatchObject({ session: { status: "idle" } });
+            expect(JSON.stringify(result)).toContain("resumed /compact");
+          }, 5000);
+        }
         expect(await turn(call, chat, "run a command", "deny")).toBe("completed");
         expect(await turn(call, chat, "run a command", "allow_once")).toBe("completed");
         expect(await turn(call, chat, "lose connection")).toBe("error");
         expect(await turn(call, chat, "no credits")).toBe("error");
         expect(await turn(call, chat, "wait")).toBe("cancelled");
+      }
+      if (catalogId === "oh-my-pi") {
+        const wire = (await readFile(join(root, "omp.ndjson"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+        const turns = wire.filter(m => m.method === "session/prompt" && m.params.prompt.at(-1).text === "again");
+        expect(turns).toHaveLength(2);
+        for (const turn of turns) {
+          const settings = wire.slice(0, wire.indexOf(turn)).filter(m =>
+            m.method === "session/set_config_option" && m.params.sessionId === turn.params.sessionId);
+          expect(settings.map(m => [m.params.configId, m.params.value])).toContainEqual(["model", "mock/b"]);
+          expect(settings.map(m => [m.params.configId, m.params.value])).toContainEqual(["thinking", "high"]);
+        }
       }
       const history = JSON.stringify(await desktop("GET", fromPhone));
       for (const text of ["new first", "resumed again", "rejected", "approved"]) expect(history).toContain(text);

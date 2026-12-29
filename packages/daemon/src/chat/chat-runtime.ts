@@ -129,6 +129,7 @@ import {
   hopliteThread,
   watchHopliteSignIn,
 } from "../providers/hoplite.js";
+import { OMP_ID, OMP_INSTALL } from "../providers/omp.js";
 import { FX_AUTH_REQUIRED, FX_ID, findFxAgent, isFxSessionBusy } from "../providers/fx.js";
 import {
   isOpenCodeSignedOut,
@@ -5896,6 +5897,7 @@ export class ChatRuntimeManager {
     let model = input.model;
     let initialPromptPrefix: string | undefined;
     let hoplite = false;
+    let omp = false;
     if (provider === "gemini" || provider === "antigravity") {
       const launch = await this.resolveBinaryForProvider(provider, execOpts.accountOverride);
       if (this.disposed || run.cancelled) return;
@@ -5962,6 +5964,7 @@ export class ChatRuntimeManager {
         }
       }
       ({ command: binaryPath, args, env } = launch);
+      omp = launch.protocolParams?.transport === OMP_ID;
       hoplite = launch.protocolParams?.transport === HOPLITE_TRANSPORT;
       const resolvedBinary = provider === FX_ID
         ? await findFxAgent(binaryPath, args, env, run.abortController.signal)
@@ -5970,6 +5973,7 @@ export class ChatRuntimeManager {
       if (!resolvedBinary && provider === MISTRAL_VIBE_ID) {
         throw new Error(MISTRAL_VIBE_INSTALL_HINT);
       }
+      if (!resolvedBinary && omp) throw new Error(OMP_INSTALL);
       if (!resolvedBinary && hoplite) throw new Error(HOPLITE_INSTALL_HINT);
       if (!resolvedBinary && provider === OPENCODE_ID) throw new Error(OPENCODE_MISSING_MESSAGE);
       binaryPath = resolvedBinary ?? binaryPath;
@@ -5977,7 +5981,7 @@ export class ChatRuntimeManager {
       model = launch.model ?? model;
       if (launch.systemPromptDelivery === "prepend_first_prompt") initialPromptPrefix = launch.composedSystemPrompt;
     }
-    const label =
+    const label = omp ? "Oh My Pi" :
       provider === "gemini"
         ? "Gemini"
         : provider === "antigravity"
@@ -5992,7 +5996,7 @@ export class ChatRuntimeManager {
                   ? OPENCODE_NAME
                   : provider;
     // Other agents keep their ID in protocol errors. A catalog entry's ID says nothing to a person.
-    const errorName = hoplite ? HOPLITE_NAME : provider;
+    const errorName = hoplite || omp ? label : provider;
 
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
@@ -6083,7 +6087,7 @@ export class ChatRuntimeManager {
         }
         const command = provider === "gemini" ? "compress" : "compact";
         // OpenCode 1 lists user commands only. A user-defined /compact shadows the built-in.
-        const nativeCommand = provider === "gemini" || provider === "antigravity" ||
+        const nativeCommand = omp || provider === "gemini" || provider === "antigravity" ||
           provider === COPILOT_PROVIDER_ID || provider === MISTRAL_VIBE_ID || provider === FX_ID;
         acpCompact = hoplite || (provider === OPENCODE_ID
           ? nativeOpenCodeCompact || !openCodeCommands?.has("compact")

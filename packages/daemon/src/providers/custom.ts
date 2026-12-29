@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { AGENT_CATALOG, type CatalogStatus, isSensitiveEnvEntry } from "@gomsoon/protocol";
+import { isOmp, launchArgs, OMP_ID, OMP_INSTALL, OMP_SETUP, withOmpBins } from "./omp.js";
 import { commands } from "./catalog-commands.js";
 import { z } from "zod";
 import { acpAcceptsDirectories } from "../attachments/prompt.js";
@@ -91,6 +92,7 @@ function agentEnvironment(agent: Agent, base = process.env) {
     env.PATH = env.PATH.split(process.platform === "win32" ? ";" : ":")
       .filter(isAbsolute)
       .join(process.platform === "win32" ? ";" : ":");
+  if (isOmp(agent)) return withOmpBins(env);
   return isHoplite(agent) ? hopliteEnv(env, base) : env;
 }
 
@@ -141,6 +143,7 @@ export class CustomAgents {
       (a) =>
         !a.catalogId &&
         ((isDeepStrictEqual([a.executable, ...a.args], command) && isDeepStrictEqual(a.env, env ?? {})) ||
+          (entry.id === OMP_ID && isOmp(a)) ||
           sameHoplite(a, { executable: command[0]!, args: command.slice(1), env: env ?? {} })),
     );
   }
@@ -159,7 +162,7 @@ export class CustomAgents {
         rows.push(
           resolveExecutablePath(
             agent.executable,
-            isHoplite(agent) ? agentEnvironment(agent) : process.env,
+            isHoplite(agent) || isOmp(agent) ? agentEnvironment(agent) : process.env,
           ).then((path) => ({
             id: entry.id,
             provider: agent.id,
@@ -256,6 +259,10 @@ export class CustomAgents {
     }
     const resolved = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v ?? old?.env[k]]));
     const command = { ...fields, env: resolved as Record<string, string> };
+    if (isOmp(command) && !(old && isOmp(old)) &&
+        (registry.has(OMP_ID) || this.agents.some(isOmp))) {
+      return { status: 409, message: "Oh My Pi is already registered on this host." } as const;
+    }
     // An entry from before this check stays editable.
     if (!(old && sameHoplite(old, command)) && this.agents.some((a) => a !== old && sameHoplite(a, command))) {
       return { status: 409, message: "Hoplite is already added with this command." } as const;
@@ -339,12 +346,13 @@ export class CustomAdapter implements ProviderAdapter {
     return {
       provider: this.id,
       command: this.agent.executable,
-      args: [...this.agent.args],
+      args: launchArgs(this.agent),
       env: agentEnvironment(this.agent, options.baseEnv),
-      modeId: "ask",
+      modeId: isOmp(this.agent) ? "default" : "ask",
       model: options.model,
       supportsAppendSystemPrompt: false,
       systemPromptDelivery: "prepend_first_prompt" as const,
+      ...(isOmp(this.agent) ? { protocolParams: { transport: OMP_ID } } : {}),
       ...(isHoplite(this.agent) ? { protocolParams: { transport: HOPLITE_TRANSPORT } } : {}),
     };
   }
@@ -357,7 +365,7 @@ export class CustomAdapter implements ProviderAdapter {
       throw new ProviderAdapterError({
         provider: this.id,
         code: "binary_not_found",
-        message: hoplite ? HOPLITE_INSTALL_HINT : "Agent executable not found on the host.",
+        message: isOmp(this.agent) ? OMP_INSTALL : hoplite ? HOPLITE_INSTALL_HINT : "Agent executable not found on the host.",
       });
     const cwd = await mkdtemp(join(tmpdir(), "gomsoon-acp-"));
     const signedOut = new AbortController();
@@ -371,7 +379,7 @@ export class CustomAdapter implements ProviderAdapter {
       client = new NdjsonProcessClient({
         provider: this.id,
         command,
-        args: this.agent.args,
+        args: launchArgs(this.agent),
         cwd,
         env: hoplite ? env : { ...env, NO_BROWSER: "true" },
       });
@@ -403,6 +411,7 @@ export class CustomAdapter implements ProviderAdapter {
         provider: this.id,
         supportsReasoningEffort, reasoningLevels, reasoningLabels, effortDiscoveryFailed, defaultReasoningLevel,
       }));
+      if (isOmp(this.agent) && !models.length) throw new Error(OMP_SETUP);
       if (models.some((m) => this.secrets.some((s) => [m.id, m.label, ...m.reasoningLevels, ...Object.values(m.reasoningLabels ?? {})].some((v) => v.includes(s)))))
         throw new Error();
       return { binaryPath: command, models, attachmentSupport };
@@ -425,7 +434,7 @@ export class CustomAdapter implements ProviderAdapter {
       throw new ProviderAdapterError({
         provider: this.id,
         code: signal.aborted ? "timeout" : "protocol_error",
-        message: "Could not start the ACP agent. Check its command and sign-in on the host.",
+        message: isOmp(this.agent) ? OMP_SETUP : "Could not start the ACP agent. Check its command and sign-in on the host.",
       });
     } finally {
       cleanup();
