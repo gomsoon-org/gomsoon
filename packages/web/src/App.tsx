@@ -1966,6 +1966,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     <Sidebar
       {...sidebarActions}
       shareActions={team.shareActions}
+      teamNavigation={team.navigation}
       revealProject={revealProject}
       controller={sidebarController}
       archivePanel={archiveOpen ? <ArchivedTasks rows={archiveRows} busy={restoring}

@@ -1,3 +1,4 @@
+import type { Target } from "./sidebar";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { scrollElementToBottom } from "../components/scroll-on-send";
 import { type ReactNode, useState, useRef, useEffect, useMemo, useLayoutEffect } from "react";
@@ -152,6 +153,8 @@ function useAiAccess({ share, owner }: Session, member: string | null) {
 }
 
 type Props = {
+  initial?: Target;
+  onTarget?: (target: Target) => void;
   session: Session;
   memory: ChatMemory;
   connected: boolean;
@@ -161,7 +164,7 @@ type Props = {
   refresh: () => void;
 };
 type Panel = "tasks" | "files" | "create" | "archive" | "warning" | { run: string };
-export function TeamChat({ session, memory, connected, close, refresh, manage, pending }: Props) {
+export function TeamChat({ initial, onTarget, session, memory, connected, close, refresh, manage, pending }: Props) {
   const { share, owner } = session;
   const [events, setEvents] = useState<TeamEvent[]>([]);
   const [author, setAuthor] = useState<ReturnType<ChatMemory["open"]>>();
@@ -171,8 +174,8 @@ export function TeamChat({ session, memory, connected, close, refresh, manage, p
   const [offline, setOffline] = useState(false);
   const [version, reload] = useState(0);
   const [error, setError] = useState("");
-  const [treeId, setTree] = useState("");
-  const [chatId, setChat] = useState<string>();
+  const [treeId, setTree] = useState(initial?.tree ?? "");
+  const [chatId, setChat] = useState<string | undefined>(initial?.chat);
   const [panel, setPanel] = useState<Panel>();
   const [archive, setArchive] = useState<Body<"archive">>();
   const [warning, setWarning] = useState<Body<"context">>();
@@ -203,6 +206,9 @@ export function TeamChat({ session, memory, connected, close, refresh, manage, p
   const blockedArchive = !owner && archive?.runs.some((r) => r.member !== member);
   const live = connected && !offline && !view.ended && !!member && !gap;
   const access = useAiAccess(session, live ? member : null);
+  useEffect(() => {
+    if (live) onTarget?.({ tree, chat: chat ?? "" });
+  }, [live, tree, chat, onTarget]);
   const catalogs = access?.allowed && access.member === member
     ? access.catalogs.filter((c) => c.enabled && c.available && c.models.length && c.accessModes.length)
     : [];

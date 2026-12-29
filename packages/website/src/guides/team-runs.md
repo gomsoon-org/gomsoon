@@ -6,7 +6,7 @@ order: 62
 
 ## Run a small task first
 
-In **Open team chat**, ask Codex to identify the command that runs the project’s tests. Use **Plan** to keep the task read-only. The run uses Linux on the host Mac. A command that needs Xcode or another macOS-only program will not work there.
+Click **+** beside the shared project in the desktop sidebar and ask Codex to identify the command that runs the project’s tests. Use **Plan** to keep the task read-only. The run uses Linux on the host Mac. A command that needs Xcode or another macOS-only program will not work there.
 
 Each run gets a separate working copy. Two requests in the same conversation can run at the same time. If one task depends on another, wait for the first change to land before you start the next.
 

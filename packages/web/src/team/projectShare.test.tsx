@@ -59,3 +59,77 @@ it.each([false, true])("reviews the clicked project without sharing it (reposito
     vi.unstubAllGlobals();
   }
 });
+
+function Navigation({ owner }: { owner: boolean }) {
+  const team = useTeam(projects, null, true);
+  const local = owner ? catalog : SidebarCatalogSchema.parse({ projects: [], workspaces: [] });
+  return <>
+    <Sidebar controller={{ ...controller, catalog: local, projected: projectSidebarView(local, sidebarState) }}
+      teamNavigation={team.navigation} onNewChatInProject={() => { throw Error("personal chat"); }} />
+    {team.chat}
+  </>;
+}
+
+it.each([true, false])("opens the exact shared conversation or a blank draft (owner: %s)", async owner => {
+  const listeners = new Set<(event: unknown) => void>();
+  const events = [
+    { of: "share", state: "active", name: "First" },
+    { of: "tree", tree: "main", name: "Main", state: "active" },
+    { of: "tree", tree: "fix", name: "Fix", state: "active" },
+    { of: "chat", tree: "main", chat: "one", title: "Original" },
+    { of: "chat", tree: "fix", chat: "two", title: "Other branch" },
+  ].map((body, i) => ({ type: body.of === "chat" ? "chat" : "state", body, share: "demo", seq: i + 1 }));
+  const call = vi.fn(async ({ op, message, ...args }) => {
+    if (op === "status") return { ok: true, value: { configured: true,
+      owned: owner ? [{ share: "demo", project: "one" }] : [],
+      shares: owner ? [] : [{ share: "demo", connected: true }] } };
+    if (op === "replay") for (const event of events)
+      listeners.forEach(fn => fn({ type: "message", share: "demo", message: event }));
+    const { request, action, body } = message ?? args;
+    if (!action) return { ok: true, value: [] };
+    const reply = (type: string, data: object) => ({ version: 1, type, body: data, share: "demo", request });
+    if (body.of === "events") return { ok: true, value: [...events, reply("accepted", {})] };
+    const answer = action === "aiAccess" ? reply("aiAccess", { member: "sam", allowed: false, catalogs: [] })
+      : reply("context", { member: "sam", latest: events.length });
+    return { ok: true, value: owner ? [answer] : answer };
+  });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("gomsoonDesktop", { team: { call, onUpdate: (fn: (event: unknown) => void) => {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  } } });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<Navigation owner={owner} />));
+    expect(host.querySelectorAll('section[aria-label="First"]')).toHaveLength(1);
+    expect(host.textContent).not.toContain("No projects yet");
+    const click = async (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+    await click(".sb-project-toggle");
+    expect(host.textContent).not.toContain("Other branch");
+    await click(".sb-project-toggle");
+    await click(".sb-row-main");
+    const selected = (label: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)?.value;
+    expect(selected("Worktree")).toBe("fix");
+    expect(selected("Team chat")).toBe("two");
+    expect(host.querySelector('[aria-current=page] .sb-row-title')?.textContent).toBe("Other branch");
+    const update = (body: object, seq: number) => act(() => listeners.forEach(fn => fn({
+      type: owner ? "owner" : "message", share: "demo", message: { type: "state", share: "demo", body, seq },
+    })));
+    update({ of: "run", run: "task", chat: "two", state: "running" }, 6);
+    expect(host.querySelector('[aria-current=page]')?.textContent).toContain("Running");
+    update({ of: "run", run: "task", chat: "two", state: "completed" }, 7);
+    expect(host.querySelector('[aria-current=page]')?.textContent).toContain("Idle");
+    await click('[aria-label="New team chat in First"]');
+    expect(selected("Team chat")).toBe("");
+    expect(host.textContent).toContain("Read only");
+    expect(host.querySelector("textarea")).toBeNull();
+    update({ of: "share", state: "ended" }, 8);
+    expect(host.querySelector('[aria-label="New team chat in First"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Team chat"]')).toBeNull();
+    expect(call.mock.calls.every(([input]) => !["run", "send"].includes(input.message?.action ?? input.action))).toBe(true);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

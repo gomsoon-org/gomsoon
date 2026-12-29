@@ -1,3 +1,4 @@
+import { useTeamIndex, type TeamNavigation, type TeamProject, type Target } from "./sidebar";
 import { createChatMemory } from "./state";
 import { Sheet } from "./Sheet";
 import { TeamChat } from "./TeamChat";
@@ -258,6 +259,7 @@ type View =
   | { kind: "owner" | "member" | "ended"; share: string; person?: { member: string; name: string } };
 
 interface TeamParts {
+  navigation?: TeamNavigation;
   shareActions?: ReadonlyMap<string, () => void>;
   trigger?: ReactNode;
   /** The two halves of the trigger, for a phone. */
@@ -282,7 +284,8 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   const [names, setNames] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
   const [version, setVersion] = useState(0);
-  const [opened, setOpened] = useState("");
+  const [retry, setRetry] = useState(0);
+  const index = useTeamIndex(status, enabled, retry);
   const refresh = () => setVersion((v) => v + 1);
   const close = () => {
     setView(undefined);
@@ -291,7 +294,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
   const shown = useRef<string | null>(null);
   const workspaceIds = JSON.stringify(projects.map((p) => p.id));
   const [memory] = useState(createChatMemory);
-  const [room, setRoom] = useState<{ share: string; owner: boolean }>();
+  const [room, setRoom] = useState<{ share: string; owner: boolean; initial?: Target; serial: number }>();
   const leaveRoom = useCallback(() => {
     setRoom(undefined);
     setView(undefined);
@@ -304,9 +307,11 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
     setView({ kind: "owner", share: approval.share });
     refresh();
   }, [enabled, approval]);
-  const ownerId = room?.owner ? room.share : view?.kind === "owner" ? view.share : undefined;
-  const enter = (share: string, owner: boolean) => {
-    setRoom({ share, owner });
+  const serial = useRef(0);
+  const [target, setTarget] = useState<Target>();
+  const enter = (share: string, owner: boolean, initial?: Target) => {
+    setRoom({ share, owner, initial, serial: ++serial.current });
+    setTarget(initial);
     setView(undefined);
   };
 
@@ -337,6 +342,11 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
         const message = u.message;
         if (message.type === "state" && message.body.of === "share" && message.body.state === "ended") {
           memory.forget({ share: u.share, owner: u.type === "owner" });
+          setRoom(r => r?.share === u.share ? undefined : r);
+          setStatus(prev => prev && ({ ...prev,
+            owned: prev.owned.map(o => o.share === u.share ? { ...o, ended: true } : o),
+            shares: prev.shares.filter(e => e.share !== u.share),
+          }));
         }
         if (
           u.type === "message" &&
@@ -355,6 +365,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
         setReasons((prev) => ({ ...prev, [u.share!]: u.reason }));
         if (u.state === "left" || u.state === "refused") {
           setNames((prev) => ({ ...prev, [u.share!]: "" }));
+          setStatus(prev => prev && ({ ...prev, shares: prev.shares.filter(e => e.share !== u.share) }));
           setNotice(u.reason ? issue(u.reason) : "You left the project.");
           setView((v) => (v?.kind === "member" && v.share === u.share ? { kind: "menu" } : v));
         }
@@ -416,37 +427,6 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
     };
   }, [enabled, version, workspaceIds, selected?.id]);
 
-  useEffect(() => {
-    if (!enabled || !ownerId) return;
-    let live = true;
-    void call("owner.open", { share: ownerId }).then(
-      () => {
-        if (live) setOpened(ownerId);
-      },
-      (e) => {
-        if (live) setNotice(ownerIssue(e));
-      }
-    );
-    return () => {
-      live = false;
-      setOpened("");
-      void call("owner.close", { share: ownerId }).catch(() =>
-        setNotice("Couldn’t close the owner connection.")
-      );
-    };
-  }, [enabled, ownerId]);
-
-  const connected =
-    status?.shares
-      .filter((e) => e.connected && !e.leaving)
-      .map((e) => e.share)
-      .join(",") ?? "";
-  useEffect(() => {
-    if (!enabled || !connected) return;
-    for (const share of connected.split(","))
-      void call("replay", { share }).catch(() => setNotice("Couldn’t refresh shared history."));
-  }, [enabled, connected]);
-
   const shareActions = useMemo(() => {
     if (!enabled || !status || statusError) return;
     const actions = new Map<string, () => void>();
@@ -506,10 +486,33 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
     </>
   );
   const trigger = attention || other || !selected ? <div className="team-actions">{attention}{buttons}</div> : null;
-  const parts = { shareActions, trigger, notice: attention, buttons, pending };
+  function project(share: string, owner: boolean, name: string, ids: string[], offline = false): TeamProject {
+    const entry = index.get(share);
+    return {
+      share, owner, name, ids,
+      running: new Set([...(entry?.runs.values() ?? [])].filter(r => r.active).map(r => r.chat)),
+      chats: [...(entry?.chats.values() ?? [])].sort((a, b) => b.seq - a.seq).map(c => c.body),
+      unavailable: offline ? "Disconnected" : statusError || entry?.error ? "Retry" : !entry || entry.loading ? "Loading…" : undefined,
+      manage: () => setView({ kind: owner ? "owner" : "member", share }),
+      open: target => enter(share, owner, target),
+    };
+  }
+  const navigation: TeamNavigation = {
+    projects: [
+      ...status.owned.filter(o => !o.ended).map(o =>
+        project(o.share, true, name(o.project), [o.project, ...(o.covered ?? [])])),
+      ...status.shares.filter(e => !e.leaving).map(e =>
+        project(e.share, false, names[e.share] || "Shared workspace", [], !e.connected)),
+    ],
+    retry: () => { refresh(); setRetry(v => v + 1); },
+    selected: room && { ...room, target },
+  };
+  const parts = { navigation, shareActions, trigger, notice: attention, buttons, pending };
   const chat = room && (
     <TeamChat
-      key={room.owner + ":" + room.share}
+      key={room.serial}
+      initial={room.initial}
+      onTarget={setTarget}
       memory={memory}
       session={room}
       pending={room.owner && !!(claims[room.share]?.length || origins[room.share]?.length)}
@@ -520,7 +523,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       connected={
         !statusError &&
         (room.owner
-          ? opened === room.share && status.owned.some((o) => o.share === room.share && !o.ended)
+          ? !!index.get(room.share)?.opened && status.owned.some((o) => o.share === room.share && !o.ended)
           : status.shares.some((e) => e.share === room.share && e.connected && !e.leaving))
       }
       close={() => {
@@ -663,7 +666,7 @@ export function useTeam(projects: Project[], selected: Project | null, enabled: 
       body = (
         <>
           <b>{name(project.project)}</b>
-          <button className="ws-btn primary" disabled={opened !== share} onClick={() => enter(share, true)}>
+          <button className="ws-btn primary" disabled={!index.get(share)?.opened} onClick={() => enter(share, true)}>
             Open team chat
           </button>
           <MemberPanel

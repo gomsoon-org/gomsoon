@@ -1,3 +1,5 @@
+import { TeamIcon, TeamRows } from "./TeamRows";
+import type { TeamNavigation, TeamProject } from "../team/sidebar";
 import { UsageStrip } from "../usage/Usage";
 import { arrayMove } from "@dnd-kit/sortable";
 import {
@@ -87,6 +89,7 @@ export const Sidebar = memo(function Sidebar({
   onNewWorktreeChat,
   onNewWorktree,
   shareActions,
+  teamNavigation,
   onRemoveProject,
   onRestoreWorkspace,
   onOpenWorkspaceAccountOrder,
@@ -118,6 +121,7 @@ export const Sidebar = memo(function Sidebar({
   places?: ReadonlyMap<string, GitPlace>;
   onNewWorktreeChat?: (projectId: string) => void;
   onNewWorktree?: (projectId: string) => void;
+  teamNavigation?: TeamNavigation;
   shareActions?: ReadonlyMap<string, () => void>;
   onRemoveProject?: (name: string, workspaceIds: string[]) => void;
   onRestoreWorkspace?: (workspaceId: string) => void;
@@ -245,7 +249,7 @@ export const Sidebar = memo(function Sidebar({
     canReorder: boolean,
   ) => {
     const movable = onMoveChat && !ws.archived;
-    const selected = !schedulesActive && !pluginScreenActive && !draftActive && controller.selectedWorkspaceId === ws.id;
+    const selected = !teamNavigation?.selected && !schedulesActive && !pluginScreenActive && !draftActive && controller.selectedWorkspaceId === ws.id;
     const pinned = controller.isPinned(ws.id);
     const showMeta = scope === "pinned";
     const menuKey = `${scope}:${ws.id}`;
@@ -451,6 +455,17 @@ export const Sidebar = memo(function Sidebar({
     );
   };
 
+  const shared = new Map<string, TeamProject>();
+  for (const project of teamNavigation?.projects ?? [])
+    for (const id of project.ids) shared.set(id, project);
+  const teamRows = (project: TeamProject) => teamNavigation && <TeamRows project={project}
+    navigation={teamNavigation} compact={compact} archived={sidebarState.visibility.showArchived} close={onCloseMobile} />;
+  const teamPlus = (project: TeamProject) => (
+    <button type="button" className="sb-more-btn sb-more-btn-inline" style={{ opacity: 1 }}
+      aria-label={`New team chat in ${project.name}`} title="New team chat" disabled={!!project.unavailable}
+      onClick={() => { project.open({ tree: "", chat: "" }); onCloseMobile?.(); }}>+</button>
+  );
+
   const newChat = (projectId: string, inNewWorktree = false) => {
     if (inNewWorktree && onNewWorktreeChat) onNewWorktreeChat(projectId);
     else onNewChatInProject?.(projectId);
@@ -616,6 +631,7 @@ export const Sidebar = memo(function Sidebar({
     const moveBy = (delta: number) => moveBlockTo(arrayMove(blockIds, index, index + delta));
     const scopeKey = places.get(home)?.orderScopeId ?? id;
     const workspaces = repositoryWorkspaces(id, groups);
+    const team = shared.get(home);
     return (
       <section aria-label={name} data-chat-project={destination}>
         <div className="sb-project-header" onContextMenu={showActions(menuKey)} data-menu-open={openRowMenu === menuKey ? "true" : undefined}>
@@ -627,16 +643,16 @@ export const Sidebar = memo(function Sidebar({
             aria-expanded={!collapsed}
             onClick={() => toggleProjectCollapsed(id)}
           >
-            <FolderIcon size={14} style={{ color: "var(--ink-muted)", flexShrink: 0 }} />
+            {team ? <TeamIcon /> : <FolderIcon size={14} style={{ color: "var(--ink-muted)", flexShrink: 0 }} />}
             <span className="sb-project-name">{name}</span>
             <ChevronIcon size={11} rotated={collapsed} />
           </button>
           <div className="sb-trailing">
             {renderAccountOrderButton(scopeKey, name)}
-            {renderNewChatButton(home, name, true)}
+            {team ? teamPlus(team) : renderNewChatButton(home, name, true)}
             {renderMenu(menuKey, `Project actions for ${name}`, [
               Boolean(onNewChatInProject) && { label: "New chat", onSelect: () => newChat(home, true) },
-              shareItem(home),
+              team ? { label: "Team", onSelect: team.manage } : shareItem(home),
               accountOrderMenuItem(scopeKey, name),
               Boolean(onNewWorktree) && {
                 label: "New worktree",
@@ -669,7 +685,7 @@ export const Sidebar = memo(function Sidebar({
               }))}
           </div>
         </div>
-        {!collapsed && renderChats(id, { workspaces, totalCount: workspaces.length })}
+        {!collapsed && (team ? teamRows(team) : renderChats(id, { workspaces, totalCount: workspaces.length }))}
       </section>
     );
   };
@@ -691,6 +707,8 @@ export const Sidebar = memo(function Sidebar({
           : `v${sidebarState.version} synced`;
 
   const blocks = repositoryBlocks(projected.projectGroups, places);
+  const extra = teamNavigation?.projects.filter(p =>
+    !blocks.some(b => shared.get(b.kind === "repository" ? b.groups[0]!.project.id : b.group.project.id) === p));
   const blockIds = blocks.map((block) => block.id);
   const moveBlockTo = (order: string[]) => controller.reorderProjects(projectOrder(blocks, order));
   const pinnedRows = nestByParent(projected.pinnedWorkspaces);
@@ -893,7 +911,26 @@ export const Sidebar = memo(function Sidebar({
       <nav aria-label="Projects and chats" className="sb-scroll" ref={moveChat.scroll} inert={!!menuChat}>
         <UsageStrip />
         <div className="sb-section-label">Projects</div>
-        {controller.catalog.projects.length === 0 ? (
+        {extra?.map(project => {
+          const id = "team:" + project.share;
+          const collapsed = collapsedProjects.has(id);
+          return <section key={id} aria-label={project.name}>
+            <div className="sb-project-header">
+              <button type="button" className="sb-project-toggle" aria-expanded={!collapsed}
+                onClick={() => toggleProjectCollapsed(id)}>
+                <TeamIcon />
+                <span className="sb-project-name">{project.name}</span>
+                <ChevronIcon size={11} rotated={collapsed} />
+              </button>
+              <div className="sb-trailing">
+                {teamPlus(project)}
+                {renderMenu(id, `Project actions for ${project.name}`, [{ label: "Team", onSelect: project.manage }])}
+              </div>
+            </div>
+            {!collapsed && teamRows(project)}
+          </section>;
+        })}
+        {extra?.length && !blocks.length ? null : controller.catalog.projects.length === 0 ? (
           <div className="sb-empty-card">
             <div className="sb-empty-card-title">No projects yet</div>
             <p className="sb-empty-card-desc">
@@ -948,6 +985,7 @@ export const Sidebar = memo(function Sidebar({
                   }
                   const { group } = block;
                   const { project } = group;
+                  const team = shared.get(project.id);
                   const collapsed = collapsedProjects.has(project.id);
                   const projMenuKey = `proj:${project.id}`;
 
@@ -974,20 +1012,20 @@ export const Sidebar = memo(function Sidebar({
                           aria-expanded={!collapsed}
                           onClick={() => toggleProjectCollapsed(project.id)}
                         >
-                          <FolderIcon size={14} style={{ color: "var(--ink-muted)", flexShrink: 0 }} />
+                          {team ? <TeamIcon /> : <FolderIcon size={14} style={{ color: "var(--ink-muted)", flexShrink: 0 }} />}
                           <span className="sb-project-name">{project.name}</span>
                           <ChevronIcon size={11} rotated={collapsed} />
                         </button>
 
                         <div className="sb-trailing">
                           {renderAccountOrderButton(scopeKey, project.name)}
-                          {renderNewChatButton(project.id, project.name)}
+                          {team ? teamPlus(team) : renderNewChatButton(project.id, project.name)}
                           {renderMenu(projMenuKey, `Project actions for ${project.name}`, [
                             Boolean(onNewChatInProject) && {
                               label: "New chat",
                               onSelect: () => newChat(project.id),
                             },
-                            shareItem(project.id),
+                            team ? { label: "Team", onSelect: team.manage } : shareItem(project.id),
                             accountOrderMenuItem(scopeKey, project.name),
                             {
                               label: "Move project up",
@@ -1004,7 +1042,7 @@ export const Sidebar = memo(function Sidebar({
                         </div>
                       </div>
 
-                      {!collapsed && renderChats(group.project.id, group)}
+                      {!collapsed && (team ? teamRows(team) : renderChats(group.project.id, group))}
                     </section>
                   );
                 }}

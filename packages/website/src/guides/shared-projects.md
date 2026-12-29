@@ -23,7 +23,7 @@ On a new project shared with readers, the owner can keep using regular desktop c
 ## Run a task together
 
 1. On the host Mac, sign in to Codex through the usual account settings. In **Manage members**, choose **AI access** next to a name. Allow tasks and choose **Save access**. Existing and new members start without this permission.
-2. In **Open team chat**, an approved member can choose a model, effort and permission mode just as in a private chat. Members without AI access can read the conversation. Nobody needs to enter a teammate’s sign-in.
+2. In the desktop sidebar, look for the people icon beside the project. Select a conversation or click **+** to open a new team draft. An approved member can choose a model, effort and permission mode just as in a private chat. Members without AI access can read the conversation. Nobody needs to enter a teammate’s sign-in.
 3. Commands run in an isolated Linux environment. Changes can apply automatically to the host. Review conflicts with the owner.
 
 > Every authorized member can start tasks without asking again. Usage counts against the host’s plan. The grant covers all supported providers, including future additions. Shared tasks currently support Codex. They follow the host’s project account order, or the default order when no override exists. Automatic switching can try another account before a reply or tool action starts. After that, retry explicitly to avoid repeating work.
