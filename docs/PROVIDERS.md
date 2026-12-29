@@ -17,9 +17,29 @@ Manual compaction needs a context reading, an idle chat and the original session
 | OpenCode | Model-specific ACP variants | Native command unless shadowed on version 1 | Side threads |
 | Hoplite | ACP reasoning selector | Thread extension and run status | Cloud sandbox previews |
 | Muse Code | MSP tiers and turn options | Session compact and completion event | Media generation |
+| Oh My Pi | ACP model and thinking selectors | Advertised compact command | Hash edits, plan confirmation and steering |
 | User-registered ACP agents | Writable ACP options | Unverified slash commands stay unavailable | Agent-specific extensions |
 
-Pi and Oh My Pi have separate integration tickets [#100](https://github.com/gomsoon-org/gomsoon/issues/100) and [#101](https://github.com/gomsoon-org/gomsoon/issues/101). Check tree navigation and hash-based edits separately.
+## Oh My Pi
+
+Install [Oh My Pi](https://github.com/can1357/oh-my-pi#readme) on the host, run
+`omp` there to configure a model, then add **Oh My Pi** from the agent catalog.
+The host looks on PATH, then in `~/.local/bin` and `~/.bun/bin`. Existing
+`omp acp` and `omp --mode acp` entries retain their IDs. Pi has a separate
+command, registration and session history.
+
+Checked against `@oh-my-pi/pi-coding-agent` 19.8.16. The host runs
+`omp acp --approval-mode always-ask` in the workspace. Ask uses the ACP
+`default` mode and forwards tool requests to the client. The host's tool
+policies still apply. The CLI's Plan workflow needs separate confirmation
+support. The desktop and paired clients share the same ACP settings,
+image support, token readings and stored session IDs. Schedules use the
+same host registration. Account switching and quota reporting are unavailable.
+
+Run the daemon's `agent-catalog.test.ts` and `relay/relay.test.ts` for registration,
+model and effort selection, approval, cancellation and reconnect coverage.
+For a live check, send two turns to a configured model and verify that the
+second loads the original session without repeating the first reply.
 
 ## Evidence and limitations
 

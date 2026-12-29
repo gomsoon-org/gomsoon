@@ -40,6 +40,7 @@ export const commands: Record<Entry["id"], { command: [string, ...string[]]; env
     "minimax-code": { command: ["npx", "-y", "-p", "@minimax-ai/code@0.6.13", "mcode", "acp"] },
     "minion-code": { command: ["uvx", "--from", "minion-code==0.1.45", "minion-code", "acp"] },
     nova: { command: ["npx", "-y", "@compass-ai/nova@1.1.59", "acp"] },
+    "oh-my-pi": { command: ["omp", "acp", "--approval-mode", "always-ask"] },
     poolside: { command: ["pool", "acp"] },
     qoder: { command: ["npx", "-y", "@qoder-ai/qodercli@1.1.78", "--acp"] },
     "qwen-code": { command: ["npx", "-y", "@qwen-code/qwen-code@0.26.0", "--acp", "--experimental-skills"] },
