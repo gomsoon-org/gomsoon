@@ -40,3 +40,8 @@ The simulator can exercise the scanner with a sample frame. Live camera,
 installation through TestFlight and lock-screen delivery need hardware
 and are tracked separately in #245. Android APK installation, Android
 clipboard access and Android push are unavailable on iPhone.
+
+## Owner-only TestFlight delivery
+
+Use the [manual release checklist](TESTFLIGHT.md) for every build. A merge
+does not deliver an iPhone build.
