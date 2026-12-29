@@ -66,6 +66,12 @@ export class AttachmentDrafts {
     return () => this.listeners.delete(listener);
   };
 
+  originalImage(sessionId: string, id: string): File | undefined {
+    const entry = this.entries.get(id);
+    if (entry?.sessionId !== sessionId || !entry.source.type.startsWith("image/")) return;
+    return entry.source;
+  }
+
   items(sessionId: string): readonly ComposerItem[] {
     return this.lists.get(sessionId) ?? NONE;
   }

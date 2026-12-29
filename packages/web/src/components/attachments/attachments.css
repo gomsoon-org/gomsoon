@@ -327,3 +327,38 @@
     min-height: 0;
   }
 }
+
+.att-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: zoom-in;
+}
+.att-preview:hover .att-name { text-decoration: underline; }
+.reply-viewer.att-viewer header { gap: 4px; padding-inline: 4px; }
+.reply-viewer.att-viewer header strong {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.att-stage {
+  container-type: size;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: black;
+  touch-action: none;
+  user-select: none;
+  cursor: zoom-in;
+}
+.att-stage[data-zoomed="true"] { cursor: grab; }
+.att-stage[data-zoomed="true"]:active { cursor: grabbing; }
+.att-stage img { display: block; max-width: none; object-fit: contain; pointer-events: none; }
+.att-stage img[hidden] { display: none; }

@@ -839,6 +839,7 @@ export function ChatTimeline({
           <ComposerAttachments
             key={`attachments:${session.sessionId}`}
             items={attachments}
+            originalImage={(id) => attachmentDrafts.originalImage(session.sessionId, id)}
             open={listOpen}
             onOpenChange={(open) => setListOpenFor(open ? session.sessionId : null)}
             onRemove={(id) => attachmentDrafts.remove(session.sessionId, id)}

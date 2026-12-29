@@ -288,3 +288,18 @@ it("stores and notifies per-session notices until cleared or replaced by an uplo
   expect(drafts.notice("s1")).toBeNull();
   await drafts.idle();
 });
+
+it("keeps same-name photos distinct and scoped to the active draft", async () => {
+  const { drafts } = setup();
+  const first = file("image.png", 3, "image/png");
+  const second = file("image.png", 5, "image/png");
+  drafts.add("chat", [first, second, file("other.pdf")]);
+  const ids = drafts.items("chat").map(item => item.id);
+  expect(drafts.originalImage("chat", ids[0]!)).toBe(first);
+  await drafts.idle();
+  expect(drafts.originalImage("chat", ids[1]!)).toBe(second);
+  expect(drafts.originalImage("other", ids[0]!)).toBeUndefined();
+  expect(drafts.originalImage("chat", ids[2]!)).toBeUndefined();
+  drafts.release("chat", [ids[0]!]);
+  expect(drafts.originalImage("chat", ids[0]!)).toBeUndefined();
+});
