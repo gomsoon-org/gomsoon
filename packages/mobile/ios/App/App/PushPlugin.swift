@@ -74,11 +74,12 @@ final class PushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
             call.reject("Could not register for Apple notifications. Try again.")
             return
         }
-        #if DEBUG
-        let prefix = "apns-dev:"
-        #else
-        let prefix = "apns:"
-        #endif
+        let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+        let profile = url.map { (try? Data(contentsOf: $0)) ?? Data() }
+        guard let prefix = PushEnvelope.tokenPrefix(profile: profile) else {
+            call.reject("Could not determine the Apple push environment.")
+            return
+        }
         call.resolve(["token": prefix + data.map { String(format: "%02x", $0) }.joined(),
                       "key": key.base64EncodedString()])
     }

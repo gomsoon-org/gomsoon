@@ -35,6 +35,15 @@ try {
   const main = join(homeDir, "main.swift");
   writeFileSync(main, `
 import Foundation
+func profile(_ environment: String) -> Data {
+    let plist = try! PropertyListSerialization.data(fromPropertyList:
+        ["Entitlements": ["aps-environment": environment]], format: .xml, options: 0)
+    return Data([0, 255]) + plist + Data([255, 0])
+}
+precondition(PushEnvelope.tokenPrefix(profile: profile("development")) == "apns-dev:")
+precondition(PushEnvelope.tokenPrefix(profile: profile("production")) == "apns:")
+precondition(PushEnvelope.tokenPrefix(profile: nil) == "apns:")
+precondition(PushEnvelope.tokenPrefix(profile: Data()) == nil)
 let key = Data(base64Encoded: readLine()!)!
 let message = readLine()!
 precondition(PushEnvelope.open(message, key: key)?.target?.chatId == "private-chat")

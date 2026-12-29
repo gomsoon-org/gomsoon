@@ -94,8 +94,8 @@ does not deliver an iPhone build.
 ## Private alerts
 
 The app uses the existing phone registration endpoint. Tokens prefixed
-with `apns-dev:` use the sandbox (Debug), and `apns:` uses production
-(Release). The relay must support these prefixes before enabling push
+with `apns-dev:` use the sandbox (development signing), and `apns:` uses
+production (distribution signing). The relay must support these prefixes before enabling push
 on a distributed build. Android tokens continue through FCM. The iPhone
 keeps a per-pairing AES key in the device-only unlocked Keychain and
 opens the encrypted target on tap. No notification action accepts requests.
