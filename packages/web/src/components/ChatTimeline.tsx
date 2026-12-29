@@ -31,6 +31,7 @@ import { replyLength } from "./reply-length";
 import {
   asFollowUp,
   BEHAVIOR_LABELS,
+  DEFAULT_ACTIVITY_DISPLAY,
   DEFAULT_FOLLOW_UP_SETTINGS,
   isBusy,
   otherBehavior,
@@ -46,6 +47,7 @@ import { frontKey } from "../older-messages";
 import { draftWithPrompt, lastPrompt } from "./InterruptedNotice";
 import { conversation } from "./conversation";
 import { TimelineMessage } from "./TimelineMessage";
+import { DockedPlanBar } from "./ToolActivity";
 import { QuestionJump } from "./QuestionJump";
 import { OlderMessages } from "./OlderMessages";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
@@ -288,14 +290,20 @@ export function ChatTimeline({
   composing.current = Boolean(draftText(draft).trim());
 
   // Auto-follow streaming output only while user is anchored near bottom
+  const lastMsg = session.messages.at(-1);
   const lastMsgTextLen = replyLength(session.messages);
+  const lastMsgToolSig = lastMsg?.toolCalls.map((t) => `${t.id}:${t.status}`).join(",") ?? "";
+  const lastMsgPlanSig = lastMsg?.plan?.entries.map((e) => e.status).join(",") ?? "";
   useEffect(() => {
     scrollCtrl.followIfSticking(composing.current);
   }, [
     session.sessionId,
     session.messages.length,
     lastMsgTextLen,
-    session.messages.at(-1)?.toolCalls.length,
+    lastMsgToolSig,
+    lastMsg?.thoughts?.length,
+    lastMsg?.thoughts?.at(-1)?.text.length,
+    lastMsgPlanSig,
     session.pendingPermissions.length,
     session.accountSwitches?.length,
     session.quotaWait?.waitToken,
@@ -374,8 +382,34 @@ export function ChatTimeline({
   };
 
   const waitingForQuota = session.status === "waiting_for_quota";
+  const quotaPaused = waitingForQuota || Boolean(session.quotaWait);
   const busy = isBusy(session.status);
   const followUps = session.followUpSettings ?? DEFAULT_FOLLOW_UP_SETTINGS;
+  const activityDisplay = followUps.activityDisplay ?? DEFAULT_ACTIVITY_DISPLAY;
+  const activeStreamingPlan = session.messages.findLast((m) => m.streaming && m.plan?.entries.length)?.plan;
+  const prevTurnStatusRef = useRef({ sessionId: session.sessionId, status: session.status, loading });
+  const [turnLifecycleNotice, setTurnLifecycleNotice] = useState("");
+  useEffect(() => {
+    const prev = prevTurnStatusRef.current;
+    prevTurnStatusRef.current = { sessionId: session.sessionId, status: session.status, loading };
+    if (prev.sessionId !== session.sessionId || loading || prev.loading) {
+      setTurnLifecycleNotice("");
+      return;
+    }
+    if (prev.status === session.status) return;
+    if (session.status === "running") {
+      setTurnLifecycleNotice(`${providerName(session.provider)} started working.`);
+    } else if (session.status === "waiting_for_quota") {
+      setTurnLifecycleNotice(session.quotaWait ? "" : "Turn paused while waiting for quota.");
+    } else if (session.status === "error") {
+      setTurnLifecycleNotice(session.error ? "" : "Turn failed.");
+    } else if (
+      session.status === "idle" &&
+      (prev.status === "running" || prev.status === "waiting_permission" || prev.status === "waiting_for_quota")
+    ) {
+      setTurnLifecycleNotice(`${providerName(session.provider)} finished.`);
+    }
+  }, [session.sessionId, session.status, session.provider, session.quotaWait, session.error, loading]);
   const shortcutKeys = sendShortcuts(followUps.sendKey);
   const queue = session.queue ?? [];
   const switching = held !== null && held.provider !== session.provider;
@@ -691,7 +725,10 @@ export function ChatTimeline({
                 unanswered={unansweredIn(replies.get(msg.id))}
                 movedFrom={moves.get(msg.id)?.from}
                 movedTo={moves.get(msg.id)?.to}
-                isStreaming={msg.streaming && !quotaWait}
+                isStreaming={msg.streaming && !quotaPaused}
+                isPaused={Boolean(msg.streaming && quotaPaused)}
+                pausedAt={quotaWait?.startedAt}
+                activityDisplay={activityDisplay}
                 today={today}
                 onRewind={canRewind ? askToRewind : undefined}
                 onEdit={index === lastIndex && !isRunning && canEditLast ? editLast : undefined}
@@ -741,6 +778,7 @@ export function ChatTimeline({
         <p role="status">{latestSwitch && announceAccountSwitch(latestSwitch)}</p>
         <p role="status">{quotaWait && announceQuotaWait(quotaWait)}</p>
         <p role="status">{heldText}</p>
+        <p role="status">{turnLifecycleNotice}</p>
       </div>
 
       {!session.archivedAt && <div className={`ws-composer-wrap${listOpen ? " att-open" : ""}${phone ? " phone" : ""}${writingFollowUp ? " composing" : ""}`}>
@@ -819,6 +857,14 @@ export function ChatTimeline({
             paused={session.queuePaused === true}
             busy={busy}
             onAction={handleFollowUp}
+          />
+        )}
+
+        {activeStreamingPlan && (
+          <DockedPlanBar
+            key={`plan:${session.sessionId}`}
+            plan={activeStreamingPlan}
+            paused={quotaPaused}
           />
         )}
 

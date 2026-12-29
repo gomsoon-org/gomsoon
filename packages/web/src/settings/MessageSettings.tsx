@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { getFollowUpSettings, updateFollowUpSettings } from "../api";
-import { BEHAVIOR_LABELS, sendShortcuts, type FollowUpSettings } from "../lib/follow-ups";
+import {
+  ACTIVITY_DISPLAY_DESCRIPTIONS,
+  ACTIVITY_DISPLAY_LABELS,
+  BEHAVIOR_LABELS,
+  DEFAULT_ACTIVITY_DISPLAY,
+  sendShortcuts,
+  type ActivityDisplay,
+  type FollowUpSettings,
+} from "../lib/follow-ups";
 import { comboLabel } from "../shortcuts/shortcuts";
 
 export function MessageSettings() {
@@ -58,17 +66,21 @@ export function MessageSettings() {
   }
 
   const keys = sendShortcuts(settings.sendKey);
-  const choice = <K extends keyof FollowUpSettings>(key: K, value: FollowUpSettings[K], label: string) => (
-    <button
-      type="button"
-      className={`ws-btn${settings[key] === value ? " primary" : ""}`}
-      aria-pressed={settings[key] === value}
-      disabled={saving}
-      onClick={() => void save({ [key]: value })}
-    >
-      {label}
-    </button>
-  );
+  const currentActivity: ActivityDisplay = settings.activityDisplay ?? DEFAULT_ACTIVITY_DISPLAY;
+  const choice = <K extends keyof FollowUpSettings>(key: K, value: FollowUpSettings[K], label: string) => {
+    const active = key === "activityDisplay" ? currentActivity === value : settings[key] === value;
+    return (
+      <button
+        type="button"
+        className={`ws-btn${active ? " primary" : ""}`}
+        aria-pressed={active}
+        disabled={saving}
+        onClick={() => void save({ [key]: value })}
+      >
+        {label}
+      </button>
+    );
+  };
   return (
     <div className="ws-followup-settings" role="group" aria-label="Follow-up settings">
       <div className="ws-followup-row" role="group" aria-label="While the agent works">
@@ -81,9 +93,15 @@ export function MessageSettings() {
         {choice("sendKey", "enter", comboLabel("Enter"))}
         {choice("sendKey", "modEnter", comboLabel("Mod+Enter"))}
       </div>
+      <div className="ws-followup-row" role="group" aria-label="AI activity display">
+        <span>AI activity display</span>
+        {choice("activityDisplay", "compact", ACTIVITY_DISPLAY_LABELS.compact)}
+        {choice("activityDisplay", "balanced", ACTIVITY_DISPLAY_LABELS.balanced)}
+        {choice("activityDisplay", "detailed", ACTIVITY_DISPLAY_LABELS.detailed)}
+      </div>
       {error && <div role="alert">{error}</div>}
       <p>
-        {keys.newline} adds a new line. These settings apply to all chats.
+        {ACTIVITY_DISPLAY_DESCRIPTIONS[currentActivity]} {keys.newline} adds a new line. These settings apply to all chats.
       </p>
     </div>
   );

@@ -38,13 +38,39 @@ function joinMessage(head: ChatMessage, tail: ChatMessage): ChatMessage | null {
   // A call that was updated while this device lacked it was put at the end.
   const newer = new Map(tail.toolCalls.map((t) => [t.id, t]));
   const known = new Set(head.toolCalls.map((t) => t.id));
+  const headThoughts = head.thoughts ?? [];
+  const tailThoughts = tail.thoughts ?? [];
+  const newerThoughts = new Map(tailThoughts.map((t) => [t.id, t]));
+  const knownThoughts = new Set(headThoughts.map((t) => t.id));
+  const mergeThought = (h: NonNullable<ChatMessage["thoughts"]>[number]) => {
+    const t = newerThoughts.get(h.id);
+    if (!t) return h;
+    const keepHeadText = h.text.length > t.text.length && h.text.endsWith(t.text);
+    return {
+      ...h,
+      ...t,
+      text: keepHeadText ? h.text : t.text,
+      ...(h.done || t.done ? { done: true } : {}),
+      ...(h.startedAt ? { startedAt: h.startedAt } : {}),
+      ...(t.endedAt ?? h.endedAt ? { endedAt: t.endedAt ?? h.endedAt } : {}),
+    };
+  };
+  const mergedThoughts =
+    headThoughts.length || tailThoughts.length
+      ? [
+          ...headThoughts.map(mergeThought),
+          ...tailThoughts.filter((t) => !knownThoughts.has(t.id)),
+        ]
+      : undefined;
   return {
     ...rest,
+    ...(head.startedAt ? { startedAt: head.startedAt } : {}),
     text: head.text.slice(0, chars) + tail.text,
     toolCalls: [
       ...head.toolCalls.map((t) => newer.get(t.id) ?? t),
       ...tail.toolCalls.filter((t) => !known.has(t.id)),
     ],
+    ...(mergedThoughts ? { thoughts: mergedThoughts } : {}),
     ...(head.omitted ? { omitted: head.omitted } : {}),
   };
 }

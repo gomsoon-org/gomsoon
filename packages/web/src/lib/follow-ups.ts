@@ -1,9 +1,9 @@
 /** Messages sent while the agent is still working: how they are sent and what waits its turn. */
-import type { ChatSessionState, ChatSessionStatus, FollowUpAction } from "@gomsoon/protocol";
+import type { ActivityDisplay, ChatSessionState, ChatSessionStatus, FollowUpAction } from "@gomsoon/protocol";
 import { comboLabel, isMacKeyboard } from "../shortcuts/shortcuts";
 import type { OutgoingTurn } from "./provider-switch";
 
-export type { FollowUpAction };
+export type { ActivityDisplay, FollowUpAction };
 export type FollowUpSettings = NonNullable<ChatSessionState["followUpSettings"]>;
 export type FollowUpBehavior = FollowUpSettings["behavior"];
 export type SendKey = FollowUpSettings["sendKey"];
@@ -12,7 +12,25 @@ export type QueuedFollowUp = Pick<
   "id" | "prompt" | "attachmentIds"
 >;
 
-export const DEFAULT_FOLLOW_UP_SETTINGS: FollowUpSettings = { behavior: "steer", sendKey: "enter" };
+export const DEFAULT_ACTIVITY_DISPLAY: ActivityDisplay = "compact";
+
+export const ACTIVITY_DISPLAY_LABELS: Record<ActivityDisplay, string> = {
+  compact: "Compact",
+  balanced: "Balanced",
+  detailed: "Detailed",
+};
+
+export const ACTIVITY_DISPLAY_DESCRIPTIONS: Record<ActivityDisplay, string> = {
+  compact: "Single-line live status; expand on click.",
+  balanced: "Slim live status bar above a single activity drawer.",
+  detailed: "Inline activity stream while running, collapsing on completion.",
+};
+
+export const DEFAULT_FOLLOW_UP_SETTINGS: FollowUpSettings = {
+  behavior: "steer",
+  sendKey: "enter",
+  activityDisplay: DEFAULT_ACTIVITY_DISPLAY,
+};
 
 export const BEHAVIOR_LABELS: Record<FollowUpBehavior, string> = { steer: "Steer", queue: "Queue" };
 

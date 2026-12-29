@@ -1,5 +1,5 @@
 import { Fragment, memo } from "react";
-import type { ChatMessage, ChatSessionProvider } from "@gomsoon/protocol";
+import type { ActivityDisplay, ChatMessage, ChatSessionProvider } from "@gomsoon/protocol";
 import type { groupSwitchesByMessage } from "../accounts/chat-account-view";
 import { getActiveRemoteHost } from "../api";
 import { formatMessageTimestamp } from "../lib/format-timestamp";
@@ -28,6 +28,9 @@ interface TimelineMessageProps {
   movedTo?: ChatSessionProvider;
   /** A waiting turn is not streaming, although its reply is still open. */
   isStreaming: boolean;
+  isPaused?: boolean;
+  pausedAt?: string;
+  activityDisplay?: ActivityDisplay;
   onRewind?: (message: ChatMessage) => void;
   onEdit?: () => void;
   notices?: Notices;
@@ -47,7 +50,7 @@ function sameProps(before: TimelineMessageProps, after: TimelineMessageProps): b
 
 /** One message. While a reply streams, the messages before it are not drawn again. */
 export const TimelineMessage = memo(function TimelineMessage({
-  msg, sessionId, cwd, provider, reply, unanswered, movedFrom, movedTo, isStreaming, onRewind, onEdit, notices,
+  msg, sessionId, cwd, provider, reply, unanswered, movedFrom, movedTo, isStreaming, isPaused, pausedAt, activityDisplay, onRewind, onEdit, notices,
 }: TimelineMessageProps) {
   const waits = unanswered.split(",");
   const work = workLabel(msg.toolCalls, reply?.notes.length ?? 0);
@@ -59,12 +62,28 @@ export const TimelineMessage = memo(function TimelineMessage({
     );
   }
   const hasActivity = Boolean(
-    work.text || msg.thoughts?.length || msg.plan?.entries.length,
+    work.text || msg.toolCalls.length > 0 || msg.thoughts?.length || msg.plan?.entries.length,
   );
   const content = (<>
-    {hasActivity && <ToolActivity calls={msg.toolCalls} thoughts={msg.thoughts}
-      plan={msg.plan} streaming={isStreaming} work={work} notes={reply?.notes ?? []}
-      cwd={cwd} />}
+    {(hasActivity || isStreaming || isPaused) && (
+      <ToolActivity
+        calls={msg.toolCalls}
+        thoughts={msg.thoughts}
+        plan={msg.plan}
+        streaming={isStreaming}
+        paused={Boolean(isPaused)}
+        hasText={Boolean(msg.text.trim())}
+        work={work}
+        notes={reply?.notes ?? []}
+        cwd={cwd}
+        displayMode={activityDisplay}
+        startedAt={msg.startedAt ?? msg.timestamp}
+        endedAt={msg.endedAt}
+        pausedAt={pausedAt}
+        interrupted={msg.interrupted}
+        hostError={msg.hostError}
+      />
+    )}
     {reply ? reply.visible.map(part => part.question ? (
       <section key={part.id} className="ws-question" data-pending-question={waits.includes(part.id) ? "" : undefined} tabIndex={-1}>
         <MarkdownContent text={part.text} cwd={cwd} />
@@ -91,14 +110,7 @@ export const TimelineMessage = memo(function TimelineMessage({
               {providerName(msg.provider ?? provider)}
             </strong>
             <span className="gm-mono">
-              {isStreaming ? (
-                <span className="ws-streaming-label">
-                  <span className="ws-dot running" aria-hidden="true" />
-                  Streaming…
-                </span>
-              ) : (
-                formatMessageTimestamp(msg.timestamp)
-              )}
+              {formatMessageTimestamp(msg.timestamp)}
             </span>
           </div>
         )}
@@ -110,9 +122,6 @@ export const TimelineMessage = memo(function TimelineMessage({
         {msg.role === "assistant" && getActiveRemoteHost() ? (
           <ReplyFiles sessionId={sessionId} messageId={msg.id}>{content}</ReplyFiles>
         ) : content}
-        {!msg.text && isStreaming && !hasActivity && (
-          <div className="ws-thinking-placeholder">Thinking…</div>
-        )}
         {msg.role === "user" && (
           <div className="ws-user-actions">
             <span>{formatMessageTimestamp(msg.timestamp)}</span>

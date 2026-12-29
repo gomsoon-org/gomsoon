@@ -79,12 +79,55 @@ export type ClientChatSessionState = ChatSessionState & {
 
 const MAX_PENDING_STALE_EVENTS = 200;
 
+function finalizeClientMessage(
+  m: ChatSessionState["messages"][number],
+  interrupted: boolean,
+  stampEndedAt: boolean,
+): ChatSessionState["messages"][number] {
+  const hasRunningTools = m.toolCalls.some((t) => t.status === "running" || t.status === "pending");
+  const hasOpenThoughts = Boolean(m.thoughts?.some((t) => !t.done));
+  const hasActivePlan = Boolean(m.plan?.entries.some((e) => e.status === "in_progress"));
+  if (!m.streaming && !hasRunningTools && !hasOpenThoughts && !hasActivePlan) return m;
+  const nowIso = new Date().toISOString();
+  return {
+    ...m,
+    streaming: false,
+    ...(stampEndedAt && m.streaming && !m.endedAt ? { endedAt: nowIso } : {}),
+    toolCalls: hasRunningTools
+      ? m.toolCalls.map((t) =>
+          t.status === "running" || t.status === "pending" ? { ...t, status: "error" as const } : t,
+        )
+      : m.toolCalls,
+    ...(hasOpenThoughts && m.thoughts
+      ? {
+          thoughts: m.thoughts.map((t) =>
+            t.done
+              ? t
+              : { ...t, done: true, ...(stampEndedAt && t.startedAt && !t.endedAt ? { endedAt: nowIso } : {}) },
+          ),
+        }
+      : {}),
+    ...(hasActivePlan && m.plan
+      ? {
+          plan: {
+            ...m.plan,
+            entries: m.plan.entries.map((e) =>
+              e.status === "in_progress"
+                ? { ...e, status: interrupted || m.interrupted ? ("failed" as const) : ("completed" as const) }
+                : e,
+            ),
+          },
+        }
+      : {}),
+  };
+}
+
 function sanitizeMessagesForStatus(
   messages: ChatSessionState["messages"],
   status: ChatSessionStatus,
 ): ChatSessionState["messages"] {
-  if (status === "running" || status === "waiting_permission") return messages;
-  return messages.map((m) => (m.streaming ? { ...m, streaming: false } : m));
+  if (status === "running" || status === "waiting_permission" || status === "waiting_for_quota") return messages;
+  return messages.map((m) => finalizeClientMessage(m, status === "error", false));
 }
 
 export function mergeNewerSessionSnapshot(
@@ -137,10 +180,12 @@ export function mergeNewerSessionSnapshot(
   }
 
   const buffered = existing?.messagesStale ? (existing.pendingEvents ?? []) : [];
+  const merged = keepOlderMessages(existing, incoming);
   let nextMap: Record<string, ClientChatSessionState> = {
     ...prev,
     [incoming.sessionId]: {
-      ...keepOlderMessages(existing, incoming),
+      ...merged,
+      messages: sanitizeMessagesForStatus(merged.messages, merged.status),
       // A steer is inserted before the same reply. Its ID alone cannot prove
       // that the cached messages immediately before it are still current.
       promptAnchor: incoming.hasOlderMessages && incoming.messages[0]?.role === "assistant"
@@ -374,7 +419,8 @@ export function applyChatWsEvent(
   }
 
   if (event.type === "chat_turn_finished") {
-    const messages = sess.messages.map((m) => (m.streaming ? { ...m, streaming: false } : m));
+    const interrupted = event.status === "error" || event.status === "cancelled";
+    const messages = sess.messages.map((m) => finalizeClientMessage(m, interrupted, true));
     return {
       ...prev,
       [sess.sessionId]: {
