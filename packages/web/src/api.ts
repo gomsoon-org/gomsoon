@@ -823,6 +823,8 @@ export interface DaemonWsCallbacks {
     /** Instead of the list: what changed in it, or that it has to be read again. */
     changedSessions?: ImportedSessionRecord[];
     sessionsChanged?: boolean;
+    /** The list has no archived sessions. They are read when they are needed. */
+    archivedLeftOut?: boolean;
     chatSessions?: ChatSessionState[];
     terminals?: TerminalSessionSummary[];
   }) => void;
@@ -943,6 +945,7 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
         nextSessions: msg["nextSessions"] as RemoteSessionCursor | null | undefined,
         changedSessions: msg["changedSessions"] as ImportedSessionRecord[] | undefined,
         sessionsChanged: msg["sessionsChanged"] === true,
+        archivedLeftOut: msg["archivedLeftOut"] === true,
         chatSessions: Array.isArray(msg["chatSessions"])
           ? (msg["chatSessions"] as ChatSessionState[])
           : undefined,

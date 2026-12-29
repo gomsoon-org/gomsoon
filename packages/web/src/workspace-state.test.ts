@@ -48,6 +48,15 @@ function makeSession(overrides: Partial<ChatSessionState> = {}): ChatSessionStat
 }
 
 describe("workspace-state", () => {
+  it("leaves out an imported chat whose record says it is archived or was not sent", () => {
+    const imported = makeSession({ sessionId: "old", importedAt: "2026-12-20T00:00:00.000Z" });
+    const ids = (openKnown: boolean) =>
+      mergeSidebarSessions([], [makeSession(), imported], openKnown).map((s) => s.id).sort();
+    expect(ids(true)).toEqual(["chat-1"]);
+    // The list of a paired Mac can still be on its way.
+    expect(ids(false)).toEqual(["chat-1", "old"]);
+  });
+
   describe("what the lists show", () => {
     const chats = { "chat-1": makeSession(), "chat-2": makeSession({ sessionId: "chat-2" }) };
     const known = listedChats({}, chats);

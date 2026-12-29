@@ -228,18 +228,21 @@ function takePage<T>(items: readonly T[], budget: number): T[] {
   return page.length > 0 ? page : items.slice(0, 1);
 }
 
-/**
- * The imported sessions that are new or different, or null when they are too many for one message.
- * Records are only ever added or changed, never removed.
- */
+/** The imported sessions that are new or different. Records are never removed, only changed. */
+export function changedRecords(
+  before: readonly ImportedSessionRecord[],
+  after: readonly ImportedSessionRecord[],
+): ImportedSessionRecord[] {
+  const known = new Map(before.map((s) => [s.id, JSON.stringify(s)]));
+  return after.filter((s) => known.get(s.id) !== JSON.stringify(s));
+}
+
+/** The same for a paired device, or null when they are too many for one message. */
 export function changedSessions(
   before: readonly ImportedSessionRecord[],
   after: readonly ImportedSessionRecord[],
 ): ImportedSessionRecord[] | null {
-  const known = new Map(before.map((s) => [s.id, JSON.stringify(s)]));
-  const changed = toRemoteImportedSessions(
-    after.filter((s) => known.get(s.id) !== JSON.stringify(s)),
-  );
+  const changed = toRemoteImportedSessions(changedRecords(before, after));
   return Buffer.byteLength(JSON.stringify(changed)) <= IMPORTED_PAGE_BYTES ? changed : null;
 }
 

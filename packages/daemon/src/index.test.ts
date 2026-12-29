@@ -376,6 +376,52 @@ describe("@gomsoon/daemon", () => {
     });
   });
 
+  it("sends the open chats first and then only what changes", async () => {
+    tempHome = await mkdtemp(join(tmpdir(), "gomsoon-daemon-test-"));
+    const at = "2026-12-29T00:00:00.000Z";
+    const imported = (id: string, archivedAt: string | null) => ({
+      id, workspaceId: "w1", provider: "claude", nativeId: id, cwd: tempHome, title: id, firstPromptPreview: null,
+      lastPromptPreview: null, updatedAt: at, importedAt: at, archivedAt, messageCount: 1, transcriptTruncated: false,
+    });
+    await writeFile(join(tempHome, "workspaces.json"),
+      JSON.stringify([{ id: "w1", name: "One", cwd: tempHome, createdAt: at, updatedAt: at }]));
+    await writeFile(join(tempHome, "imported-sessions.json"),
+      JSON.stringify([imported("open-1", null), imported("open-2", null), imported("old", at)]));
+    daemon = await startDaemon({ homeDir: tempHome, config: { host: "127.0.0.1", port: 0 } });
+    const base = `${daemon.host}:${daemon.port}`;
+    const app = await openWs(`ws://${base}/ws`);
+    const sidebar = await openWs(`ws://${base}/ws?only=sidebar`);
+    openSockets.push(app.ws, sidebar.ws);
+
+    type Lists = Record<"importedSessions" | "changedSessions", { id: string; archivedAt: string | null }[]>;
+    const hello = await app.nextMessage() as unknown as Lists;
+    expect(hello).toMatchObject({ type: "hello", archivedLeftOut: true });
+    expect(hello.importedSessions.map((s) => s.id).sort()).toEqual(["open-1", "open-2"]);
+    const sidebarHello = await sidebar.nextMessage();
+    expect(Object.keys(sidebarHello).sort()).toEqual([
+      "catalog", "daemonBootId", "protocolVersion", "sidebarState", "type",
+    ]);
+
+    const post = (path: string) => fetch(`http://${base}${path}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+    });
+    expect((await post("/api/sessions/open-1/archive")).status).toBe(200);
+    const archived = await app.nextMessage() as unknown as Lists;
+    expect(archived).toMatchObject({ type: "sessions_updated" });
+    expect(archived).not.toHaveProperty("importedSessions");
+    expect(archived.changedSessions).toEqual([
+      expect.objectContaining({ id: "open-1", archivedAt: expect.any(String) }),
+    ]);
+
+    expect((await post("/api/sessions/old/unarchive")).status).toBe(200);
+    const restored = await app.nextMessage() as unknown as Lists;
+    expect(restored.changedSessions).toEqual([expect.objectContaining({ id: "old", archivedAt: null })]);
+
+    // The sidebar connection heard nothing of that, but still hears of its own state.
+    app.ws.send(JSON.stringify({ type: "update_sidebar_state", requestId: "r1", patch: { pinnedWorkspaceIds: ["old"] } }));
+    expect((await sidebar.nextMessage()).type).toBe("sidebar_state_updated");
+  });
+
   it("broadcasts sidebar and catalog updates over WebSocket to all connected clients and handles bad WS frames safely", async () => {
     tempHome = await mkdtemp(join(tmpdir(), "gomsoon-daemon-test-"));
     daemon = await startDaemon({

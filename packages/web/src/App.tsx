@@ -152,7 +152,7 @@ import { ChatError } from "./components/ChatError";
 import { draftWithPrompt } from "./components/InterruptedNotice";
 import { fitsBefore, prependOlderMessages, recoverPrompts } from "./older-messages";
 import { UnreadableChatError } from "./remote-messages";
-import { mergeRecords, SessionListLoader } from "./session-list";
+import { mergeRecords, replaceOpen, SessionChanges, SessionListLoader } from "./session-list";
 import { SchedulesScreen } from "./schedules/SchedulesScreen";
 import { pluginRuntime, switchPluginHost, syncPlugins } from "./plugins/app/instance";
 import { APP_SHORTCUTS, offered, pluginCommands, runCommand, shortcuts, type PluginCommand } from "./shortcuts/app";
@@ -425,6 +425,9 @@ export function App() {
   const connectionSettled = activeRemoteHost === null || settledGeneration === syncGeneration;
   /** A paired Mac's session list is still arriving, so a chat may be missing from it. */
   const [listPartial, setListPartial] = useState(false);
+  /** This Mac's daemon leaves the archived imported chats out until something shows them. */
+  const [archivedLeftOut, setArchivedLeftOut] = useState(activeRemoteHost === null);
+  const [sessionChanges] = useState(() => new SessionChanges());
   const [unreadableChats, setUnreadableChats] = useState<ReadonlySet<string>>(() => new Set());
   const setUnreadable = useCallback((sessionIds: string[], unreadable: boolean) => {
     setUnreadableChats((prev) => {
@@ -488,8 +491,8 @@ export function App() {
   const listedRef = useRef<ReturnType<typeof listedChats>>({});
   const listed = listedRef.current = listedChats(listedRef.current, chatSessionsMap);
   const unifiedSessions = useMemo(
-    () => mergeSidebarSessions(importedSessions, Object.values(listed)),
-    [importedSessions, listed],
+    () => mergeSidebarSessions(importedSessions, Object.values(listed), activeRemoteHost === null),
+    [importedSessions, listed, activeRemoteHost],
   );
 
   const importedCatalog = useMemo<SidebarCatalog>(() => {
@@ -663,19 +666,21 @@ export function App() {
   const [loadLists] = useState(() => latestLoad(
     async () => {
       const hostGeneration = hostGenerationRef.current;
+      const mark = sessionChanges.mark();
       const lists = await Promise.all([
         fetchWorkspaces(),
-        fetchImportedSessions(true),
+        fetchImportedSessions(),
         fetchChatSessions(),
         fetchTerminals(),
       ]);
-      return { hostGeneration, lists };
+      return { hostGeneration, mark, lists };
     },
-    ({ hostGeneration, lists: [wsList, sessionList, chatList, termList] }) => {
+    ({ hostGeneration, mark, lists: [wsList, openSessions, chatList, termList] }) => {
       // The active host changed while loading; these results belong to the previous one.
       if (hostGeneration !== hostGenerationRef.current) return;
       setWorkspaces(wsList);
-      setImportedSessions(sessionList);
+      const changes = sessionChanges.since(mark);
+      if (changes) setImportedSessions((prev) => mergeRecords(replaceOpen(prev, openSessions), changes));
       setChatSessionsMap((prev) => {
         let next = prev;
         for (const s of chatList) {
@@ -736,6 +741,8 @@ export function App() {
       setTerminals([]);
       sessionList.start([], null);
       setListPartial(false);
+      sessionChanges.restart();
+      setArchivedLeftOut(nextHostKey === null);
       helloSeenRef.current = false;
       setSettledGeneration(null);
       setUnreadableChats(new Set());
@@ -812,11 +819,14 @@ export function App() {
           setImportedSessions((prev) => mergeRecords(prev, list));
         } else if (list) {
           setListPartial(false);
-          setImportedSessions(list);
+          setImportedSessions((prev) => snapshot.archivedLeftOut ? replaceOpen(prev, list) : list);
+          sessionChanges.restart();
+          setArchivedLeftOut(snapshot.archivedLeftOut ?? false);
         }
         if (list) sessionList.start(list, nextSessions ?? null);
         if (changed) {
           sessionList.changed(changed);
+          sessionChanges.add(changed);
           setImportedSessions((prev) => mergeRecords(prev, changed));
         }
         if (snapshot.sessionsChanged) sessionList.restart();
@@ -1577,6 +1587,27 @@ export function App() {
     return () => { live = false; };
   }, [archiveOpen, commandCenterOpen,archiveRevision, workspaces]);
 
+  // A chat that is in no list was archived, or was opened from a link to an archived one.
+  const selectedUnknown = !!selectedSessionId && !selectedUnified && !selectedImportedRecord &&
+    (!selectedLiveSession || !!selectedLiveSession.importedAt);
+  const needsArchived = archivedLeftOut && (archiveOpen || commandCenterOpen || selectedUnknown ||
+    sidebarController.sidebarState.visibility.showArchived);
+  useEffect(() => {
+    if (!needsArchived) return;
+    let live = true;
+    const mark = sessionChanges.mark();
+    fetchImportedSessions(true).then(list => {
+      const changes = sessionChanges.since(mark);
+      // After a new list from the daemon this effect runs again.
+      if (!live || !changes) return;
+      setImportedSessions(mergeRecords(list, changes));
+      setArchivedLeftOut(false);
+    }).catch(() => {
+      if (live) setArchiveError("Could not load archived tasks.");
+    });
+    return () => { live = false; };
+  }, [needsArchived, sessionChanges, archiveRevision, syncGeneration]);
+
   const archiveRows = useMemo(() => {
     if (!archiveOpen) return [];
     const chats = new Map<string, ArchivedChat>();
@@ -1906,7 +1937,7 @@ export function App() {
       revealProject={revealProject}
       controller={sidebarController}
       archivePanel={archiveOpen ? <ArchivedTasks rows={archiveRows} busy={restoring}
-        error={archiveError} loading={archiveLoading || listPartial}
+        error={archiveError} loading={archiveLoading || listPartial || archivedLeftOut}
         retry={() => setArchiveRevision(n => n + 1)} back={() => setArchiveOpen(false)}
         open={id => { handleOpenRunChat(id); setMobileOpen(false); }}
         restore={handleRestoreSession} /> : undefined}

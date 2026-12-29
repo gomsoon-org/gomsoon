@@ -205,6 +205,7 @@ import {
 } from "./relay/index.js";
 import {
   REMOTE_DIFF_PATCH_BYTES,
+  changedRecords,
   changedSessions,
   olderRemoteMessages,
   remoteSessionPage,
@@ -888,12 +889,17 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
   };
 
   let wss: WebSocketServer | undefined;
+  /** Connections that asked for the state of the sidebar and nothing else. */
+  const sidebarSockets = new WeakSet<WebSocket>();
 
   const broadcast = (message: unknown) => {
     if (!wss) return;
     const payload = JSON.stringify(message);
+    const { type } = message as { type?: unknown };
+    const forSidebar = type === "sidebar_state_updated" || type === "catalog_updated";
     for (const client of wss.clients) {
       if (client.readyState !== client.OPEN) continue;
+      if (!forSidebar && sidebarSockets.has(client)) continue;
       if (client.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
         client.terminate();
         continue;
@@ -1040,9 +1046,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     onWorkspaceOpened: (workspace) => sharing.trees.opened(workspace),
     onStateChanged: (snapshot) => {
       const message = { type: "sessions_updated", workspaces: snapshot.workspaces };
-      broadcast({ ...message, importedSessions: snapshot.importedSessions });
       const known = knownImportedSessions;
       knownImportedSessions = snapshot.importedSessions;
+      broadcast({ ...message, changedSessions: changedRecords(known, snapshot.importedSessions) });
       if (authenticatedRemoteChannels.size === 0) return;
       const changed = changedSessions(known, snapshot.importedSessions);
       broadcastRemote(
@@ -2916,16 +2922,21 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     ? await realpath(resolve(options.staticDir)).catch(() => null)
     : null;
 
-  const buildHelloPayload = () => ({
+  const buildSidebarHello = () => ({
     type: "hello" as const,
     daemonBootId,
     protocolVersion: PROTOCOL_VERSION,
     sidebarState,
     catalog,
+  });
+  const buildHelloPayload = () => ({
+    ...buildSidebarHello(),
     accounts: accountManager.getState(),
     onboardingSessions: accountManager.listOnboardingSessions(),
     workspaces: sessionImportService.listWorkspaces(),
-    importedSessions: sessionImportService.listImportedSessions({ includeArchived: true }),
+    importedSessions: sessionImportService.listImportedSessions(),
+    /** There can be thousands of archived ones, so the app reads them when it shows them. */
+    archivedLeftOut: true,
     chatSessions: chatRuntime.listSidebarSummaries(),
     terminals: ptyManager.list(),
     pairedDevices: pairingStore.listDevices(),
@@ -3968,7 +3979,12 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     }
   };
 
-  wss.on("connection", (socket) => {
+  wss.on("connection", (socket, req) => {
+    const only = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("only");
+    if (only === "sidebar") sidebarSockets.add(socket);
+    const sendHello = () => sendWs(
+      socket, only === "sidebar" ? buildSidebarHello() : buildHelloPayload(), { bypassBackpressure: true },
+    );
     aliveSockets.set(socket, true);
     const terminals = new TerminalStreams(ptyManager, (message) => sendWs(socket, message), {
       client: `local:${randomUUID()}`,
@@ -3981,7 +3997,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       socket.terminate();
     });
 
-    sendWs(socket, buildHelloPayload(), { bypassBackpressure: true });
+    sendHello();
 
     socket.on("message", (raw) => {
       try {
@@ -4001,7 +4017,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         if (daemonParsed.success) {
           const msg = daemonParsed.data;
           if (msg.type === "request_sync") {
-            sendWs(socket, buildHelloPayload(), { bypassBackpressure: true });
+            sendHello();
             return;
           }
           if (msg.type === "update_sidebar_state") {

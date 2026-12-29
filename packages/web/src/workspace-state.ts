@@ -393,9 +393,14 @@ export function applyChatWsEvent(
   return prev;
 }
 
+/**
+ * With `openKnown`, every imported session that is not archived is in the list, so an imported chat
+ * without a record is an archived one that was left out.
+ */
 export function mergeSidebarSessions(
   importedSessions: readonly ImportedSessionRecord[],
   liveSessions: readonly ListedChat[],
+  openKnown = false,
 ): UnifiedSidebarSession[] {
   const byId = new Map<string, UnifiedSidebarSession>();
   const archivedIds = new Set<string>();
@@ -422,6 +427,7 @@ export function mergeSidebarSessions(
   for (const live of liveSessions) {
     if (archivedIds.has(live.sessionId) || live.archivedAt) continue;
     const existing = byId.get(live.sessionId);
+    if (openKnown && live.importedAt && !existing) continue;
     byId.set(live.sessionId, {
       id: live.sessionId,
       workspaceId: live.workspaceId,
