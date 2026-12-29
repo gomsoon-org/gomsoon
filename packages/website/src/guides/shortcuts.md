@@ -7,6 +7,7 @@ order: 105
 ## Move around
 
 - **Command K** or **double Shift** opens search. Choose a project, chat, action or setting.
+- With a project highlighted in search, press **Command-Return** to start a chat there. **Return** shows the project in the sidebar.
 - **Command B** shows or hides the sidebar.
 - **Command ,** opens Settings.
 - **Command F** finds text in the current chat. Use **Command G** for the next match and **Command Shift G** for the previous one.
