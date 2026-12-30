@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { DaemonConfigSchema } from "@gomsoon/protocol";
 import { ChatRuntimeManager } from "./chat-runtime.js";
 
@@ -28,12 +28,24 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line=
  if(['thread/start','thread/resume'].includes(m.method))reply({thread:{id:m.params.threadId||'main'}});
  if(m.method==='thread/fork'){
   if(fs.existsSync('fail'))process.exit(1);
-  fs.writeFileSync('last',m.params.lastTurnId);reply({thread:{id:'fork'}});
+  const turns=JSON.parse(fs.readFileSync('turns'));
+  const cut=turns.findIndex(t=>t.id===m.params.beforeTurnId);
+  fs.writeFileSync('fork',JSON.stringify(fs.existsSync('ignore')?turns:turns.slice(0,cut)));
+  reply({thread:{id:'fork'}});
  }
- if(m.method==='thread/turns/list') reply({data:[{id:fs.readFileSync('last','utf8')}]});
+ if(m.method==='thread/turns/list'){
+  const data=JSON.parse(fs.readFileSync(m.params.threadId==='fork'?'fork':'turns'));
+  if(m.params.sortDirection==='desc')data.reverse();
+  reply({data:data.slice(0,m.params.limit),nextCursor:null});
+ }
  if(m.method==='turn/start'){
   if(fs.existsSync('fail-turn')) process.exit(1);
-  const id=crypto.randomUUID();reply({turn:{id}});
+  const id=crypto.randomUUID();
+  const turns=fs.existsSync('turns')?JSON.parse(fs.readFileSync('turns')):[];
+  turns.push({id,items:[{type:'userMessage',clientId:'external',content:m.params.input}]});
+  fs.writeFileSync('turns',JSON.stringify(turns));
+  reply({turn:{id}});
+  if(fs.existsSync('fail-after-start'))return say({method:'turn/completed',params:{turn:{id,status:'failed',error:{message:'failed'}}}});
   say({method:'turn/completed',params:{turn:{id,status:'completed'}}});
  }
 });`, {mode:0o755});
@@ -90,6 +102,7 @@ for (const provider of ["codex","claude"] as const) {
     let chat=runtime;
     try {
       const expected = provider === "codex" ? "conversation" : "both";
+      const afterGap = provider === "codex" ? "conversation" : undefined;
       await chat.sendTurn(id, { prompt: "one" });
       await chat.waitForIdle(id);
 
@@ -104,7 +117,7 @@ for (const provider of ["codex","claude"] as const) {
 
       const afterThree = chat.peekSession(id)!;
       const usersAfterThree = afterThree.messages.filter(m => m.role === "user");
-      expect(usersAfterThree.map(m => m.rewind)).toEqual([expected, undefined, undefined]);
+      expect(usersAfterThree.map(m => m.rewind)).toEqual([expected, undefined, afterGap]);
 
       await chat.sendTurn(id, { prompt: "four" });
       await chat.waitForIdle(id);
@@ -114,13 +127,13 @@ for (const provider of ["codex","claude"] as const) {
       chat = await create();
       const afterFour = chat.peekSession(id)!;
       const usersAfterFour = afterFour.messages.filter(m => m.role === "user");
-      expect(usersAfterFour.map(m => m.rewind)).toEqual([expected, undefined, undefined, expected]);
+      expect(usersAfterFour.map(m => m.rewind)).toEqual([expected, undefined, afterGap, expected]);
 
       // Rewinding to turn 4 keeps turns 1-3 and keeps turn 1 rewindable.
       const cutFour = await chat.rewind(id, { messageId: usersAfterFour[3]!.id, revision: afterFour.revision });
       const usersAfterCutFour = cutFour.messages.filter(m => m.role === "user");
       expect(usersAfterCutFour.map(m => m.text)).toEqual(["one", "two", "three"]);
-      expect(usersAfterCutFour.map(m => m.rewind)).toEqual([expected, undefined, undefined]);
+      expect(usersAfterCutFour.map(m => m.rewind)).toEqual([expected, undefined, afterGap]);
 
       // Rewinding to turn 1 still works cleanly.
       const cutOne = await chat.rewind(id, { messageId: usersAfterCutFour[0]!.id, revision: cutFour.revision });
@@ -128,3 +141,76 @@ for (const provider of ["codex","claude"] as const) {
     } finally { await chat.dispose();await rm(dir,{recursive:true,force:true}); }
   });
 }
+
+it("rewinds a failed Codex turn with a native id and refuses an ignored cut", async () => {
+  const {dir,runtime,id}=await setup("codex");
+  try {
+    await runtime.sendTurn(id,{prompt:"one"});
+    await runtime.waitForIdle(id);
+    await writeFile(join(dir,"fail-after-start"),"1");
+    await runtime.sendTurn(id,{prompt:"two"});
+    await runtime.waitForIdle(id);
+    const before=runtime.peekSession(id)!;
+    expect(before.status).toBe("error");
+    expect(before.messages[2]?.rewind).toBe("conversation");
+    const request={messageId:before.messages[2]!.id,revision:before.revision};
+    await writeFile(join(dir,"ignore"),"1");
+    await expect(runtime.rewind(id,request)).rejects.toThrow();
+    expect(runtime.peekSession(id)).toEqual(before);
+    await rm(join(dir,"ignore"));
+    const cut=await runtime.rewind(id,request);
+    expect(cut.messages).toHaveLength(2);
+    expect(cut.status).toBe("idle");
+  } finally {await runtime.dispose();await rm(dir,{recursive:true,force:true});}
+});
+
+it("recovers native Codex turns when opening an older transcript without a journal", async () => {
+  const {dir,runtime,id,create}=await setup("codex");
+  let chat=runtime;
+  try {
+    for (const prompt of ["one","two","two"]) {
+      await chat.sendTurn(id,{prompt});
+      await chat.waitForIdle(id);
+    }
+    await chat.dispose();
+    const file=join(dir,"home","chat-sessions",id+".json");
+    const saved=JSON.parse(await readFile(file,"utf8"));
+    const native=JSON.parse(await readFile(join(dir,"turns"),"utf8"));
+    native[0].items[0].clientId=saved.messages[0].id;
+    native.splice(1,0,{...native[0],id:"retry"});
+    await writeFile(join(dir,"turns"),JSON.stringify(native));
+    delete saved.rewindHistory;
+    for(const m of saved.messages) delete m.rewind;
+    await writeFile(file,JSON.stringify(saved));
+    chat=await create();
+    await chat.getSession(id);
+    await vi.waitFor(()=>expect(chat.peekSession(id)?.messages[0]?.rewind).toBe("conversation"));
+    const session=chat.peekSession(id)!;
+    const users=session.messages.filter(m=>m.role==="user");
+    expect(users.map(m=>m.rewind)).toEqual(["conversation","conversation","conversation"]);
+    const cut=await chat.rewind(id,{messageId:users[2]!.id,revision:session.revision});
+    expect(cut.messages).toHaveLength(4);
+    expect(JSON.parse(await readFile(join(dir,"fork"),"utf8"))).toHaveLength(3);
+    const undone=await chat.rewind(id,{undoToken:cut.undoRewind!,revision:cut.revision});
+    const first=await chat.rewind(id,{messageId:users[0]!.id,revision:undone.revision});
+    expect(first.nativeId).toBeNull();
+  } finally {await chat.dispose();await rm(dir,{recursive:true,force:true});}
+});
+
+it("carries earlier messages into a replacement first Codex turn after a gap", async () => {
+  const {dir,runtime,id}=await setup("codex");
+  try {
+    await writeFile(join(dir,"fail-turn"),"1");
+    await runtime.sendTurn(id,{prompt:"earlier request"});
+    await runtime.waitForIdle(id);
+    await rm(join(dir,"fail-turn"));
+    await runtime.sendTurn(id,{prompt:"first native input"});
+    await runtime.waitForIdle(id);
+    const state=runtime.peekSession(id)!;
+    await runtime.rewind(id,{messageId:state.messages[2]!.id,revision:state.revision});
+    await runtime.sendTurn(id,{prompt:"replacement"});
+    await runtime.waitForIdle(id);
+    const turns=JSON.parse(await readFile(join(dir,"turns"),"utf8"));
+    expect(turns.at(-1).items[0].content[0].text).toContain("earlier request");
+  } finally {await runtime.dispose();await rm(dir,{recursive:true,force:true});}
+});

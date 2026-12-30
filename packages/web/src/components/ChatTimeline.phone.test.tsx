@@ -117,3 +117,17 @@ it("keeps Stop resume out of the row of controls", () => {
   expect(actions()).toEqual(["Send"]);
   expect(host.querySelector(".ws-composer-wrap > .gm-ghost-btn")!.textContent).toBe("Stop resume");
 });
+
+it.each([true, false])("opens the failed Codex turn's rewind confirmation (phone=%s)", phone => {
+  render("", {
+    provider: "codex", status: "error",
+    messages: [{
+      id: "u", role: "user", text: "Original request", timestamp: "2026-12-28T14:14:00.000Z",
+      rewind: "conversation", streaming: false, toolCalls: [],
+    }],
+  }, phone);
+  const rewind = host.querySelector<HTMLButtonElement>('[aria-label="Rewind to here"]');
+  expect(rewind).not.toBeNull();
+  act(() => rewind!.click());
+  expect(host.querySelector("dialog[open]")?.textContent).toContain("Original request");
+});
