@@ -58,7 +58,7 @@ function parts(text: string, messageId: string, offset: number): Part[] {
   return result;
 }
 
-function project(msg: ChatMessage) {
+function project(msg: TimelineRow) {
   const visible: Part[] = [];
   const notes: string[] = [];
   // Only split at recorded tool boundaries. Old and truncated transcripts may lack them.
@@ -73,7 +73,7 @@ function project(msg: ChatMessage) {
     if (end <= start) continue;
     const text = msg.text.slice(start, end);
     const blocks = parts(text, msg.id, start);
-    if (end < msg.text.length && !blocks.some(b => b.question) && !/[?？]|❓/.test(text)) {
+    if (!msg.streaming && (msg.sourceId || end < msg.text.length) && !blocks.some(b => b.question) && !/[?？]|❓/.test(text)) {
       notes.push(text);
     } else {
       visible.push(...blocks);
@@ -107,6 +107,62 @@ function applyAnswer(pending: Map<string, Part>, text: string) {
   if (!answers.length && pending.size === 1 && !missingAnswer.test(reply) && !/[?？]$/.test(reply)) {
     pending.clear();
   }
+}
+
+type TimelineRow = ChatMessage & { sourceId?: string; segmentKey?: string };
+
+const foldedRows = new WeakMap<ChatMessage, TimelineRow>();
+
+function reuseFoldedRow(steer: ChatMessage, row: TimelineRow): TimelineRow {
+  const previous = foldedRows.get(steer);
+  if (previous && previous.text === row.text && previous.segmentKey === row.segmentKey &&
+      previous.timestamp === row.timestamp && previous.omitted?.textChars === row.omitted?.textChars &&
+      previous.toolCalls.length === row.toolCalls.length && row.toolCalls.every((c, i) => previous.toolCalls[i] === c) &&
+      previous.thoughts?.length === row.thoughts?.length && !row.thoughts?.some((t, i) => previous.thoughts?.[i] !== t)) {
+    return previous;
+  }
+  foldedRows.set(steer, row);
+  return row;
+}
+
+/** Split only the view. History, retries and file requests still use one runtime reply. */
+export function timelineSegments(messages: readonly ChatMessage[]): readonly TimelineRow[] {
+  if (!messages.some(m => m.steerAt)) return messages;
+  const replies = new Map<string, TimelineRow>(messages.filter(m => m.role === "assistant").map(m => [m.id, m]));
+  const rows: TimelineRow[] = [];
+  const tails = new Map<string, TimelineRow>();
+  for (const message of messages) {
+    const cut = message.role === "user" && message.steerAt;
+    const reply = cut && (tails.get(cut.replyId) ?? replies.get(cut.replyId));
+    if (cut && reply) {
+      const text = cut.openBlock ? reply.text.length : Math.max(0, cut.text - (reply.omitted?.textChars ?? 0));
+      const tools = Math.max(0, cut.tools - (reply.omitted?.toolCalls ?? 0));
+      // A phone may have only the tail of the original thought list.
+      const thoughts = (reply.thoughts?.findIndex(t => t.id === cut.lastThoughtId) ?? -1) + 1;
+      // Slice also handles a snapshot that has not received every delta yet.
+      const prefix = reply.text.slice(0, text);
+      const before = reply.toolCalls.slice(0, tools);
+      const earlier = reply.thoughts?.slice(0, thoughts);
+      if (prefix.trim() || before.length || earlier?.length) {
+        rows.push(reuseFoldedRow(message, {
+          id: reply.id + ":before:" + message.id, sourceId: reply.id, segmentKey: reply.segmentKey ?? reply.id,
+          role: "assistant", provider: reply.provider, timestamp: reply.timestamp, startedAt: reply.startedAt,
+          endedAt: message.timestamp, streaming: false, text: prefix, toolCalls: before,
+          thoughts: earlier, omitted: reply.omitted,
+        }));
+      }
+      // The plan is updated in place throughout a run, so keep it on the active segment.
+      tails.set(reply.id, {
+        ...reply, segmentKey: message.id + ":after", timestamp: message.timestamp, startedAt: message.timestamp,
+        text: reply.text.slice(text), toolCalls: reply.toolCalls.slice(tools),
+        thoughts: reply.thoughts?.slice(thoughts),
+        omitted: { textChars: Math.max(cut.text, reply.omitted?.textChars ?? 0),
+          toolCalls: Math.max(cut.tools, reply.omitted?.toolCalls ?? 0) },
+      });
+    }
+    rows.push(tails.get(message.id) ?? message);
+  }
+  return rows;
 }
 
 // Immutable stream updates reuse past messages, even while a new reply streams.

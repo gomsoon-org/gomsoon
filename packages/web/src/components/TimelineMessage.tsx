@@ -17,6 +17,7 @@ type Notices = NonNullable<ReturnType<ReturnType<typeof groupSwitchesByMessage>[
 
 interface TimelineMessageProps {
   msg: ChatMessage;
+  sourceId?: string;
   sessionId: string;
   cwd: string;
   /** The chat's provider, for a message that does not name its own. */
@@ -50,7 +51,7 @@ function sameProps(before: TimelineMessageProps, after: TimelineMessageProps): b
 
 /** One message. While a reply streams, the messages before it are not drawn again. */
 export const TimelineMessage = memo(function TimelineMessage({
-  msg, sessionId, cwd, provider, reply, unanswered, movedFrom, movedTo, isStreaming, isPaused, pausedAt, activityDisplay, onRewind, onEdit, notices,
+  msg, sourceId, sessionId, cwd, provider, reply, unanswered, movedFrom, movedTo, isStreaming, isPaused, pausedAt, activityDisplay, onRewind, onEdit, notices,
 }: TimelineMessageProps) {
   const waits = unanswered.split(",");
   const work = workLabel(msg.toolCalls, reply?.notes.length ?? 0);
@@ -120,7 +121,7 @@ export const TimelineMessage = memo(function TimelineMessage({
         ) : null}
 
         {msg.role === "assistant" && getActiveRemoteHost() ? (
-          <ReplyFiles sessionId={sessionId} messageId={msg.id}>{content}</ReplyFiles>
+          <ReplyFiles sessionId={sessionId} messageId={sourceId ?? msg.id}>{content}</ReplyFiles>
         ) : content}
         {msg.role === "user" && (
           <div className="ws-user-actions">

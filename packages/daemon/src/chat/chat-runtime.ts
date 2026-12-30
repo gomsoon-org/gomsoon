@@ -499,6 +499,7 @@ interface TurnInput {
 
 interface ActiveTurnRun {
   localOwner?: boolean;
+  streamingBlock?: boolean;
   /** Provider's final answer, separate from progress retained in the visible transcript. */
   finalReply?: string;
   contextLimit?: number | null;
@@ -2967,6 +2968,14 @@ export class ChatRuntimeManager {
             timestamp: new Date().toISOString(), streaming: false, toolCalls: [],
             ...(attached.length ? { attachments: attached.map(toChatAttachment) } : {}) };
           const assistant = state.messages.findLastIndex(m => m.streaming && m.role === "assistant");
+          const reply = state.messages[assistant];
+          if (reply && !waiting) {
+            message.steerAt = {
+              replyId: reply.id, text: reply.text.length,
+              tools: reply.toolCalls.length, lastThoughtId: reply.thoughts?.at(-1)?.id,
+              openBlock: run.streamingBlock,
+            };
+          }
           state.messages.splice(assistant < 0 ? state.messages.length : assistant, 0, message);
           const unknownBefore = state.deliveryUnknown;
           // Persist uncertainty only on disk until the provider acknowledges delivery.
@@ -3697,6 +3706,24 @@ export class ChatRuntimeManager {
         void this.respondPermission(state.sessionId, req.id, "deny").catch(() => undefined);
       }, { once: true });
     });
+  }
+
+  /** A steer received mid-sentence belongs after the entire provider text block. */
+  private closeTextBlock(state: ChatSessionState, reply: ChatMessage, run: ActiveTurnRun): void {
+    if (!run.streamingBlock) return;
+    run.streamingBlock = false;
+    let changed = false;
+    for (let i = state.messages.lastIndexOf(reply) - 1; i >= 0; i--) {
+      const message = state.messages[i]!;
+      const cut = message.steerAt;
+      if (!cut?.openBlock || cut.replyId !== reply.id) break;
+      message.steerAt = { ...cut, text: reply.text.length, openBlock: false };
+      changed = true;
+    }
+    if (changed) {
+      this.bumpRevision(state);
+      this.emit({ type: "chat_session_updated", session: cloneState(state) });
+    }
   }
 
   private appendDelta(
@@ -4900,7 +4927,10 @@ export class ChatRuntimeManager {
         child,
         (msg) => {
           if (settled) return;
-          if (msg["type"] === "user" && msg["isReplay"] === true) markRead(msg["uuid"]);
+          if (msg["type"] === "user" && msg["isReplay"] === true) {
+            this.closeTextBlock(state, assistantMessage, run);
+            markRead(msg["uuid"]);
+          }
           if (!inputClosed && contextRequest && msg.type === "control_response" &&
               isRecord(msg.response) && msg.response.request_id === contextRequest) {
             contextRequest = undefined;
@@ -5075,6 +5105,7 @@ export class ChatRuntimeManager {
               ev["type"] === "content_block_stop" &&
               typeof ev["index"] === "number"
             ) {
+              this.closeTextBlock(state, assistantMessage, run);
               const thoughtId = activeThinkingBlocks.get(ev["index"]);
               if (thoughtId) {
                 activeThinkingBlocks.delete(ev["index"]);
@@ -5093,6 +5124,7 @@ export class ChatRuntimeManager {
                 lastErrorText = `${lastErrorText ?? ""}${ev["delta"]["text"]}`;
               } else {
                 streamedViaDeltas = true;
+                if (!isSubagentEvent && typeof ev["index"] === "number") run.streamingBlock = true;
                 appendWithStepBreak(ev["delta"]["text"]);
               }
             }
@@ -5855,7 +5887,11 @@ export class ChatRuntimeManager {
         if (method === "item/started" || method === "item/completed") {
           const item = isRecord(params["item"]) ? params["item"] : null;
           if (!item || typeof item["type"] !== "string") return;
+          if (item["type"] === "userMessage" || (item["type"] === "agentMessage" && method === "item/completed")) {
+            this.closeTextBlock(state, assistantMessage, run);
+          }
           if (item["type"] === "agentMessage") {
+            if (method === "item/started") run.streamingBlock = true;
             run.finalReply = method === "item/completed" && item["phase"] === "final_answer" &&
               typeof item["text"] === "string" ? item["text"] : undefined;
           }

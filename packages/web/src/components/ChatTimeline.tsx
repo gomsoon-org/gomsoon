@@ -45,7 +45,7 @@ import { ComposerAttachments } from "./attachments/ComposerAttachments";
 import { readyToSend } from "./attachments/summary";
 import { frontKey } from "../older-messages";
 import { draftWithPrompt, lastPrompt } from "./InterruptedNotice";
-import { conversation } from "./conversation";
+import { conversation, timelineSegments } from "./conversation";
 import { TimelineMessage } from "./TimelineMessage";
 import { DockedPlanBar } from "./ToolActivity";
 import { QuestionJump } from "./QuestionJump";
@@ -220,7 +220,8 @@ export function ChatTimeline({
 
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const { replies, pending: unanswered } = useMemo(() => conversation(session.messages), [session.messages]);
+  const rows = useMemo(() => timelineSegments(session.messages), [session.messages]);
+  const { replies, pending: unanswered } = useMemo(() => conversation(rows), [rows]);
   const pendingKey = JSON.stringify([...unanswered.keys()]);
   const scrollCtrlRef = useRef<BottomScrollController | null>(null);
   if (!scrollCtrlRef.current) {
@@ -630,7 +631,7 @@ export function ChatTimeline({
         ? "Changes apply after this reply"
         : null;
 
-  const lastIndex = session.messages.findLastIndex((m) => !m.plugin);
+  const lastIndex = rows.findLastIndex((m) => !m.plugin);
   const prompt = lastPrompt(session);
   const editLastPrompt =
     session.archivedAt || prompt === null
@@ -714,9 +715,10 @@ export function ChatTimeline({
               )}
             </div>
           ) : (
-            session.messages.map((msg, index) => (
+            rows.map((msg, index) => (
               <TimelineMessage
-                key={msg.id}
+                key={msg.segmentKey ?? msg.id}
+                sourceId={msg.sourceId}
                 msg={msg}
                 sessionId={session.sessionId}
                 cwd={session.cwd}
