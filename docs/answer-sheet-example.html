@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Release preferences</title>
+  <style>
+    body { font: 1rem/1.5 system-ui; max-width: 38rem; margin: 2rem auto; padding: 0 1rem; }
+    button, textarea { padding: .65rem; font: inherit; }
+    button { cursor: pointer; }
+    button[aria-pressed=true] { background: #1245af; color: white; }
+    label, textarea, .desc { display: block; }
+    label { margin-top: 1rem; }
+    textarea { box-sizing: border-box; width: 100%; margin-bottom: 1rem; }
+    .desc { font-size: .875rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Release preferences</h1>
+  <section class="q" id="q-Q1">
+    <h2><span class="id">Q1</span> When should we release?</h2>
+    <div class="body"><p>Choose a day or suggest another time below.</p></div>
+    <div class="options">
+      <button class="option" data-q="Q1" data-key="A" aria-pressed="false">
+        <span class="key">A</span> <span class="label">Monday</span>
+        <span class="desc">Start of the week</span>
+      </button>
+      <button class="option" data-q="Q1" data-key="B" aria-pressed="false">
+        <span class="key">B</span> <span class="label">Wednesday</span>
+        <span class="desc">Midweek</span>
+      </button>
+    </div>
+    <label for="memo-Q1">Note</label>
+    <textarea class="memo" id="memo-Q1" data-q="Q1"></textarea>
+  </section>
+  <section class="q" id="q-Q2">
+    <h2><span class="id">Q2</span> Who should review the release?</h2>
+    <div class="body"></div>
+    <label for="memo-Q2">Answer</label>
+    <textarea class="memo" id="memo-Q2" data-q="Q2"></textarea>
+  </section>
+</main>
+<label for="answers">Answers to paste into chat</label>
+<textarea id="answers" readonly rows="4"></textarea>
+<button id="copy">Copy answers</button>
+<span role="status"></span>
+<script type="application/json" id="sheet-data">
+[
+  {"id":"Q1","hasOptions":true,"screens":[]},
+  {"id":"Q2","hasOptions":false,"screens":[]}
+]
+</script>
+<script>
+  const preview = document.getElementById("answers");
+  const statusLine = document.querySelector("[role=status]");
+  const buttons = document.querySelectorAll(".option");
+  function refresh() {
+    const key = document.querySelector('[aria-pressed="true"]')?.dataset.key;
+    const note = document.getElementById("memo-Q1").value.trim();
+    const review = document.getElementById("memo-Q2").value.trim();
+    preview.value = "Q1: " + [key, note].filter(Boolean).join(" - ") + "\nQ2: " + review;
+    statusLine.textContent = "";
+  }
+  for (const button of buttons) {
+    button.onclick = () => {
+      const select = button.getAttribute("aria-pressed") !== "true";
+      for (const b of buttons) b.setAttribute("aria-pressed", String(select && b === button));
+      refresh();
+    };
+  }
+  document.addEventListener("input", refresh);
+  document.getElementById("copy").onclick = async () => {
+    preview.focus();
+    preview.select();
+    try {
+      await navigator.clipboard.writeText(preview.value);
+      statusLine.textContent = "Copied";
+    } catch {
+      statusLine.textContent = "Use Copy on the selected text.";
+    }
+  };
+  refresh();
+</script>
+</body>
+</html>

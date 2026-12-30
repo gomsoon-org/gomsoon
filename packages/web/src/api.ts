@@ -1428,6 +1428,11 @@ export function searchMessages(query:string,order:import("@gomsoon/protocol").Se
   });
 }
 
+const replyVersions = new WeakMap<Blob,string>();
+export function replyVersion(file: Blob) {
+  return replyVersions.get(file);
+}
+
 /** A reply document is fetched on demand, never embedded in the chat snapshot. */
 export async function fetchReplyFile(sessionId: string, messageId: string, path: string, signal: AbortSignal) {
   const host = getActiveRemoteHost()?.deviceId;
@@ -1436,7 +1441,7 @@ export async function fetchReplyFile(sessionId: string, messageId: string, path:
   let offset = 0;
   for (;;) {
     signal.throwIfAborted();
-    if (!host || host !== getActiveRemoteHost()?.deviceId) throw new Error("Host disconnected");
+    if (host !== getActiveRemoteHost()?.deviceId) throw new Error("Host disconnected");
     const chunk = await requestJson<{data: string; mime: string; size: number; version: string}>(
       `/api/chat/sessions/${encodeURIComponent(sessionId)}/reply-file`,
       { method: "POST", body: JSON.stringify({ messageId, path, offset }) },
@@ -1447,7 +1452,11 @@ export async function fetchReplyFile(sessionId: string, messageId: string, path:
     const bytes = Uint8Array.from(atob(chunk.data), c => c.charCodeAt(0));
     parts.push(bytes);
     offset += bytes.length;
-    if (offset === chunk.size) return new Blob(parts, { type: chunk.mime });
+    if (offset === chunk.size) {
+      const file = new Blob(parts, { type: chunk.mime });
+      replyVersions.set(file, chunk.version);
+      return file;
+    }
     if (!bytes.length || offset > chunk.size) throw new Error("Incomplete document");
   }
 }

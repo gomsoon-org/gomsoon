@@ -2,6 +2,7 @@ import { composerKey, type SendKey } from "../lib/follow-ups";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { ChatSessionProvider, PromptSuggestion } from "@gomsoon/protocol";
 import { isNativeMobileRuntime, promptSuggestions, type SuggestionTarget } from "../api";
+import { normalizeSheet } from "../lib/sheet-draft";
 import { activeToken, chooseItem, draftText, editDraft, type PromptDraft } from "./prompt-choices";
 
 const SIZES_ITSELF = typeof CSS !== "undefined" && !!CSS.supports?.("field-sizing", "content");
@@ -142,7 +143,13 @@ export function PromptInput({ sessionId, suggestionTarget, wsConnected = true, p
         onChange(editDraft(draft, e.target.value, e.target.selectionStart));
       }}
       onClick={e => setCaret(e.currentTarget.selectionStart)}
-      onBlur={event => { if (!menu.current?.contains(event.relatedTarget)) setCaret(null); }}
+      onBlur={event => {
+        if (!menu.current?.contains(event.relatedTarget)) {
+          setCaret(null);
+          const normalized = normalizeSheet(draft);
+          if (normalized !== draft) onChange(normalized);
+        }
+      }}
       onPaste={e => {
         const files = Array.from(e.clipboardData.files);
         if (!files.length) return;

@@ -1,3 +1,5 @@
+import { SheetContext } from "./ReplyFiles";
+import { normalizeSheet } from "../lib/sheet-draft";
 import { draftText, type PromptDraft, renderPrompt } from "./prompt-choices";
 import { ContextMeter, ContextRing } from "./ContextMeter";
 import { PromptInput } from "./PromptInput";
@@ -517,7 +519,7 @@ export function ChatTimeline({
     if (Object.keys(change).length > 0) void handleChangeSettings(change);
   }, [held, outdated, session.provider, isRunning, waitingForQuota, setHeld, handleChangeSettings]);
 
-  const outgoingPrompt = renderPrompt(draft, provider);
+  const outgoingPrompt = renderPrompt(normalizeSheet(draft), provider);
   const picked = pickedModel(provider, models, choice);
   const hasMessage = outgoingPrompt.trim() !== "" || attachments.length > 0;
   const writingFollowUp = phone && busy && hasMessage;
@@ -569,7 +571,12 @@ export function ChatTimeline({
         behavior,
       );
       const follow = scrollCtrl.onTurnSubmitStart(turn);
-      await onSendTurn(turn);
+      try {
+        await onSendTurn(turn);
+      } catch {
+        // The parent displays sendError. Leave draft bindings and uploads intact for retry.
+        return;
+      }
       // A follow-up to a running reply carries no choice, which therefore stays held.
       if (turn.mode !== undefined) {
         const newer = heldChoices.get(session.sessionId) ?? null;
@@ -701,6 +708,8 @@ export function ChatTimeline({
         onScroll={handleScroll}
         aria-label="Conversation timeline"
       >
+        <SheetContext.Provider value={session.archivedAt || loading || rewinding || submitting ? null :
+          { sessionId: session.sessionId, draft, onDraftChange }}>
         <div className="ws-timeline">
           {session.hasOlderMessages ? (
             <OlderMessages front={front} paused={loading} onLoad={loadOlder} />
@@ -807,6 +816,7 @@ export function ChatTimeline({
             </div>
           )}
         </div>
+        </SheetContext.Provider>
       </div>
 
       {showJumpBottom && session.messages.length > 0 && (

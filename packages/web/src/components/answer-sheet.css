@@ -1,0 +1,134 @@
+.answer-sheet, .answer-question, .answer-screen, .answer-cell, .answer-current {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  white-space: normal;
+  font-weight: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.answer-sheet {
+  margin: 12px 0;
+  color: var(--gm-ink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.answer-question {
+  padding: clamp(12px, 2vw, 20px);
+  border-radius: 12px;
+  border: 1px solid var(--gm-border-strong);
+  background: var(--gm-surface);
+}
+
+.answer-line, .answer-option, .answer-viewer header, .answer-viewer footer {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.answer-line { flex-wrap: wrap; }
+.answer-line strong, .answer-viewer header strong { margin-right: auto; }
+.answer-line small { color: var(--gm-muted); font-size: 12px; }
+.answer-line .answer-status { color: var(--gm-accent-ink); }
+.answer-option > :first-child { min-width: 44px; text-align: center; }
+
+.answer-text {
+  display: block;
+  white-space: pre-wrap;
+  color: var(--gm-ink-soft);
+}
+
+.answer-screen {
+  padding-top: 12px;
+  border-top: 1px solid var(--gm-border-strong);
+}
+
+.answer-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(64px, 1fr);
+  overflow-x: auto;
+  gap: 8px;
+  padding: 4px;
+  margin: -4px;
+}
+
+.answer-cell {
+  grid-template-rows: 1fr auto;
+  gap: 6px;
+  text-align: center;
+}
+
+.answer-current { max-width: 320px; }
+
+.answer-sheet button, .answer-viewer button, .answer-sheet textarea {
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 7px;
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+  min-height: 38px;
+  min-width: 0;
+  padding: 6px 10px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+.answer-sheet textarea {
+  background: var(--gm-surface-deep);
+  font-weight: normal;
+  resize: vertical;
+  cursor: text;
+}
+
+.answer-sheet button:hover, .answer-viewer button:hover { border-color: var(--gm-muted); }
+
+.answer-sheet button[aria-pressed=true], .answer-viewer button[aria-pressed=true] {
+  background: var(--gm-accent-soft);
+  border-color: var(--gm-accent);
+  color: var(--gm-accent-ink);
+}
+
+.answer-sheet .answer-thumbnail {
+  background: var(--gm-surface-deep);
+  cursor: zoom-in;
+  padding: 0;
+  overflow: hidden;
+}
+
+.answer-thumbnail img {
+  display: block;
+  width: 100%;
+  max-height: 265px;
+  object-fit: contain;
+}
+
+.answer-viewer[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+  border: 0;
+  color: var(--gm-ink);
+  background: var(--gm-surface-deep);
+  gap: 10px;
+  overscroll-behavior: contain;
+}
+
+.answer-viewer header strong { overflow-wrap: anywhere; }
+.answer-viewer button { min-width: 44px; flex-shrink: 0; }
+.answer-viewer footer { overflow-x: auto; padding: 4px; }
+.answer-viewer footer button { flex: 1 0 auto; }
+.answer-photo { overflow: auto; cursor: zoom-in; overscroll-behavior: contain; }
+.answer-photo img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.answer-photo img.enlarged { width: auto; min-width: 150%; height: auto; cursor: zoom-out; }
+
+@media (pointer: coarse) {
+  .answer-sheet button, .answer-viewer button { min-height: 44px; }
+  .answer-sheet textarea { font-size: 16px; }
+}

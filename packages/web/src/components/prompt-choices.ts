@@ -1,3 +1,4 @@
+import type { Entry } from "../lib/sheet-draft";
 import type { ChatSessionProvider, PromptSuggestion } from "@gomsoon/protocol";
 
 export function activeToken(text: string, caret: number) {
@@ -11,10 +12,22 @@ export function activeToken(text: string, caret: number) {
 
 /** Only explicit skill picks use Codex syntax. Identical paths and pasted text stay literal. */
 type SkillPick = { start: number; name: string };
-export type PromptDraft = string | { text: string; skills: SkillPick[] };
+export type PromptDraft = string | { text: string; skills: SkillPick[]; entries?: Entry[] };
 
 export function draftText(draft: PromptDraft) {
   return typeof draft === "string" ? draft : draft.text;
+}
+
+function moveEntries(entries: Entry[], text: string, from: number, oldEnd: number, delta: number) {
+  const next: Entry[] = [];
+  for (const e of entries) {
+    if (e.sent || e.end < from || (e.end === from && (oldEnd !== from || text[from] === "\n"))) next.push(e);
+    else if (e.start >= oldEnd) next.push({ ...e, start:e.start+delta, end:e.end+delta });
+    else if (from >= e.start + e.id.length + 1 && oldEnd <= e.end)
+      next.push({ ...e, end:e.end+delta });
+    // An edit across a label or several answers detaches the surviving free text.
+  }
+  return next;
 }
 
 export function editDraft(draft: PromptDraft, text: string, caret: number): PromptDraft {
@@ -32,6 +45,10 @@ export function editDraft(draft: PromptDraft, text: string, caret: number): Prom
     const end = pick.start + 1 + pick.name.length;
     if (end <= prefix) skills.push(pick);
     else if (sameSuffix && pick.start >= oldEnd) skills.push({ ...pick, start: pick.start + delta });
+  }
+  if (draft.entries) {
+    const entries = moveEntries(draft.entries, text, prefix, sameSuffix ? oldEnd : draft.text.length, delta);
+    if (entries.length) return { text, skills, entries };
   }
   return skills.length ? { text, skills } : text;
 }
@@ -67,5 +84,5 @@ export function chooseItem(draft: PromptDraft, caret: number, item: PromptSugges
   const skills = typeof next === "string" ? [] : next.skills.filter(s => s.start !== token.start);
   skills.push({ start: token.start, name });
   skills.sort((a, b) => a.start - b.start);
-  return { draft: { text: value, skills }, caret: position };
+  return { draft: { ...(typeof next === "string" ? {} : next), text: value, skills }, caret: position };
 }
