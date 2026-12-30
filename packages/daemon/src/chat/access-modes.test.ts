@@ -195,6 +195,19 @@ const ELICITATION_ONLY = {
 };
 
 describe("Codex access modes", () => {
+  it("resumes the same Codex thread without downloading its potentially oversized history", async () => {
+    const { runtime, turn } = await setup();
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex" });
+    const started = await turn(runtime, sessionId, { mode: "auto" });
+    expect(started.thread.params).not.toHaveProperty("excludeTurns");
+    const resumed = await turn(runtime, sessionId, { mode: "auto" });
+    expect(resumed.thread).toMatchObject({
+      method: "thread/resume",
+      params: { threadId: "codex-thread-1", excludeTurns: true },
+    });
+    expect(runtime.peekSession(sessionId)).toMatchObject({ status: "idle", error: null });
+  });
+
   it("opens the network and the whole disk in full access only, and closes them on the next turn", async () => {
     const { runtime, turn } = await setup();
     const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "codex", mode: "auto" });

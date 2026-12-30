@@ -6227,6 +6227,8 @@ export class ChatRuntimeManager {
       let threadRes: unknown;
       if (!execOpts.skipNativeResume && state.nativeId) {
         threadRes = await sendRpc("thread/resume", {
+          // We already have the transcript. Replaying media here can exceed the stdout line limit.
+          excludeTurns: true,
           threadId: state.nativeId,
           cwd: state.cwd,
           ...(input.model ? { model: input.model } : {}),
