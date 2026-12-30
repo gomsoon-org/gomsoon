@@ -563,7 +563,12 @@ export function ChatTimeline({
         behavior,
       );
       const follow = scrollCtrl.onTurnSubmitStart(turn);
-      await onSendTurn(turn);
+      try {
+        await onSendTurn(turn);
+      } catch {
+        // The parent displays sendError. Leave draft bindings and uploads intact for retry.
+        return;
+      }
       // A follow-up to a running reply carries no choice, which therefore stays held.
       if (turn.mode !== undefined) {
         const newer = heldChoices.get(session.sessionId) ?? null;
