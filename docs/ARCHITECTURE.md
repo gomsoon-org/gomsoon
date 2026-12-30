@@ -42,6 +42,12 @@ The first task in each chat starts one background naming request using the chat 
 
 On upgrade the daemon processes legacy prompt previews one at a time using the stored provider and account. It skips archived chats, imports, scheduled runs and titles that differ from the old preview. The local `.chat-title-migration-v1` file records attempted session IDs and completion. A failed request leaves the original title intact.
 
+#### Conversation forks
+
+The daemon records the checked-out commit on new prompts and completed replies when available. The fork preview resolves a file baseline independently of the conversation boundary. Creation recomputes that baseline and rejects a changed preview. An earlier Git commit is selected by object ID, never guessed from a timestamp. A broken checkout must not become a folder copy.
+
+The new session has a fresh ID, its own attachment files and a copy of the saved messages through the selected ID. The first prompt uses the provider handoff path, with no native session, pending permissions or rewind journal from the source. The source reference also identifies duplicate requests after reconnect.
+
 #### Worktrees
 
 `src/worktrees` makes and removes git worktrees. Every git call goes through `src/git/run-git.ts`, which turns off the hooks, fsmonitor and diff tool that a repository configures; a call that reads or writes file content also turns off its filters and merge drivers, as far as the repository's own config names them; a populated submodule's config is not looked at. A git that does not exit on its own is an error, never an answer.

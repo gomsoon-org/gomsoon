@@ -234,7 +234,10 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     expect((await rpc("GET", "/api/providers/" + provider + "/models")).body).toMatchObject({
       available: true, models: provider === "pi" ? [{id:model}, {id:"local/second"}] : [{ id: model }],
     });
-    const work = await rpc("POST", "/api/workspaces", { cwd: root });
+    const project = join(root, "project");
+    await mkdir(project);
+    await writeFile(join(project,"draft"),"before");
+    const work = await rpc("POST", "/api/workspaces", { cwd: project });
     const workspaceId = (work.body as { workspace: { id: string } }).workspace.id;
     const made = await rpc("POST", "/api/chat/sessions", { workspaceId, provider, model });
     const sessionId = (made.body as { session: { sessionId: string } }).session.sessionId;
@@ -257,12 +260,31 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
       expect(done.status).toBe(["fail", "unsafe"].includes(prompt) ? "error" : prompt === "hang" ? "cancelled" : "completed");
     };
     await turn("first");
+    const state = (await rpc("GET", path)).body as { session: { messages: { id: string }[] } };
+    const messageId = state.session.messages[1]!.id;
+    const preview = (await rpc("POST", path + "/fork-preview", { messageId })).body;
+    expect(preview).toMatchObject({ kind: "copy", bytes: 6 });
+    const request = { messageId, preview, requestId: crypto.randomUUID() };
+    const fork = await rpc("POST", path + "/fork", request);
+    expect(fork.status).toBe(201);
+    const child = (fork.body as { session: { sessionId: string; cwd: string } }).session;
+    expect(child.cwd).not.toBe(project);
+    expect(await readFile(join(child.cwd,"draft"),"utf8")).toBe("before");
     client.channel.close();
     await daemon!.close();
     await start();
     client = await connectEncryptedClient(offer);
     await send({ type: "device_auth", deviceToken });
     await client.waitForMessage(m => m.type === "auth_ok");
+    await writeFile(join(project, "draft"), "later changes");
+    expect((await rpc("POST", path + "/fork-preview", request)).body).toEqual(preview);
+    expect((await rpc("POST", path + "/fork", request)).body).toMatchObject({ session: {sessionId:child.sessionId} });
+    const forkPath = "/api/chat/sessions/" + child.sessionId;
+    expect((await rpc("GET",forkPath)).body).toMatchObject({ session: { forkedFrom: { sessionId, messageId } } });
+    const resumed = await rpc("POST", forkPath + "/turns", { prompt: "continue fork" });
+    const completed = await client.waitForMessage(m => m.type === "chat_turn_finished" &&
+      m.turnId === (resumed.body as {turnId:string}).turnId);
+    expect(completed.status).toBe("completed");
     if (provider === "pi") {
       expect((await rpc("PATCH", path, { model: "local/second", reasoningEffort: "high" })).status).toBe(200);
     }

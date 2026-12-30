@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -51,7 +51,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line=
 });`, {mode:0o755});
   const create = () => ChatRuntimeManager.create({
     homeDir: join(dir,"home"), getConfig:()=>DaemonConfigSchema.parse({providers:{[provider]:{command}}}),
-    resolveWorkspace: id=>({id,cwd:dir,name:"test",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}),
+    resolveWorkspace: id=>({id,cwd:id==="new-ws"?join(dir,"forked"):dir,name:"test",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}),
   });
   const runtime = await create();
   const {sessionId:id}=await runtime.createSession({provider,workspaceId:"ws"});
@@ -213,4 +213,35 @@ it("carries earlier messages into a replacement first Codex turn after a gap", a
     const turns=JSON.parse(await readFile(join(dir,"turns"),"utf8"));
     expect(turns.at(-1).items[0].content[0].text).toContain("earlier request");
   } finally {await runtime.dispose();await rm(dir,{recursive:true,force:true});}
+});
+
+it("forks only through the selected message, resumes independently and deduplicates retries", async () => {
+  const {dir,runtime,id,create}=await setup("claude");
+  let chat=runtime;
+  try {
+    for (const prompt of ["keep this context","omit this context"]) {
+      await chat.sendTurn(id,{prompt});
+      await chat.waitForIdle(id);
+    }
+    const source=chat.peekSession(id)!;
+    const messageId=source.messages[1]!.id;
+    const request={messageId,requestId:crypto.randomUUID(),preview:await chat.previewFork(id,messageId)};
+    const make=vi.fn(async () => { await mkdir(join(dir,"forked")); return "new-ws"; });
+    const [fork,retry]=await Promise.all([chat.fork(id,request,make),chat.fork(id,request,make)]);
+    expect(make).toHaveBeenCalledTimes(1);
+    expect(retry.sessionId).toBe(fork.sessionId);
+    expect(fork.messages.map(m=>m.id)).toEqual(source.messages.slice(0,2).map(m=>m.id));
+    expect(fork.messages[0]?.rewind).toBeUndefined();
+    expect(fork.nativeId).toBeNull();
+    expect(chat.peekSession(id)).toEqual(source);
+    await chat.dispose();
+    chat=await create();
+    expect((await chat.fork(id,request,make)).sessionId).toBe(fork.sessionId);
+    await writeFile(join(dir,"calls"),"");
+    await chat.sendTurn(fork.sessionId,{prompt:"continue"});
+    await chat.waitForIdle(fork.sessionId);
+    const log=await readFile(join(dir,"forked","calls"),"utf8");
+    expect(log).toContain("keep this context");
+    expect(log).not.toContain("omit this context");
+  } finally { await chat.dispose(); await rm(dir,{recursive:true,force:true}); }
 });

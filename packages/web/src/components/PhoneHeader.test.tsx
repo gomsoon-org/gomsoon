@@ -40,6 +40,15 @@ it("names the chat and its place, and opens the diff", () => {
   expect(onView).toHaveBeenCalledWith("diff");
 });
 
+it("marks a forked chat by its name", () => {
+  render();
+  expect(host.querySelector("h1 .gm-fork-icon")).toBeNull();
+  render({ forked: true });
+  expect(host.querySelector("h1 .gm-fork-icon")).not.toBeNull();
+  render({ forked: true, view: "terminal" });
+  expect(host.querySelector("h1 .gm-fork-icon")).toBeNull();
+});
+
 it("names the model instead of showing the diff button while a follow-up is written", () => {
   render({ hiddenNames: "Opus Medium" });
   expect(detail()).toBe("Live, Opus Medium · demo · main");

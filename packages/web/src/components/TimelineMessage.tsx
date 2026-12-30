@@ -7,6 +7,7 @@ import { providerName } from "../lib/provider-labels";
 import { AccountSwitchNotice } from "./AccountSwitchNotice";
 import { SentAttachments } from "./attachments/SentAttachments";
 import { workLabel, type conversation } from "./conversation";
+import { ForkMenu } from "./ForkMenu";
 import { InterruptedNotice } from "./InterruptedNotice";
 import { MarkdownContent } from "./MarkdownContent";
 import { MessageCopy } from "./MessageCopy";
@@ -33,6 +34,8 @@ interface TimelineMessageProps {
   pausedAt?: string;
   activityDisplay?: ActivityDisplay;
   onRewind?: (message: ChatMessage) => void;
+  /** Absent where this message cannot be forked from. */
+  onFork?: (message: ChatMessage) => void;
   onEdit?: () => void;
   notices?: Notices;
   /** Times of an earlier day also show the date, so a new day draws the messages again. */
@@ -51,7 +54,7 @@ function sameProps(before: TimelineMessageProps, after: TimelineMessageProps): b
 
 /** One message. While a reply streams, the messages before it are not drawn again. */
 export const TimelineMessage = memo(function TimelineMessage({
-  msg, sourceId, sessionId, cwd, provider, reply, unanswered, movedFrom, movedTo, isStreaming, isPaused, pausedAt, activityDisplay, onRewind, onEdit, notices,
+  msg, sourceId, sessionId, cwd, provider, reply, unanswered, movedFrom, movedTo, isStreaming, isPaused, pausedAt, activityDisplay, onRewind, onFork, onEdit, notices,
 }: TimelineMessageProps) {
   const waits = unanswered.split(",");
   const work = workLabel(msg.toolCalls, reply?.notes.length ?? 0);
@@ -136,12 +139,18 @@ export const TimelineMessage = memo(function TimelineMessage({
               </button>
             )}
             {!msg.streaming && msg.text.trim() && <MessageCopy text={msg.text} user />}
+            {onFork && <ForkMenu onFork={() => onFork(msg)} />}
           </div>
         )}
       </article>
-      {msg.role !== "user" && !msg.streaming && msg.text.trim() && (
+      {msg.role !== "user" && (onFork ? (
+        <div className="ws-reply-actions">
+          {!msg.streaming && msg.text.trim() && <MessageCopy text={msg.text} user={false} />}
+          <ForkMenu onFork={() => onFork(msg)} />
+        </div>
+      ) : !msg.streaming && msg.text.trim() && (
         <MessageCopy text={msg.text} user={false} />
-      )}
+      ))}
       {msg.interrupted && (
         <InterruptedNotice onEdit={onEdit ?? null} />
       )}

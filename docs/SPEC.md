@@ -44,6 +44,16 @@ does not relay project data through the signaling server.
 - Type `@` to insert a file path relative to the chat folder. Search skips hidden folders, links and common build outputs. It returns up to 50 matches from the first 600 directories and 20,000 entries.
 - The prompt starts at six lines when space allows. It grows upwards to 62% of the viewport, then scrolls. A message shows its action count and status. Expand it to inspect commands. Failed actions and approval requests remain visible.
 
+## Forking a chat
+
+1. On desktop or a paired phone, open **More message actions** under a completed prompt or reply and choose **Fork from here**.
+2. Check the file starting point below that message. Select **Create fork** to open a separate chat and workspace. The original can keep running. Its draft, later messages and files stay in place.
+3. Scroll up in the new chat to read the copied conversation through the selected message. The divider links to the original. Send a new message to continue independently. Earlier actions and approvals do not run again.
+
+For a Git checkout, the new branch and worktree start at the commit recorded for that message. If it is unavailable, the confirmation shows the current commit instead. Uncommitted edits and untracked files stay behind. The usual workspace include and setup rules still apply.
+
+For a folder without Git or before the first commit, the fork copies the current files, including hidden files and later edits. Check the size and sensitive contents before continuing. Git metadata, links and special files are skipped. The copy is an ordinary workspace and its folder stays on disk when archived.
+
 ## Moving chats
 
 Drag a chat by its handle to see projects and Recents, or choose **Move to…** in the chat menu. In manual order, drag within a list to reorder it or past the top or bottom of the list to show destinations. Empty projects and empty Recents accept chats. **New project** opens the folder dialog. Cancelling leaves the chat in place.
