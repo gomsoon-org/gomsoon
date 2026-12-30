@@ -4,6 +4,7 @@ import type { TeamNavigation, TeamProject } from "../team/sidebar";
 import { UsageStrip } from "../usage/Usage";
 import { arrayMove } from "@dnd-kit/sortable";
 import {
+  ChatTitleSchema,
   RECENTS_ORDER_KEY,
   sortWorkspaceSummaries,
   type SidebarWorkspaceSort,
@@ -83,6 +84,7 @@ export const Sidebar = memo(function Sidebar({
   onAddWorkspace,
   onMoveChat,
   onNewChat,
+  onRenameChat,
   onArchiveChat,
   onDeleteChat,
   onNewChatInProject,
@@ -116,6 +118,7 @@ export const Sidebar = memo(function Sidebar({
   onAddWorkspace?: () => void;
   onNewChat?: () => void;
   onDeleteChat?: (id: string, title: string) => void;
+  onRenameChat?: RenameChat;
   onArchiveChat?: (id: string) => void;
   onNewChatInProject?: (projectId: string) => void;
   /** Where each project's folder stands in git, by project id. */
@@ -150,6 +153,11 @@ export const Sidebar = memo(function Sidebar({
     )) moveChat.cancel();
   }, [controller.catalog.workspaces, moveChat.chat]);
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
+  const [editing, setEditing] = useState<{ key: string; row: HTMLElement } | null>(null);
+  useLayoutEffect(() => {
+    // A project can collapse or a chat can leave the list during an edit.
+    if (editing && !editing.row.querySelector(".sb-rename")?.isConnected) setEditing(null);
+  });
   const [openRowMenu, setOpenRowMenu] = useState<string | null>(null);
   useBackHandler(displayMenuOpen || openRowMenu !== null, () => {
     setDisplayMenuOpen(false);
@@ -276,13 +284,30 @@ export const Sidebar = memo(function Sidebar({
       .filter(Boolean)
       .join(" ");
 
+    const indent = depth > 0 ? ({ "--sb-depth": Math.min(depth, 3) } as CSSProperties) : undefined;
+    if (editing?.key === menuKey && onRenameChat && !ws.archived) {
+      return (
+        <div className={rowClasses} style={indent}>
+          <RenameEditor key={menuKey} chat={ws} save={onRenameChat}
+            close={() => {
+              setEditing(current => current === editing ? null : current);
+              requestAnimationFrame(() => {
+                if (document.activeElement === document.body) {
+                  editing.row.querySelector<HTMLButtonElement>("[data-sidebar-chat]")?.focus();
+                }
+              });
+            }} />
+        </div>
+      );
+    }
+
     return (
       <div
         className={rowClasses}
         onContextMenu={showActions(menuKey)}
         data-menu-open={isMenuOpen ? "true" : undefined}
         // Deeper levels share one indent so that titles stay readable.
-        style={depth > 0 ? ({ "--sb-depth": Math.min(depth, 3) } as CSSProperties) : undefined}
+        style={indent}
       >
         {(canReorder || movable) && (
           <SortableDragHandle
@@ -377,6 +402,19 @@ export const Sidebar = memo(function Sidebar({
                   <span>{pinned ? "Unpin" : "Pin"}</span>
                 </span>
               </button>
+
+              {!ws.archived && onRenameChat && (
+                <button type="button" role="menuitem" className="sb-menu-item"
+                  disabled={editing !== null}
+                  title={editing ? "Finish the current rename first" : undefined}
+                  onClick={event => {
+                    const row = event.currentTarget.closest<HTMLElement>(".sb-row");
+                    setOpenRowMenu(null);
+                    if (row) setEditing({ key: menuKey, row });
+                  }}>
+                  Rename…
+                </button>
+              )}
 
               {movable && (
                 <button type="button" role="menuitem" className="sb-menu-item"
@@ -1103,3 +1141,59 @@ export const Sidebar = memo(function Sidebar({
     </aside>
   );
 });
+
+type RenameChat = (id: string, title: string) => Promise<void>;
+
+function RenameEditor({ chat, save, close }: {
+  chat: WorkspaceSummary;
+  save: RenameChat;
+  close: () => void;
+}) {
+  const [draft, setDraft] = useState(chat.name);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const title = ChatTitleSchema.safeParse(draft);
+  useLayoutEffect(() => { input.current?.focus(); input.current?.select(); }, []);
+  useBackHandler(true, () => { if (!saving) close(); });
+
+  async function submit() {
+    if (saving || !title.success) return;
+    if (title.data === chat.name) return close();
+    setSaving(true);
+    setError("");
+    try {
+      await save(chat.id, title.data);
+      close();
+    } catch {
+      setSaving(false);
+      setError("Could not rename chat. Try again.");
+      input.current?.focus();
+    }
+  }
+
+  return (
+    <div className="sb-rename" aria-busy={saving} onKeyDown={event => {
+      event.stopPropagation();
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape" && !saving) close();
+      if (event.key === "Enter" && event.target === input.current) {
+        event.preventDefault();
+        void submit();
+      }
+    }}>
+      <input ref={input} aria-label="Chat title" value={draft} readOnly={saving}
+        aria-invalid={!title.success}
+        onChange={event => { setDraft(event.target.value); setError(""); }} />
+      <button type="button" aria-label="Cancel rename" title="Cancel" disabled={saving} onClick={close}>
+        <CloseIcon />
+      </button>
+      <button type="button" aria-label="Save title" title="Save" disabled={saving || !title.success}
+        onClick={() => void submit()}>
+        <CheckIcon />
+      </button>
+      {!title.success && <span role="alert">{draft.trim() ? "Use 160 characters or fewer." : "Enter a title."}</span>}
+      {error && <span role="alert">{error}</span>}
+    </div>
+  );
+}

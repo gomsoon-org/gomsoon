@@ -1206,3 +1206,59 @@ input:focus-visible {
 .sb-drag-card span { font-size: 12px; line-height: 18px; color: #bbb; }
 body:has(.sb-aside [data-over]) .sb-drag-card { border-color: #49d7ae; }
 body:has(.sb-aside [data-over]) .sb-drag-card span { color: #90f1cd; }
+
+.sb-rename {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 5px;
+}
+
+.sb-rename input {
+  min-width: 0;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--ink-muted);
+  background: var(--bg-sidebar);
+  color: var(--ink-primary);
+  font-size: 14px;
+}
+
+.sb-rename input:focus {
+  outline: 2px solid var(--gm-blue);
+  outline-offset: -1px;
+}
+
+.sb-rename button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--ink-muted);
+  border-radius: 7px;
+  color: var(--ink-primary);
+  background: var(--bg-popover);
+  cursor: pointer;
+}
+
+.sb-rename button:last-of-type {
+  background: var(--ink-primary);
+  color: var(--bg-sidebar);
+}
+
+.sb-rename button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.sb-rename [role="alert"] {
+  grid-column: 1 / -1;
+  color: var(--status-danger-ink);
+  font-size: 13px;
+}
+
+@media (pointer: coarse) {
+  .sb-rename button { width: 44px; height: 44px; }
+  .sb-rename input { font-size: 16px; }
+}
