@@ -896,7 +896,24 @@ export const RewindChatRequestSchema = z.union([
 ]);
 export type RewindChatRequest = z.infer<typeof RewindChatRequestSchema>;
 
+const GitCommitSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+export const ForkPreviewSchema = z.object({
+  kind: z.enum(["git", "copy"]),
+  commit: GitCommitSchema.optional(),
+  fallback: z.boolean(),
+  bytes: z.number().int().nonnegative().optional(),
+  excluded: z.number().int().nonnegative().optional(),
+});
+export type ForkPreview = z.infer<typeof ForkPreviewSchema>;
+export const ForkMessageSchema = z.object({ messageId: z.string().min(1) });
+export const ForkRequestSchema = ForkMessageSchema.extend({
+  requestId: z.string().uuid(),
+  preview: ForkPreviewSchema,
+});
+export type ForkRequest = z.infer<typeof ForkRequestSchema>;
+
 export const ChatMessageSchema = z.object({
+  forkCommit: GitCommitSchema.optional(),
   /** Position in the original, untrimmed reply when this follow-up entered the turn. */
   steerAt: z.object({
     replyId: z.string().min(1),
@@ -1075,6 +1092,9 @@ export const OriginalChatFolderSchema = z.object({
 });
 
 export const ChatSessionStateSchema = z.object({
+  forkedFrom: ForkMessageSchema.extend({
+    sessionId: z.string(), title: z.string(), requestId: z.string().uuid(),
+  }).optional(),
   contextUsage: ContextUsageSchema.optional(),
   contextLimit: contextLimit.nullable().optional(),
   followUpSettings: StoredFollowUpSettingsSchema.optional(),

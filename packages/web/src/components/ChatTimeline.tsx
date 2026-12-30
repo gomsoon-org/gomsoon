@@ -1,7 +1,9 @@
 import { draftText, type PromptDraft, renderPrompt } from "./prompt-choices";
 import { ContextMeter, ContextRing } from "./ContextMeter";
 import { PromptInput } from "./PromptInput";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ForkConfirm, type OnForked } from "./ForkConfirm";
+import { ForkDivider } from "./ForkDivider";
 import type {
   ChatMessage,
   RewindChatRequest,
@@ -81,6 +83,10 @@ export interface ChatTimelineProps {
   /** Loads what a paired Mac has before the messages in the session. */
   onRewind?: (request: RewindChatRequest) => Promise<void>;
   onLoadOlder: () => Promise<void>;
+  /** Messages offer "Fork from here" only with this. */
+  onForked?: OnForked;
+  /** Opens another chat, such as the one this was forked from. */
+  onOpenChat?: (sessionId: string) => void;
 }
 
 function PermissionCard({
@@ -191,6 +197,8 @@ export function ChatTimeline({
   onRetryAccount,
   onRewind,
   onLoadOlder,
+  onForked,
+  onOpenChat,
 }: ChatTimelineProps) {
   // A change shows at once, and until the daemon answers it wins over the chat's saved settings.
   const [pending, setPending] = useState<UpdateChatSettingsRequest>({});
@@ -652,6 +660,20 @@ export function ChatTimeline({
   const askToRewind = useCallback(
     (message: ChatMessage) => setTarget({ message, revision: actionsRef.current.revision }), []);
 
+  const [forking, setForking] = useState<string | null>(null);
+  const askToFork = useCallback((message: ChatMessage) => setForking(message.id), []);
+  const canFork = Boolean(onForked) && !loading && !isDraft && !session.archivedAt;
+  // The daemon forks only what was complete: nothing from the first streaming reply on.
+  const complete = useMemo(() => {
+    const open = session.messages.findIndex((m) => m.streaming);
+    const done = open < 0 ? session.messages : session.messages.slice(0, open);
+    return new Set(done.filter((m) => m.role !== "system").map((m) => m.id));
+  }, [session.messages]);
+  const forkedFrom = session.forkedFrom;
+  const inheritedEnd = forkedFrom
+    ? rows.findLastIndex((m) => (m.sourceId ?? m.id) === forkedFrom.messageId)
+    : -1;
+
   return (
     <div
       ref={surfaceRef}
@@ -717,26 +739,46 @@ export function ChatTimeline({
             </div>
           ) : (
             rows.map((msg, index) => (
-              <TimelineMessage
-                key={msg.segmentKey ?? msg.id}
-                sourceId={msg.sourceId}
-                msg={msg}
-                sessionId={session.sessionId}
-                cwd={session.cwd}
-                provider={session.provider}
-                reply={replies.get(msg.id)}
-                unanswered={unansweredIn(replies.get(msg.id))}
-                movedFrom={moves.get(msg.id)?.from}
-                movedTo={moves.get(msg.id)?.to}
-                isStreaming={msg.streaming && !quotaPaused}
-                isPaused={Boolean(msg.streaming && quotaPaused)}
-                pausedAt={quotaWait?.startedAt}
-                activityDisplay={activityDisplay}
-                today={today}
-                onRewind={canRewind ? askToRewind : undefined}
-                onEdit={index === lastIndex && !isRunning && canEditLast ? editLast : undefined}
-                notices={switchesByMessage.get(msg.id)}
-              />
+              <Fragment key={msg.segmentKey ?? msg.id}>
+                <TimelineMessage
+                  sourceId={msg.sourceId}
+                  msg={msg}
+                  sessionId={session.sessionId}
+                  cwd={session.cwd}
+                  provider={session.provider}
+                  reply={replies.get(msg.id)}
+                  unanswered={unansweredIn(replies.get(msg.id))}
+                  movedFrom={moves.get(msg.id)?.from}
+                  movedTo={moves.get(msg.id)?.to}
+                  isStreaming={msg.streaming && !quotaPaused}
+                  isPaused={Boolean(msg.streaming && quotaPaused)}
+                  pausedAt={quotaWait?.startedAt}
+                  activityDisplay={activityDisplay}
+                  today={today}
+                  onRewind={canRewind ? askToRewind : undefined}
+                  // An earlier part of a steered reply has a `sourceId`; its last part has the menu.
+                  onFork={canFork && !msg.sourceId && complete.has(msg.id) ? askToFork : undefined}
+                  onEdit={index === lastIndex && !isRunning && canEditLast ? editLast : undefined}
+                  notices={switchesByMessage.get(msg.id)}
+                />
+                {/* Not tied to `canFork`: a reload during a long fork must not drop it. */}
+                {onForked && forking === msg.id && !msg.sourceId && !session.archivedAt && (
+                  <ForkConfirm
+                    key={msg.id}
+                    sessionId={session.sessionId}
+                    title={session.title}
+                    message={msg}
+                    onForked={onForked}
+                    onClose={() => setForking(null)}
+                  />
+                )}
+                {forkedFrom && index === inheritedEnd && (
+                  <ForkDivider
+                    title={forkedFrom.title}
+                    onOpen={onOpenChat && (() => onOpenChat(forkedFrom.sessionId))}
+                  />
+                )}
+              </Fragment>
             ))
           )}
 

@@ -28,7 +28,7 @@ import type { OutgoingTurn } from "../lib/provider-switch";
 import type { FollowUpAction } from "../lib/follow-ups";
 import type { AccountsStore } from "../accounts/accounts-store";
 import { describeHeaderAccount, retryAccount } from "../accounts/chat-account-view";
-import { BranchIcon } from "../sidebar/SidebarIcons";
+import { BranchIcon, ForkIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
 import { Divider, useChatPanels } from "./ChatPanels";
@@ -67,6 +67,8 @@ export interface WorkspaceWorkbenchProps {
   unreadable: boolean;
   onReloadChat: ReloadChat;
   onRewind: ChatTimelineProps["onRewind"];
+  onForked?: ChatTimelineProps["onForked"];
+  onOpenChat?: ChatTimelineProps["onOpenChat"];
   onLoadOlder: () => Promise<void>;
   terminals: TerminalSessionSummary[];
   subscribeTerminalEvents: (listener: (event: TerminalWsEvent) => void) => () => void;
@@ -106,6 +108,8 @@ export function WorkspaceWorkbench({
   unreadable,
   onReloadChat,
   onRewind,
+  onForked,
+  onOpenChat,
   onLoadOlder,
   terminals,
   subscribeTerminalEvents,
@@ -311,6 +315,7 @@ export function WorkspaceWorkbench({
       {phone ? <PhoneHeader
         nav={phone}
         title={session.title}
+        forked={Boolean(session.forkedFrom)}
         place={place}
         hiddenNames={mobileTab === "chat" ? hiddenNames : null}
         view={mobileTab}
@@ -344,6 +349,7 @@ export function WorkspaceWorkbench({
             </button>
           )}
           <h1 className="ws-title" title={session.title}>
+            {session.forkedFrom && <ForkIcon size={14} />}
             {session.title}
           </h1>
           {session.newWorktreeOnSend ? (
@@ -465,6 +471,8 @@ export function WorkspaceWorkbench({
                       : retryAccount(accountsStore, provider, id)
                   }
                   onRewind={onRewind}
+                  onForked={onForked}
+                  onOpenChat={onOpenChat}
                   onLoadOlder={onLoadOlder}
                 />
               </ChatErrorBoundary>

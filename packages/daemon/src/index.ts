@@ -1,3 +1,4 @@
+import { copyFolder, ForkError, forkWorkspaceId } from "./chat/fork.js";
 import { CliUpdates } from "./providers/cli-updates.js";
 import { inspectCli } from "./providers/cli-installation.js";
 import { withPi } from "./providers/pi.js";
@@ -64,6 +65,7 @@ import {
   type Actor,
   ACCOUNT_ID_PATTERN,
   AgentProfileSchema,
+  ForkRequestSchema, ForkMessageSchema,
   RewindChatRequestSchema,
   CancelTurnRequestSchema,
   CreateChatSessionRequestSchema,
@@ -1581,6 +1583,55 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         }
         if (err instanceof AttachmentError) return attachmentErrorResult(err);
         throw err;
+      }
+    }
+
+    const forkMatch = /^\/api\/chat\/sessions\/([^/]+)\/(fork-preview|fork)$/.exec(pathname);
+    if (method === "POST" && forkMatch) {
+      const id = safeDecodePathParam(forkMatch[1]!);
+      refuseSharedChat(id);
+      const body = await readBody();
+      try {
+        if (forkMatch[2] === "fork-preview") {
+          const parsed = ForkMessageSchema.safeParse(body);
+          if (!parsed.success) return { status: 400, body: { error: "invalid_fork_request" } };
+          const retry = ForkRequestSchema.safeParse(body);
+          return { status: 200, body: await chatRuntime.previewFork(id, parsed.data.messageId, retry.data) };
+        }
+        const parsed = ForkRequestSchema.safeParse(body);
+        if (!parsed.success) return { status: 400, body: { error: "invalid_fork_request" } };
+        const release = removing.beginTool(chatRuntime.peekSession(id)?.cwd ?? "");
+        try {
+          const session = await chatRuntime.fork(id, parsed.data, async (cwd, plan) => {
+            const forkId = forkWorkspaceId(id, cwd, parsed.data);
+            const prior = sessionImportService.getWorkspace(forkId);
+            if (prior) {
+              if (prior.archivedAt || !((await stat(prior.cwd)).isDirectory()) || sharing.blocks(prior.cwd)) {
+                throw new ForkError("The previous fork workspace is unavailable.");
+              }
+              return prior.id;
+            }
+            if (plan.kind === "git" && plan.commit) {
+              const made = await worktrees!.create(cwd, { branch: { kind: "new", base: plan.commit } }, forkId);
+              if (!made.created || made.workspace.worktree?.baseCommit !== plan.commit) {
+                throw new ForkError("Could not start a new worktree at the selected commit.");
+              }
+              return made.workspace.id;
+            }
+            const path = await copyFolder(cwd, homeDir, plan);
+            const made = await sessionImportService.createWorkspace({ cwd: path }, forkId);
+            if (!made.created) throw new ForkError("Could not create a separate workspace.");
+            return made.workspace.id;
+          });
+          return { status: 201, body: { session: viewSession(session) } };
+        } finally {
+          release();
+        }
+      } catch (error) {
+        if (error instanceof ChatSharedError) throw error;
+        const message = error instanceof ForkError ? error.message :
+          "Could not create the fork. Check folder access and free space, then try again.";
+        return { status: 409, body: { error: "fork_failed", message } };
       }
     }
 

@@ -219,13 +219,14 @@ export class WorktreeService {
   }
 
   /** `folder` is any folder of the repository the worktree is for. */
-  async create(folder: string, request: CreateWorktreeRequest): Promise<CreatedWorkspace> {
+  async create(folder: string, request: CreateWorktreeRequest, forkId?: string): Promise<CreatedWorkspace> {
     const source = (await mustGit(folder, ["rev-parse", "--show-toplevel"]).catch(() => {
       throw new WorktreeRequestError(400, `${folder} is not inside a git checkout`);
     })).replace(/\n$/, "");
     const release = this.countCreation(source, await commonDirOf(source));
     try {
-      return await this.createFrom(source, request.branch, release.shared);
+      if (forkId && release.shared) throw new WorktreeRequestError(409, "This project is shared");
+      return await this.createFrom(source, request.branch, release.shared, forkId);
     } finally {
       release.done();
     }
@@ -255,9 +256,9 @@ export class WorktreeService {
     source: string,
     branch: CreateWorktreeRequest["branch"],
     shared: boolean,
+    id: string = `ws-${randomUUID()}`,
   ): Promise<CreatedWorkspace> {
     const request = { branch };
-    const id = `ws-${randomUUID()}`;
     let made: CreatedWorktree;
     try {
       made = await this.make(source, id, request, shared);

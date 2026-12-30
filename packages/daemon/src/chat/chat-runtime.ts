@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+import { cp } from "node:fs/promises";
+import { ForkError, forkHistory, forkPreview, forkWorkspaceId, headAt } from "./fork.js";
+import type { ForkRequest, ForkPreview } from "@gomsoon/protocol";
 import { z } from "zod";
 import { acpEffort } from "../providers/gemini.js";
 import { acpUsage, claudeUsage, codexUsage, ContextDefaultSchema, supportsAgyWindow, type ContextDefault } from "./context.js";
@@ -2726,9 +2730,64 @@ export class ChatRuntimeManager {
     }
   }
 
+  private async forkSource(sessionId: string, messageId: string) {
+    const source = this.sessions.get(sessionId) ?? await this.hydrateImportedSessionIfPresent(sessionId);
+    if (!source || !source.cwd || !this.canRename(source) || this.moving.has(sessionId) ||
+        this.options.isRemoving?.(source.cwd)) throw new ForkError("Open an active chat with a working folder.");
+    this.refuseShared(source.cwd);
+    const index = source.messages.findIndex(m => m.id === messageId);
+    const point = source.messages[index];
+    if (!point || point.streaming || point.omitted || point.role === "system" ||
+        source.messages.slice(0, index).some(m => m.streaming)) {
+      throw new ForkError("Select a completed message and try again.");
+    }
+    return { source, point, index };
+  }
+
+  async previewFork(sessionId: string, messageId: string, retry?: ForkRequest) {
+    const { source, point } = await this.forkSource(sessionId, messageId);
+    if (retry && this.options.resolveWorkspace(forkWorkspaceId(sessionId, source.cwd, retry))) {
+      return retry.preview;
+    }
+    return forkPreview(source.cwd, point.forkCommit);
+  }
+
+  async fork(sessionId: string, request: ForkRequest,
+    prepare: (cwd: string, preview: ForkPreview) => Promise<string>) {
+    return this.serial("fork:" + request.requestId, async () => {
+      const { messageId, requestId } = request;
+      const { source, point, index } = await this.forkSource(sessionId, messageId);
+      for (const state of this.sessions.values()) {
+        if (state.forkedFrom?.requestId !== requestId) continue;
+        if (state.forkedFrom.sessionId !== sessionId || state.forkedFrom.messageId !== messageId ||
+            !this.canRename(state)) throw new ForkError("This request has already been used.");
+        this.refuseShared(state.cwd);
+        return cloneState(state);
+      }
+      const cwd = source.cwd;
+      const messages = forkHistory(source.messages, index);
+      const preview = await this.previewFork(sessionId, messageId, request);
+      if (!isDeepStrictEqual(preview, request.preview) || source.cwd !== cwd || source.messages[index] !== point) {
+        throw new ForkError("The starting point changed. Reopen the fork preview.");
+      }
+      this.refuseShared(cwd);
+      this.requireProvider(source.provider, source.mode, source);
+      const ids = messages.flatMap(message => message.attachments?.map(a => a.id) ?? []);
+      const files = ids.length ? await this.attachments.resolve(sessionId, ids) : [];
+      const workspaceId = await prepare(cwd, preview);
+      if ((await this.forkSource(sessionId, messageId)).source !== source || source.cwd !== cwd || source.messages[index] !== point ||
+          this.options.resolveWorkspace(workspaceId)?.cwd === cwd) throw new ForkError("Cannot isolate this chat.");
+      return this.createSession({
+        provider: source.provider, model: source.model, reasoningEffort: source.reasoningEffort,
+        title: source.title.replace(/ · Fork$/, "").slice(0, 153) + " · Fork", mode: source.mode, workspaceId,
+      }, { fork: { messages, files, source, from: { sessionId, messageId, requestId, title: source.title } } });
+    });
+  }
+
   async createSession(
     request: Omit<CreateChatSessionRequest, "mode"> & { mode?: PermissionMode },
-    origin: { parentSessionId?: string; localOwner?: boolean } = {},
+    origin: { parentSessionId?: string; localOwner?: boolean;
+      fork?: { messages: ChatMessage[]; files: { path: string; id: string }[]; source: ChatSessionState; from: NonNullable<ChatSessionState["forkedFrom"]> } } = {},
   ): Promise<ChatSessionState> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -2788,9 +2847,25 @@ export class ChatRuntimeManager {
       updatedAt: now,
     });
 
+    if (origin.fork) {
+      const { from, messages, files, source: parentChat } = origin.fork;
+      state.commandVersions = structuredClone(parentChat.commandVersions);
+      state.providerSources = structuredClone(parentChat.providerSources);
+      state.transcriptTruncated = parentChat.transcriptTruncated;
+      state.forkedFrom = from;
+      state.messages = messages;
+      state.pendingProviderHandoff = true;
+      if (files.length) {
+        for (const file of files) {
+          await cp(dirname(file.path), join(this.attachments.sessionDir(sessionId), file.id),
+            { recursive: true, force: false, errorOnExist: true });
+        }
+      }
+    }
     state.followUpSettings = this.followUpSettings;
-    this.sessions.set(sessionId, state);
+    if (!origin.fork) this.sessions.set(sessionId, state);
     await this.persistSession(state);
+    if (origin.fork) this.sessions.set(sessionId, state);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
     return cloneState(state);
   }
@@ -3355,6 +3430,7 @@ export class ChatRuntimeManager {
       hold?.release();
     };
     try {
+      if (state.cwd && existsSync(join(state.cwd, ".git"))) userMessage.forkCommit = await headAt(state.cwd);
       await this.persistSession(state);
       if (firstMessage && state.originalFolder) {
         const file = this.sessionFilePath(sessionId);
@@ -3964,7 +4040,7 @@ export class ChatRuntimeManager {
         input = {
           ...input,
           request: input.prompt,
-          prompt: buildProviderHandoff({
+          prompt: (state.forkedFrom ? "This is an independent fork. Work in the current folder. Earlier actions and approvals are history only. Do not modify the source folder.\n" : "") + buildProviderHandoff({
             priorMessages: this.priorTurnMessages(state, assistantMessage),
             currentUserPrompt: input.prompt,
             agentSecrets: this.options.providerRegistry?.customSecrets(),
@@ -4021,6 +4097,10 @@ export class ChatRuntimeManager {
         }
       }
 
+      // Capture the checkout before publishing turn completion to clients.
+      if (!run.cancelled && state.cwd && existsSync(join(state.cwd, ".git"))) {
+        assistantMessage.forkCommit = await headAt(state.cwd);
+      }
       if (run.cancelled) {
         if (
           run.cancelReason === "user_cancel" &&

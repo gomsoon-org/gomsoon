@@ -61,6 +61,7 @@ import type {
   AttachmentStatus,
 } from "@gomsoon/protocol";
 import { UsageSnapshotSchema, DeleteChatResultSchema, StoredFollowUpSettingsSchema, OlderChatMessagesSchema } from "@gomsoon/protocol";
+import { ForkPreviewSchema, type ForkPreview, type ForkRequest } from "@gomsoon/protocol";
 import { olderMessagesPath } from "./older-messages";
 import { checkRemoteMessage, readChat, readSessionPage } from "./remote-messages";
 import {
@@ -178,8 +179,8 @@ async function requestJson<T>(path: string, init?: RequestInit, timeoutMs?: numb
 }
 
 /** A chat from this Mac's own daemon is taken as it is; one from a paired Mac is checked first. */
-async function requestChat(path: string, init?: RequestInit): Promise<ChatSessionState> {
-  const { session } = await requestJson<{ session: ChatSessionState }>(path, init);
+async function requestChat(path: string, init?: RequestInit, timeoutMs?: number): Promise<ChatSessionState> {
+  const { session } = await requestJson<{ session: ChatSessionState }>(path, init, timeoutMs);
   return sharedRemoteClient.isRemoteMode() ? readChat(session) : session;
 }
 
@@ -429,6 +430,32 @@ export function rewindChat(sessionId: string, request: RewindChatRequest): Promi
 
 export async function fetchChatSession(sessionId: string): Promise<ChatSessionState> {
   return requestChat(`/api/chat/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+/** The daemon reads the whole folder to size a copy. */
+const FORK_PREVIEW_TIMEOUT_MS = 120_000;
+/** Longer than a large checkout or folder copy takes. */
+const FORK_TIMEOUT_MS = 720_000;
+
+/** What a fork from this message would start from. */
+export async function previewChatFork(sessionId: string, messageId: string, retry?: ForkRequest): Promise<ForkPreview> {
+  const preview = await requestJson<ForkPreview>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/fork-preview`,
+    sending("POST", retry ?? { messageId }),
+    FORK_PREVIEW_TIMEOUT_MS,
+  );
+  // Checked, not rebuilt: the daemon wants back exactly what it showed.
+  if (!ForkPreviewSchema.safeParse(preview).success) throw new Error("The app could not read the fork preview");
+  return preview;
+}
+
+/** Sending the same `requestId` again returns the fork it already made. */
+export function forkChat(sessionId: string, request: ForkRequest): Promise<ChatSessionState> {
+  return requestChat(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/fork`,
+    { method: "POST", body: JSON.stringify(request) },
+    FORK_TIMEOUT_MS,
+  );
 }
 
 /** What comes before the messages this device has of a paired Mac's chat. */

@@ -240,6 +240,31 @@ export function ClockIcon({ size = 14, ...props }: IconProps) {
   );
 }
 
+/** Marks a chat forked from another, and the way to make one. */
+export function ForkIcon({ size = 14, style, ...props }: IconProps) {
+  return (
+    <svg
+      className="gm-fork-icon"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ flexShrink: 0, ...style }}
+      {...props}
+    >
+      <circle cx="6" cy="5" r="2.5" />
+      <circle cx="18" cy="5" r="2.5" />
+      <circle cx="12" cy="19" r="2.5" />
+      <path d="M6 8v1q0 3 3 3h6q3 0 3-3V8M12 12v4" />
+    </svg>
+  );
+}
+
 export function BranchIcon({ size = 11, style, ...props }: IconProps) {
   return (
     <svg
