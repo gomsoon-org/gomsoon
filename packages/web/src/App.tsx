@@ -1,3 +1,4 @@
+import { Activity } from "./Activity";
 import { MacSelect } from "./MacComputers";
 import { onRemoteTarget, startComputers, useComputers } from "./mac-monitor";
 import { desktopMac, activeStorage, activeComputer, computers, openComputer, opening, paused, preferredComputer, selectComputer } from "./mac-hosts";
@@ -247,7 +248,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const [revealProject, setRevealProject] = useState<string | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveGroups, setArchiveGroups] = useState<ArchivedWorkspace[]>([]);
-  const [activeView, setActiveView] = useState<"workspace" | "settings" | "schedules" | "plugin">("workspace");
+  const [activeView, setActiveView] = useState<"workspace" | "settings" | "activity" | "schedules" | "plugin">("workspace");
   const [pluginScreen, setPluginScreen] = useState<ScreenRef | null>(null);
   const [schedulesRevision, setSchedulesRevision] = useState(0);
   const [pluginsRevision, setPluginsRevision] = useState(0);
@@ -1048,7 +1049,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       });
   }, [confirmingDeepLinkPair, loadStateFromHttp, pendingDeepLinkPair]);
 
-  useBackHandler(activeView === "settings" || activeView === "plugin", () => setActiveView("workspace"));
+  useBackHandler(activeView === "settings" || activeView === "activity" || activeView === "plugin", () => setActiveView("workspace"));
   useBackHandler(isMobileViewport && mobileOpen, () => setMobileOpen(false));
   useBackHandler(addWsOpen, () => { if (!adding) setAddWsOpen(false); });
   useBackHandler(dialogOpen, () => {
@@ -1080,6 +1081,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       case "settings":
         visits.visit({ view: activeView, target: settingsJumpTarget });
         break;
+      case "activity":
       case "schedules":
         visits.visit({ view: activeView });
     }
@@ -2029,6 +2031,11 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     onRestoreWorkspace: handleRestoreSession,
     onOpenWorkspaceAccountOrder:
       activeRemoteHost === null && !nativeMobile ? handleOpenWorkspaceAccountOrder : undefined,
+    onOpenActivity: () => {
+      team.leaveRoom?.();
+      setMobileOpen(false);
+      setActiveView("activity");
+    },
     onOpenSchedules: handleOpenSchedules,
     onCloseMobile: handleCloseMobile,
   });
@@ -2064,6 +2071,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       forkedChats={forkedChats}
       customOrderScopes={customOrderScopes}
       searchButton={searchButton}
+      activityActive={activeView === "activity"}
       schedulesActive={activeView === "schedules"}
       pluginScreenActive={activeView === "plugin"}
       draftActive={activeView === "workspace" && draftSession !== null}
@@ -2084,7 +2092,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const showPlugin = activeView === "plugin" && !!pluginScreen;
   const showDraft = !!draftWorkspace && !!draftSession;
   const showArchived = !!archivedAt && !!selectedLiveSession;
-  const hasWorkbench = !team.chat && !showPlugin && activeView !== "schedules" &&
+  const hasWorkbench = !team.chat && !showPlugin && activeView !== "activity" && activeView !== "schedules" &&
     (showDraft || (!showArchived && selectedWorkspace && selectedLiveSession));
 
   return (
@@ -2244,6 +2252,10 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                 onSettings={handleOpenPluginSettings}
                 onShowSidebar={desktopSidebarCollapsed ? () => setDesktopSidebarCollapsed(false) : undefined}
               />
+            ) : activeView === "activity" ? (
+              <Activity key={hostKey} connected={wsConnected} chats={chatSessionsMap}
+                onOpenChat={handleOpenRunChat} onClose={() => setActiveView("workspace")}
+                showSidebar={!isMobileViewport && desktopSidebarCollapsed ? () => setDesktopSidebarCollapsed(false) : undefined}/>
             ) : activeView === "schedules" ? (
               <SchedulesScreen
                 key={activeRemoteHost?.deviceId ?? "local"}

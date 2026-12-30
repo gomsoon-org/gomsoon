@@ -81,7 +81,7 @@ Ask one agent to have another review a diff. The result comes back to the origin
     <td width="45%" valign="middle">
       <h3>Answer from your phone</h3>
       <p>
-        Scan the QR code on your Mac to pair your Android phone. Read a diff before approving a command. You can also reply to chats, use terminals, and manage schedules and worktrees.
+        Scan the QR code on your Mac to pair your Android phone. Read a diff before approving a command. Open Activity to see which chat is using a device or browser tab. You can also reply to chats, use terminals, and manage schedules and worktrees.
       </p>
       <p>
         Your Mac and phone encrypt traffic end to end. The relay cannot read your messages. Your Mac encrypts push notifications separately. The hosted relay forwards them to Firebase Cloud Messaging. Account details, API keys, profiles, and pairing settings stay on your Mac.

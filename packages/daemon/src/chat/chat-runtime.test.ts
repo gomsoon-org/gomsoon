@@ -38,6 +38,42 @@ afterEach(async () => {
 });
 
 describe("ChatRuntimeManager", () => {
+  it("tracks two independent live tool calls and forgets them after the turn", async () => {
+    const dir = await makeTempDir("gomsoon-chat-activity-");
+    const cli = await writeFakeCli(dir,"activity.mjs",`
+import readline from "node:readline";
+import {existsSync} from "node:fs";
+readline.createInterface({input:process.stdin}).on("line", line => {
+  if (JSON.parse(line).type !== "user") return;
+  console.log(JSON.stringify({type:"assistant",message:{content:[{type:"tool_use",id:"same",name:"Bash",input:{command:"adb -s serial shell input text secret"}}]}}));
+  const tick=setInterval(()=>{
+    if (!existsSync("finish")) return;
+    clearInterval(tick);
+    console.log(JSON.stringify({type:"result",subtype:"success",is_error:false}));
+    process.exit(0);
+  },40);
+});`);
+    const runtime = await ChatRuntimeManager.create({
+      homeDir:join(dir,"home"),
+      getConfig:()=>DaemonConfigSchema.parse({providers:{claude:{command:cli}}}),
+      resolveWorkspace:id=>({id,name:"repo",cwd:dir,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}),
+    });
+    runtimes.push(runtime);
+    const ids = await Promise.all(["a","b"].map(async workspaceId=>{
+      const {sessionId}=await runtime.createSession({workspaceId,provider:"claude"});
+      await runtime.sendTurn(sessionId,{prompt:"check"});
+      return sessionId;
+    }));
+    try {
+      await vi.waitFor(()=>expect(runtime.activityGroups().map(g=>g.sessionId).sort()).toEqual([...ids].sort()),{timeout:5000});
+      expect(JSON.stringify(runtime.activityGroups())).not.toMatch(/serial|secret/);
+    } finally {
+      await writeFile(join(dir,"finish"),"");
+    }
+    await Promise.all(ids.map(id=>runtime.waitForIdle(id)));
+    expect(runtime.activityGroups()).toEqual([]);
+  },15000);
+
   it("streams Claude deltas/tool calls, captures nativeId, and resumes imported sessions with --resume", async () => {
     const dir = await makeTempDir("gomsoon-chat-claude-");
     const homeDir = join(dir, "home");

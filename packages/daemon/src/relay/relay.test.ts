@@ -1502,7 +1502,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.type === "user") {
     appendFileSync(${JSON.stringify(runLog)}, "run\\n");
-    if (JSON.stringify(msg).includes("hang")) return text("Working");
+    if (JSON.stringify(msg).includes("hang")) {
+      out({ type:"assistant", message:{ content:[{type:"tool_use",id:"screen",name:"Bash",input:{command:"adb shell input text hidden-value"}}] } });
+      return text("Working");
+    }
     out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" } } });
   } else if (msg.type === "control_response") {
     text("Answer after " + msg.response?.response?.behavior + " [notes](<" + process.cwd() + "/note.txt>)");
@@ -1724,6 +1727,13 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     // Stop: a late request for the finished turn leaves the running one alone.
     const hanging = await rpc("POST", `${chat}/turns`, { prompt: "hang" });
     const hangingTurn = (hanging.body as { turnId: string }).turnId;
+    await client.waitForMessage(m => m.type === "chat_tool_call" && m.turnId === hangingTurn);
+    const activity = await rpc("GET", "/api/activity");
+    expect(activity.body).toMatchObject({groups:expect.arrayContaining([
+      {sessionId,rows:[expect.objectContaining({target:"Android device",mode:"control"})]}
+    ])});
+    expect(JSON.stringify(activity.body)).not.toContain("hidden-value");
+    expect((await rpc("GET", chat)).status).toBe(200);
     expect((await rpc("POST", `${chat}/cancel`, { turnId })).body).toEqual({ cancelled: false });
     expect((await rpc("POST", `${chat}/cancel`, { turnId: hangingTurn })).body).toEqual({
       cancelled: true,
@@ -1779,6 +1789,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       "chat_permission_requested",
       "chat_permission_resolved",
       "chat_session_updated",
+      "chat_tool_call",
       "chat_turn_delta",
       "chat_turn_finished",
       "hello",

@@ -1927,3 +1927,16 @@ export * from "./search.js";
 export * from "./agent-catalog.js";
 export * from "./cli-updates.js";
 export { ChatFrameWriter, ChatFrameReader } from "./chat-frames.js";
+
+/** Ephemeral host activity. Tool payloads and process identifiers stay on the host. */
+export interface ActivityRow {
+  target: string;
+  action: string;
+  mode: "read" | "control" | "wait";
+  recent: boolean;
+  seconds?: number;
+}
+export interface ActivityGroup {
+  sessionId: string | null;
+  rows: ActivityRow[];
+}
