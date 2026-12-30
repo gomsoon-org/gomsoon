@@ -1,14 +1,24 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { createPortal } from "react-dom";
-import { fetchReplyFile } from "../api";
+import { AnswerSheet } from "./AnswerSheet";
+import type { PromptDraft } from "./prompt-choices";
+import { parseSheet, type Sheet } from "../lib/sheet";
+import { changeSheet, sheetValues } from "../lib/sheet-draft";
+import { getActiveRemoteHost, fetchReplyFile, replyVersion } from "../api";
 import { useBackHandler } from "../lib/back-stack";
 
-type Source = { sessionId: string; messageId: string };
+export const SheetContext = createContext<{
+  sessionId: string;
+  draft: PromptDraft;
+  onDraftChange(draft:PromptDraft):void;
+} | null>(null);
+type Source = { sessionId: string; messageId: string; remote?: string };
 const Context = createContext<Source | null>(null);
 
 export function ReplyFiles({ sessionId, messageId, children }: Source & { children: ReactNode }) {
-  const source = useMemo(() => ({sessionId, messageId}), [sessionId, messageId]);
+  const remote = getActiveRemoteHost()?.deviceId;
+  const source = useMemo(() => ({sessionId, messageId, remote}), [sessionId, messageId, remote]);
   return <Context.Provider value={source}>{children}</Context.Provider>;
 }
 
@@ -82,6 +92,9 @@ function Pdf({ file }: { file: Blob }) {
 export function ReplyFile({ source, path, label, image }: {
   source: Source; path: string; label: string; image: boolean;
 }) {
+  const binding = useContext(SheetContext);
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+
   const [open, setOpen] = useState(false);
   const [visible, setVisible] = useState(false);
   const [loaded, setLoaded] = useState<{file: Blob; url: string}>();
@@ -104,8 +117,10 @@ export function ReplyFile({ source, path, label, image }: {
     const controller = new AbortController();
     let url: string | undefined;
     setFailed(false);
-    void fetchReplyFile(source.sessionId, source.messageId, path, controller.signal).then(file => {
+    void fetchReplyFile(source.sessionId, source.messageId, path, controller.signal).then(async file => {
+      const parsed = file.type === "text/html" ? parseSheet(await file.text()) : null;
       if (controller.signal.aborted) return;
+      setSheet(parsed);
       url = URL.createObjectURL(file);
       setLoaded({ file, url });
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
@@ -113,21 +128,32 @@ export function ReplyFile({ source, path, label, image }: {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
       setLoaded(undefined);
+      setSheet(null);
     };
-  }, [active, source.sessionId, source.messageId, path, retry]);
+  }, [active, source.remote, source.sessionId, source.messageId, path, retry]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || sheet) return;
     const element = dialog.current!;
     element.showModal();
     return () => element.close();
-  }, [open]);
+  }, [open, sheet]);
+  const origin = JSON.stringify([source.remote, source.sessionId, source.messageId, path, loaded?.file && replyVersion(loaded.file)]);
+  const available = binding && binding.sessionId === source.sessionId && source.remote === getActiveRemoteHost()?.deviceId;
   return <>
     <button ref={button} type="button" className={photo ? "reply-photo" : "ws-link ws-local-link reply-link"}
-      onClick={() => { if (failed) setRetry(n => n + 1); setOpen(true); }}>
+      onClick={() => { if (failed) setRetry(n => n + 1); setOpen(!open); }}>
       {photo && loaded && !failed ? <img src={loaded.url} alt={label || name} onError={() => setFailed(true)}/> : label || name}
       {photo && failed && " · Image unavailable"}
     </button>
-    {open && createPortal(<dialog className="reply-viewer" ref={dialog} aria-label={name}
+    {!source.remote && /\.html?$/i.test(path) && (globalThis as {gomsoonDesktop?: {localLinks?: boolean}}).gomsoonDesktop?.localLinks &&
+      <button type="button" className="ws-link ws-local-link" data-local-path={path}>Open externally</button>}
+    {open && sheet && (available ?
+      <AnswerSheet sheet={sheet} values={sheetValues(binding.draft,origin)}
+        onChange={(id,value) => {
+          if (source.remote === getActiveRemoteHost()?.deviceId)
+            binding.onDraftChange(changeSheet(binding.draft,origin,sheet,id,value));
+        }} /> : <span role="status">Draft unavailable.</span>)}
+    {open && !sheet && createPortal(<dialog className="reply-viewer" ref={dialog} aria-label={name}
       onCancel={event => { event.preventDefault(); setOpen(false); }}>
       <header><button type="button" aria-label="Back to chat" onClick={() => setOpen(false)}>←</button>
         <strong>{name}</strong></header>

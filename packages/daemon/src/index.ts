@@ -1536,6 +1536,17 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     }
 
+    const fileMatch = /^\/api\/chat\/sessions\/([^/]+)\/reply-file$/.exec(pathname);
+    if (method === "POST" && fileMatch) {
+      if (options.localOwner === false) return { status: 403, body: { error: "forbidden" } };
+      const session = await chatRuntime.getSession(safeDecodePathParam(fileMatch[1]!));
+      if (session && !sharing.blocks(session.cwd)) {
+        const chunk = await readReplyFile(session, await readBody());
+        if (chunk && !sharing.blocks(session.cwd)) return { status: 200, body: chunk };
+      }
+      return { status: 404, body: { error: "file_unavailable", message: "File unavailable" } };
+    }
+
     const chatTurnMatch = /^\/api\/chat\/sessions\/([^/]+)\/turns$/.exec(pathname);
     if (method === "POST" && chatTurnMatch) {
       const sessionId = safeDecodePathParam(chatTurnMatch[1]!);
@@ -2004,17 +2015,6 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         return { status: 400, body: { error: "bad_request", message: "Invalid list position" } };
       }
       return { status: 200, body: remoteSessionPageFrom(from.data) };
-    }
-
-    // File bytes travel only through the paired device channel.
-    const fileMatch = /^\/api\/chat\/sessions\/([^/]+)\/reply-file$/.exec(pathname);
-    if (method === "POST" && fileMatch) {
-      const session = await chatRuntime.getSession(safeDecodePathParam(fileMatch[1]!));
-      if (session && !sharing.blocks(session.cwd)) {
-        const chunk = await readReplyFile(session, body);
-        if (chunk && !sharing.blocks(session.cwd)) return { status: 200, body: chunk };
-      }
-      return { status: 404, body: { error: "file_unavailable", message: "File unavailable" } };
     }
 
     const olderMatch = /^\/api\/chat\/sessions\/([^/]+)\/older-messages$/.exec(pathname);

@@ -1,7 +1,7 @@
 import { Fragment, memo } from "react";
 import type { ActivityDisplay, ChatMessage, ChatSessionProvider } from "@gomsoon/protocol";
 import type { groupSwitchesByMessage } from "../accounts/chat-account-view";
-import { getActiveRemoteHost } from "../api";
+
 import { formatMessageTimestamp } from "../lib/format-timestamp";
 import { providerName } from "../lib/provider-labels";
 import { AccountSwitchNotice } from "./AccountSwitchNotice";
@@ -120,7 +120,7 @@ export const TimelineMessage = memo(function TimelineMessage({
           <SentAttachments sessionId={sessionId} attachments={msg.attachments} />
         ) : null}
 
-        {msg.role === "assistant" && getActiveRemoteHost() ? (
+        {msg.role === "assistant" ? (
           <ReplyFiles sessionId={sessionId} messageId={sourceId ?? msg.id}>{content}</ReplyFiles>
         ) : content}
         {msg.role === "user" && (

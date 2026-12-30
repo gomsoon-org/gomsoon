@@ -10,10 +10,11 @@ function renderLinkToken(
   inCode = false,
 ) {
   if (tok.kind === "local") {
-    if (source && localLinks) {
+    const desktop = (globalThis as { gomsoonDesktop?: { localLinks?: boolean } }).gomsoonDesktop?.localLinks;
+    if (source && localLinks && (!desktop || source.remote || /\.html?$/i.test(tok.path))) {
       return (
         <ReplyFile
-          key={JSON.stringify([source.sessionId, source.messageId, tok.path, idx])}
+          key={JSON.stringify([source.remote, source.sessionId, source.messageId, tok.path, idx])}
           source={source}
           path={tok.path}
           label={tok.label}
@@ -21,7 +22,7 @@ function renderLinkToken(
         />
       );
     }
-    if (localLinks && (globalThis as { gomsoonDesktop?: { localLinks?: boolean } }).gomsoonDesktop?.localLinks) {
+    if (localLinks && desktop) {
       return (
         <button key={idx} type="button" className="ws-link ws-local-link" title={tok.path} data-local-path={tok.path}>
           {tok.label}

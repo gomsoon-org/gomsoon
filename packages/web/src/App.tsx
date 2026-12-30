@@ -2302,9 +2302,9 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                 catalogs={providerCatalogs}
                 draft={draftsBySession[selectedLiveSession.sessionId] ?? ""}
                 onDraftChange={(val) =>
-                  setDraftsBySession((prev) => ({
+                  setDraftsState(prev => prev.hostKey !== draftsState.hostKey ? prev : ({
                     ...prev,
-                    [selectedLiveSession.sessionId]: val,
+                    drafts: { ...prev.drafts, [selectedLiveSession.sessionId]: val },
                   }))
                 }
                 sessionLoading={sessionLoading}
