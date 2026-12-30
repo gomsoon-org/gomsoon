@@ -41,7 +41,16 @@ export function journal(state: ChatSessionState): Journal | undefined {
 
 export function restoreJournal(state: ChatSessionState, raw: unknown) {
   const parsed = journalSchema.safeParse(raw);
-  if (parsed.success) journals.set(state, parsed.data);
+  if (parsed.success) {
+    const j = parsed.data;
+    // Old Codex boundaries already contain the native id of the target turn.
+    if (j.provider === "codex") {
+      for (const a of [...j.anchors, ...(j.undo?.anchors ?? [])]) {
+        a.messageId = a.messageId.replace(/^boundary:/, "");
+      }
+    }
+    journals.set(state, j);
+  }
   refreshControls(state);
 }
 
@@ -66,7 +75,7 @@ export function recordAnchor(state: ChatSessionState, anchor: Anchor) {
   const previous = state.messages.slice(0, index).findLast(m => m.role === "user");
   // A cut after a gap (interrupted turn, provider/account switch, or imported transcript)
   // requires a proven boundary, while earlier anchors in the same journal remain valid.
-  if (previous && anchors.at(-1)?.messageId !== previous.id && anchors.at(-1)?.messageId !== "boundary:" + previous.id) {
+  if (state.provider === "claude" && previous && anchors.at(-1)?.messageId !== previous.id && anchors.at(-1)?.messageId !== "boundary:" + previous.id) {
     // Keep the new end marker for the next prompt, but don't offer this uncertain cut.
     anchors.push({ ...anchor, messageId: "boundary:" + anchor.messageId });
   } else {
@@ -79,7 +88,8 @@ export function recordAnchor(state: ChatSessionState, anchor: Anchor) {
   refreshControls(state);
 }
 
-async function forkCodex(launch: Launch, session: ChatSessionState, lastTurnId: string) {
+async function withCodex<T>(launch: Launch, session: ChatSessionState,
+  work: (client: NdjsonProcessClient, signal: AbortSignal) => Promise<T>): Promise<T> {
   const { prefixArgs, binaryPath, env } = launch;
   if (prefixArgs.includes("exec")) throw new Error("Codex app-server required");
   const client = new NdjsonProcessClient({
@@ -92,22 +102,145 @@ async function forkCodex(launch: Launch, session: ChatSessionState, lastTurnId: 
       clientInfo: { name: "gomsoon", version: "0.1.0" }, capabilities: { experimentalApi: true },
     }, { signal });
     client.notify("initialized", {});
-    const result = await client.request("thread/fork", {
-      threadId: session.nativeId, lastTurnId, cwd: session.cwd, excludeTurns: true,
-      sandbox: "read-only", approvalPolicy: "never", model: session.model,
-    }, { signal });
-    const id = z.object({ thread: z.object({ id: z.string() }) }).parse(result).thread.id;
-    if (!isValidNativeSessionId(id) || id === session.nativeId) throw new Error("Invalid fork");
-    // Older servers may silently ignore lastTurnId and return the entire conversation.
-    const page = await client.request("thread/turns/list", {
-      threadId: id, sortDirection: "desc", limit: 1, itemsView: "notLoaded",
-    }, { signal });
-    z.object({ data: z.tuple([z.object({ id: z.literal(lastTurnId) })]) }).parse(page);
-    return id;
+    return await work(client, signal);
   } finally {
     cleanup();
     await client.close();
   }
+}
+
+const turnPage = z.object({
+  data: z.array(z.object({
+    id: z.string().min(1), status: z.string().optional(),
+    startedAt: z.number().nullish(), items: z.array(z.unknown()).optional(),
+  })),
+  nextCursor: z.string().nullish(),
+});
+
+async function* codexTurns(client: NdjsonProcessClient, signal: AbortSignal, threadId: string, itemsView: "summary" | "notLoaded") {
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  do {
+    const page = turnPage.parse(await client.request("thread/turns/list", {
+      threadId, cursor, sortDirection: "asc", limit: 100, itemsView,
+    }, { signal }));
+    yield* page.data;
+    cursor = page.nextCursor ?? undefined;
+    if (cursor && seen.has(cursor)) throw new Error("Repeated Codex cursor");
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+}
+
+const userItem = z.object({
+  type: z.literal("userMessage"), clientId: z.string().nullish(),
+  content: z.array(z.object({ type: z.string(), text: z.string().optional() })),
+});
+
+// Older app-server histories have no client message ID. Allow for startup time.
+const MAX_START_DELAY_MS = 60_000;
+
+function originalPrompt(raw: string) {
+  let text = raw.replace(/^Continue fulfilling the previous user request seamlessly[^\n]*\n\nOriginal request:\n/, "");
+  if (text.startsWith("[Account Handoff Context]")) {
+    text = text.split("## Current User Request\n").at(-1)!.split(/\n\n## (Partial Assistant Output|Tool Calls|Instructions)/)[0]!;
+  }
+  if (text.startsWith("[Conversation so far]")) text = text.split("## Current user request\n").at(-1)!;
+  return text.replace(/(?:^|\n\n)Attached files \(saved on this computer\):(?:\n- [^\n]+)+$/, "");
+}
+
+// Only the first input of a turn is a native cut. Later steers share that turn.
+export async function recoverCodexAnchors(launch: Launch, state: ChatSessionState, stillCurrent: () => boolean) {
+  const threadId = state.nativeId!;
+  const revision = state.revision;
+  const users = state.messages.filter(m => m.role === "user");
+  const known = journal(state);
+  const anchors = new Map(known?.anchors.map(a => [a.messageId, a]));
+  const byId = new Map(users.map(m => [m.id, m]));
+  const byText = new Map<string, ChatMessage[]>();
+  for (const m of users) {
+    const group = byText.get(m.text) ?? [];
+    group.push(m);
+    byText.set(m.text, group);
+  }
+  const recovered = await withCodex(launch, state, async (client, signal) => {
+    const directMatches = new Map<string, Anchor>();
+    const inferred = new Map<string, Anchor | null>();
+    const occurrences = new Map<string, number>();
+    const inputs = [];
+    for await (const turn of codexTurns(client, signal, threadId, "summary")) {
+      const item = turn.items?.find(i => userItem.safeParse(i).success);
+      if (!item || turn.status === "inProgress") continue;
+      const input = userItem.parse(item);
+      const raw = input.content.filter(c => c.type === "text").map(c => c.text).join("");
+      const text = byText.has(raw) ? raw : originalPrompt(raw);
+      occurrences.set(text, (occurrences.get(text) ?? 0) + 1);
+      inputs.push({ id: turn.id, text, clientId: input.clientId, startedAt: turn.startedAt });
+    }
+    const offsets = new Map<string, number>();
+    for (const {id, text, clientId, startedAt} of inputs) {
+      const group = byText.get(text);
+      const offset = offsets.get(text) ?? 0;
+      offsets.set(text, offset + 1);
+      const direct = clientId ? byId.get(clientId) : undefined;
+      const near = (m: ChatMessage) => startedAt == null ||
+        Math.abs(Date.parse(m.timestamp) - startedAt * 1000) <= MAX_START_DELAY_MS;
+      const candidates = group && group.length === occurrences.get(text) ? group.slice(offset, offset + 1) : group;
+      const matching = group?.length === 1 && occurrences.get(text) === 1 ? group : candidates?.filter(near);
+      const message = direct ?? (matching?.length === 1 ? matching[0] : undefined);
+      if (!message || anchors.has(message.id)) continue;
+      const anchor = { messageId: message.id, start: id, end: id };
+      if (direct) {
+        // A retried request can span several native turns. Cut before its first attempt.
+        if (!directMatches.has(message.id)) directMatches.set(message.id, anchor);
+      } else {
+        inferred.set(message.id, inferred.has(message.id) ? null : anchor);
+      }
+    }
+    for (const [key, match] of inferred) {
+      if (match && !directMatches.has(key)) directMatches.set(key, match);
+    }
+    return [...directMatches.values()];
+  });
+  if (!stillCurrent() || !recovered.length || state.revision !== revision || state.nativeId !== threadId || state.activeTurnId) return;
+  const used = new Set([...anchors.values()].map(a => a.start));
+  for (const a of recovered) {
+    if (!used.has(a.start)) anchors.set(a.messageId, a);
+  }
+  journals.set(state, {
+    ...known, provider: "codex", nativeId: threadId, cwd: state.cwd, account: state.nativeAccountId ?? null,
+    anchors: users.flatMap(m => anchors.get(m.id) ?? []),
+  });
+  refreshControls(state);
+  return true;
+}
+
+async function forkCodex(launch: Launch, session: ChatSessionState, beforeTurnId: string) {
+  const threadId = session.nativeId!;
+  return withCodex(launch, session, async (client, signal) => {
+    // The previous Gomsoon message may be a steer or may never have reached Codex.
+    const prefix: string[] = [];
+    let found = false;
+    for await (const turn of codexTurns(client, signal, threadId, "notLoaded")) {
+      if (turn.status === "inProgress") throw new Error("Codex is busy");
+      if (turn.id === beforeTurnId) { found = true; break; }
+      prefix.push(turn.id);
+    }
+    if (!found) throw new Error("Unknown Codex turn");
+    if (!prefix.length) return null;
+    const result = await client.request("thread/fork", {
+      threadId, beforeTurnId, cwd: session.cwd, excludeTurns: true,
+      sandbox: "read-only", approvalPolicy: "never", model: session.model,
+    }, { signal });
+    const id = z.object({ thread: z.object({ id: z.string() }) }).parse(result).thread.id;
+    if (!isValidNativeSessionId(id) || id === threadId) throw new Error("Invalid fork");
+    // Older servers may silently ignore beforeTurnId.
+    let index = 0;
+    for await (const turn of codexTurns(client, signal, id, "notLoaded")) {
+      if (turn.id !== prefix[index++]) throw new Error("Unexpected Codex fork");
+    }
+    if (index !== prefix.length) throw new Error("Incomplete Codex fork");
+    return id;
+  });
 }
 
 export async function prepareRewind(
@@ -132,7 +265,7 @@ export async function prepareRewind(
     next.messages = state.messages.slice(0, at);
     history.anchors = j.anchors.slice(0, index);
     if (j.provider === "codex") {
-      next.nativeId = history.nativeId = previous ? await forkCodex(await resolveLaunch(), state, previous.end) : null;
+      next.nativeId = history.nativeId = await forkCodex(await resolveLaunch(), state, point.start);
       history.undo = { token: randomUUID(), nativeId: j.nativeId, anchors: j.anchors, messages: state.messages.slice(at) };
     } else {
       const launch = await resolveLaunch();

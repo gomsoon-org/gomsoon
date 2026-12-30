@@ -533,6 +533,8 @@ describe("rewind controls", () => {
   const messages = [{ ...user, rewind: "conversation" as const }];
   it("offers only full, supported user prompts in idle chats", () => {
     expect(render({ messages })).toContain("Rewind to here");
+    expect(render({ messages, provider: "codex", status: "error" })).toContain("Rewind to here");
+    expect(render({ messages, provider: "claude", status: "error" })).not.toContain("Rewind to here");
     expect(render({ messages: [{ ...user, rewind: "both" }] })).toContain("Rewind to here");
     expect(render({ messages: [user] })).not.toContain("Rewind to here");
     expect(render({ messages, status: "running" })).not.toContain("Rewind to here");

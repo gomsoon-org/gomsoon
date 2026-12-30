@@ -2,7 +2,7 @@ import { z } from "zod";
 import { acpEffort } from "../providers/gemini.js";
 import { acpUsage, claudeUsage, codexUsage, ContextDefaultSchema, supportsAgyWindow, type ContextDefault } from "./context.js";
 import { legacyHandoff, nextChatTitle, transferPrefix } from "./handoff.js";
-import { applyRewind, journal, prepareRewind, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
+import { applyRewind, journal, prepareRewind, recoverCodexAnchors, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
 import { asksForReply } from "./reply-status.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -2302,11 +2302,21 @@ export class ChatRuntimeManager {
     return cloneState(state);
   }
 
+  private async rewindLaunch(state: ChatSessionState) {
+    if (!isBuiltinProvider(state.provider)) throw new ChatProviderUnavailableError(state.provider);
+    const override = state.nativeAccountId && this.accountManager
+      ? await this.accountManager.prepareLaunchOverride(state.provider, state.nativeAccountId)
+      : undefined;
+    return this.resolveBinaryForProvider(state.provider, override);
+  }
+
   async rewind(sessionId: string, request: RewindChatRequest): Promise<ChatSessionState> {
     const state = this.sessions.get(sessionId);
     if (!state || !this.sessionFilePath(sessionId)) throw new ChatSessionNotFoundError(sessionId);
     if (this.blocksTurns(sessionId)) throw new ChatSessionArchivedError(sessionId);
-    if (this.disposed || this.isBusy(sessionId) || state.status !== "idle" || state.activeTurnId || state.restartRecovery ||
+    if (this.disposed || this.isBusy(sessionId) ||
+        (state.status !== "idle" && !(state.provider === "codex" && state.status === "error")) ||
+        state.activeTurnId || state.restartRecovery ||
         state.queue?.length || state.deliveryUnknown || state.pendingSteers?.length ||
         state.pendingDirectoryChange || state.pendingProviderHandoff || state.pendingPermissions.length ||
         state.quotaWait || this.options.isRemoving?.(state.cwd)) throw new ChatTurnConflictError(sessionId);
@@ -2314,13 +2324,7 @@ export class ChatRuntimeManager {
     this.refuseShared(state.cwd);
     this.launchDirectory(state);
     const save = async () => {
-      const prepared = await prepareRewind(state, request, async () => {
-        if (!isBuiltinProvider(state.provider)) throw new ChatProviderUnavailableError(state.provider);
-        const override = state.nativeAccountId && this.accountManager
-          ? await this.accountManager.prepareLaunchOverride(state.provider, state.nativeAccountId)
-          : undefined;
-        return this.resolveBinaryForProvider(state.provider, override);
-      });
+      const prepared = await prepareRewind(state, request, () => this.rewindLaunch(state));
       prepared.next.contextUsage = undefined;
       await this.persistSession(prepared.next);
       applyRewind(state, prepared);
@@ -2585,13 +2589,48 @@ export class ChatRuntimeManager {
     return this.requestPermissionFromUser(state, run.turnId, "ask", info);
   }
 
-  async getSession(sessionId: string): Promise<ChatSessionState | null> {
-    const existing = this.sessions.get(sessionId);
-    if (existing) {
-      return this.view(existing);
+  private readonly checkedHistory = new WeakMap<ChatSessionState, string>();
+  private readonly retryHistory = new WeakSet<ChatSessionState>();
+  private readonly checkingHistory = new WeakSet<ChatSessionState>();
+
+  private async recoverRewindPoints(state: ChatSessionState): Promise<void> {
+    const { sessionId, nativeId, revision } = state;
+    if (this.disposed || state.provider !== "codex" || !isValidNativeSessionId(nativeId) ||
+        state.archivedAt || this.isBusy(sessionId) || state.activeTurnId || state.pendingProviderHandoff ||
+        state.pendingDirectoryChange || this.options.sharing?.blocks(state.cwd) ||
+        this.checkedHistory.get(state) === nativeId || this.checkingHistory.has(state)) return;
+    this.hydrate(state);
+    if (!state.messages.some(m => m.role === "user" && !m.rewind)) return;
+    this.checkingHistory.add(state);
+    try {
+      this.launchDirectory(state);
+      const launch = await this.rewindLaunch(state);
+      if (state.revision !== revision || this.disposed) return;
+      const current = () => !this.disposed && state.revision === revision &&
+        this.sessions.get(sessionId) === state && !this.isBusy(sessionId);
+      const changed = await recoverCodexAnchors(launch, state, current);
+      if (!current()) return;
+      this.checkedHistory.set(state, nativeId);
+      if (changed) {
+        this.bumpRevision(state);
+        this.emit({ type: "chat_session_updated", session: cloneState(state) });
+      }
+    } catch {
+      // Offline or older servers must not prevent opening a saved chat.
+    } finally {
+      this.checkingHistory.delete(state);
+      if (state.revision !== revision && this.sessions.get(sessionId) === state) {
+        if (this.activeTurns.has(sessionId)) this.retryHistory.add(state);
+        else void this.recoverRewindPoints(state);
+      }
     }
-    const hydrated = await this.hydrateImportedSessionIfPresent(sessionId);
-    return hydrated ? cloneState(hydrated) : null;
+  }
+
+  async getSession(sessionId: string): Promise<ChatSessionState | null> {
+    const state = this.sessions.get(sessionId) ?? await this.hydrateImportedSessionIfPresent(sessionId);
+    if (!state) return null;
+    if (!this.dormant.has(state)) void this.recoverRewindPoints(state);
+    return this.view(state);
   }
 
   private async hydrateImportedSessionIfPresent(
@@ -3419,7 +3458,7 @@ export class ChatRuntimeManager {
       }
       if (state!.queue?.length && (state!.status === "error" ||
           (run.cancelled && run.cancelReason !== "daemon_restart"))) state!.queuePaused = true;
-      if (run.anchor && !run.cancelled && state!.status === "idle") recordAnchor(state!, run.anchor);
+      if (run.anchor && (state!.provider === "codex" || (!run.cancelled && state!.status === "idle"))) recordAnchor(state!, run.anchor);
       else refreshControls(state!);
       state!.activeTurnId = null;
       state!.updatedAt = new Date().toISOString();
@@ -3437,6 +3476,7 @@ export class ChatRuntimeManager {
         this.activeTurns.delete(sessionId);
       }
       resolveRunDeferred();
+      if (this.retryHistory.delete(state!)) void this.recoverRewindPoints(state!);
       if (savedReply && !run.cancelled && !this.disposed && state!.status === "idle" && !assistantMessage.hostError) {
         // The token is already closed. Only this turn's saved reply can trigger its archive.
         if (!options.onSavedReply && !state!.queue?.length) {
@@ -3918,7 +3958,9 @@ export class ChatRuntimeManager {
       });
     }
     try {
-      if (state.pendingProviderHandoff || (input.recovery && !state.nativeId)) {
+      const rewoundToHandoff = !state.nativeId && journal(state)?.provider === "codex" &&
+        this.priorTurnMessages(state, assistantMessage).some(m => m.role === "user");
+      if (state.pendingProviderHandoff || rewoundToHandoff || (input.recovery && !state.nativeId)) {
         input = {
           ...input,
           request: input.prompt,
@@ -5480,6 +5522,8 @@ export class ChatRuntimeManager {
     input: TurnInput,
     execOpts: ProviderTurnExecutionOptions = {},
   ): Promise<void> {
+    const userMessageId = "msg-" + run.turnId.slice(5);
+    run.anchor = undefined;
     run.finalReply = undefined;
     await this.checkSpeed(state, input, execOpts);
     const { binaryPath, prefixArgs, env } = await this.resolveBinaryForProvider(
@@ -5637,7 +5681,13 @@ export class ChatRuntimeManager {
         // A form can follow the start response in the same read, before await resumes.
         pendingRpc.set(id, { reject, resolve: (result) => {
           if (method === "turn/start" && isRecord(result) && isRecord(result.turn) &&
-              typeof result.turn.id === "string") activeTurnId = result.turn.id;
+              typeof result.turn.id === "string" && result.turn.id) {
+            activeTurnId = result.turn.id;
+            commitCodexNativeId();
+            if (activeThreadId === state.nativeId && !run.compact) {
+              run.anchor = { messageId: userMessageId, start: activeTurnId, end: activeTurnId };
+            }
+          }
           resolve(result);
         } });
         writeNdjson(child, params !== undefined ? { id, method, params } : { id, method });
@@ -6139,6 +6189,7 @@ export class ChatRuntimeManager {
       await sendRpc("turn/start", {
         serviceTier: input.speed ?? "default",
         threadId: activeThreadId,
+        clientUserMessageId: userMessageId,
         input: codexInput(execOpts.promptOverride ?? input.prompt, run.attachments?.images ?? []),
         ...(input.reasoningEffort ? { effort: input.reasoningEffort } : {}),
       });
@@ -6149,9 +6200,6 @@ export class ChatRuntimeManager {
 
       await turnDone;
       commitCodexNativeId();
-      if (activeTurnId) {
-        run.anchor = { messageId: "msg-" + run.turnId.slice(5), start: activeTurnId, end: activeTurnId };
-      }
     } finally {
       finishCodexThoughts();
       endSteering();

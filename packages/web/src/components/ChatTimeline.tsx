@@ -363,7 +363,8 @@ export function ChatTimeline({
   const [rewinding, setRewinding] = useState(false);
   const [rewindError, setRewindError] = useState<string | null>(null);
   const canRewind = onRewind && !loading && !submitting && !rewinding && !session.archivedAt &&
-    session.status === "idle" && !session.activeTurnId && !session.pendingPermissions.length &&
+    (session.status === "idle" || (session.provider === "codex" && session.status === "error")) &&
+    !session.activeTurnId && !session.pendingPermissions.length &&
     !session.quotaWait && !session.restartRecovery && !session.pendingDirectoryChange &&
     !session.pendingProviderHandoff && !session.queue?.length && !session.deliveryUnknown && !session.pendingSteers?.length;
   const rewind = async (request: RewindChatRequest) => {
