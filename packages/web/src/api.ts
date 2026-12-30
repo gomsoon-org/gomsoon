@@ -1424,3 +1424,7 @@ export async function fetchReplyFile(sessionId: string, messageId: string, path:
     if (!bytes.length || offset > chunk.size) throw new Error("Incomplete document");
   }
 }
+
+export function fetchActivity() {
+  return requestJson<{groups: import("@gomsoon/protocol").ActivityGroup[]; partial: boolean}>("/api/activity", {}, 5000);
+}

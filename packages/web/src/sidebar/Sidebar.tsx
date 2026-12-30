@@ -97,6 +97,7 @@ export const Sidebar = memo(function Sidebar({
   onRestoreWorkspace,
   onOpenWorkspaceAccountOrder,
   customOrderScopes,
+  onOpenActivity, activityActive,
   onOpenSchedules,
   searchButton,
   schedulesActive,
@@ -133,6 +134,8 @@ export const Sidebar = memo(function Sidebar({
   /** Scope keys that currently have a custom per-workspace account order. */
   customOrderScopes?: ReadonlySet<string>;
   searchButton?: React.ReactNode;
+  activityActive?: boolean;
+  onOpenActivity?: () => void;
   onOpenSchedules?: () => void;
   schedulesActive?: boolean;
   /** A plugin's screen has the main area, so no chat is the current one. */
@@ -258,7 +261,7 @@ export const Sidebar = memo(function Sidebar({
     canReorder: boolean,
   ) => {
     const movable = onMoveChat && !ws.archived;
-    const selected = !teamNavigation?.selected && !schedulesActive && !pluginScreenActive && !draftActive && controller.selectedWorkspaceId === ws.id;
+    const selected = !teamNavigation?.selected && !activityActive && !schedulesActive && !pluginScreenActive && !draftActive && controller.selectedWorkspaceId === ws.id;
     const pinned = controller.isPinned(ws.id);
     const showMeta = scope === "pinned";
     const menuKey = `${scope}:${ws.id}`;
@@ -879,7 +882,7 @@ export const Sidebar = memo(function Sidebar({
         </div>
       )}
 
-      {(onNewChat || onOpenSchedules) && (
+      {(onNewChat || onOpenActivity || onOpenSchedules) && (
         <div className="sb-destinations">
           {onNewChat && (
             <button
@@ -892,6 +895,15 @@ export const Sidebar = memo(function Sidebar({
             >
               <span aria-hidden="true" style={{ fontSize: 19, width: 14 }}>＋</span>
               New chat
+            </button>
+          )}
+          {onOpenActivity && (
+            <button type="button" className="sb-destination" aria-current={activityActive ? "page" : undefined}
+              onClick={onOpenActivity}>
+              <svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M1 10h5l3-8 3 16 3-8h4" fill="none" stroke="currentColor" strokeWidth="1.6"/>
+              </svg>
+              <span>Activity</span>
             </button>
           )}
           {onOpenSchedules && (

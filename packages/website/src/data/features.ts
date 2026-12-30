@@ -28,6 +28,7 @@ export const FEATURES: Feature[] = [
     points: [
       "The connection is end-to-end encrypted. The relay in between cannot read it.",
       "Answer permission requests, read diffs and use a terminal.",
+      "Open Activity to see which chat is using a device, simulator, browser tab or Mac input. Select the chat to return to it.",
       "Schedules, worktrees and plugins work from the phone as well.",
       "Accounts, API keys and pairing stay on the Mac.",
       "Opt in to notifications on supported Android phones. Tap an alert to open its chat.",

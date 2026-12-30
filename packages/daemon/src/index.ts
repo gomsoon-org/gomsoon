@@ -1,3 +1,5 @@
+import { deviceState } from "./chat/device-state.js";
+import { externalActivity } from "./chat/activity.js";
 import { CliUpdates } from "./providers/cli-updates.js";
 import { inspectCli } from "./providers/cli-installation.js";
 import { withPi } from "./providers/pi.js";
@@ -1306,6 +1308,18 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         }
         throw err;
       }
+    }
+
+    if (method === "GET" && pathname === "/api/activity") {
+      const groups = chatRuntime.activityGroups();
+      const rows = groups.flatMap(group => group.rows);
+      const [unknown, connected] = await Promise.all([
+        externalActivity(rows).catch(() => null),
+        deviceState(rows.map(row => row.target)),
+      ]);
+      const current = chatRuntime.activityGroups(connected);
+      if (unknown?.length) current.push({sessionId:null,rows:unknown});
+      return {status:200, body:{groups:current, partial:unknown === null}};
     }
 
     if (method === "GET" && pathname === "/api/chat/sessions") {

@@ -1,3 +1,4 @@
+import { TurnActivity } from "./activity.js";
 import { z } from "zod";
 import { acpEffort } from "../providers/gemini.js";
 import { acpUsage, claudeUsage, codexUsage, ContextDefaultSchema, supportsAgyWindow, type ContextDefault } from "./context.js";
@@ -498,6 +499,7 @@ interface TurnInput {
 }
 
 interface ActiveTurnRun {
+  activity: TurnActivity;
   localOwner?: boolean;
   streamingBlock?: boolean;
   /** Provider's final answer, separate from progress retained in the visible transcript. */
@@ -1495,6 +1497,7 @@ export class ChatRuntimeManager {
   private readonly hydrating = new Map<string, Promise<ChatSessionState | null>>();
   // Check inline before mutating: awaiting a helper on the uncontended path would allow a move to start.
   private readonly moving = new Map<string, Promise<void>>();
+  private readonly activityDevices = new Map<string, number>();
   private readonly activeTurns = new Map<string, ActiveTurnRun>();
   /** What each plugin note said when it was last saved, so that a failed save is tried again. */
   private readonly savedNotes = new WeakMap<object, string>();
@@ -2208,6 +2211,15 @@ export class ChatRuntimeManager {
     // Do not reorder the sidebar when a user reads a result.
     void this.persistSession(state).catch(() => console.warn("Could not save chat read state"));
     this.emit({ type: "chat_session_updated", session: this.view(state) });
+  }
+
+  activityGroups(connected?: import("./device-state.js").DeviceState): import("@gomsoon/protocol").ActivityGroup[] {
+    return [...this.activeTurns].flatMap(([sessionId,run]) => {
+      const state = this.sessions.get(sessionId);
+      if (!state || state.archivedAt || run.cancelled || state.activeTurnId !== run.turnId || this.options.sharing?.blocks(state.cwd)) return [];
+      const rows = run.activity.rows(Date.now(),connected);
+      return rows.length ? [{sessionId,rows}] : [];
+    });
   }
 
   listSessions(): ChatSessionState[] {
@@ -3313,6 +3325,7 @@ export class ChatRuntimeManager {
     let saved!: () => void;
     if (state.contextLimit === undefined) state.contextLimit = this.contextDefaults.get(this.contextKey(state))?.limit ?? null;
     const run: ActiveTurnRun = {
+      activity: new TurnActivity(this.activityDevices),
       turnId,
       localOwner: options.localOwner,
       compact: options.compact,
@@ -3816,6 +3829,10 @@ export class ChatRuntimeManager {
         ...(toolCall.input !== undefined ? { input: toolCall.input } : {}),
         ...(toolCall.output !== undefined ? { output: toolCall.output } : {}),
       };
+    }
+    const run = this.activeTurns.get(state.sessionId);
+    if (run?.turnId === turnId) {
+      run.activity.observe(assistantMessage.toolCalls[idx === -1 ? assistantMessage.toolCalls.length - 1 : idx]!);
     }
     const rev = this.bumpRevision(state);
     this.emit({
