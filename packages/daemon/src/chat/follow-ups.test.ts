@@ -27,6 +27,7 @@ readline.createInterface({input:process.stdin}).on("line", line => {
  emit({type:"system",subtype:"init",session_id:"fixture"});
  if(text==="hold") return;
  if(text==="permission") {
+   emit({type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text:"Working"}}});
    emit({type:"control_request",request_id:"perm",request:{subtype:"can_use_tool",tool_name:"Bash",input:{command:"echo hi"}}});
    return;
  }
@@ -106,6 +107,10 @@ it("leaves a permission pending for Queue, denies it for Steer and delivers the 
   expect(chat.peekSession(id)?.pendingPermissions).toHaveLength(1);
   await chat.sendTurn(id, { prompt: "two", behavior: "steer" });
   expect(chat.peekSession(id)?.pendingPermissions).toHaveLength(0);
+  const messages = chat.peekSession(id)!.messages;
+  expect(messages.at(-2)?.steerAt).toMatchObject({
+    replyId: messages.at(-1)!.id, text: 7, tools: 0,
+  });
   expect(
     chat
       .peekSession(id)

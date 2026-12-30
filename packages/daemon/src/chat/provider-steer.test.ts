@@ -87,6 +87,7 @@ lines.on("line", (line) => {
   }
   if (msg.method === "turn/start") {
     say({ id: msg.id, result: { turn: { id: "turn-1" } } });
+    say({ method: "item/started", params: { item: { type: "agentMessage", id: "a" } } });
     return delta("Working.");
   }
   if (msg.method === "turn/interrupt") return done();
@@ -101,6 +102,13 @@ lines.on("line", (line) => {
     say({ method: "item/agentMessage/delta", params: { threadId, turnId, delta: "Reviewer only" } });
     say({ method: "turn/completed", params: { threadId, turn: { id: turnId, status } } });
     say({ id: msg.id, result: { turnId: "turn-1" } });
+  } else if (steered === "mid block") {
+    delta(" Still working.");
+    say({ method: "item/completed", params: { item: { type: "agentMessage", id: "a" } } });
+    say({ id: msg.id, result: { turnId: "turn-1" } });
+    say({ method: "item/started", params: { item: { type: "userMessage", id: "u2" } } });
+    delta("Heard.");
+    done();
   } else if (steered === "accept") {
     say({ id: msg.id, result: { turnId: "turn-1" } });
     say({ method: "item/started", params: { item: { type: "userMessage", id: "u2" } } });
@@ -385,4 +393,13 @@ describe("steering over ACP", () => {
     expect(log.some((m) => m.method === "session/cancel")).toBe(false);
     expect(t.session().status).toBe("idle");
   });
+});
+
+
+it("keeps the rest of a streaming Codex block before a steer", async () => {
+  const t = await running("codex");
+  await t.runtime.sendTurn(t.sessionId, { prompt: "mid block", behavior: "steer" });
+  await t.idle();
+  expect(t.reply()).toBe("Working. Still working.\n\nHeard.");
+  expect(t.session().messages.at(-2)?.steerAt?.text).toBe("Working. Still working.".length);
 });

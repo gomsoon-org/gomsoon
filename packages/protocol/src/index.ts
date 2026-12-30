@@ -897,6 +897,14 @@ export const RewindChatRequestSchema = z.union([
 export type RewindChatRequest = z.infer<typeof RewindChatRequestSchema>;
 
 export const ChatMessageSchema = z.object({
+  /** Position in the original, untrimmed reply when this follow-up entered the turn. */
+  steerAt: z.object({
+    replyId: z.string().min(1),
+    text: z.number().int().nonnegative(),
+    tools: z.number().int().nonnegative(),
+    lastThoughtId: z.string().optional(),
+    openBlock: z.boolean().optional(),
+  }).optional(),
   rewind: z.enum(["conversation", "both"]).optional(),
   id: z.string().min(1),
   role: z.enum(["user", "assistant", "system"]),
