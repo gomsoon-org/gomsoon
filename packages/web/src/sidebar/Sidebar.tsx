@@ -18,6 +18,7 @@ import {
   ClockIcon,
   CloseIcon,
   FolderIcon,
+  ForkIcon,
   MoreIcon,
   PinIcon,
   RefreshIcon,
@@ -89,6 +90,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteChat,
   onNewChatInProject,
   places = NO_PLACES,
+  forkedChats,
   onNewWorktreeChat,
   onNewWorktree,
   shareActions,
@@ -123,6 +125,8 @@ export const Sidebar = memo(function Sidebar({
   onNewChatInProject?: (projectId: string) => void;
   /** Where each project's folder stands in git, by project id. */
   places?: ReadonlyMap<string, GitPlace>;
+  /** Ids of the chats that were forked from another. */
+  forkedChats?: ReadonlySet<string>;
   onNewWorktreeChat?: (projectId: string) => void;
   onNewWorktree?: (projectId: string) => void;
   teamNavigation?: TeamNavigation;
@@ -330,10 +334,12 @@ export const Sidebar = memo(function Sidebar({
             onCloseMobile?.();
           }}
         >
+          {forkedChats?.has(ws.id) && <ForkIcon size={13} style={{ color: "var(--ink-muted)" }} />}
           <span className="sb-row-text">
             <span className="sb-row-title">{ws.name}</span>
             {showMeta && <span className="sb-row-meta">{projectLabel(ws.projectId)}</span>}
           </span>
+          {forkedChats?.has(ws.id) && <span className="sr-only">, forked chat</span>}
           {depth > 0 && <span className="sr-only">, started by another chat</span>}
           {!showMeta && pinned && (
             <PinIcon size={11} filled style={{ color: "var(--ink-muted)", flexShrink: 0 }} />

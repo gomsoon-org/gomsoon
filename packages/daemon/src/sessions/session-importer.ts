@@ -282,7 +282,7 @@ export class SessionImportService {
   async createWorkspace(input: {
     cwd: string;
     name?: string;
-  }): Promise<{ workspace: WorkspaceRecord; created: boolean }> {
+  }, forkId?: string): Promise<{ workspace: WorkspaceRecord; created: boolean }> {
     let dirStat;
     try {
       dirStat = await stat(input.cwd);
@@ -310,7 +310,7 @@ export class SessionImportService {
       }
       const nowIso = new Date().toISOString();
       const workspace: WorkspaceRecord = {
-        id: `ws-${randomUUID()}`,
+        id: forkId ?? `ws-${randomUUID()}`,
         name: input.name?.trim() || resolveWorkspaceName(canonicalCwd),
         cwd: canonicalCwd,
         createdAt: nowIso,

@@ -116,6 +116,7 @@ import type { TeamApprovalTarget } from "@gomsoon/protocol";
 import { teamBridge } from "./team/client";
 import { useTeam } from "./team/SharePanel";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
+import type { OnForked } from "./components/ForkConfirm";
 import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
 import { batchEvents } from "./lib/event-batch";
 import { useLatestHandlers } from "./lib/latest-handlers";
@@ -1757,6 +1758,29 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     [sidebarController, handleSelectWorkspace],
   );
 
+  const handleForked = useCallback<OnForked>(
+    async (session, stillHere) => {
+      const host = hostGenerationRef.current;
+      setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
+      // The fork has a folder of its own, whose record holds any setup that waits for approval.
+      if (activeHostKeyRef.current) {
+        const list = await fetchWorkspaces().catch(() => null);
+        if (host !== hostGenerationRef.current) return;
+        if (list) setWorkspaces(list);
+        sessionList.restart();
+      } else {
+        await loadStateFromHttp();
+      }
+      if (host === hostGenerationRef.current && stillHere()) handleOpenRunChat(session.sessionId);
+    },
+    [loadStateFromHttp, sessionList, handleOpenRunChat],
+  );
+
+  const forkedChats = useMemo(
+    () => new Set(Object.values(listed).flatMap((chat) => (chat.forkedFrom ? [chat.sessionId] : []))),
+    [listed],
+  );
+
   const opened = useRef(false);
   useEffect(() => {
     if (!desktopMac || opened.current) return;
@@ -2037,6 +2061,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
         open={id => { handleOpenRunChat(id); setMobileOpen(false); }}
         restore={handleRestoreSession} onDeleteChat={openDeletion} /> : undefined}
       places={worktrees.places}
+      forkedChats={forkedChats}
       customOrderScopes={customOrderScopes}
       searchButton={searchButton}
       schedulesActive={activeView === "schedules"}
@@ -2286,7 +2311,8 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                 catalogs={providerCatalogs} draft="" onDraftChange={() => {}} loading={sessionLoading}
                 sendError={sendError} onLoadOlder={handleLoadOlder} onFollowUp={async () => false} onSendTurn={async () => {}}
                 onCancelTurn={async () => {}} onChangeSettings={async () => {}}
-                onRetryAccount={async () => null} onRespondPermission={async () => {}} />
+                onRetryAccount={async () => null} onRespondPermission={async () => {}}
+                onOpenChat={handleOpenRunChat} />
             ) : selectedWorkspace && selectedLiveSession ? (
               <WorkspaceWorkbench
                 key={JSON.stringify([hostKey, selectedLiveSession.sessionId])}
@@ -2336,6 +2362,8 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                   }
                 }}
                 onLoadOlder={handleLoadOlder}
+                onForked={handleForked}
+                onOpenChat={handleOpenRunChat}
                 terminals={terminals}
                 subscribeTerminalEvents={subscribeTerminalEvents}
                 onSendTurn={handleSendTurn}

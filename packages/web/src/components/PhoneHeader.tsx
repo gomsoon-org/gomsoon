@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { useBackHandler } from "../lib/back-stack";
 import { ArrowLeftIcon, SearchIcon } from "../settings/icons";
-import { MenuIcon, MoreIcon } from "../sidebar/SidebarIcons";
+import { ForkIcon, MenuIcon, MoreIcon } from "../sidebar/SidebarIcons";
 import "./phone-chat.css";
 
 export type PhoneView = "chat" | "diff" | "terminal";
@@ -18,6 +18,8 @@ export interface PhoneNav {
 export interface PhoneHeaderProps {
   nav: PhoneNav;
   title: string;
+  /** The chat was forked from another. */
+  forked?: boolean;
   place: string;
   /** The model and permission, while their buttons under the message box have no room for names. */
   hiddenNames: string | null;
@@ -34,7 +36,7 @@ export interface PhoneHeaderProps {
 }
 
 export function PhoneHeader({
-  nav, title, place, hiddenNames, view, onView, diffCount, canUseTerminal, pendingCount, account, menuAlert, children,
+  nav, title, forked, place,hiddenNames, view, onView, diffCount, canUseTerminal, pendingCount, account, menuAlert, children,
 }: PhoneHeaderProps) {
   const menu = useRef<HTMLDivElement>(null);
   const menuId = `phone-menu-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
@@ -67,7 +69,7 @@ export function PhoneHeader({
         </button>
       )}
       <div className="phone-names">
-        <h1 title={heading}>{heading}</h1>
+        <h1 title={heading}>{inChat && forked && <ForkIcon size={14} />}{heading}</h1>
         <p title={detail} role={nav.connected && !waiting ? undefined : "status"}>
           <span className={`phone-dot${waiting ? " wait" : nav.connected ? "" : " off"}`} aria-hidden="true" />
           {nav.connected && !waiting && <span className="sr-only">Live, </span>}
