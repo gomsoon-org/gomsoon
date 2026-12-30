@@ -1658,6 +1658,133 @@ dialog.gm-dialog[open] {
   border-top: 1px solid var(--gm-border-strong);
 }
 
+/* Forking a chat from one of its messages: the menu, the question and the line in the fork. */
+.ws-fork-menu {
+  position: relative;
+  display: flex;
+}
+.ws-fork-more {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--gm-ink-soft);
+  cursor: pointer;
+}
+.ws-fork-more:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--gm-border);
+  color: var(--gm-ink);
+}
+.ws-fork-list {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  left: 0;
+  padding: 5px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 14px;
+  background: var(--gm-elevated);
+  box-shadow: 0 10px 32px #0006;
+}
+.ws-user-actions .ws-fork-list { left: auto; right: 0; }
+.ws-user-actions:has([aria-expanded="true"]) { opacity: 1; pointer-events: auto; }
+.ws-fork-menu .ws-fork-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  height: auto;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--gm-ink);
+  font: 14px system-ui;
+  cursor: pointer;
+}
+.ws-fork-menu .ws-fork-item:is(:hover, :focus-visible) { background: var(--gm-border-strong); }
+.ws-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: -14px 0 -8px -8px;
+}
+.ws-reply-actions .ws-copy { margin: 0; }
+@media (pointer: coarse) {
+  .ws-fork-more { width: 44px; height: 44px; }
+}
+
+.ws-fork-card {
+  padding: 18px 20px;
+  border: 1px solid var(--gm-border-strong);
+  border-left: 3px solid var(--gm-accent);
+  border-radius: 14px;
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.ws-fork-card strong { display: flex; align-items: center; gap: 8px; font-size: 17px; }
+.ws-fork-card p { margin: 11px 0 0; }
+.ws-fork-data {
+  margin-top: 11px;
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: var(--gm-bg);
+  line-height: 1.8;
+}
+.ws-fork-data code { color: #a7f3d0; }
+.ws-fork-card .ws-fork-warn { color: #ffd196; }
+.ws-fork-card .ws-fork-error { color: var(--gm-danger); }
+.ws-fork-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.ws-fork-actions .ws-btn { min-height: 44px; }
+
+.ws-fork-rule {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--gm-muted);
+  font-size: 13px;
+}
+.ws-fork-rule::before,
+.ws-fork-rule::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--gm-border-strong);
+}
+.ws-fork-rule > *,
+.ws-fork-rule span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-fork-rule > * { display: flex; align-items: center; gap: 7px; }
+.ws-fork-rule button {
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #b8ecde;
+  font: inherit;
+  cursor: pointer;
+}
+.ws-fork-rule button:is(:hover, :focus-visible) { background: var(--gm-border); }
+
+.ws-title .gm-fork-icon,
+.phone-names h1 .gm-fork-icon {
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+
 .ws-panel {
   inset: auto auto var(--panel-bottom, 80px) var(--panel-left, 8px);
   max-width: calc(100vw - 16px);

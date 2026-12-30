@@ -44,6 +44,16 @@ does not relay project data through the signaling server.
 - Type `@` to insert a file path relative to the chat folder. Search skips hidden folders, links and common build outputs. It returns up to 50 matches from the first 600 directories and 20,000 entries.
 - The prompt starts at six lines when space allows. It grows upwards to 62% of the viewport, then scrolls. A message shows its action count and status. Expand it to inspect commands. Failed actions and approval requests remain visible.
 
+## Forking a chat
+
+1. On desktop or a paired phone, open **More message actions** under a completed prompt or reply and choose **Fork from here**.
+2. Check the file starting point below that message. Select **Create fork** to open a separate chat and workspace. The original can keep running. Its draft, later messages and files stay in place.
+3. Scroll up in the new chat to read the copied conversation through the selected message. The divider links to the original. Send a new message to continue independently. Earlier actions and approvals do not run again.
+
+For a Git checkout, the new branch and worktree start at the commit recorded for that message. If it is unavailable, the confirmation shows the current commit instead. Uncommitted edits and untracked files stay behind. The usual workspace include and setup rules still apply.
+
+For a folder without Git or before the first commit, the fork copies the current files, including hidden files and later edits. Check the size and sensitive contents before continuing. Git metadata, links and special files are skipped. The copy is an ordinary workspace and its folder stays on disk when archived.
+
 ## Moving chats
 
 Drag a chat by its handle to see projects and Recents, or choose **Move to…** in the chat menu. In manual order, drag within a list to reorder it or past the top or bottom of the list to show destinations. Empty projects and empty Recents accept chats. **New project** opens the folder dialog. Cancelling leaves the chat in place.
@@ -69,6 +79,12 @@ Moving keeps the same conversation and leaves existing files in place. Future tu
 - Choose **Delete chat…** from a chat’s sidebar menu, including in Show archived. Cancel leaves the chat, any running turn and its files alone. Confirming stops the turn before deleting the chat. An imported chat stays hidden in Gomsoon even after another import. Its external source remains intact.
 - Each confirmation starts with **Keep this folder**. Only a verified, idle, private folder created for this chat can be moved to Trash. Moving the chat into a project and back does not transfer ownership of the project folder. Other chats sharing a folder can still use it after the original chat is gone.
 - The Mac checks the folder again on confirmation. If it is no longer eligible or the system Trash utility is unavailable, Gomsoon keeps the files and reports the outcome. Archiving a chat never moves its files.
+
+## Activity
+
+Open **Activity** in the sidebar on the Mac or a paired phone. Each active chat groups its recognized device, simulator, browser and Mac operations. Choose its title to return to the chat. Reads, controls and observed waits are separate. The last completed operation stays until that turn ends. Elapsed times start when the host observes an operation.
+
+Only the connected host contributes activity. A tab can show its site and a number, never a full URL or page title. Device labels omit serial numbers. Commands and environment values stay off this surface. A recognized process without a known chat appears under **Unknown chat**, without a link or stop button. Opaque scripts and providers that do not report tool details can leave gaps. An empty list does not guarantee that a device is free.
 
 ## Subscription usage
 

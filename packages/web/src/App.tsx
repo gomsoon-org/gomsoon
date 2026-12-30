@@ -1,3 +1,4 @@
+import { Activity } from "./Activity";
 import { MacSelect } from "./MacComputers";
 import { onRemoteTarget, startComputers, useComputers } from "./mac-monitor";
 import { desktopMac, activeStorage, activeComputer, computers, openComputer, opening, paused, preferredComputer, selectComputer } from "./mac-hosts";
@@ -116,6 +117,7 @@ import type { TeamApprovalTarget } from "@gomsoon/protocol";
 import { teamBridge } from "./team/client";
 import { useTeam } from "./team/SharePanel";
 import { WorkspaceWorkbench } from "./components/WorkspaceWorkbench";
+import type { OnForked } from "./components/ForkConfirm";
 import { useWorktreeDialogs } from "./components/worktrees/useWorktreeDialogs";
 import { batchEvents } from "./lib/event-batch";
 import { useLatestHandlers } from "./lib/latest-handlers";
@@ -246,7 +248,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const [revealProject, setRevealProject] = useState<string | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveGroups, setArchiveGroups] = useState<ArchivedWorkspace[]>([]);
-  const [activeView, setActiveView] = useState<"workspace" | "settings" | "schedules" | "plugin">("workspace");
+  const [activeView, setActiveView] = useState<"workspace" | "settings" | "activity" | "schedules" | "plugin">("workspace");
   const [pluginScreen, setPluginScreen] = useState<ScreenRef | null>(null);
   const [schedulesRevision, setSchedulesRevision] = useState(0);
   const [pluginsRevision, setPluginsRevision] = useState(0);
@@ -1047,7 +1049,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       });
   }, [confirmingDeepLinkPair, loadStateFromHttp, pendingDeepLinkPair]);
 
-  useBackHandler(activeView === "settings" || activeView === "plugin", () => setActiveView("workspace"));
+  useBackHandler(activeView === "settings" || activeView === "activity" || activeView === "plugin", () => setActiveView("workspace"));
   useBackHandler(isMobileViewport && mobileOpen, () => setMobileOpen(false));
   useBackHandler(addWsOpen, () => { if (!adding) setAddWsOpen(false); });
   useBackHandler(dialogOpen, () => {
@@ -1079,6 +1081,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       case "settings":
         visits.visit({ view: activeView, target: settingsJumpTarget });
         break;
+      case "activity":
       case "schedules":
         visits.visit({ view: activeView });
     }
@@ -1757,6 +1760,29 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     [sidebarController, handleSelectWorkspace],
   );
 
+  const handleForked = useCallback<OnForked>(
+    async (session, stillHere) => {
+      const host = hostGenerationRef.current;
+      setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
+      // The fork has a folder of its own, whose record holds any setup that waits for approval.
+      if (activeHostKeyRef.current) {
+        const list = await fetchWorkspaces().catch(() => null);
+        if (host !== hostGenerationRef.current) return;
+        if (list) setWorkspaces(list);
+        sessionList.restart();
+      } else {
+        await loadStateFromHttp();
+      }
+      if (host === hostGenerationRef.current && stillHere()) handleOpenRunChat(session.sessionId);
+    },
+    [loadStateFromHttp, sessionList, handleOpenRunChat],
+  );
+
+  const forkedChats = useMemo(
+    () => new Set(Object.values(listed).flatMap((chat) => (chat.forkedFrom ? [chat.sessionId] : []))),
+    [listed],
+  );
+
   const opened = useRef(false);
   useEffect(() => {
     if (!desktopMac || opened.current) return;
@@ -2005,6 +2031,11 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     onRestoreWorkspace: handleRestoreSession,
     onOpenWorkspaceAccountOrder:
       activeRemoteHost === null && !nativeMobile ? handleOpenWorkspaceAccountOrder : undefined,
+    onOpenActivity: () => {
+      team.leaveRoom?.();
+      setMobileOpen(false);
+      setActiveView("activity");
+    },
     onOpenSchedules: handleOpenSchedules,
     onCloseMobile: handleCloseMobile,
   });
@@ -2037,8 +2068,10 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
         open={id => { handleOpenRunChat(id); setMobileOpen(false); }}
         restore={handleRestoreSession} onDeleteChat={openDeletion} /> : undefined}
       places={worktrees.places}
+      forkedChats={forkedChats}
       customOrderScopes={customOrderScopes}
       searchButton={searchButton}
+      activityActive={activeView === "activity"}
       schedulesActive={activeView === "schedules"}
       pluginScreenActive={activeView === "plugin"}
       draftActive={activeView === "workspace" && draftSession !== null}
@@ -2059,7 +2092,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const showPlugin = activeView === "plugin" && !!pluginScreen;
   const showDraft = !!draftWorkspace && !!draftSession;
   const showArchived = !!archivedAt && !!selectedLiveSession;
-  const hasWorkbench = !team.chat && !showPlugin && activeView !== "schedules" &&
+  const hasWorkbench = !team.chat && !showPlugin && activeView !== "activity" && activeView !== "schedules" &&
     (showDraft || (!showArchived && selectedWorkspace && selectedLiveSession));
 
   return (
@@ -2219,6 +2252,10 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                 onSettings={handleOpenPluginSettings}
                 onShowSidebar={desktopSidebarCollapsed ? () => setDesktopSidebarCollapsed(false) : undefined}
               />
+            ) : activeView === "activity" ? (
+              <Activity key={hostKey} connected={wsConnected} chats={chatSessionsMap}
+                onOpenChat={handleOpenRunChat} onClose={() => setActiveView("workspace")}
+                showSidebar={!isMobileViewport && desktopSidebarCollapsed ? () => setDesktopSidebarCollapsed(false) : undefined}/>
             ) : activeView === "schedules" ? (
               <SchedulesScreen
                 key={activeRemoteHost?.deviceId ?? "local"}
@@ -2286,7 +2323,8 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                 catalogs={providerCatalogs} draft="" onDraftChange={() => {}} loading={sessionLoading}
                 sendError={sendError} onLoadOlder={handleLoadOlder} onFollowUp={async () => false} onSendTurn={async () => {}}
                 onCancelTurn={async () => {}} onChangeSettings={async () => {}}
-                onRetryAccount={async () => null} onRespondPermission={async () => {}} />
+                onRetryAccount={async () => null} onRespondPermission={async () => {}}
+                onOpenChat={handleOpenRunChat} />
             ) : selectedWorkspace && selectedLiveSession ? (
               <WorkspaceWorkbench
                 key={JSON.stringify([hostKey, selectedLiveSession.sessionId])}
@@ -2336,6 +2374,8 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                   }
                 }}
                 onLoadOlder={handleLoadOlder}
+                onForked={handleForked}
+                onOpenChat={handleOpenRunChat}
                 terminals={terminals}
                 subscribeTerminalEvents={subscribeTerminalEvents}
                 onSendTurn={handleSendTurn}

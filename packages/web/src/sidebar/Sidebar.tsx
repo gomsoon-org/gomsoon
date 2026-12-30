@@ -18,6 +18,7 @@ import {
   ClockIcon,
   CloseIcon,
   FolderIcon,
+  ForkIcon,
   MoreIcon,
   PinIcon,
   RefreshIcon,
@@ -89,6 +90,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteChat,
   onNewChatInProject,
   places = NO_PLACES,
+  forkedChats,
   onNewWorktreeChat,
   onNewWorktree,
   shareActions,
@@ -97,6 +99,7 @@ export const Sidebar = memo(function Sidebar({
   onRestoreWorkspace,
   onOpenWorkspaceAccountOrder,
   customOrderScopes,
+  onOpenActivity, activityActive,
   onOpenSchedules,
   searchButton,
   schedulesActive,
@@ -123,6 +126,8 @@ export const Sidebar = memo(function Sidebar({
   onNewChatInProject?: (projectId: string) => void;
   /** Where each project's folder stands in git, by project id. */
   places?: ReadonlyMap<string, GitPlace>;
+  /** Ids of the chats that were forked from another. */
+  forkedChats?: ReadonlySet<string>;
   onNewWorktreeChat?: (projectId: string) => void;
   onNewWorktree?: (projectId: string) => void;
   teamNavigation?: TeamNavigation;
@@ -133,6 +138,8 @@ export const Sidebar = memo(function Sidebar({
   /** Scope keys that currently have a custom per-workspace account order. */
   customOrderScopes?: ReadonlySet<string>;
   searchButton?: React.ReactNode;
+  activityActive?: boolean;
+  onOpenActivity?: () => void;
   onOpenSchedules?: () => void;
   schedulesActive?: boolean;
   /** A plugin's screen has the main area, so no chat is the current one. */
@@ -258,7 +265,7 @@ export const Sidebar = memo(function Sidebar({
     canReorder: boolean,
   ) => {
     const movable = onMoveChat && !ws.archived;
-    const selected = !teamNavigation?.selected && !schedulesActive && !pluginScreenActive && !draftActive && controller.selectedWorkspaceId === ws.id;
+    const selected = !teamNavigation?.selected && !activityActive && !schedulesActive && !pluginScreenActive && !draftActive && controller.selectedWorkspaceId === ws.id;
     const pinned = controller.isPinned(ws.id);
     const showMeta = scope === "pinned";
     const menuKey = `${scope}:${ws.id}`;
@@ -330,10 +337,12 @@ export const Sidebar = memo(function Sidebar({
             onCloseMobile?.();
           }}
         >
+          {forkedChats?.has(ws.id) && <ForkIcon size={13} style={{ color: "var(--ink-muted)" }} />}
           <span className="sb-row-text">
             <span className="sb-row-title">{ws.name}</span>
             {showMeta && <span className="sb-row-meta">{projectLabel(ws.projectId)}</span>}
           </span>
+          {forkedChats?.has(ws.id) && <span className="sr-only">, forked chat</span>}
           {depth > 0 && <span className="sr-only">, started by another chat</span>}
           {!showMeta && pinned && (
             <PinIcon size={11} filled style={{ color: "var(--ink-muted)", flexShrink: 0 }} />
@@ -879,7 +888,7 @@ export const Sidebar = memo(function Sidebar({
         </div>
       )}
 
-      {(onNewChat || onOpenSchedules) && (
+      {(onNewChat || onOpenActivity || onOpenSchedules) && (
         <div className="sb-destinations">
           {onNewChat && (
             <button
@@ -892,6 +901,15 @@ export const Sidebar = memo(function Sidebar({
             >
               <span aria-hidden="true" style={{ fontSize: 19, width: 14 }}>＋</span>
               New chat
+            </button>
+          )}
+          {onOpenActivity && (
+            <button type="button" className="sb-destination" aria-current={activityActive ? "page" : undefined}
+              onClick={onOpenActivity}>
+              <svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M1 10h5l3-8 3 16 3-8h4" fill="none" stroke="currentColor" strokeWidth="1.6"/>
+              </svg>
+              <span>Activity</span>
             </button>
           )}
           {onOpenSchedules && (

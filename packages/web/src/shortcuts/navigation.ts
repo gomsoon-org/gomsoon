@@ -5,6 +5,7 @@ export type Visit =
   | { view: "workspace"; id: string }
   | { view: "settings"; target: SettingsJumpTarget | null }
   | { view: "schedules" }
+  | { view: "activity" }
   | { view: "plugin"; screen: ScreenRef };
 
 /** One history per connected host. Replaying a page must leave the forward branch intact. */
