@@ -1,11 +1,18 @@
+import { createHash } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { ChatMessage, ForkPreview } from "@gomsoon/protocol";
+import type { ChatMessage, ForkPreview, ForkRequest } from "@gomsoon/protocol";
 import { runGit } from "../git/run-git.js";
 
 export class ForkError extends Error {}
+
+// The workspace record is the durable receipt even if writing the chat failed.
+export function forkWorkspaceId(sessionId: string, cwd: string, request: ForkRequest) {
+  const key = JSON.stringify([sessionId, request.messageId, request.requestId, cwd, request.preview]);
+  return "ws-fork-" + createHash("sha256").update(key).digest("hex");
+}
 
 async function commit(cwd: string, ref: string) {
   const result = await runGit(cwd, [
@@ -124,24 +131,25 @@ export async function copyFolder(folder: string, home: string, preview: ForkPrev
 export function forkHistory(messages: ChatMessage[], index: number): ChatMessage[] {
   const result: ChatMessage[] = [];
   const included = new Set(messages.slice(0, index + 1).map((m) => m.id));
-  const tails = new Map<string, ChatMessage>();
+  const offsets = new Map<string, { text: number; tools: number; thoughts: number; timestamp: string }>();
   for (const message of structuredClone(messages.slice(0, index + 1))) {
     delete message.rewind;
     const cut = message.steerAt;
     if (cut && !included.has(cut.replyId)) {
-      const reply = tails.get(cut.replyId) ?? messages.find((m) => m.id === cut.replyId);
+      const reply = messages.find((m) => m.id === cut.replyId);
       if (!reply) throw new ForkError("The earlier reply is unavailable.");
-      const text = reply.text.slice(0, cut.text);
-      const toolCalls = reply.toolCalls.slice(0, cut.tools);
+      const start = offsets.get(reply.id);
+      const text = reply.text.slice(start?.text ?? 0, cut.text);
+      const toolCalls = reply.toolCalls.slice(start?.tools ?? 0, cut.tools);
       const count = (reply.thoughts?.findIndex((t) => t.id === cut.lastThoughtId) ?? -1) + 1;
-      const thoughts = reply.thoughts?.slice(0, count);
+      const thoughts = reply.thoughts?.slice(start?.thoughts ?? 0, count);
       if (text || toolCalls.length || thoughts?.length) {
         result.push(
           structuredClone({
             id: reply.id + ":before:" + message.id,
             role: "assistant",
             provider: reply.provider,
-            timestamp: reply.timestamp,
+            timestamp: start?.timestamp ?? reply.timestamp,
             endedAt: message.timestamp,
             streaming: false,
             text,
@@ -150,13 +158,7 @@ export function forkHistory(messages: ChatMessage[], index: number): ChatMessage
           }),
         );
       }
-      tails.set(reply.id, {
-        ...reply,
-        timestamp: message.timestamp,
-        text: reply.text.slice(cut.text),
-        toolCalls: reply.toolCalls.slice(cut.tools),
-        thoughts: reply.thoughts?.slice(count),
-      });
+      offsets.set(reply.id, { text: cut.text, tools: cut.tools, timestamp: message.timestamp, thoughts: count });
       delete message.steerAt;
     }
     result.push(message);

@@ -88,7 +88,9 @@ export function ForkConfirm({ sessionId, title, message, onForked, onClose }: {
     setError(null);
     setChanged(false);
     try {
-      const next = await previewChatFork(sessionId, message.id);
+      const retry = requestId.current && preview
+        ? { messageId: message.id, requestId: requestId.current, preview } : undefined;
+      const next = await previewChatFork(sessionId, message.id, retry);
       setPreview(next);
       return next;
     } catch (err) {

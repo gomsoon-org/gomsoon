@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { cp } from "node:fs/promises";
-import { ForkError, forkHistory, forkPreview, headAt } from "./fork.js";
+import { ForkError, forkHistory, forkPreview, forkWorkspaceId, headAt } from "./fork.js";
 import type { ForkRequest, ForkPreview } from "@gomsoon/protocol";
 import { z } from "zod";
 import { acpEffort } from "../providers/gemini.js";
@@ -2744,8 +2744,11 @@ export class ChatRuntimeManager {
     return { source, point, index };
   }
 
-  async previewFork(sessionId: string, messageId: string) {
+  async previewFork(sessionId: string, messageId: string, retry?: ForkRequest) {
     const { source, point } = await this.forkSource(sessionId, messageId);
+    if (retry && this.options.resolveWorkspace(forkWorkspaceId(sessionId, source.cwd, retry))) {
+      return retry.preview;
+    }
     return forkPreview(source.cwd, point.forkCommit);
   }
 
@@ -2763,7 +2766,7 @@ export class ChatRuntimeManager {
       }
       const cwd = source.cwd;
       const messages = forkHistory(source.messages, index);
-      const preview = await forkPreview(cwd, point.forkCommit);
+      const preview = await this.previewFork(sessionId, messageId, request);
       if (!isDeepStrictEqual(preview, request.preview) || source.cwd !== cwd || source.messages[index] !== point) {
         throw new ForkError("The starting point changed. Reopen the fork preview.");
       }

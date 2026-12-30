@@ -75,3 +75,15 @@ it("retains only the visible prefix before an intervening user instruction", asy
   expect(copy[1]?.steerAt).toBeUndefined();
   expect(steer.steerAt).toBeDefined();
 });
+
+it("uses absolute offsets for several instructions within one reply", async () => {
+  const { forkHistory } = await import("./fork.js");
+  const { ChatMessageSchema } = await import("@gomsoon/protocol");
+  const timestamp = new Date().toISOString();
+  const steer = (id: string, text: number) => ChatMessageSchema.parse({
+    id, timestamp, role: "user", text: id, steerAt: { replyId: "reply", text, tools: 0 },
+  });
+  const reply = ChatMessageSchema.parse({ id: "reply", timestamp, role: "assistant", text: "oldfirstlast" });
+  const copy = forkHistory([steer("one",3),steer("two",8),reply],1);
+  expect(copy.map(m=>m.text)).toEqual(["old","one","first","two"]);
+});

@@ -264,7 +264,8 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     const messageId = state.session.messages[1]!.id;
     const preview = (await rpc("POST", path + "/fork-preview", { messageId })).body;
     expect(preview).toMatchObject({ kind: "copy", bytes: 6 });
-    const fork = await rpc("POST", path + "/fork", { messageId, preview, requestId: crypto.randomUUID() });
+    const request = { messageId, preview, requestId: crypto.randomUUID() };
+    const fork = await rpc("POST", path + "/fork", request);
     expect(fork.status).toBe(201);
     const child = (fork.body as { session: { sessionId: string; cwd: string } }).session;
     expect(child.cwd).not.toBe(project);
@@ -275,6 +276,9 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
     client = await connectEncryptedClient(offer);
     await send({ type: "device_auth", deviceToken });
     await client.waitForMessage(m => m.type === "auth_ok");
+    await writeFile(join(project, "draft"), "later changes");
+    expect((await rpc("POST", path + "/fork-preview", request)).body).toEqual(preview);
+    expect((await rpc("POST", path + "/fork", request)).body).toMatchObject({ session: {sessionId:child.sessionId} });
     const forkPath = "/api/chat/sessions/" + child.sessionId;
     expect((await rpc("GET",forkPath)).body).toMatchObject({ session: { forkedFrom: { sessionId, messageId } } });
     const resumed = await rpc("POST", forkPath + "/turns", { prompt: "continue fork" });

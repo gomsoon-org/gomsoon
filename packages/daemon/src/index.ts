@@ -1,4 +1,4 @@
-import { copyFolder, ForkError } from "./chat/fork.js";
+import { copyFolder, ForkError, forkWorkspaceId } from "./chat/fork.js";
 import { CliUpdates } from "./providers/cli-updates.js";
 import { inspectCli } from "./providers/cli-installation.js";
 import { withPi } from "./providers/pi.js";
@@ -17,7 +17,7 @@ import { commands, files as suggestFiles, folders } from "./suggestions.js";
 import { describeGit } from "./worktrees/describe.js";
 import { execFileSync } from "node:child_process";
 import { overlapsFolder } from "./chat/private-folder.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP, type AddressInfo } from "node:net";
@@ -1595,16 +1595,15 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         if (forkMatch[2] === "fork-preview") {
           const parsed = ForkMessageSchema.safeParse(body);
           if (!parsed.success) return { status: 400, body: { error: "invalid_fork_request" } };
-          return { status: 200, body: await chatRuntime.previewFork(id, parsed.data.messageId) };
+          const retry = ForkRequestSchema.safeParse(body);
+          return { status: 200, body: await chatRuntime.previewFork(id, parsed.data.messageId, retry.data) };
         }
         const parsed = ForkRequestSchema.safeParse(body);
         if (!parsed.success) return { status: 400, body: { error: "invalid_fork_request" } };
         const release = removing.beginTool(chatRuntime.peekSession(id)?.cwd ?? "");
         try {
           const session = await chatRuntime.fork(id, parsed.data, async (cwd, plan) => {
-            // Persist the retry identity with the workspace itself, before setup or chat storage.
-            const key = JSON.stringify([id, parsed.data.messageId, parsed.data.requestId, cwd, plan]);
-            const forkId = "ws-fork-" + createHash("sha256").update(key).digest("hex");
+            const forkId = forkWorkspaceId(id, cwd, parsed.data);
             const prior = sessionImportService.getWorkspace(forkId);
             if (prior) {
               if (prior.archivedAt || !((await stat(prior.cwd)).isDirectory()) || sharing.blocks(prior.cwd)) {

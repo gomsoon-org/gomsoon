@@ -438,10 +438,10 @@ const FORK_PREVIEW_TIMEOUT_MS = 120_000;
 const FORK_TIMEOUT_MS = 720_000;
 
 /** What a fork from this message would start from. */
-export async function previewChatFork(sessionId: string, messageId: string): Promise<ForkPreview> {
+export async function previewChatFork(sessionId: string, messageId: string, retry?: ForkRequest): Promise<ForkPreview> {
   const preview = await requestJson<ForkPreview>(
     `/api/chat/sessions/${encodeURIComponent(sessionId)}/fork-preview`,
-    sending("POST", { messageId }),
+    sending("POST", retry ?? { messageId }),
     FORK_PREVIEW_TIMEOUT_MS,
   );
   // Checked, not rebuilt: the daemon wants back exactly what it showed.
