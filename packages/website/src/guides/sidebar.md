@@ -4,6 +4,10 @@ intro: "Keep a conversation close at hand, move its next turn to a different fol
 order: 23
 ---
 
+## Rename a chat
+
+Open the **…** menu beside a chat and choose **Rename…**. Edit the title in place. Press **Enter** or select the checkmark to save. Press **Esc** or select the cross to cancel. The pinned copy updates too.
+
 ## Pin a chat without moving it
 
 Drag the chat by its handle into **Pinned**. The original entry keeps a pin badge. The pinned copy shows the project name so you can tell similar tasks apart. Moving a pinned chat to another project also unpins it.

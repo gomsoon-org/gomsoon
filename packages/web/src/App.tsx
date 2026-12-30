@@ -66,6 +66,7 @@ import { WorkspaceAccountOrderModal } from "./accounts/WorkspaceAccountOrderModa
 import {
   accountsApi,
   moveChatSession,
+  renameChatSession,
   deleteChat,
   deletionFolder,
   cancelChatTurn,
@@ -1988,6 +1989,13 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
         });
     },
     onNewChat: () => openPendingDraft(null),
+    onRenameChat: async (id: string, title: string) => {
+      const host = hostGenerationRef.current;
+      const updated = await renameChatSession(id, title);
+      if (host === hostGenerationRef.current) {
+        setChatSessionsMap(prev => mergeNewerSessionSnapshot(prev, updated));
+      }
+    },
     onArchiveChat: archiveTask,
     onDeleteChat: openDeletion,
     onNewChatInProject: (projectId: string) => openPendingDraft(projectId),

@@ -1290,6 +1290,13 @@ export async function fetchPluginLogs(id: string): Promise<PluginLogEntry[]> {
   return res.entries;
 }
 
+export function renameChatSession(id: string, title: string): Promise<ChatSessionState> {
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(id)}/title`, {
+    method: "POST",
+    body: JSON.stringify({ title }),
+  });
+}
+
 export function moveChatSession(id: string, projectId: string | null, revision: number): Promise<ChatSessionState> {
   return requestChat(`/api/chat/sessions/${encodeURIComponent(id)}/move`, {
     method: "POST",
