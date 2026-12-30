@@ -1,4 +1,4 @@
-import type { ChatSessionState, ProviderCatalogSnapshot, SendTurnRequest } from "@gomsoon/protocol";
+import { isUnrestricted, supportedMode, type ChatSessionState, type ProviderCatalogSnapshot, type SendTurnRequest } from "@gomsoon/protocol";
 import type { ChatRuntimeManager } from "./chat-runtime.js";
 
 export const handoffCommand = /^[/$](handoff|review-takeover)(?:\s+([\s\S]*))?$/;
@@ -11,6 +11,14 @@ export function nextChatTitle(title: string) {
   const number = / - (\d{1,9})$/.exec(original);
   const base = number ? original.slice(0, number.index) : original;
   return Array.from(base).slice(0, 70).join("") + " - " + (Number(number?.[1] ?? 1) + 1);
+}
+
+function handoffMode(source: ChatSessionState, provider: ChatSessionState["provider"], supportsAutoMode?: boolean) {
+  if (source.provider === provider) return source.mode;
+  // Only Codex keeps a sandbox in "auto". Translate access before matching mode IDs.
+  if (isUnrestricted(source.provider, source.mode)) return supportedMode(provider, "full");
+  const mode = supportedMode(provider, source.mode === "auto" ? "review" : source.mode);
+  return provider === "claude" && mode === "review" && supportsAutoMode === false ? "ask" : mode;
 }
 
 function normalize(value: string) {
@@ -55,7 +63,7 @@ export function destination(source: ChatSessionState, args: string, catalogs: Pr
   } else if (/^(low|medium|high|xhigh|max|ultra|persistent)$/i.test(token)) {
     throw new HandoffError("Unsupported effort for this model.");
   }
-  return { provider, model, reasoningEffort, instructions: rest.replace(/^--(?:\s+|$)/, "") };
+  return { provider, model, reasoningEffort, supportsAutoMode: selected?.supportsAutoMode, instructions: rest.replace(/^--(?:\s+|$)/, "") };
 }
 
 type Port = Pick<ChatRuntimeManager, "peekSession" | "isReadOnlyAdvance" | "isBusy" | "sendTurn" | "createSession" |
@@ -113,7 +121,7 @@ export function handoffs(chat: Port, catalog: () => Promise<ProviderCatalogSnaps
     const initial = check(id);
     if (!initial.messages.some(m => m.role === "user"))
       throw new HandoffError("Choose a chat with an existing conversation.");
-    const { instructions, ...target } = destination(initial, raw.slice(named?.[0].length ?? 0), await catalog());
+    const { instructions, supportsAutoMode, ...target } = destination(initial, raw.slice(named?.[0].length ?? 0), await catalog());
     check(id, initial.revision);
     const review = kind === "review-takeover";
     const prompt = [
@@ -132,7 +140,8 @@ export function handoffs(chat: Port, catalog: () => Promise<ProviderCatalogSnaps
           const brief = /^GOMSOON_BRIEF\s*\n([\s\S]+)/.exec(text.trim())?.[1]?.trim();
           if (!brief || source.cwd !== initial.cwd || source.workspaceId !== initial.workspaceId) return warn(id);
           const title = nextChatTitle(source.title);
-          const next = await chat.createSession({ workspaceId: source.workspaceId, mode: source.mode, title, ...target });
+          const mode = handoffMode(source, target.provider, supportsAutoMode);
+          const next = await chat.createSession({ workspaceId: source.workspaceId, mode, title, ...target });
           check(id, revision);
           if (next.cwd !== source.cwd || next.parentSessionId || next.provider !== target.provider) return warn(id);
           const receiver = next.sessionId;

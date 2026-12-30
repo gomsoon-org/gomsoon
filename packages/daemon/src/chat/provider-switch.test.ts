@@ -320,9 +320,9 @@ describe("permissions of each CLI", () => {
 });
 
 describe("independent handoffs", () => {
-  async function prepare() {
-    const { runtime, control, turn, prompts } = await setup();
-    const source = await runtime.createSession({ workspaceId: "ws-1", provider: "claude", title: "Task" });
+  async function prepare(provider: "claude" | "codex" = "claude", mode?: "auto" | "full", supportsAutoMode?: boolean) {
+    const { runtime, control, turn, prompts, log } = await setup();
+    const source = await runtime.createSession({ workspaceId: "ws-1", provider, mode, title: "Task" });
     await turn(source.sessionId, { prompt: "original question" });
     await control("brief", "GOMSOON_BRIEF\nKeep the project and continue " + SECRET);
     const archive = vi.fn(async (id: string, revision: number) =>
@@ -332,9 +332,44 @@ describe("independent handoffs", () => {
       binaryPath: null, models: [{ id: "gpt-6.3-astra", provider: "codex", label: "GPT-6.3-Astra",
         isDefault: true, supportsReasoningEffort: true, reasoningLevels: ["medium"] }],
     }, { provider: "claude", enabled: true, available: true, discoveredAt: new Date().toISOString(),
-      binaryPath: null, models: [] }], () => false, archive);
-    return { runtime, control, source, prompts, archive, transfer };
+      binaryPath: null, models: [{ id: "sonnet", provider: "claude", label: "Sonnet", supportsAutoMode,
+        isDefault: true, supportsReasoningEffort: false, reasoningLevels: [] }] }], () => false, archive);
+    return { runtime, control, source, prompts, log, archive, transfer };
   }
+
+  it.each(["/handoff", "/review-takeover"])("preserves unrestricted access in %s to Codex", async command => {
+    const { runtime, source, control, transfer, log } = await prepare("claude", "auto");
+    await control("ready", "GOMSOON_READY");
+    await transfer(source.sessionId, { prompt: command + " astra 6.3" });
+    await vi.waitFor(() => expect(runtime.isArchived(source.sessionId)).toBe(true), { timeout: 8000 });
+    const [target] = runtime.listSessions();
+    await runtime.waitForIdle(target!.sessionId);
+    expect(target).toMatchObject({ provider: "codex", mode: "full" });
+    const threads = (await log()).filter(entry => entry.method?.startsWith("thread/"));
+    expect(threads).toHaveLength(2);
+    for (const thread of threads) {
+      expect(thread).toMatchObject({ params: {
+        sandbox: "danger-full-access",
+        approvalPolicy: { granular: { sandbox_approval: false, mcp_elicitations: true } },
+      } });
+    }
+  }, 12000);
+
+  it.each([
+    ["full", "auto", false],
+    ["auto", "review", true],
+    ["auto", "ask", false],
+  ] as const)(
+    "translates Codex %s to Claude %s when Auto support is %s", async (mode, expected, supportsAutoMode) => {
+      const { runtime, source, control, transfer } = await prepare("codex", mode, supportsAutoMode);
+      await control("ready", "GOMSOON_BRIEF\nContinue the task");
+      await control("claude-final", "GOMSOON_READY");
+      await transfer(source.sessionId, { prompt: "/handoff sonnet" });
+      await vi.waitFor(() => expect(runtime.isArchived(source.sessionId)).toBe(true), { timeout: 8000 });
+      const [target] = runtime.listSessions();
+      await runtime.waitForIdle(target!.sessionId);
+      expect(target).toMatchObject({ provider: "claude", mode: expected });
+    }, 12000);
 
   it.each(["/handoff", "$review-takeover"])("transfers %s after a saved acknowledgement", async command => {
     const { runtime, source, control, transfer, prompts } = await prepare();
