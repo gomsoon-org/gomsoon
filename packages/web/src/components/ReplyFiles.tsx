@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 import { AnswerSheet } from "./AnswerSheet";
 import { ReplyPage } from "./ReplyPage";
 import type { PromptDraft } from "./prompt-choices";
-import { parseSheet, type Sheet } from "../lib/sheet";
+import { usePageFind, type FindRequest } from "../lib/page-find";
+import { parseReport, parseSheet, type Sheet, type Values } from "../lib/sheet";
 import { changeSheet, sheetValues } from "../lib/sheet-draft";
 import { getActiveRemoteHost, fetchReplyFile, replyVersion } from "../api";
 import { useBackHandler } from "../lib/back-stack";
@@ -14,7 +15,9 @@ export const SheetContext = createContext<{
   draft: PromptDraft;
   onDraftChange(draft:PromptDraft):void;
 } | null>(null);
-type Source = { sessionId: string; messageId: string; remote?: string };
+/** Opens a file beside the chat. Null where there is no room for that, as on a phone. */
+export const FilePanelContext = createContext<((file: { messageId: string; path: string }) => void) | null>(null);
+export type Source = { sessionId: string; messageId: string; remote?: string };
 const Context = createContext<Source | null>(null);
 
 export function ReplyFiles({ sessionId, messageId, children }: Source & { children: ReactNode }) {
@@ -27,7 +30,87 @@ export function useReplySource() {
   return useContext(Context);
 }
 
-function DocumentBody({ file, url, name }: { file: Blob; url: string; name: string }) {
+type Loaded = { file: Blob; url: string; sheet: Sheet | null };
+
+const onHost = (source: Source) => source.remote === getActiveRemoteHost()?.deviceId;
+const originOf = (source: Source, path: string, file?: Blob) =>
+  JSON.stringify([source.remote, source.sessionId, source.messageId, path, file && replyVersion(file)]);
+
+function useFile(source: Source, path: string, active: boolean) {
+  const [loaded, setLoaded] = useState<Loaded>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const { remote, sessionId, messageId } = source;
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    setFailed(false);
+    void fetchReplyFile(sessionId, messageId, path, controller.signal).then(async file => {
+      const sheet = file.type === "text/html" ? parseSheet(await file.text()) : null;
+      if (controller.signal.aborted) return;
+      url = URL.createObjectURL(file);
+      setLoaded({ file, url, sheet });
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+      setLoaded(undefined);
+    };
+  }, [active, remote, sessionId, messageId, path, attempt]);
+  return { loaded, failed, fail: () => setFailed(true), retry: () => setAttempt(n => n + 1) };
+}
+
+function ReportStatus({ report, values, onBack }: { report: Sheet; values: Values; onBack: () => void }) {
+  const ids = report.questions.map(question => question.id);
+  const answered = ids.filter(id => values[id]?.choices.some(Boolean) || values[id]?.note);
+  const left = ids.filter(id => !answered.includes(id));
+  const drafted = answered.filter(id => !values[id]!.sent).length;
+  return <div className="reply-status">
+    <span role="status">
+      <b>{drafted > 0 && "\u2713 "}{drafted} of {ids.length} in draft</b>
+      {drafted < answered.length && ` \u00B7 ${answered.length - drafted} sent`}
+      {left.length > 0 && ` \u00B7 ${left.length > 4 ? left.length : left.join(", ")} left`}
+    </span>
+    <button type="button" className="ws-btn primary" onClick={onBack}>Back to chat</button>
+  </div>;
+}
+
+interface BodyProps {
+  source: Source;
+  path: string;
+  name: string;
+  file: Blob;
+  url: string;
+  find: FindRequest | null;
+  /** Shows how far the answers are where the message box is out of sight. */
+  onBack?: () => void;
+}
+
+/** An HTML page. The choices in a report go straight into the chat's draft, and back. */
+function HtmlBody({ source, path, name, file, html, find, onBack }: Omit<BodyProps, "url"> & { html: string }) {
+  const binding = useContext(SheetContext);
+  const report = useMemo(() => parseReport(html), [html]);
+  const draft = report && binding?.sessionId === source.sessionId && onHost(source) ? binding : null;
+  const origin = originOf(source, path, file);
+  const values = draft && sheetValues(draft.draft, origin);
+  const answers = values && Object.fromEntries(Object.entries(values).map(([id, value]) => [id, value.choices[0] ?? ""]));
+  const answer = (id: string, option: string, pressed: boolean) => {
+    if (!draft || !values || !onHost(source)) return;
+    if (!report!.questions.find(question => question.id === id)?.options.some(item => item.key === option)) return;
+    const old = values[id];
+    // Only the chosen option can be taken back, and not once it was sent.
+    if (!pressed && (old?.sent || old?.choices[0] !== option)) return;
+    draft.onDraftChange(changeSheet(draft.draft, origin, report!, id,
+      { choices: [pressed ? option : ""], note: old && !old.sent ? old.note : "" }));
+  };
+  return <>
+    <ReplyPage html={html} name={name} answers={answers} onAnswer={answer} find={find}/>
+    {onBack && values && <ReportStatus report={report!} values={values} onBack={onBack}/>}
+  </>;
+}
+
+function DocumentBody({ file, url, name, ...rest }: BodyProps) {
   const [broken, setBroken] = useState(false);
   const [text, setText] = useState<string>();
   useEffect(() => {
@@ -35,13 +118,24 @@ function DocumentBody({ file, url, name }: { file: Blob; url: string; name: stri
   }, [file]);
   if (file.type === "text/html") {
     if (text === undefined) return <p role="status">Loading…</p>;
-    return <ReplyPage html={text} name={name}/>;
+    return <HtmlBody file={file} name={name} html={text} {...rest}/>;
   }
   if (file.type === "text/plain") return <pre>{text}</pre>;
   if (file.type === "application/pdf") return <Pdf file={file} />;
   if (broken) return <p role="alert">Image unavailable.</p>;
   return <div className="reply-full-image"><img src={url} onError={() => setBroken(true)} alt={name} /></div>;
 }
+
+/** A file from a reply in the side panel. */
+export function ReplyPane({ source, path, find }: { source: Source; path: string; find: FindRequest | null }) {
+  const { loaded, failed, retry } = useFile(source, path, true);
+  if (failed) return <p role="alert">Unable to open this file.{" "}
+    <button type="button" className="ws-btn" onClick={retry}>Try again</button></p>;
+  if (!loaded) return <p role="status">Loading…</p>;
+  return <DocumentBody source={source} path={path} name={fileName(path)} file={loaded.file} url={loaded.url} find={find}/>;
+}
+
+export const fileName = (path: string) => path.split("/").pop() || path;
 
 function Pdf({ file }: { file: Blob }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -92,17 +186,15 @@ export function ReplyFile({ source, path, label, image }: {
   source: Source; path: string; label: string; image: boolean;
 }) {
   const binding = useContext(SheetContext);
-  const [sheet, setSheet] = useState<Sheet | null>(null);
-
+  const openPanel = useContext(FilePanelContext);
   const [open, setOpen] = useState(false);
   const [visible, setVisible] = useState(false);
-  const [loaded, setLoaded] = useState<{file: Blob; url: string}>();
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
   const button = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const name = path.split("/").pop() || label;
+  const html = /\.html?$/i.test(path);
   const photo = image && /\.(png|jpe?g|webp|gif|avif|bmp|svg)$/i.test(name);
+  const panel = photo ? null : openPanel;
   useBackHandler(open, () => setOpen(false));
   useEffect(() => {
     if (!photo || !button.current) return;
@@ -110,54 +202,54 @@ export function ReplyFile({ source, path, label, image }: {
     observer.observe(button.current);
     return () => observer.disconnect();
   }, [photo]);
-  const active = open || visible;
+  const { loaded, failed, fail, retry } = useFile(source, path, open || visible);
+  const sheet = loaded?.sheet;
+  // An answer sheet opens in the chat, so an HTML file is read before it goes to the panel.
+  const toPanel = open && panel && (failed || (loaded && !sheet));
   useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    let url: string | undefined;
-    setFailed(false);
-    void fetchReplyFile(source.sessionId, source.messageId, path, controller.signal).then(async file => {
-      const parsed = file.type === "text/html" ? parseSheet(await file.text()) : null;
-      if (controller.signal.aborted) return;
-      setSheet(parsed);
-      url = URL.createObjectURL(file);
-      setLoaded({ file, url });
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
-    return () => {
-      controller.abort();
-      if (url) URL.revokeObjectURL(url);
-      setLoaded(undefined);
-      setSheet(null);
-    };
-  }, [active, source.remote, source.sessionId, source.messageId, path, retry]);
+    if (!toPanel) return;
+    setOpen(false);
+    panel({ messageId: source.messageId, path });
+  }, [toPanel, panel, source.messageId, path]);
+  const full = open && !sheet && !panel;
   useEffect(() => {
-    if (!open || sheet) return;
+    if (!full) return;
     const element = dialog.current!;
     element.showModal();
     return () => element.close();
-  }, [open, sheet]);
-  const origin = JSON.stringify([source.remote, source.sessionId, source.messageId, path, loaded?.file && replyVersion(loaded.file)]);
-  const available = binding && binding.sessionId === source.sessionId && source.remote === getActiveRemoteHost()?.deviceId;
+  }, [full]);
+  const find = usePageFind(html ? path : null);
+  const origin = originOf(source, path, loaded?.file);
+  const available = binding && binding.sessionId === source.sessionId && onHost(source);
   return <>
     <button ref={button} type="button" className={photo ? "reply-photo" : "ws-link ws-local-link reply-link"}
-      onClick={() => { if (failed) setRetry(n => n + 1); setOpen(!open); }}>
-      {photo && loaded && !failed ? <img src={loaded.url} alt={label || name} onError={() => setFailed(true)}/> : label || name}
+      onClick={() => {
+        if (panel && !html) return panel({ messageId: source.messageId, path });
+        if (failed) retry();
+        setOpen(!open);
+      }}>
+      {photo && loaded && !failed ? <img src={loaded.url} alt={label || name} onError={fail}/> : label || name}
       {photo && failed && " · Image unavailable"}
     </button>
-    {!source.remote && /\.html?$/i.test(path) && (globalThis as {gomsoonDesktop?: {localLinks?: boolean}}).gomsoonDesktop?.localLinks &&
+    {!source.remote && html && localLinks() &&
       <button type="button" className="ws-link ws-local-link" data-local-path={path}>Open externally</button>}
+    {open && panel && !loaded && !failed && <span role="status">Loading…</span>}
     {open && sheet && (available ?
       <AnswerSheet sheet={sheet} values={sheetValues(binding.draft,origin)}
         onChange={(id,value) => {
-          if (source.remote === getActiveRemoteHost()?.deviceId)
-            binding.onDraftChange(changeSheet(binding.draft,origin,sheet,id,value));
+          if (onHost(source)) binding.onDraftChange(changeSheet(binding.draft,origin,sheet,id,value));
         }} /> : <span role="status">Draft unavailable.</span>)}
-    {open && !sheet && createPortal(<dialog className="reply-viewer" ref={dialog} aria-label={name}
+    {full && createPortal(<dialog className="reply-viewer" ref={dialog} aria-label={name} onKeyDown={find.onKeyDown}
       onCancel={event => { event.preventDefault(); setOpen(false); }}>
       <header><button type="button" aria-label="Back to chat" onClick={() => setOpen(false)}>←</button>
         <strong>{name}</strong></header>
       {failed ? <p role="alert">Unable to open this file.</p> : loaded ?
-        <DocumentBody {...loaded} name={name}/> : <p role="status">Loading…</p>}
+        <DocumentBody source={source} path={path} name={name} file={loaded.file} url={loaded.url}
+          find={find.request} onBack={() => setOpen(false)}/> : <p role="status">Loading…</p>}
     </dialog>, document.body)}
   </>;
 }
+
+/** The desktop app opens a file of this computer in its own program. */
+export const localLinks = () =>
+  Boolean((globalThis as { gomsoonDesktop?: { localLinks?: boolean } }).gomsoonDesktop?.localLinks);

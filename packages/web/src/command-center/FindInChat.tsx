@@ -21,6 +21,7 @@ export interface FindInChatProps {
 }
 
 export interface FindBarViewProps {
+  label?: string;
   query: string;
   /** Counted from 1, or 0 while no match is chosen. */
   position: number;
@@ -39,6 +40,7 @@ export interface FindBarViewProps {
 }
 
 export function FindBarView({
+  label = "Find in chat",
   query,
   position,
   total,
@@ -67,8 +69,8 @@ export function FindBarView({
         ref={inputRef}
         type="text"
         enterKeyHint="search"
-        aria-label="Find in chat"
-        placeholder="Find in chat"
+        aria-label={label}
+        placeholder={label}
         value={query}
         onChange={(event) => onQueryChange(event.target.value)}
         onKeyDown={(event) => {

@@ -123,9 +123,9 @@ function question(section: Element, meta: z.infer<typeof metadata>[number]): Que
   };
 }
 
-/** Read generated answer sheets as data. Never mount the fragment or execute the page's scripts. */
-export function parseSheet(html: string): Sheet | null {
-  if (html.length > MAX_ATTACHMENT_BYTES || !html.includes("sheet-data")) return null;
+/** Read a generated page as data. Never mount the fragment or execute the page's scripts. */
+function parse(html: string, marker: string, read: (root: DocumentFragment) => Sheet): Sheet | null {
+  if (html.length > MAX_ATTACHMENT_BYTES || !html.includes(marker)) return null;
   // Bound DOM work separately from the image payload. A small tag can allocate a large node.
   let tags = 0;
   for (let i = html.indexOf("<"); i !== -1; i = html.indexOf("<", i + 1)) {
@@ -135,7 +135,14 @@ export function parseSheet(html: string): Sheet | null {
     // Template contents live in an inert document, including img, iframe and custom elements.
     const template = document.createElement("template");
     template.innerHTML = html;
-    const root = template.content;
+    return read(template.content);
+  } catch {
+    return null;
+  }
+}
+
+export function parseSheet(html: string): Sheet | null {
+  return parse(html, "sheet-data", (root) => {
     const data = root.querySelector('script#sheet-data[type="application/json"]');
     check(data && root.querySelectorAll("#sheet-data").length === 1);
     const meta = metadata.parse(JSON.parse(text(data, 1024 * 1024)));
@@ -144,7 +151,30 @@ export function parseSheet(html: string): Sheet | null {
     const title = text(root.querySelector("main > h1"));
     check(title);
     return { title, questions: meta.map((q, i) => question(sections[i]!, q)) };
-  } catch {
-    return null;
-  }
+  });
+}
+
+/** The choices in a report page, which stays on screen as it is and only shares its answers. */
+export function parseReport(html: string): Sheet | null {
+  return parse(html, "data-session", (root) => {
+    const main = root.querySelector("main[data-session]");
+    const buttons = root.querySelectorAll("button[data-d][data-o]");
+    check(main && buttons.length && buttons.length <= 3200);
+    const questions = new Map<string, Option[]>();
+    for (const button of buttons) {
+      const id = button.getAttribute("data-d")!;
+      const key = button.getAttribute("data-o")!;
+      check(/^[A-Za-z0-9_-]{1,64}$/.test(id) && !Object.hasOwn(Object.prototype, id));
+      // The draft holds one line per answer, so that is all an option may be.
+      check(key && key.length <= 256 && key === key.trim() && !/[\r\n]/.test(key) && !key.startsWith("Note: "));
+      const options = questions.get(id) ?? [];
+      if (!options.some((option) => option.key === key)) options.push({ key, label: key, description: "" });
+      questions.set(id, options);
+    }
+    return {
+      title: main.getAttribute("data-session")!,
+      questions: Array.from(questions, ([id, options]) =>
+        ({ id, title: "", body: "", options, screens: [], recommendation: "" })),
+    };
+  });
 }

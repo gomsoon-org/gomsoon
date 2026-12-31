@@ -635,6 +635,93 @@ dialog.gm-dialog[open] {
   grid-template-rows: clamp(min(150px, 40%), var(--diff-height), max(50%, 100% - 200px)) 8px minmax(0, 1fr);
 }
 
+.va-tools.tabbed {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.va-tools.tabbed > :not(.reply-tabs) {
+  grid-area: 2 / 1;
+}
+
+.reply-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--gm-border);
+}
+
+.reply-tab-list {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.reply-tab-list > span {
+  display: flex;
+  flex: none;
+  border-radius: 8px;
+}
+
+.reply-tabs .ws-btn {
+  flex: none;
+  border-color: transparent;
+  background: none;
+  color: var(--gm-muted);
+}
+
+.reply-tab-list .ws-btn:first-child {
+  display: block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reply-tab-list .ws-btn:not(:last-child) {
+  padding-right: 2px;
+}
+
+.reply-tab-list .ws-btn:not(:first-child),
+.reply-tabs > .ws-btn {
+  padding-inline: 8px;
+}
+
+.reply-tabs .ws-btn:hover,
+.reply-tab-list .ws-btn[aria-pressed="true"],
+.reply-tab-list .active .ws-btn {
+  color: var(--gm-ink);
+}
+
+.reply-tab-list span:has([aria-pressed="true"]) {
+  background: var(--gm-elevated);
+}
+
+.reply-panes {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+
+.reply-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--gm-panel);
+  color: var(--gm-ink);
+}
+
+/* Without display: none, which would lose the place in the page. */
+.reply-pane[hidden] {
+  display: flex;
+  visibility: hidden;
+}
+
 .va-divider {
   touch-action: none;
   cursor: col-resize;
@@ -3831,15 +3918,15 @@ dialog.gm-dialog[open] {
   overflow: hidden;
 }
 
-.reply-viewer header, .reply-viewer footer {
+.reply-viewer header, .reply-status, :is(.reply-viewer, .reply-pane) footer {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 4px 12px;
 }
 .reply-viewer header strong { overflow-wrap: anywhere; font-size: 14px; }
-.reply-viewer footer { justify-content: center; }
-.reply-viewer button {
+:is(.reply-viewer, .reply-pane) footer { justify-content: center; }
+.reply-viewer header button, :is(.reply-viewer, .reply-pane) footer button {
   background: transparent;
   border: none;
   flex-shrink: 0;
@@ -3849,19 +3936,33 @@ dialog.gm-dialog[open] {
   font-size: 16px;
 }
 .reply-viewer header button { font-size: 24px; }
-.reply-viewer button:disabled { color: var(--gm-muted); }
-.reply-viewer iframe, .reply-viewer pre, .reply-full-image, .reply-pdf {
+:is(.reply-viewer, .reply-pane) footer button:disabled { color: var(--gm-muted); }
+.reply-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.reply-page, .reply-page iframe, :is(.reply-viewer, .reply-pane) > pre, .reply-full-image, .reply-pdf {
   flex: 1;
   min-height: 0;
   overflow: auto;
   margin: 0;
 }
-.reply-viewer iframe { width: 100%; border: 0; background: white; color-scheme: light; }
-.reply-viewer pre, .reply-viewer p { padding: 16px; }
-.reply-viewer pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reply-page iframe { width: 100%; border: 0; background: white; color-scheme: light; }
+:is(.reply-viewer, .reply-pane) > :is(pre, p) { padding: 16px; }
+:is(.reply-viewer, .reply-pane) > pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reply-full-image { background: black; }
 .reply-full-image img { width: 100%; height: 100%; object-fit: contain; }
 .reply-pdf canvas { display: block; width: 100%; height: auto; }
+.reply-status {
+  justify-content: space-between;
+  padding: 8px 12px 8px 16px;
+  border-top: 1px solid var(--gm-border);
+  color: var(--gm-muted);
+  font-size: 14px;
+}
+.reply-status b { color: var(--gm-accent-ink); }
+.reply-status .ws-btn { flex: none; min-height: 44px; }
 
 /* Keep WebKit from zooming and clipping the form when the keyboard opens. */
 @supports (-webkit-touch-callout: none) {

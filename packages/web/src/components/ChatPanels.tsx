@@ -1,7 +1,38 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-const initial = { diff: false, terminal: false, width: 42, split: 50, selected: null as string | null };
+/** A file from a reply, open in the side panel. */
+export type OpenFile = { messageId: string; path: string };
+export const fileKey = ({ messageId, path }: OpenFile) => JSON.stringify([messageId, path]);
+const MAX_FILES = 8;
+
+const initial = {
+  diff: false, terminal: false, width: 42, split: 50, selected: null as string | null,
+  files: [] as OpenFile[],
+  /** With files open one thing shows at a time: "diff", "terminal" or the key of a file. */
+  view: null as string | null,
+};
 type Layout = typeof initial;
+
+/** What the panel shows while files are open, else null. */
+export function activeView({ files, view }: Pick<Layout, "files" | "view">, tools: readonly string[]) {
+  if (!files.length) return null;
+  const known = view !== null && (tools.includes(view) || files.some(file => fileKey(file) === view));
+  return known ? view : fileKey(files.at(-1)!);
+}
+
+export function openFile({ files }: Layout, { messageId, path }: OpenFile): Partial<Layout> {
+  const file = { messageId, path };
+  const known = files.some(other => fileKey(other) === fileKey(file));
+  return { files: known ? files : [...files, file].slice(-MAX_FILES), view: fileKey(file) };
+}
+
+export function closeFile({ files, view, diff, terminal }: Layout, key: string): Partial<Layout> {
+  const index = files.findIndex(file => fileKey(file) === key);
+  const rest = files.filter(file => fileKey(file) !== key);
+  // The last file takes the tabs with it. A tool that was on view stays.
+  if (!rest.length) return { files: rest, view: null, diff: diff || view === "diff", terminal: terminal || view === "terminal" };
+  return { files: rest, view: view === key ? fileKey(rest[Math.min(index, rest.length - 1)]!) : view };
+}
 
 export function readLayout(key: string): Layout {
   try {
@@ -13,6 +44,10 @@ export function readLayout(key: string): Layout {
       width: Number.isFinite(value.width) ? value.width : initial.width,
       split: Number.isFinite(value.split) ? value.split : initial.split,
       selected: typeof value.selected === "string" ? value.selected : null,
+      files: (Array.isArray(value.files) ? value.files : [])
+        .filter((file: OpenFile | null) => typeof file?.messageId === "string" && typeof file.path === "string")
+        .slice(-MAX_FILES),
+      view: typeof value.view === "string" ? value.view : null,
     };
   } catch {
     return initial;
@@ -26,8 +61,8 @@ export function useChatPanels(host: string | null, sessionId: string) {
   useEffect(() => {
     try { localStorage.setItem(key, JSON.stringify(layout)); } catch { /* Storage may be disabled. */ }
   }, [key, layout]);
-  const change = useCallback((patch: Partial<Layout>) => {
-    setLayout(previous => ({ ...previous, ...patch }));
+  const change = useCallback((patch: Partial<Layout> | ((previous: Layout) => Partial<Layout>)) => {
+    setLayout(previous => ({ ...previous, ...(typeof patch === "function" ? patch(previous) : patch) }));
   }, []);
   return { layout, change };
 }
