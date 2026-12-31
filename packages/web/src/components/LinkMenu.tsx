@@ -57,14 +57,16 @@ export function LinkMenu({ at, items, onClose }: { at: Point; items: readonly (L
       event.stopPropagation();
       if (event.key === "ArrowDown") move(1);
       else if (event.key === "ArrowUp") move(-1);
-      else if (event.key === "Escape" || event.key === "Tab") onClose();
+      else if (event.key === "Escape") onClose();
+      else if (event.key === "Tab") return onClose();
       else return;
       event.preventDefault();
     }}>
     {items.map((item, index) => {
       if (!item) return <hr key={index} />;
       const { icon, label, hint, run, ...paths } = item;
-      return <button key={label} type="button" role="menuitem" {...paths} onClick={() => { onClose(); run?.(); }}>
+      return <button key={label} type="button" role="menuitem" {...paths}
+        onPointerEnter={event => event.currentTarget.focus()} onClick={() => { onClose(); run?.(); }}>
         {icon}<span>{label}</span>{hint && <kbd>{hint}</kbd>}
       </button>;
     })}
@@ -86,7 +88,8 @@ export function WebLinkMenu({ href, at, onClose }: { href: string; at: Point; on
 /** A web link in a message. */
 export function WebLink({ href, children }: { href: string; children: ReactNode }) {
   const openTab = useContext(WebPanelContext);
-  const [menu, setMenu] = useState<Point | null>(null);
+  // A reply that is still being written may change its link under an open menu.
+  const [menu, setMenu] = useState<(Point & { href: string }) | null>(null);
   const hasMenu = webTabs() && isWebAddress(href);
   const follow = (event: MouseEvent) => {
     // Any other click goes the usual way, which ends in the default browser.
@@ -96,9 +99,9 @@ export function WebLink({ href, children }: { href: string; children: ReactNode 
   };
   return <>
     <a href={href} target="_blank" rel="noopener noreferrer" className="ws-link" onClick={follow}
-      onContextMenu={hasMenu ? event => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }); } : undefined}>
+      onContextMenu={hasMenu ? event => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, href }); } : undefined}>
       {children}
     </a>
-    {menu && <WebLinkMenu href={href} at={menu} onClose={() => setMenu(null)} />}
+    {menu && <WebLinkMenu href={menu.href} at={menu} onClose={() => setMenu(null)} />}
   </>;
 }

@@ -809,7 +809,7 @@ dialog.gm-dialog[open] {
   text-align: left;
 }
 
-.link-menu button:is(:hover, :focus) { background: color-mix(in srgb, var(--gm-ink) 10%, transparent); outline: 0; }
+.link-menu button:focus { background: color-mix(in srgb, var(--gm-ink) 10%, transparent); outline: 0; }
 .link-menu span { flex: 1; }
 .link-menu kbd { color: var(--gm-muted); font: inherit; font-size: 12px; }
 .link-menu hr { margin: 5px 4px; border: 0; border-top: 1px solid var(--gm-border-strong); }

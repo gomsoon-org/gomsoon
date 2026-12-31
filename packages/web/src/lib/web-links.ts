@@ -7,7 +7,10 @@ interface WebTabs {
 export const webTabs = () =>
   (globalThis as { gomsoonDesktop?: { webTabs?: WebTabs } }).gomsoonDesktop?.webTabs ?? null;
 
-export const isWebAddress = (url: unknown): url is string => typeof url === "string" && /^https?:\/\//i.test(url);
+export function isWebAddress(url: unknown): url is string {
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return false;
+  try { return new URL(url).host !== ""; } catch { return false; }
+}
 export const openOutside = (url: string) => void window.open(url, "_blank", "noopener,noreferrer");
 
 const KEY = "gomsoon.webLinks";
@@ -23,11 +26,13 @@ export function setLinksInApp(inApp: boolean) {
 export function toAddress(text: string): string | null {
   const typed = text.trim();
   // A colon before a number names a port. Before anything else it ends a scheme.
-  if (!typed || /\s/.test(typed) || (/^[a-z][a-z\d+.-]*:(?!\d)/i.test(typed) && !isWebAddress(typed))) return null;
+  if (!typed || /\s/.test(typed)) return null;
+  if (isWebAddress(typed)) return new URL(typed).href;
+  if (/^[a-z][a-z\d+.-]*:(?!\d)/i.test(typed)) return null;
   const local = /^(localhost|[\d.]+|\[[\da-f:]+\])([:/?#]|$)/i.test(typed);
   try {
-    const url = new URL(isWebAddress(typed) ? typed : (local ? "http://" : "https://") + typed);
-    return isWebAddress(typed) || local || url.hostname.includes(".") ? url.href : null;
+    const url = new URL((local ? "http://" : "https://") + typed);
+    return local || url.hostname.includes(".") ? url.href : null;
   } catch {
     return null;
   }

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { linksInApp, setLinksInApp, toAddress } from "./web-links";
+import { isWebAddress, linksInApp, setLinksInApp, toAddress } from "./web-links";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -29,4 +29,10 @@ it("opens web links in the app until the user turns that off", () => {
   expect(linksInApp()).toBe(true);
   vi.stubGlobal("localStorage", { getItem: () => { throw new Error("disabled"); } });
   expect(linksInApp()).toBe(true);
+});
+
+it("takes only an address that names a host for a web address", () => {
+  for (const good of ["https://example.com", "HTTP://localhost:3000/x"]) expect(isWebAddress(good), good).toBe(true);
+  for (const bad of ["https://", "http://?x", "https://exa mple.com", "https://example.com:99999", "mailto:a@example.com", 7, null])
+    expect(isWebAddress(bad), String(bad)).toBe(false);
 });

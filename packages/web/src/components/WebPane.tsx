@@ -96,6 +96,16 @@ export function WebPane({ tab, onChange }: { tab: WebTab; onChange: (change: Par
             event.currentTarget.focus();
           }}
           onFocus={event => event.currentTarget.select()}
+          // Another window may take the focus for a while. Then the field stays the active element,
+          // which shows only after the event when the focus goes into the page.
+          onBlur={event => {
+            const field = event.currentTarget;
+            setTimeout(() => {
+              if (document.activeElement === field) return;
+              setTyped(null);
+              setInvalid(false);
+            });
+          }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") submit();

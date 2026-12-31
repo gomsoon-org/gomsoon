@@ -21,7 +21,7 @@ let root: ReturnType<typeof createRoot>;
 let kept: Map<string, string>;
 const outside = vi.fn(), copy = vi.fn(async () => {});
 
-function Fixture() {
+function Fixture({ href = URL_A }: { href?: string }) {
   const [layout, setLayout] = useState(() => readLayout("none"));
   const [count, setCount] = useState(0);
   const view = layout.files.length ? layout.view : null;
@@ -29,7 +29,7 @@ function Fixture() {
   const patch = (next: object) => setLayout(old => ({ ...old, ...next }));
   return <WebPanelContext.Provider value={url => { setCount(count + 1); patch(openWebTab(layout, { id: `w${count}`, url })); }}>
     <FilePanelContext.Provider value={file => patch(openFile(layout, file))}>
-      <ReplyFiles sessionId="s" messageId="m"><MarkdownContent text={`[Docs](${URL_A}) [Report](<${REPORT}>)`} /></ReplyFiles>
+      <ReplyFiles sessionId="s" messageId="m"><MarkdownContent text={`[Docs](${href}) [Report](<${REPORT}>)`} /></ReplyFiles>
       {view && <FileTabs files={layout.files} tools={[]} view={view} diffCount={0} find={null}
         onView={next => patch({ view: next })} onClose={() => {}} onClosePanel={() => {}} />}
       {view && <FilePanes sessionId="s" files={layout.files} view={view} find={find}
@@ -126,6 +126,11 @@ it("moves through the menu with the keys and closes it with Escape or a click el
   expect(document.activeElement).toBe(named("Open in Gomsoon"));
   await press("Escape");
   expect(document.querySelector("[role=menu]")).toBeNull();
+  await mouse(link(), "contextmenu");
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  await act(async () => void document.activeElement!.dispatchEvent(tab));
+  expect(document.querySelector("[role=menu]")).toBeNull();
+  expect(tab.defaultPrevented).toBe(false);
   await mouse(link(), "contextmenu");
   await act(async () => (document.activeElement as HTMLElement).blur());
   expect(document.querySelector("[role=menu]")).toBeNull();
@@ -239,4 +244,22 @@ it("keeps a page loaded while another tab is on view", async () => {
   expect($("iframe")).toBeTruthy();
   expect(view().closest("section")!.hidden).toBe(true);
   expect(fileKey({ id: "w0", url: URL_A })).toBe("web:w0");
+});
+
+it("keeps the menu about the link that was clicked while the reply grows", async () => {
+  await mouse(link(), "contextmenu");
+  await act(async () => root.render(<Fixture href={URL_A + "/longer"} />));
+  await mouse(named("Copy link"), "click");
+  expect(copy).toHaveBeenCalledExactlyOnceWith(URL_A);
+});
+
+it("shows the page's own address again when the user leaves a half typed one", async () => {
+  await openPage();
+  await type("example.org/half", "x");
+  expect(address().value).toBe("example.org/half");
+  await act(async () => {
+    address().blur();
+    await new Promise(done => setTimeout(done));
+  });
+  expect(address().value).toBe(URL_A);
 });
