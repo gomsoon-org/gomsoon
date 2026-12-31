@@ -52,7 +52,7 @@ export function PhoneHeader({
   const heading = inChat ? title : view === "diff" ? `Diff (${diffCount ?? 0})` : "Terminal";
   const waiting = !inChat && pendingCount > 0;
   const about = inChat ? [hiddenNames, place] : [title];
-  const detail = (!nav.connected ? [nav.connectionLabel, ...about]
+  const detail = (!nav.connected && nav.connectionLabel ? [nav.connectionLabel, ...about]
     : waiting ? [`Needs approval (${pendingCount})`] : about).filter(Boolean).join(" · ");
 
   return (
@@ -71,7 +71,7 @@ export function PhoneHeader({
       <div className="phone-names">
         <h1 title={heading}>{inChat && forked && <ForkIcon size={14} />}{heading}</h1>
         <p title={detail} role={nav.connected && !waiting ? undefined : "status"}>
-          <span className={`phone-dot${waiting ? " wait" : nav.connected ? "" : " off"}`} aria-hidden="true" />
+          {(nav.connected || nav.connectionLabel || waiting) && <span className={`phone-dot${waiting ? " wait" : nav.connected ? "" : " off"}`} aria-hidden="true" />}
           {nav.connected && !waiting && <span className="sr-only">Live, </span>}
           {detail}
         </p>

@@ -3900,3 +3900,25 @@ dialog.gm-dialog[open] {
 .ws-composer-wrap.phone .ws-pick-model:has(.ws-speed-mark) .ws-pick-text { max-width: calc(100% - 50px); }
 .ws-composer-wrap.phone .ws-pick-model:has(.ws-speed-mark) .ws-pick-rest,
 .ws-composer-wrap.phone .ws-speed-mark span { display: none; }
+
+.gm-phone-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+  padding: 24px;
+  overflow-wrap: anywhere;
+  color: var(--gm-muted);
+  font-size: 14px;
+}
+
+.gm-phone-loading .ws-spinner {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gm-phone-loading .ws-spinner { animation: none; }
+}

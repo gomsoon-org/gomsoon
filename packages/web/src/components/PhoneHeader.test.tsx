@@ -90,3 +90,9 @@ it("marks the menu when something in it needs an answer", () => {
   render({ menuAlert: "team needs approval" });
   expect(button("More (team needs approval)")!.querySelector(".sb-update-dot")).not.toBeNull();
 });
+
+it("keeps the chat context without claiming a pending connection is live", () => {
+  render({ nav: { ...nav, connected: false, connectionLabel: "" } });
+  expect(detail()).toBe("demo · main");
+  expect(host.querySelector(".phone-dot")).toBeNull();
+});

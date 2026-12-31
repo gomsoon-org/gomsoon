@@ -144,6 +144,7 @@ import { repositoryBlocks } from "./sidebar/repoBlocks";
 import { Sidebar } from "./sidebar/Sidebar";
 import { DesktopSidebar } from "./sidebar/DesktopSidebar";
 import { MenuIcon } from "./sidebar/SidebarIcons";
+import { usePhoneConnection } from "./usePhoneConnection";
 import { useDaemonSidebarSync } from "./sidebar/useDaemonSidebarSync";
 import {
   applyChatWsEvent,
@@ -304,6 +305,10 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const [connectionPhase, setConnectionPhase] = useState<RemoteConnectionPhase>(() =>
     activeRemoteHost ? getRemoteConnectionPhase() : nativeMobile ? "offline" : "connecting",
   );
+  const phoneHost = nativeMobile || isMobileViewport ? activeRemoteHost?.deviceId ?? null : null;
+  const displayPhase = usePhoneConnection(phoneHost, connectionPhase);
+  const quiet = displayPhase === "quiet";
+  const connectionView = quiet ? null : CONNECTION_STATUS_VIEW[displayPhase];
   const [hasInitialRemoteSync, setHasInitialRemoteSync] = useState(() => activeRemoteHost === null);
   const hasInitialRemoteSyncRef = useRef(hasInitialRemoteSync);
   hasInitialRemoteSyncRef.current = hasInitialRemoteSync;
@@ -2062,6 +2067,8 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       teamNavigation={team.navigation}
       revealProject={revealProject}
       controller={sidebarController}
+      phoneConnection={phoneHost ? displayPhase : undefined}
+      onRetryPhone={reconnectRemoteHost}
       archivePanel={archiveOpen ? <ArchivedTasks rows={archiveRows} busy={restoring}
         error={archiveError || (archivedListFailed ? "Could not load archived tasks." : "")} loading={archiveLoading || listPartial || archivedLeftOut}
         retry={() => setArchiveRevision(n => n + 1)} back={() => setArchiveOpen(false)}
@@ -2086,7 +2093,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     onSearch: openSearch,
     hasUpdate: Boolean(hasUpdate),
     connected: connectionPhase === "connected",
-    connectionLabel: CONNECTION_STATUS_VIEW[connectionPhase].label,
+    connectionLabel: connectionView?.label ?? "",
   };
   const archiveNotice = drawerOpen ? null : archives.notice;
   const showPlugin = activeView === "plugin" && !!pluginScreen;
@@ -2176,9 +2183,9 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
               {hasUpdate && <span className="sb-update-dot" />}
             </button>
             <span className="sb-brand">Gomsoon</span>
-            <span className="gm-status-pill gm-mono" style={{ marginLeft: "auto" }}>
-              <span className={`gm-status-dot${CONNECTION_STATUS_VIEW[connectionPhase].dotClass}`} />
-              {CONNECTION_STATUS_VIEW[connectionPhase].label}
+            <span className="gm-status-pill gm-mono" style={{ marginLeft: "auto", visibility: quiet ? "hidden" : undefined }}>
+              <span className={`gm-status-dot${connectionView?.dotClass ?? ""}`} />
+              {connectionView?.label}
             </span>
             <button className="sb-icon-btn" aria-label="Search everywhere" onClick={openSearch}><SearchIcon size={18}/></button>
           </div>
@@ -2428,15 +2435,20 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                   <p className="demo-help">Try Demo opens a sample project without connecting to a Mac.</p>
                 )}
               </section>
+            ) : activeRemoteHost && !hasInitialRemoteSync && phoneHost && displayPhase !== "offline" ? (
+              <section className="gm-phone-loading" role="status">
+                <span className="ws-spinner" aria-hidden="true" />
+                <span><span className="sr-only">Connecting to </span>{activeRemoteHost.hostName}</span>
+              </section>
             ) : activeRemoteHost && !hasInitialRemoteSync ? (
               <section className="gm-empty-stage" aria-live="polite">
                 <h1>Connecting to {activeRemoteHost.hostName}…</h1>
                 <p>
-                  {connectionPhase === "offline"
+                  {displayPhase === "offline"
                     ? "Waiting to reach your paired Mac over the encrypted relay. Make sure Gomsoon is open on your Mac."
                     : "Restoring your workspaces and active chats over end-to-end encryption."}
                 </p>
-                {connectionPhase === "offline" && (
+                {displayPhase === "offline" && (
                   <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                     <button
                       type="button"
