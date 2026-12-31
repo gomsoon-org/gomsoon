@@ -4,12 +4,14 @@ import { createPortal } from "react-dom";
 import { AnswerSheet } from "./AnswerSheet";
 import { ReplyPage } from "./ReplyPage";
 import type { OpenFile } from "./ChatPanels";
+import { copyText, ICONS, LinkMenu, OUTSIDE_HINT, type Point } from "./LinkMenu";
 import type { PromptDraft } from "./prompt-choices";
 import { usePageFind, type FindRequest } from "../lib/page-find";
 import { parseReport, parseSheet, type Sheet, type Values } from "../lib/sheet";
 import { changeSheet, sheetValues } from "../lib/sheet-draft";
 import { getActiveRemoteHost, fetchReplyFile, replyVersion } from "../api";
 import { useBackHandler } from "../lib/back-stack";
+import { webTabs } from "../lib/web-links";
 
 export const SheetContext = createContext<{
   sessionId: string;
@@ -18,6 +20,8 @@ export const SheetContext = createContext<{
 } | null>(null);
 /** Opens a file beside the chat. Null where there is no room for that, as on a phone. */
 export const FilePanelContext = createContext<((file: OpenFile) => void) | null>(null);
+/** Opens a web page there. Null also outside the desktop app. */
+export const WebPanelContext = createContext<((url: string) => void) | null>(null);
 export type Source = { sessionId: string; messageId: string; remote?: string };
 const Context = createContext<Source | null>(null);
 
@@ -201,10 +205,12 @@ export function ReplyFile({ source, path, label, image }: {
   const openPanel = useContext(FilePanelContext);
   const [open, setOpen] = useState(false);
   const [visible, setVisible] = useState(false);
+  const [menu, setMenu] = useState<Point | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const name = path.split("/").pop() || label;
   const html = /\.html?$/i.test(path);
+  const external = !source.remote && html && localLinks();
   const photo = image && /\.(png|jpe?g|webp|gif|avif|bmp|svg)$/i.test(name);
   const panel = photo ? null : openPanel;
   useBackHandler(open, () => setOpen(false));
@@ -233,19 +239,28 @@ export function ReplyFile({ source, path, label, image }: {
   const find = usePageFind(html ? path : null);
   const origin = originOf(source, path, loaded?.file);
   const available = binding && binding.sessionId === source.sessionId && onHost(source);
+  const show = (next: boolean) => {
+    // Read again on each click, as nothing says whether it changed.
+    if (panel && !html) return panel({ messageId: source.messageId, path, version: String(Date.now()) });
+    if (failed) retry();
+    if (!panel || !failed) setOpen(next);
+  };
   return <>
     <button ref={button} type="button" className={photo ? "reply-photo" : "ws-link ws-local-link reply-link"}
-      onClick={() => {
-        // Read again on each click, as nothing says whether it changed.
-        if (panel && !html) return panel({ messageId: source.messageId, path, version: String(Date.now()) });
-        if (panel && failed) return retry();
-        if (failed) retry();
-        setOpen(!open);
-      }}>
+      data-outside-path={external ? path : undefined}
+      onContextMenu={html && webTabs() ? event => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }); } : undefined}
+      onClick={event => { if (!external || !event.metaKey) show(!open); }}>
       {photo && loaded && !failed ? <img src={loaded.url} alt={label || name} onError={fail}/> : label || name}
       {photo && failed && " · Image unavailable"}
     </button>
-    {!source.remote && html && localLinks() &&
+    {menu && <LinkMenu at={menu} onClose={() => setMenu(null)} items={[
+      { icon: ICONS.beside, label: "Open beside chat", run: () => show(true) },
+      ...(external ? [{ icon: ICONS.outside, label: "Open in default browser", hint: OUTSIDE_HINT, "data-local-path": path }] : []),
+      null,
+      { icon: ICONS.copy, label: "Copy path", run: () => copyText(path) },
+      ...(external ? [{ icon: ICONS.folder, label: "Show in Finder", "data-reveal-path": path }] : []),
+    ]} />}
+    {external &&
       <button type="button" className="ws-link ws-local-link" data-local-path={path}>Open externally</button>}
     {open && panel && failed && <span role="alert"> Unable to open this file. Click it to try again.</span>}
     {open && panel && !loaded && !failed && <span role="status">Loading…</span>}

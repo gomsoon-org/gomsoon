@@ -7,7 +7,7 @@ order: 104
 ## Sidebar and messages
 
 - **Sidebar preferences** controls what is visible, including empty projects. Reordering a project changes where it appears. It does not move files.
-- **Messages** controls follow-ups and the send key. See [Steer and Queue](/docs/follow-ups/) before changing the default.
+- **Messages** controls follow-ups and the send key. See [Steer and Queue](/docs/follow-ups/) before changing the default. On a Mac, **Open web links in Gomsoon** decides whether a click on a web link opens beside the chat or in your default browser.
 - **Keyboard shortcuts** changes the keys used to trigger actions. Search for a setting with Command K.
 
 ## Host and agents

@@ -157,7 +157,17 @@ For other agents, open **Settings → Providers & Accounts → Catalog** on the 
 
 ### Open a report beside the chat
 
-On your Mac, click an HTML file in a reply to open it in the side panel. The chat and message box stay in view. Each file gets a tab next to Diff and Terminal. Press Command+F after opening or clicking the report to search it. Click the chat first to search the chat instead. Web links open in your browser. Choices in a [supported report](docs/answer-sheets.md#reports-with-choices) go straight into your draft.
+On your Mac, click an HTML file in a reply to open it in the side panel. The chat and message box stay in view. Each file gets a tab next to Diff and Terminal. Press Command+F after opening or clicking the report to search it. Click the chat first to search the chat instead. Choices in a [supported report](docs/answer-sheets.md#reports-with-choices) go straight into your draft.
+
+### Open a web link beside the chat
+
+On your Mac, click a web link in a private chat or a report to open the page in the side panel. The address is above the page. Click it to select and copy it, or type another one and press Enter. Hold Command and click to use your default browser instead.
+
+Right-click a link to choose where it opens or to copy it. On an HTML file, the menu can also copy the path or show the file in Finder.
+
+- Pages in the panel keep their own sign-ins, apart from your default browser and from Gomsoon.
+- They cannot use the camera, microphone, location or notifications. Use **Open externally** for a site that needs them, or for a sign-in that opens a second window.
+- To send every web link to your default browser, turn off **Open web links in Gomsoon** in Settings → Messages.
 
 ### Open a file from a reply on Android
 

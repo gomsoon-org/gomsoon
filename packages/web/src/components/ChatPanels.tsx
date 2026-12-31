@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isWebAddress, webTabs } from "../lib/web-links";
 
 /** A file from a reply, open in the side panel. Its link names the version it found last. */
 export type OpenFile = { messageId: string; path: string; version?: string };
-export const fileKey = ({ messageId, path }: OpenFile) => JSON.stringify([messageId, path]);
+/** A web page there. It keeps its id while the page moves to other addresses. */
+export type WebTab = { id: string; url: string; title?: string };
+export type OpenTab = OpenFile | WebTab;
+export const isWebTab = (tab: OpenTab): tab is WebTab => "url" in tab;
+export const fileKey = (tab: OpenTab) => isWebTab(tab) ? "web:" + tab.id : JSON.stringify([tab.messageId, tab.path]);
 const MAX_FILES = 8;
 
 const initial = {
   diff: false, terminal: false, width: 42, split: 50, selected: null as string | null,
-  files: [] as OpenFile[],
-  /** With files open one thing shows at a time: "diff", "terminal" or the key of a file. */
+  files: [] as OpenTab[],
+  /** With files open one thing shows at a time: "diff", "terminal" or the key of a file or web page. */
   view: null as string | null,
 };
 type Layout = typeof initial;
@@ -29,12 +34,26 @@ export function openFile({ files }: Layout, file: OpenFile): Partial<Layout> {
   };
 }
 
+export function openWebTab({ files }: Layout, tab: WebTab): Partial<Layout> {
+  const known = files.find(other => isWebTab(other) && other.url === tab.url);
+  return known ? { files, view: fileKey(known) } : { files: [...files, tab].slice(-MAX_FILES), view: fileKey(tab) };
+}
+
+export function updateWebTab({ files }: Layout, key: string, change: Partial<WebTab>): Partial<Layout> {
+  return { files: files.map(tab => isWebTab(tab) && fileKey(tab) === key ? { ...tab, ...change } : tab) };
+}
+
 export function closeFile({ files, view, diff, terminal }: Layout, key: string): Partial<Layout> {
   const index = files.findIndex(file => fileKey(file) === key);
   const rest = files.filter(file => fileKey(file) !== key);
   // The last file takes the tabs with it. A tool that was on view stays.
   if (!rest.length) return { files: rest, view: null, diff: diff || view === "diff", terminal: terminal || view === "terminal" };
   return { files: rest, view: view === key ? fileKey(rest[Math.min(index, rest.length - 1)]!) : view };
+}
+
+function isTab(tab: Partial<OpenFile & WebTab> | null): boolean {
+  if (tab?.url !== undefined) return !!webTabs() && isWebAddress(tab.url) && typeof tab.id === "string";
+  return typeof tab?.messageId === "string" && typeof tab.path === "string";
 }
 
 export function readLayout(key: string): Layout {
@@ -48,7 +67,7 @@ export function readLayout(key: string): Layout {
       split: Number.isFinite(value.split) ? value.split : initial.split,
       selected: typeof value.selected === "string" ? value.selected : null,
       files: (Array.isArray(value.files) ? value.files : [])
-        .filter((file: OpenFile | null) => typeof file?.messageId === "string" && typeof file.path === "string")
+        .filter(isTab)
         .slice(-MAX_FILES),
       view: typeof value.view === "string" ? value.view : null,
     };

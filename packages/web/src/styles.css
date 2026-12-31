@@ -723,6 +723,97 @@ dialog.gm-dialog[open] {
   visibility: hidden;
 }
 
+.reply-address {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--gm-border);
+}
+
+.reply-address .ws-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  color: var(--gm-ink);
+}
+
+.reply-address .ws-btn:hover:not(:disabled) { background: var(--gm-elevated); }
+.reply-address .ws-btn:disabled { color: var(--gm-muted); opacity: 0.5; }
+
+.reply-address-field {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 8px;
+  background: var(--gm-surface-deep);
+}
+
+.reply-address-field:focus-within { border-color: var(--gm-accent-ink); }
+.reply-address-field:has([aria-invalid="true"]) { border-color: #f87171; }
+
+.reply-address-field > :is(input, span) {
+  flex: 1;
+  min-width: 0;
+  padding: 0 0 0 11px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--gm-ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 30px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.web-page { flex: 1; min-height: 0; background: white; }
+.web-page[hidden] { display: flex; visibility: hidden; }
+/* A page of another process would take the pointer from the divider. */
+.va-upper:has(.va-divider:active) .web-page { pointer-events: none; }
+
+.link-menu {
+  inset: auto;
+  margin: 0;
+  width: 268px;
+  padding: 6px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 10px;
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58);
+  outline: 0;
+}
+
+.link-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.link-menu button:focus { background: color-mix(in srgb, var(--gm-ink) 10%, transparent); outline: 0; }
+.link-menu span { flex: 1; }
+.link-menu kbd { color: var(--gm-muted); font: inherit; font-size: 12px; }
+.link-menu hr { margin: 5px 4px; border: 0; border-top: 1px solid var(--gm-border-strong); }
+
 .va-divider {
   touch-action: none;
   cursor: col-resize;

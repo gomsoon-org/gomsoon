@@ -1,4 +1,5 @@
 import { ReplyFile, useReplySource } from "./ReplyFiles";
+import { WebLink } from "./LinkMenu";
 import { memo, useState } from "react";
 import { parseCodeSpanTokens, parseInlineTokens, parseMarkdownBlocks, type InlineToken } from "../lib/markdown";
 
@@ -40,9 +41,7 @@ function renderLinkToken(
     );
   }
   return (
-    <a key={idx} href={tok.href} target="_blank" rel="noopener noreferrer" className="ws-link">
-      {tok.label}
-    </a>
+    <WebLink key={idx} href={tok.href}>{tok.label}</WebLink>
   );
 }
 

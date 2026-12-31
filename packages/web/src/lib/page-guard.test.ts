@@ -93,3 +93,29 @@ it("passes on shortcuts but never what is typed", () => {
   press("F3");
   expect(posted.at(-1)!.key).toMatchObject({ key: "F3" });
 });
+
+it("says whether a link was Command-clicked", async () => {
+  document.body.insertAdjacentHTML("beforeend", '<a id="web" href=" https://example.com/a ">a</a>');
+  for (const metaKey of [false, true]) {
+    listeners.click!({ isTrusted: true, metaKey, composedPath: () => [$("#web")] });
+    await settle();
+  }
+  expect(posted).toMatchObject([
+    { href: "https://example.com/a", outside: false }, { href: "https://example.com/a", outside: true }]);
+});
+
+it("reports a right click on a web link once the app has a menu for it", () => {
+  document.body.insertAdjacentHTML("beforeend", '<a id="web" href="https://example.com/a">a</a><a id="part" href="#x">b</a>');
+  const click = (selector: string, isTrusted = true) => {
+    const event = { isTrusted, clientX: 5, clientY: 9, preventDefault: vi.fn(), composedPath: () => [$(selector)] };
+    listeners.contextmenu!(event);
+    return event.preventDefault.mock.calls.length;
+  };
+  expect(click("#web")).toBe(0);
+  message({ menus: true });
+  expect(click("#web", false)).toBe(0);
+  expect(click("#part")).toBe(0);
+  expect(posted).toEqual([]);
+  expect(click("#web")).toBe(1);
+  expect(posted).toMatchObject([{ menu: { href: "https://example.com/a", x: 5, y: 9 } }]);
+});

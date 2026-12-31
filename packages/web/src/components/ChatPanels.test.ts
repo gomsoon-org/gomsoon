@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { activeView, closeFile, fileKey, openFile, readLayout } from "./ChatPanels";
+import { activeView, closeFile, fileKey, openFile, openWebTab, readLayout, updateWebTab } from "./ChatPanels";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -47,4 +47,30 @@ it("shows a neighbour after closing a file, and the tools as before after the la
 it("falls back to a file when the chat has no such tool, and to no tabs without files", () => {
   expect(activeView(layout({ files: [a], view: "terminal" }), ["diff"])).toBe(fileKey(a));
   expect(activeView(layout({ view: "diff" }), tools)).toBeNull();
+});
+
+const web = { id: "w1", url: "https://example.com/a" };
+
+it("opens a web page beside the files, once for each address", () => {
+  const one = layout(openWebTab(layout({ files: [a] }), web));
+  expect(one.files).toEqual([a, web]);
+  expect(activeView(one, tools)).toBe(fileKey(web));
+  expect(openWebTab(layout({ ...one, view: fileKey(a) }), { id: "w2", url: web.url })).toEqual({ files: [a, web], view: fileKey(web) });
+  const two = layout(openWebTab(one, { id: "w2", url: "https://example.com/b" }));
+  expect(two.files).toHaveLength(3);
+  expect(closeFile(two, fileKey({ id: "w2", url: "x" }))).toEqual({ files: [a, web], view: fileKey(web) });
+});
+
+it("follows a web tab to its next page without changing which tab it is", () => {
+  const moved = updateWebTab(layout({ files: [a, web], view: fileKey(web) }), fileKey(web), { url: "https://example.com/c", title: "C" });
+  expect(moved).toEqual({ files: [a, { id: "w1", url: "https://example.com/c", title: "C" }] });
+  expect(updateWebTab(layout({ files: [a] }), fileKey(web), { title: "late" })).toEqual({ files: [a] });
+});
+
+it("restores web tabs only in the app that can show them, and only at a web address", () => {
+  const saved = { files: [{ ...web, title: "A" }, { id: "x", url: "file:///etc/hosts" }, { id: "y", url: "javascript:alert(1)" }, { id: 7, url: web.url }] };
+  vi.stubGlobal("localStorage", { getItem: () => JSON.stringify(saved) });
+  expect(readLayout("a").files).toEqual([]);
+  vi.stubGlobal("gomsoonDesktop", { webTabs: {} });
+  expect(readLayout("a").files).toEqual([{ ...web, title: "A" }]);
 });

@@ -153,6 +153,14 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     keywords: ["steer", "queue", "send", "enter", "follow-ups"],
   },
   {
+    id: "messages.webLinks",
+    section: "messages",
+    title: "Open web links in Gomsoon",
+    description: "Show web pages beside the chat instead of in your default browser.",
+    controlId: "ctrl-messages-web-links",
+    keywords: ["browser", "url", "external", "link", "web"],
+  },
+  {
     id: "shortcuts.list",
     section: "shortcuts",
     title: "Keyboard shortcuts",

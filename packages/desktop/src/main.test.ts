@@ -77,6 +77,7 @@ async function launch(options: Launch = {}) {
     isMinimized() { return false; }
     remote = false;
     readonly webContents = {
+      on: () => {},
       ipc: Object.assign(new EventEmitter(), {
         handle: (channel: string, handler: (event: unknown) => unknown) => void handlers.set(channel, handler),
       }),
@@ -160,8 +161,11 @@ async function launch(options: Launch = {}) {
     install: vi.fn(async () => {}),
   };
 
+  const webSession = {
+    setPermissionRequestHandler: () => {}, setPermissionCheckHandler: () => {}, getUserAgent: () => "", setUserAgent: () => {},
+  };
   vi.doMock("electron", () => ({
-    app, BrowserWindow: Window, Menu, powerMonitor, safeStorage, Notification,
+    app, BrowserWindow: Window, Menu, powerMonitor, session: { fromPartition: () => webSession }, safeStorage, Notification,
     dialog: { showOpenDialog: open, showErrorBox: vi.fn(), showSaveDialog: save },
     shell: { openExternal: vi.fn() },
   }));

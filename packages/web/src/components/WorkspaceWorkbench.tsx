@@ -32,11 +32,12 @@ import { describeHeaderAccount, retryAccount } from "../accounts/chat-account-vi
 import { BranchIcon, ForkIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
-import { activeView, closeFile, Divider, fileKey, openFile, useChatPanels, type OpenFile } from "./ChatPanels";
+import { activeView, closeFile, Divider, fileKey, isWebTab, openFile, openWebTab, updateWebTab, useChatPanels, type OpenFile, type WebTab } from "./ChatPanels";
 import { ChatTimeline, type ChatTimelineProps } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { FilePanes, FileTabs } from "./FilePanel";
-import { FilePanelContext } from "./ReplyFiles";
+import { FilePanelContext, WebPanelContext } from "./ReplyFiles";
+import { isWebAddress, webTabs } from "../lib/web-links";
 import { usePageFind } from "../lib/page-find";
 import { PhoneHeader, type PhoneNav, type PhoneView } from "./PhoneHeader";
 import { PtyTerminal } from "./PtyTerminal";
@@ -162,6 +163,15 @@ export function WorkspaceWorkbench({
     change(previous => openFile(previous, file));
     setTabChange(count => count + 1);
   }, [change]);
+  const openWeb = useCallback((url: string) => {
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    change(previous => openWebTab(previous, { id, url }));
+    setTabChange(count => count + 1);
+  }, [change]);
+  const webPanel = !isMobileViewport && webTabs() ? openWeb : null;
+  useEffect(() => webPanel ? webTabs()?.onOpen(url => { if (isWebAddress(url)) webPanel(url); }) : undefined, [webPanel]);
+  const changeWebTab = useCallback((key: string, patch: Partial<WebTab>) =>
+    change(previous => updateWebTab(previous, key, patch)), [change]);
   const closePanelFile = (key: string) => {
     change(previous => closeFile(previous, key));
     setTabChange(count => count + 1);
@@ -171,7 +181,7 @@ export function WorkspaceWorkbench({
     if (tabChange) toolsRef.current?.querySelector<HTMLElement>('.reply-tabs [aria-pressed="true"]')?.focus();
   }, [tabChange]);
   const [fileSlot, setFileSlot] = useState<HTMLElement | null>(null);
-  const isPage = showFile && layout.files.some(file => /\.html?$/i.test(file.path) && view === fileKey(file));
+  const isPage = showFile && layout.files.some(file => !isWebTab(file) && /\.html?$/i.test(file.path) && view === fileKey(file));
   const find = usePageFind(isPage ? view : null);
   // Files kept from before are read once the paired Mac can answer.
   const [filesReady, setFilesReady] = useState(connectionReady);
@@ -465,6 +475,7 @@ export function WorkspaceWorkbench({
             ) : (
               <ChatErrorBoundary key={session.sessionId} onReload={onReloadChat}>
                 <FilePanelContext.Provider value={isMobileViewport ? null : openPanelFile}>
+                <WebPanelContext.Provider value={webPanel}>
                 <ChatTimeline
                   usageAccount={(provider) => {
                     const snapshot = accountsStore.getSnapshot();
@@ -507,8 +518,10 @@ export function WorkspaceWorkbench({
                   onOpenChat={onOpenChat}
                   onLoadOlder={onLoadOlder}
                   files={view && fileSlot && filesReady && createPortal(
-                    <FilePanes sessionId={session.sessionId} files={layout.files} view={view} find={find} />, fileSlot)}
+                    <FilePanes sessionId={session.sessionId} files={layout.files} view={view} find={find}
+                      onWebTab={changeWebTab} />, fileSlot)}
                 />
+                </WebPanelContext.Provider>
                 </FilePanelContext.Provider>
               </ChatErrorBoundary>
             )}
@@ -522,7 +535,7 @@ export function WorkspaceWorkbench({
             <div ref={toolsRef} className={`va-tools${view ? " tabbed" : showDiff && showTerminal ? " split" : ""}`}
               style={{ "--diff-height": layout.split + "%" } as React.CSSProperties}>
               {view && (
-                <FileTabs files={layout.files} tools={tools} view={view} diffCount={diffCount} external={!isRemoteHost}
+                <FileTabs files={layout.files} tools={tools} view={view} diffCount={diffCount}
                   find={isPage ? find : null} onView={next => change({ view: next })}
                   onClose={closePanelFile} onClosePanel={closePanel} />
               )}
