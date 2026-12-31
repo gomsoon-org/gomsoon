@@ -71,10 +71,10 @@ export function ReplyPage({ html, name, answers = null, onAnswer, find = null }:
     if (turn && chosen) post({ answers: JSON.parse(chosen) });
   }, [turn, chosen, post]);
 
-  const seen = useRef(find?.nonce);
+  const seen = useRef<FindRequest | null>(null);
   useEffect(() => {
-    if (!find || find.nonce === seen.current) return;
-    seen.current = find.nonce;
+    if (!find || find === seen.current) return;
+    seen.current = find;
     if (finding && find.step) return search(query, find.step);
     if (!finding) search(query);
     setFinding(true);
@@ -101,7 +101,7 @@ export function ReplyPage({ html, name, answers = null, onAnswer, find = null }:
     {finding && <FindBarView label="Find in page" query={query} position={found?.index ?? 0} total={found?.total ?? 0}
       complete={found !== null && !found.more} failed={false} inputRef={input}
       onQueryChange={next => search(next)} onPrevious={() => search(query, -1)} onNext={() => search(query, 1)}
-      onRetry={() => {}} onClose={close} />}
+      onClose={close} />}
     <iframe ref={frame} title={name} sandbox="allow-scripts" referrerPolicy="no-referrer"
       srcDoc={`<!doctype html><meta http-equiv="Content-Security-Policy" content="${POLICY}"><script>${guard.replace("TOKEN", token)}</script>${html}`} />
   </div>;

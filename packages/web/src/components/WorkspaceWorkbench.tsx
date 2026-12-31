@@ -32,7 +32,7 @@ import { describeHeaderAccount, retryAccount } from "../accounts/chat-account-vi
 import { BranchIcon, ForkIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
-import { activeView, closeFile, Divider, fileKey, openFile, useChatPanels } from "./ChatPanels";
+import { activeView, closeFile, Divider, fileKey, openFile, useChatPanels, type OpenFile } from "./ChatPanels";
 import { ChatTimeline, type ChatTimelineProps } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { FilePanes, FileTabs } from "./FilePanel";
@@ -157,15 +157,19 @@ export function WorkspaceWorkbench({
     change(view ? { view: shown ? null : tool } : { [tool]: !shown });
   const closePanel = () => change({ diff: false, terminal: false, files: [], view: null });
   const toolsRef = useRef<HTMLDivElement>(null);
-  const [opened, setOpened] = useState(0);
-  const openPanelFile = useCallback((file: { messageId: string; path: string }) => {
+  const [tabChange, setTabChange] = useState(0);
+  const openPanelFile = useCallback((file: OpenFile) => {
     change(previous => openFile(previous, file));
-    setOpened(count => count + 1);
+    setTabChange(count => count + 1);
   }, [change]);
-  // The reader is in the file now, so the find shortcut is about it.
+  const closePanelFile = (key: string) => {
+    change(previous => closeFile(previous, key));
+    setTabChange(count => count + 1);
+  };
+  // The reader is in the panel now, so the keys, such as the find shortcut, are about it.
   useEffect(() => {
-    if (opened) toolsRef.current?.querySelector<HTMLElement>('.reply-tabs [aria-pressed="true"]')?.focus();
-  }, [opened]);
+    if (tabChange) toolsRef.current?.querySelector<HTMLElement>('.reply-tabs [aria-pressed="true"]')?.focus();
+  }, [tabChange]);
   const [fileSlot, setFileSlot] = useState<HTMLElement | null>(null);
   const isPage = showFile && layout.files.some(file => /\.html?$/i.test(file.path) && view === fileKey(file));
   const find = usePageFind(isPage ? view : null);
@@ -520,7 +524,7 @@ export function WorkspaceWorkbench({
               {view && (
                 <FileTabs files={layout.files} tools={tools} view={view} diffCount={diffCount} external={!isRemoteHost}
                   find={isPage ? find : null} onView={next => change({ view: next })}
-                  onClose={key => change(previous => closeFile(previous, key))} onClosePanel={closePanel} />
+                  onClose={closePanelFile} onClosePanel={closePanel} />
               )}
               {view && <div className="reply-panes" ref={setFileSlot} />}
               {showDiff && (

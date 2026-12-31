@@ -3,6 +3,7 @@ import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { createPortal } from "react-dom";
 import { AnswerSheet } from "./AnswerSheet";
 import { ReplyPage } from "./ReplyPage";
+import type { OpenFile } from "./ChatPanels";
 import type { PromptDraft } from "./prompt-choices";
 import { usePageFind, type FindRequest } from "../lib/page-find";
 import { parseReport, parseSheet, type Sheet, type Values } from "../lib/sheet";
@@ -16,7 +17,7 @@ export const SheetContext = createContext<{
   onDraftChange(draft:PromptDraft):void;
 } | null>(null);
 /** Opens a file beside the chat. Null where there is no room for that, as on a phone. */
-export const FilePanelContext = createContext<((file: { messageId: string; path: string }) => void) | null>(null);
+export const FilePanelContext = createContext<((file: OpenFile) => void) | null>(null);
 export type Source = { sessionId: string; messageId: string; remote?: string };
 const Context = createContext<Source | null>(null);
 
@@ -67,7 +68,7 @@ function ReportStatus({ report, values, onBack }: { report: Sheet; values: Value
   const left = ids.filter(id => !answered.includes(id));
   const drafted = answered.filter(id => !values[id]!.sent).length;
   return <div className="reply-status">
-    <span role="status">
+    <span role="status" title={left.join(", ")}>
       <b>{drafted > 0 && "\u2713 "}{drafted} of {ids.length} in draft</b>
       {drafted < answered.length && ` \u00B7 ${answered.length - drafted} sent`}
       {left.length > 0 && ` \u00B7 ${left.length > 4 ? left.length : left.join(", ")} left`}
@@ -95,14 +96,25 @@ function HtmlBody({ source, path, name, file, html, find, onBack }: Omit<BodyPro
   const origin = originOf(source, path, file);
   const values = draft && sheetValues(draft.draft, origin);
   const answers = values && Object.fromEntries(Object.entries(values).map(([id, value]) => [id, value.choices[0] ?? ""]));
+  // Answers given while a message is on its way belong to the next draft.
+  const waiting = useRef<{ id: string; option: string; pressed: boolean }[]>([]);
+  const flush = () => {
+    if (!draft || !onHost(source) || !waiting.current.length) return;
+    let next = draft.draft;
+    for (const { id, option, pressed } of waiting.current.splice(0)) {
+      if (!report!.questions.find(question => question.id === id)?.options.some(item => item.key === option)) continue;
+      const old = sheetValues(next, origin)[id];
+      // Only the chosen option can be taken back, and not once it was sent.
+      if (!pressed && (old?.sent || old?.choices[0] !== option)) continue;
+      next = changeSheet(next, origin, report!, id,
+        { choices: [pressed ? option : ""], note: old && !old.sent ? old.note : "" });
+    }
+    if (next !== draft.draft) draft.onDraftChange(next);
+  };
+  useEffect(flush);
   const answer = (id: string, option: string, pressed: boolean) => {
-    if (!draft || !values || !onHost(source)) return;
-    if (!report!.questions.find(question => question.id === id)?.options.some(item => item.key === option)) return;
-    const old = values[id];
-    // Only the chosen option can be taken back, and not once it was sent.
-    if (!pressed && (old?.sent || old?.choices[0] !== option)) return;
-    draft.onDraftChange(changeSheet(draft.draft, origin, report!, id,
-      { choices: [pressed ? option : ""], note: old && !old.sent ? old.note : "" }));
+    waiting.current.push({ id, option, pressed });
+    flush();
   };
   return <>
     <ReplyPage html={html} name={name} answers={answers} onAnswer={answer} find={find}/>
@@ -205,12 +217,12 @@ export function ReplyFile({ source, path, label, image }: {
   const { loaded, failed, fail, retry } = useFile(source, path, open || visible);
   const sheet = loaded?.sheet;
   // An answer sheet opens in the chat, so an HTML file is read before it goes to the panel.
-  const toPanel = open && panel && (failed || (loaded && !sheet));
+  const toPanel = open && panel && loaded && !sheet;
   useEffect(() => {
     if (!toPanel) return;
     setOpen(false);
-    panel({ messageId: source.messageId, path });
-  }, [toPanel, panel, source.messageId, path]);
+    panel({ messageId: source.messageId, path, version: replyVersion(loaded.file) });
+  }, [toPanel, panel, loaded, source.messageId, path]);
   const full = open && !sheet && !panel;
   useEffect(() => {
     if (!full) return;
@@ -224,7 +236,9 @@ export function ReplyFile({ source, path, label, image }: {
   return <>
     <button ref={button} type="button" className={photo ? "reply-photo" : "ws-link ws-local-link reply-link"}
       onClick={() => {
-        if (panel && !html) return panel({ messageId: source.messageId, path });
+        // Read again on each click, as nothing says whether it changed.
+        if (panel && !html) return panel({ messageId: source.messageId, path, version: String(Date.now()) });
+        if (panel && failed) return retry();
         if (failed) retry();
         setOpen(!open);
       }}>
@@ -233,6 +247,7 @@ export function ReplyFile({ source, path, label, image }: {
     </button>
     {!source.remote && html && localLinks() &&
       <button type="button" className="ws-link ws-local-link" data-local-path={path}>Open externally</button>}
+    {open && panel && failed && <span role="alert"> Unable to open this file. Click it to try again.</span>}
     {open && panel && !loaded && !failed && <span role="status">Loading…</span>}
     {open && sheet && (available ?
       <AnswerSheet sheet={sheet} values={sheetValues(binding.draft,origin)}

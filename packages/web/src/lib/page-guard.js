@@ -32,15 +32,15 @@
     if (link) return follow(event, link);
     const button = path.find(node => node.matches("button[data-d][data-o]"));
     // After the page's own handler, which marks the choice.
-    if (button) later(() => {
-      if (!button.hasAttribute("aria-pressed")) return;
-      tell({ answer: { id: button.dataset.d, option: button.dataset.o, pressed: pressed(button) } });
-    });
+    if (button) {
+      const { d: id, o: option } = button.dataset;
+      later(() => { if (button.hasAttribute("aria-pressed")) tell({ answer: { id, option, pressed: pressed(button) } }); });
+    }
   }, true);
 
   // The app's shortcuts also work while the page has the focus.
   addEventListener("keydown", event => {
-    if (!event.isTrusted || !(event.metaKey || event.ctrlKey || event.key === "Escape")) return;
+    if (!event.isTrusted || !(event.metaKey || event.ctrlKey || event.altKey || /^(Escape|F\d+)$/.test(event.key))) return;
     if (/^Key[FG]$/.test(event.code) && !event.altKey) event.preventDefault();
     const { key, code, metaKey, ctrlKey, altKey, shiftKey, repeat } = event;
     tell({ key: { key, code, metaKey, ctrlKey, altKey, shiftKey, repeat } });
@@ -132,7 +132,7 @@
 
   addEventListener("message", event => {
     if (!event.isTrusted || event.source !== app) return;
-    // What the app says about the draft is not for the page's own scripts.
+    // The page's own scripts see only its buttons change, not what the app says.
     event.stopImmediatePropagation();
     if (event.data?.answers) mark(event.data.answers);
     if (event.data?.find) find(event.data.find);

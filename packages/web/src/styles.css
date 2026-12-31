@@ -668,6 +668,7 @@ dialog.gm-dialog[open] {
 }
 
 .reply-tabs .ws-btn {
+  outline-offset: -2px;
   flex: none;
   border-color: transparent;
   background: none;
@@ -3961,6 +3962,7 @@ dialog.gm-dialog[open] {
   color: var(--gm-muted);
   font-size: 14px;
 }
+.reply-status span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reply-status b { color: var(--gm-accent-ink); }
 .reply-status .ws-btn { flex: none; min-height: 44px; }
 

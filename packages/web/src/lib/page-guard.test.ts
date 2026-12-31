@@ -48,7 +48,15 @@ it("reports an answer after the page has marked it, and only for the user's own 
     { id: "Q1", option: "Drop", pressed: true }, { id: "Q1", option: "Drop", pressed: false }]);
 });
 
-it("shows the answers of the draft and hides them from the page's scripts", () => {
+it("reports the option that was clicked, whatever the page turns the button into", async () => {
+  $("[data-o=Keep]").addEventListener("click", (event) => { (event.currentTarget as HTMLElement).dataset.o = "Drop"; });
+  listeners.click!({ isTrusted: true, composedPath: () => [$("[data-o=Keep]")] });
+  $("[data-o=Keep]").click();
+  await settle();
+  expect(posted.at(-1)!.answer).toMatchObject({ option: "Keep" });
+});
+
+it("shows the answers of the draft and keeps the app's message from the page's scripts", () => {
   const event = message({ answers: { Q1: "Keep", Q2: "Yes" } });
   expect(pressed()).toEqual(["Keep", "Yes"]);
   expect(event.stopImmediatePropagation).toHaveBeenCalled();
@@ -82,4 +90,6 @@ it("passes on shortcuts but never what is typed", () => {
   expect(posted).toEqual([]);
   press("k", { metaKey: true });
   expect(posted.at(-1)!.key).toMatchObject({ key: "k", metaKey: true });
+  press("F3");
+  expect(posted.at(-1)!.key).toMatchObject({ key: "F3" });
 });

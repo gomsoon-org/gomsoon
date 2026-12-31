@@ -33,7 +33,8 @@ export interface FindBarViewProps {
   onQueryChange: (query: string) => void;
   onPrevious: () => void;
   onNext: () => void;
-  onRetry: () => void;
+  /** For a search that can fail. */
+  onRetry?: () => void;
   onClose: () => void;
   /** Only for a chat that was opened from a search result. */
   onResults?: () => void;

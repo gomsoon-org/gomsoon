@@ -63,7 +63,7 @@ export function FilePanes({ sessionId, files, view, find }: {
   const remote = useRef(getActiveRemoteHost()?.deviceId).current;
   return files.map(file => {
     const key = fileKey(file);
-    return seen.has(key) && <section key={key} className="reply-pane" aria-label={fileName(file.path)}
+    return seen.has(key) && <section key={key + (file.version ?? "")} className="reply-pane" aria-label={fileName(file.path)}
       hidden={key !== view} onKeyDown={find.onKeyDown}>
       <ReplyPane source={{ sessionId, messageId: file.messageId, remote }} path={file.path}
         find={find.request?.file === key ? find.request : null} />

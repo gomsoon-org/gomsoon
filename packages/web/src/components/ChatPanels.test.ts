@@ -32,6 +32,8 @@ it("opens a file once and shows it again when its link is used again", () => {
   expect(both.files).toEqual([a, b]);
   expect(activeView(both, tools)).toBe(fileKey(b));
   expect(openFile(both, a)).toEqual({ files: [a, b], view: fileKey(a) });
+  const newer = { ...a, version: "2" };
+  expect(openFile(both, newer)).toEqual({ files: [newer, b], view: fileKey(a) });
 });
 
 it("shows a neighbour after closing a file, and the tools as before after the last one", () => {

@@ -12,19 +12,23 @@ import { afterSend } from "../lib/sheet-draft";
 
 const choice = (id: string, option: string) => `<button data-d="${id}" data-o="${option}" aria-pressed="false">${option}</button>`;
 const REPORT = `<!doctype html><main data-session="Rent">${choice("Q1", "Keep")}${choice("Q1", "Drop")}${choice("Q2", "2006")}</main>`;
+const host = vi.hoisted(() => ({ deviceId: "", fails: false }));
 vi.mock("../api", async (load) => ({
   ...(await load<typeof import("../api")>()),
   replyVersion: () => "v1",
-  getActiveRemoteHost: () => null,
-  fetchReplyFile: async (_s: string, _m: string, path: string) =>
-    ({ type: path.endsWith(".txt") ? "text/plain" : "text/html", text: async () => REPORT }),
+  getActiveRemoteHost: () => (host.deviceId ? host : null),
+  fetchReplyFile: async (_s: string, _m: string, path: string) => {
+    if (host.fails) throw new Error("offline");
+    return { type: path.endsWith(".txt") ? "text/plain" : "text/html", text: async () => REPORT };
+  },
 }));
 
 let el: HTMLElement;
 let root: ReturnType<typeof createRoot>;
 let draft: PromptDraft;
 let setDraft: (draft: PromptDraft) => void;
-const file = { messageId: "m", path: "/tmp/report.html" };
+let setBusy: (busy: boolean) => void;
+const path = "/tmp/report.html";
 
 function Fixture({ panel }: { panel: boolean }) {
   const [value, set] = useState<PromptDraft>("");
@@ -33,7 +37,9 @@ function Fixture({ panel }: { panel: boolean }) {
   const find = usePageFind(view);
   draft = value;
   setDraft = set;
-  return <SheetContext.Provider value={{ sessionId: "s", draft: value, onDraftChange: set }}>
+  const [sending, setSending] = useState(false);
+  setBusy = setSending;
+  return <SheetContext.Provider value={sending ? null : { sessionId: "s", draft: value, onDraftChange: set }}>
     <FilePanelContext.Provider value={panel ? (next) => setOpen([next]) : null}>
       <ReplyFiles sessionId="s" messageId="m"><MarkdownContent text="[Report](</tmp/report.html>) [Log](</tmp/log.txt>)" /></ReplyFiles>
     </FilePanelContext.Provider>
@@ -72,17 +78,20 @@ afterEach(() => {
   act(() => root.unmount());
   el.remove();
   vi.unstubAllGlobals();
+  host.deviceId = "";
+  host.fails = false;
 });
 
 it("opens a report beside the chat", async () => {
   await open(true);
   expect(document.querySelector("dialog")).toBeNull();
   expect(el.querySelector(".reply-pane iframe")).toBeTruthy();
-  expect(el.querySelector(".reply-tabs [data-local-path]")?.getAttribute("data-local-path")).toBe(file.path);
+  expect(el.querySelector(".reply-tabs [data-local-path]")?.getAttribute("data-local-path")).toBe(path);
 });
 
 it("opens a text file of a paired computer there too, without an outside program", async () => {
   vi.stubGlobal("gomsoonDesktop", undefined);
+  host.deviceId = "paired";
   await open(true, 1);
   expect(el.querySelector("[data-local-path]")).toBeNull();
   expect(el.querySelector(".reply-pane pre")?.textContent).toBe(REPORT);
@@ -97,6 +106,25 @@ it("puts an answer of a report in the draft at once and takes it back", async ()
   expect(draftText(draft)).toBe("Q1: Drop\nQ2: 2006");
   await answer("Q1", "Drop", false);
   expect(draftText(draft).trim()).toBe("Q2: 2006");
+});
+
+it("keeps an answer given while a message is being sent for the next draft", async () => {
+  await open(true);
+  await act(async () => setBusy(true));
+  await answer("Q1", "Keep");
+  expect(draftText(draft)).toBe("");
+  await act(async () => setBusy(false));
+  expect(draftText(draft)).toBe("Q1: Keep");
+});
+
+it("says in the chat that a file could not be read, and tries again on the next click", async () => {
+  host.fails = true;
+  await open(true);
+  expect(el.querySelector(".reply-pane")).toBeNull();
+  expect(el.querySelector("[role=alert]")?.textContent).toContain("Unable to open");
+  host.fails = false;
+  await act(async () => el.querySelector<HTMLButtonElement>(".reply-link")!.click());
+  expect(el.querySelector(".reply-pane iframe")).toBeTruthy();
 });
 
 it("takes only the answers the report offers", async () => {

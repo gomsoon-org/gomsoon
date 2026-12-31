@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-/** A file from a reply, open in the side panel. */
-export type OpenFile = { messageId: string; path: string };
+/** A file from a reply, open in the side panel. Its link names the version it found last. */
+export type OpenFile = { messageId: string; path: string; version?: string };
 export const fileKey = ({ messageId, path }: OpenFile) => JSON.stringify([messageId, path]);
 const MAX_FILES = 8;
 
@@ -20,10 +20,13 @@ export function activeView({ files, view }: Pick<Layout, "files" | "view">, tool
   return known ? view : fileKey(files.at(-1)!);
 }
 
-export function openFile({ files }: Layout, { messageId, path }: OpenFile): Partial<Layout> {
-  const file = { messageId, path };
-  const known = files.some(other => fileKey(other) === fileKey(file));
-  return { files: known ? files : [...files, file].slice(-MAX_FILES), view: fileKey(file) };
+export function openFile({ files }: Layout, file: OpenFile): Partial<Layout> {
+  const key = fileKey(file);
+  const known = files.some(other => fileKey(other) === key);
+  return {
+    files: known ? files.map(other => fileKey(other) === key ? file : other) : [...files, file].slice(-MAX_FILES),
+    view: key,
+  };
 }
 
 export function closeFile({ files, view, diff, terminal }: Layout, key: string): Partial<Layout> {
