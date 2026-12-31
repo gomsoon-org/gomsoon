@@ -76,7 +76,7 @@ function positionMenu(menu: HTMLDivElement | null) {
 }
 
 export const Sidebar = memo(function Sidebar({
-  controller, revealProject, onProjectRevealed,
+  controller, phoneConnection, onRetryPhone, revealProject, onProjectRevealed,
   archivePanel,
   onToggleArchive,
   onSelectWorkspace,
@@ -110,6 +110,8 @@ export const Sidebar = memo(function Sidebar({
   onCloseMobile,
 }: {
   controller: SidebarSyncController;
+  phoneConnection?: "connected" | "offline" | "connecting" | "quiet";
+  onRetryPhone?: () => void;
   revealProject?: string | null;
   onProjectRevealed?: () => void;
   archivePanel?: ReactNode;
@@ -195,7 +197,8 @@ export const Sidebar = memo(function Sidebar({
   }, [revealProject, collapsedProjects, onProjectRevealed]);
   const headerRef = useRef<HTMLDivElement>(null);
 
-  const { sidebarState, projected, connectionStatus, isSaving, errorMessage } = controller;
+  const { sidebarState, projected, isSaving, errorMessage } = controller;
+  const connectionStatus = phoneConnection ?? controller.connectionStatus;
   const compact = sidebarState.visibility.compactMode;
   const isManualSort = sidebarState.workspaceSort === "manual";
   const hasNonDefaultView =
@@ -872,7 +875,7 @@ export const Sidebar = memo(function Sidebar({
       {connectionStatus === "offline" && (
         <div role="alert" className="sb-alert">
           <span>Daemon offline</span>
-          <button type="button" className="sb-alert-btn" onClick={controller.reconnect}>
+          <button type="button" className="sb-alert-btn" onClick={phoneConnection ? onRetryPhone : controller.reconnect}>
             <RefreshIcon size={11} />
             <span>Retry</span>
           </button>
@@ -1128,7 +1131,7 @@ export const Sidebar = memo(function Sidebar({
 
       {/* Footer */}
       <div className="sb-footer">
-        <span className="sb-sync-label">
+        <span className="sb-sync-label" style={{ visibility: connectionStatus === "quiet" ? "hidden" : undefined }}>
           <span
             className={`sb-status-dot ${syncDotClass}`}
             style={
