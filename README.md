@@ -155,6 +155,10 @@ For other agents, open **Settings → Providers & Accounts → Catalog** on the 
 2. On your Mac, open Settings and then Remote access to show the pairing QR code.
 3. In the Android app, choose Pair with Mac, scan the QR code, and confirm. After pairing, the phone reconnects on its own.
 
+### Open a report beside the chat
+
+On your Mac, click an HTML file in a reply to open it in the side panel. The chat and message box stay in view. Each file gets a tab next to Diff and Terminal. Press Command+F after opening or clicking the report to search it. Click the chat first to search the chat instead. Web links open in your browser. Choices in a [supported report](docs/answer-sheets.md#reports-with-choices) go straight into your draft.
+
 ### Open a file from a reply on Android
 
 With both apps updated and your Mac connected, tap an underlined file link in a private reply to read it full-screen. This also works in earlier replies if the file is still there. Markdown images appear one below another. Tap one to enlarge it, then use Back to return to the chat.

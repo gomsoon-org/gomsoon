@@ -9,7 +9,8 @@ import { draftText, type PromptDraft } from "./prompt-choices";
 import { withoutSentDraft } from "../failed-sends";
 
 const host = vi.hoisted(() => ({ deviceId: "" }));
-vi.mock("../api", () => ({
+vi.mock("../api", async (load) => ({
+  ...(await load<typeof import("../api")>()),
   replyVersion: () => "v1",
   getActiveRemoteHost: () => (host.deviceId ? host : null),
   fetchReplyFile: async () => ({

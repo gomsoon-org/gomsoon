@@ -89,6 +89,8 @@ export interface ChatTimelineProps {
   onForked?: OnForked;
   /** Opens another chat, such as the one this was forked from. */
   onOpenChat?: (sessionId: string) => void;
+  /** Files beside the chat. They answer into this chat's draft, so they render with it. */
+  files?: React.ReactNode;
 }
 
 function PermissionCard({
@@ -201,6 +203,7 @@ export function ChatTimeline({
   onLoadOlder,
   onForked,
   onOpenChat,
+  files,
 }: ChatTimelineProps) {
   // A change shows at once, and until the daemon answers it wins over the chat's saved settings.
   const [pending, setPending] = useState<UpdateChatSettingsRequest>({});
@@ -816,6 +819,7 @@ export function ChatTimeline({
             </div>
           )}
         </div>
+        {files}
         </SheetContext.Provider>
       </div>
 

@@ -16,6 +16,12 @@ Use the example as a template. Escape text and attributes as HTML and escape `<`
 
 Files are subject to the 50 MiB attachment limit. Keep the file within 100,000 opening angle brackets, including closing tags. Use at most 100 questions, 32 choices and 32 screens per question. IDs use up to 64 ASCII letters, digits, underscores or hyphens. Use unique keys of up to 64 characters per question and unique screen names of up to 256 characters. Avoid inherited object property names for IDs and keys. Embed pictures as base64 PNG, JPEG, GIF or WebP data URLs. Remote links and SVG are unsupported. A malformed or inconsistent sheet cannot supply chat controls.
 
+## Reports with choices
+
+A page can also stay as it is and share only its choices. Put `data-session` with a short name on `main`. Give each choice a `button` with the question ID in `data-d`, the answer in `data-o` and `aria-pressed`. The page's own script sets `aria-pressed` on a click and clears it on a second click. Question IDs follow the rules above. An answer is one line of up to 256 characters.
+
+Gomsoon opens such a report in the side panel, or full screen on a phone. A choice goes into the chat's draft at once, and an edit in the draft changes the report. An element with the ID `reply`, the copy bar for readers outside the app, is hidden while the report is linked to a draft. Only a click by the reader counts. Scripts in the page cannot answer.
+
 ## Editing a reply
 
 Open the assistant's link in its original chat. On this device, choices and notes update that chat's draft immediately. Select a choice again to clear it. Images open for comparison without selecting an answer. With multiple screens you can choose per screen or use the All buttons.

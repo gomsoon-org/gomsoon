@@ -1,5 +1,6 @@
 import type { PromptDraft } from "./prompt-choices";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   accountOrderScopeId,
   isBuiltinProvider,
@@ -31,9 +32,12 @@ import { describeHeaderAccount, retryAccount } from "../accounts/chat-account-vi
 import { BranchIcon, ForkIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
-import { Divider, useChatPanels } from "./ChatPanels";
+import { activeView, closeFile, Divider, fileKey, openFile, useChatPanels, type OpenFile } from "./ChatPanels";
 import { ChatTimeline, type ChatTimelineProps } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
+import { FilePanes, FileTabs } from "./FilePanel";
+import { FilePanelContext } from "./ReplyFiles";
+import { usePageFind } from "../lib/page-find";
 import { PhoneHeader, type PhoneNav, type PhoneView } from "./PhoneHeader";
 import { PtyTerminal } from "./PtyTerminal";
 import { useBackHandler } from "../lib/back-stack";
@@ -141,10 +145,37 @@ export function WorkspaceWorkbench({
     );
     return () => { current = false; };
   }, [workspace.id, session.sessionId, session.newWorktreeOnSend]);
-  const showDiffDesktop = !privateFolder && diffOpen;
   // Interactive terminals attach to a persisted daemon chat sessionId.
   const canUseTerminal = !privateFolder && !session.archivedAt && !isDraft;
-  const showTermDesktop = canUseTerminal && termOpen;
+  const tools = [...(privateFolder ? [] : ["diff"]), ...(canUseTerminal ? ["terminal"] : [])];
+  // With a file open the panel has tabs and shows one thing. Without, it holds the tools alone.
+  const view = isMobileViewport ? null : activeView(layout, tools);
+  const showDiffDesktop = view ? view === "diff" : !privateFolder && diffOpen;
+  const showTermDesktop = view ? view === "terminal" : canUseTerminal && termOpen;
+  const showFile = view !== null && !tools.includes(view);
+  const toggleTool = (tool: "diff" | "terminal", shown: boolean) =>
+    change(view ? { view: shown ? null : tool } : { [tool]: !shown });
+  const closePanel = () => change({ diff: false, terminal: false, files: [], view: null });
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const [tabChange, setTabChange] = useState(0);
+  const openPanelFile = useCallback((file: OpenFile) => {
+    change(previous => openFile(previous, file));
+    setTabChange(count => count + 1);
+  }, [change]);
+  const closePanelFile = (key: string) => {
+    change(previous => closeFile(previous, key));
+    setTabChange(count => count + 1);
+  };
+  // The reader is in the panel now, so the keys, such as the find shortcut, are about it.
+  useEffect(() => {
+    if (tabChange) toolsRef.current?.querySelector<HTMLElement>('.reply-tabs [aria-pressed="true"]')?.focus();
+  }, [tabChange]);
+  const [fileSlot, setFileSlot] = useState<HTMLElement | null>(null);
+  const isPage = showFile && layout.files.some(file => /\.html?$/i.test(file.path) && view === fileKey(file));
+  const find = usePageFind(isPage ? view : null);
+  // Files kept from before are read once the paired Mac can answer.
+  const [filesReady, setFilesReady] = useState(connectionReady);
+  if (connectionReady && !filesReady) setFilesReady(true);
   const mobileTab = privateFolder || (!canUseTerminal && tab === "terminal") ? "chat" : tab;
   // On a wide screen the tabs are not shown, so there is nothing to go back from.
   useBackHandler(isMobileViewport && mobileTab !== "chat", () => setTab("chat"));
@@ -172,7 +203,7 @@ export function WorkspaceWorkbench({
   const activeTerminal = workspaceTerminal(here, workspace.id, selectedTerminalId);
   const showDiff = isMobileViewport ? mobileTab === "diff" : showDiffDesktop;
   const showTerminal = isMobileViewport ? mobileTab === "terminal" : showTermDesktop;
-  const toolsOpen = showDiff || showTerminal;
+  const toolsOpen = showDiff || showTerminal || showFile;
 
   // Clear previous diff immediately on workspace or scope change so stale data never flashes.
   useEffect(() => {
@@ -226,7 +257,7 @@ export function WorkspaceWorkbench({
     // The pane opens before the new terminal is listed; it must not add a shell.
     termAutoSpawnedWsRef.current = workspaceId;
     if (window.matchMedia("(max-width: 860px)").matches) setTab("terminal");
-    else change({ terminal: true });
+    else change({ terminal: true, view: "terminal" });
   };
 
   const handleCreateTerminal = useCallback(
@@ -385,7 +416,7 @@ export function WorkspaceWorkbench({
                 type="button"
                 className={`ws-btn va-desktop-only${showDiffDesktop ? " active" : ""}`}
                 aria-pressed={showDiffDesktop}
-                onClick={() => change({ diff: !diffOpen })}
+                onClick={() => toggleTool("diff", showDiffDesktop)}
               >
                 Diff ({diffCount})
               </button>
@@ -394,7 +425,7 @@ export function WorkspaceWorkbench({
                 className={`ws-btn va-desktop-only${showTermDesktop ? " active" : ""}`}
                 disabled={!canUseTerminal}
                 aria-pressed={showTermDesktop}
-                onClick={() => change({ terminal: !termOpen })}
+                onClick={() => toggleTool("terminal", showTermDesktop)}
               >
                 Terminal
               </button>
@@ -433,6 +464,7 @@ export function WorkspaceWorkbench({
               <ChatError key={session.sessionId} onReload={onReloadChat} />
             ) : (
               <ChatErrorBoundary key={session.sessionId} onReload={onReloadChat}>
+                <FilePanelContext.Provider value={isMobileViewport ? null : openPanelFile}>
                 <ChatTimeline
                   usageAccount={(provider) => {
                     const snapshot = accountsStore.getSnapshot();
@@ -474,18 +506,27 @@ export function WorkspaceWorkbench({
                   onForked={onForked}
                   onOpenChat={onOpenChat}
                   onLoadOlder={onLoadOlder}
+                  files={view && fileSlot && filesReady && createPortal(
+                    <FilePanes sessionId={session.sessionId} files={layout.files} view={view} find={find} />, fileSlot)}
                 />
+                </FilePanelContext.Provider>
               </ChatErrorBoundary>
             )}
           </section>
 
           {toolsOpen && !isMobileViewport && (
             <Divider vertical value={layout.width} resize={width => change({ width })}
-              collapse={() => change({ diff: false, terminal: false })} />
+              collapse={closePanel} />
           )}
           {toolsOpen && (
-            <div className={`va-tools${showDiff && showTerminal ? " split" : ""}`}
+            <div ref={toolsRef} className={`va-tools${view ? " tabbed" : showDiff && showTerminal ? " split" : ""}`}
               style={{ "--diff-height": layout.split + "%" } as React.CSSProperties}>
+              {view && (
+                <FileTabs files={layout.files} tools={tools} view={view} diffCount={diffCount} external={!isRemoteHost}
+                  find={isPage ? find : null} onView={next => change({ view: next })}
+                  onClose={closePanelFile} onClosePanel={closePanel} />
+              )}
+              {view && <div className="reply-panes" ref={setFileSlot} />}
               {showDiff && (
                 <aside
                   className="va-diff-col"
@@ -528,7 +569,7 @@ export function WorkspaceWorkbench({
                     onCreateTerminal={(c, r) => void handleCreateTerminal(c, r)}
                     onRestartTerminal={(c, r) => void handleRestartTerminal(c, r)}
                     onKillTerminal={(id) => void handleKillTerminal(id)}
-                    onHide={isMobileViewport ? undefined : () => change({ terminal: false })}
+                    onHide={isMobileViewport ? undefined : () => toggleTool("terminal", true)}
                   />
                 </section>
               )}

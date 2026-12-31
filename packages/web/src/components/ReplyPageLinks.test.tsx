@@ -10,7 +10,8 @@ vi.mock("@capacitor/core", async (load) => {
   const core = await load<typeof import("@capacitor/core")>();
   return { ...core, Capacitor: { ...core.Capacitor, isNativePlatform: () => phone.native } };
 });
-vi.mock("../api", () => ({
+vi.mock("../api", async (load) => ({
+  ...(await load<typeof import("../api")>()),
   replyVersion: () => "v1",
   getActiveRemoteHost: () => null,
   fetchReplyFile: async () => ({
@@ -93,17 +94,17 @@ function runGuard() {
   const own = { remove: vi.fn() };
   Object.defineProperty(page, "currentScript", { value: own });
   const posted: unknown[] = [];
-  let listener!: (event: unknown) => void;
+  const listeners: Record<string, (event: unknown) => void> = {};
   const scrollTo = vi.fn();
   new Function("parent", "document", "addEventListener", "scrollTo", code)(
-    { postMessage: (data: unknown) => posted.push(data) }, page, (_: string, run: typeof listener) => { listener = run; }, scrollTo,
+    { postMessage: (data: unknown) => posted.push(data) }, page, (type: string, run: (event: unknown) => void) => { listeners[type] = run; }, scrollTo,
   );
   /** `cancel` stands for the page's own handler, which runs after the guard's. */
   const click = async (selector: string, isTrusted = true, cancel = false) => {
     const path: EventTarget[] = [];
     for (let node = page.querySelector(selector); node; node = node.parentElement) path.push(node);
     const event = { isTrusted, composedPath: () => path, defaultPrevented: false };
-    listener(event);
+    listeners.click!(event);
     event.defaultPrevented = cancel;
     const during = page.querySelector(selector)!.closest("a")?.getAttribute("target");
     await new Promise((done) => setTimeout(done));
