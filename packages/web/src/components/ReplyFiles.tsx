@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { createPortal } from "react-dom";
 import { AnswerSheet } from "./AnswerSheet";
+import { ReplyPage } from "./ReplyPage";
 import type { PromptDraft } from "./prompt-choices";
 import { parseSheet, type Sheet } from "../lib/sheet";
 import { changeSheet, sheetValues } from "../lib/sheet-draft";
@@ -34,9 +35,7 @@ function DocumentBody({ file, url, name }: { file: Blob; url: string; name: stri
   }, [file]);
   if (file.type === "text/html") {
     if (text === undefined) return <p role="status">Loading…</p>;
-    const policy = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'";
-    return <iframe title={name} sandbox="allow-scripts" referrerPolicy="no-referrer"
-      srcDoc={`<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${text}`} />;
+    return <ReplyPage html={text} name={name}/>;
   }
   if (file.type === "text/plain") return <pre>{text}</pre>;
   if (file.type === "application/pdf") return <Pdf file={file} />;
