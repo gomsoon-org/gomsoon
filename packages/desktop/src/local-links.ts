@@ -10,7 +10,8 @@ interface FileOpener {
 
 const documentType = /^\.(html?|pdf|png|jpe?g|gif|webp|heic|tiff?|bmp|svg|txt|md|rtf|csv|docx?|xlsx?|pptx?|pages|numbers|key|odt|ods|odp)$/i;
 
-export async function openLocalLink(input: unknown, shell: FileOpener): Promise<void> {
+/** The file or folder a link means, with every symlink followed. */
+async function targetOf(input: unknown): Promise<string> {
   if (typeof input !== "string" || /[\\\x00-\x1f]/.test(input)) {
     throw new Error("Invalid local path");
   }
@@ -18,11 +19,9 @@ export async function openLocalLink(input: unknown, shell: FileOpener): Promise<
   if (!expanded || !/^\/[^/]/.test(expanded)) {
     throw new Error("Invalid local path");
   }
-  // Check the target, not the name on a symlink. Never launch scripts or app bundles.
   // Prefer a literal filename over a line suffix (:42, #L10-L20) or percent-escapes.
-  let path: string;
   try {
-    path = await realpath(expanded);
+    return await realpath(expanded);
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT" &&
         (LOCAL_LINE_SUFFIX_RE.test(expanded) || /%[\da-f]{2}/i.test(expanded))) {
@@ -35,11 +34,19 @@ export async function openLocalLink(input: unknown, shell: FileOpener): Promise<
         }
       }
       if (!/^\/[^/]/.test(fallback) || /[\\\x00-\x1f]/.test(fallback)) throw new Error("Invalid local path");
-      path = await realpath(fallback);
-    } else {
-      throw error;
+      return await realpath(fallback);
     }
+    throw error;
   }
+}
+
+export async function revealLocalLink(input: unknown, shell: Pick<FileOpener, "showItemInFolder">): Promise<void> {
+  shell.showItemInFolder(await targetOf(input));
+}
+
+export async function openLocalLink(input: unknown, shell: FileOpener): Promise<void> {
+  // Check the target, not the name on a symlink. Never launch scripts or app bundles.
+  const path = await targetOf(input);
   const info = await stat(path);
   const ext = extname(path);
   if ((info.isFile() && !(info.mode & 0o111) && documentType.test(ext)) ||

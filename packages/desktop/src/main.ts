@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { app, BrowserWindow, dialog, Menu, Notification, powerMonitor, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, Notification, powerMonitor, safeStorage, session, shell } from "electron";
 import {
   resolveGomsoonHome,
   sanitizeHostStartupEnv,
@@ -14,7 +14,7 @@ import type { SharedUpdate } from "@gomsoon/daemon/dist/shared-projects/wiring.j
 import { APP_DISPLAY_NAME, buildMacMenuTemplate } from "./app-menu.js";
 import { ensureDesktopDaemon, stopDaemonGracefully } from "./daemon-manager.js";
 import { desktopSettings, serveDesktopSettings, type DesktopSettingsStore } from "./desktop-settings.js";
-import { openLocalLink } from "./local-links.js";
+import { openLocalLink, revealLocalLink } from "./local-links.js";
 import { openOutside } from "./external-links.js";
 import { logToFile } from "./log-file.js";
 import { loginItemFor, startedAtLogin } from "./login-item.js";
@@ -26,6 +26,7 @@ import { hydrateGuiProcessPath } from "./path-hydrate.js";
 import { attachPowerMonitorReconnect } from "./power-reconnect.js";
 import { createQuitLifecycle } from "./quit-lifecycle.js";
 import { callShared } from "./team/client.js";
+import { prepareWebSession, serveWebTabs, WEB_PARTITION } from "./web-tabs.js";
 import { startMacUpdates } from "./update-wiring.js";
 import type { MacUpdater } from "./updater.js";
 
@@ -167,12 +168,14 @@ async function createAppWindow(daemonPort: number, role: "primary" | "local" = "
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true,
       preload: join(currentDir, "preload.cjs"),
     },
   });
   if (local) localWindow = window;
   else mainWindow = window;
   window.webContents.setWindowOpenHandler((details) => openOutside(details, (url) => shell.openExternal(url)));
+  serveWebTabs(window.webContents, (url) => shell.openExternal(url));
   window.on("closed", () => {
     if (localWindow === window) localWindow = undefined;
     if (mainWindow === window) mainWindow = undefined;
@@ -181,15 +184,17 @@ async function createAppWindow(daemonPort: number, role: "primary" | "local" = "
   const devUrl = process.env["GOMSOON_WEB_DEV_URL"];
   const page = devUrl || `http://127.0.0.1:${daemonPort}/`;
   const origin = new URL(page).origin;
-  window.webContents.ipc.on("gomsoon:local-link", (event, path: unknown) => {
-    const frame = event.senderFrame;
-    if (!frame || frame !== window.webContents.mainFrame || new URL(frame.url).origin !== origin) return;
-    void openLocalLink(path, shell).catch((error: unknown) => {
-      if (!window.isDestroyed()) {
-        void dialog.showMessageBox(window, { type: "error", message: "Cannot open local link", detail: String(error) });
-      }
+  for (const [channel, follow] of [["gomsoon:local-link", openLocalLink], ["gomsoon:reveal-link", revealLocalLink]] as const) {
+    window.webContents.ipc.on(channel, (event, path: unknown) => {
+      const frame = event.senderFrame;
+      if (!frame || frame !== window.webContents.mainFrame || new URL(frame.url).origin !== origin) return;
+      void follow(path, shell).catch((error: unknown) => {
+        if (!window.isDestroyed()) {
+          void dialog.showMessageBox(window, { type: "error", message: "Cannot open local link", detail: String(error) });
+        }
+      });
     });
-  });
+  }
   window.webContents.ipc.handle("gomsoon:pick-folder", async (event) => {
     const frame = event.senderFrame;
     if (!frame || frame !== window.webContents.mainFrame || new URL(frame.url).origin !== origin) return null;
@@ -308,6 +313,7 @@ app.whenReady().then(async () => {
       ),
     );
   }
+  prepareWebSession(session.fromPartition(WEB_PARTITION));
   sanitizeHostStartupEnv(process.env);
   hydrateGuiProcessPath();
 

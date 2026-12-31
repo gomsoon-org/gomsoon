@@ -1,8 +1,11 @@
 import { Capacitor } from "@capacitor/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { FindBarView } from "../command-center/FindInChat";
 import type { FindRequest } from "../lib/page-find";
 import guard from "../lib/page-guard.js?raw";
+import { isWebAddress, linksInApp, openOutside, webTabs } from "../lib/web-links";
+import { WebLinkMenu, type Point } from "./LinkMenu";
+import { WebPanelContext } from "./ReplyFiles";
 
 const POLICY = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'";
 const OUTSIDE = /^(https?:\/\/|mailto:)/i;
@@ -41,13 +44,16 @@ export function ReplyPage({ html, name, answers = null, onAnswer, find = null }:
     post({ find: { query: next, step } });
   };
 
-  const latest = useRef({ onAnswer, finding, query });
-  latest.current = { onAnswer, finding, query };
+  const openTab = useContext(WebPanelContext);
+  const [menu, setMenu] = useState<(Point & { href: string }) | null>(null);
+  const latest = useRef({ onAnswer, finding, query, openTab });
+  latest.current = { onAnswer, finding, query, openTab };
   useEffect(() => {
     const listen = ({ data, source }: MessageEvent) => {
       if (!source || source !== frame.current?.contentWindow || data?.token !== token) return;
       if (data.ready) {
         setTurn(n => n + 1);
+        if (webTabs()) post({ menus: true });
         if (latest.current.finding) post({ find: { query: latest.current.query, step: 0 } });
       }
       if (data.answer) {
@@ -56,10 +62,16 @@ export function ReplyPage({ html, name, answers = null, onAnswer, find = null }:
       }
       if (data.found) setFound(data.found);
       if (data.key) frame.current.dispatchEvent(new KeyboardEvent("keydown", { ...data.key, bubbles: true, cancelable: true }));
+      if (data.menu && isWebAddress(data.menu.href) && Number.isFinite(data.menu.x) && Number.isFinite(data.menu.y)) {
+        const { left, top } = frame.current.getBoundingClientRect();
+        setMenu({ x: left + data.menu.x, y: top + data.menu.y, href: data.menu.href });
+      }
       if (typeof data.href !== "string" || !OUTSIDE.test(data.href)) return;
       // Android loads an address on the app's own host inside the app.
       if (Capacitor.isNativePlatform() && hostOf(data.href) === location.hostname) return;
-      window.open(data.href, "_blank", "noopener,noreferrer");
+      const { openTab } = latest.current;
+      if (openTab && data.outside !== true && isWebAddress(data.href) && linksInApp()) openTab(data.href);
+      else openOutside(data.href);
     };
     window.addEventListener("message", listen);
     return () => window.removeEventListener("message", listen);
@@ -104,5 +116,6 @@ export function ReplyPage({ html, name, answers = null, onAnswer, find = null }:
       onClose={close} />}
     <iframe ref={frame} title={name} sandbox="allow-scripts" referrerPolicy="no-referrer"
       srcDoc={`<!doctype html><meta http-equiv="Content-Security-Policy" content="${POLICY}"><script>${guard.replace("TOKEN", token)}</script>${html}`} />
+    {menu && <WebLinkMenu href={menu.href} at={menu} onClose={() => setMenu(null)} />}
   </div>;
 }

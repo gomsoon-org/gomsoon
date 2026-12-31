@@ -15,6 +15,14 @@ order: 40
 
 Select the photo thumbnail in your draft. Use **Zoom in** to read small text in a screenshot and **Zoom out** to see the whole image. Choose **Back to draft** to keep editing the message.
 
+## Open a web link beside the chat
+
+1. On your Mac, click a web link in a private chat. The page opens in a tab next to Diff and Terminal.
+2. Click the address to select it. Copy it, or type another one and press Enter.
+3. Hold Command and click a link to use your default browser. Right-click it to choose each time or to copy it.
+
+> Pages in the panel keep their own sign-ins, apart from your default browser. Use **Open externally** for a site that needs your camera, microphone or location, or for a sign-in that opens a second window.
+
 ## Choose a response speed
 
 In a private chat, look below the effort setting for **Speed**. New chats start at Standard. If the control is missing, check [how speed depends on the model and account](/docs/providers/).

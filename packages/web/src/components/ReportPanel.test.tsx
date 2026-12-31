@@ -43,9 +43,9 @@ function Fixture({ panel }: { panel: boolean }) {
     <FilePanelContext.Provider value={panel ? (next) => setOpen([next]) : null}>
       <ReplyFiles sessionId="s" messageId="m"><MarkdownContent text="[Report](</tmp/report.html>) [Log](</tmp/log.txt>)" /></ReplyFiles>
     </FilePanelContext.Provider>
-    {view && <FileTabs files={open} tools={["diff"]} view={view} diffCount={2} external find={find}
+    {view && <FileTabs files={open} tools={["diff"]} view={view} diffCount={2} find={find}
       onView={() => {}} onClose={() => setOpen([])} onClosePanel={() => setOpen([])} />}
-    {view && <FilePanes sessionId="s" files={open} view={view} find={find} />}
+    {view && <FilePanes sessionId="s" files={open} view={view} find={find} onWebTab={() => {}} />}
   </SheetContext.Provider>;
 }
 
@@ -86,7 +86,8 @@ it("opens a report beside the chat", async () => {
   await open(true);
   expect(document.querySelector("dialog")).toBeNull();
   expect(el.querySelector(".reply-pane iframe")).toBeTruthy();
-  expect(el.querySelector(".reply-tabs [data-local-path]")?.getAttribute("data-local-path")).toBe(path);
+  expect(el.querySelector(".reply-address")?.textContent).toContain(path);
+  expect(el.querySelector(".reply-address [data-local-path]")?.getAttribute("data-local-path")).toBe(path);
 });
 
 it("opens a text file of a paired computer there too, without an outside program", async () => {

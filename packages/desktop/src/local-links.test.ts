@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { openLocalLink } from "./local-links.js";
+import { openLocalLink, revealLocalLink } from "./local-links.js";
 
 it("opens documents and folders, revealing apps and scripts even behind symlinks", async () => {
   const dir = await mkdtemp(join(tmpdir(), "local-links-"));
@@ -36,6 +36,22 @@ it("opens documents and folders, revealing apps and scripts even behind symlinks
     expect(shell.openPath).toHaveBeenLastCalledWith(expect.stringContaining("my report.html"));
     shell.openPath.mockResolvedValueOnce("No handler");
     await expect(openLocalLink(dir, shell)).rejects.toThrow("No handler");
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+it("shows a document in Finder without opening it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "local-links-"));
+  const shell = { openPath: vi.fn(async () => ""), showItemInFolder: vi.fn() };
+  try {
+    await writeFile(join(dir, "report.html"), "");
+    await revealLocalLink(join(dir, "report.html:42"), shell);
+    expect(shell.showItemInFolder).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/report\.html$/));
+    expect(shell.openPath).not.toHaveBeenCalled();
+    for (const bad of [null, "relative", "//host/file", join(dir, "missing")]) {
+      await expect(revealLocalLink(bad, shell)).rejects.toThrow();
+    }
   } finally {
     await rm(dir, { recursive: true });
   }

@@ -8,15 +8,20 @@
   const pressed = button => button.getAttribute("aria-pressed") === "true";
   const xlink = "http://www.w3.org/1999/xlink";
 
+  const nodesOf = event => event.composedPath().filter(node => node instanceof Element);
+  const linkIn = path => path.find(node => /^(a|area)$/i.test(node.localName) &&
+    (node.hasAttribute("href") || node.hasAttributeNS(xlink, "href")));
+  const hrefOf = link => (link.getAttribute("href") ?? link.getAttributeNS(xlink, "href")).trim();
+
   function follow(event, link) {
-    const href = (link.getAttribute("href") ?? link.getAttributeNS(xlink, "href")).trim();
+    const href = hrefOf(link), outside = event.metaKey;
     // The sandbox drops new windows, so the frame stays put while the page's own handlers run.
     const target = link.getAttribute("target");
     link.setAttribute("target", "_blank");
     later(() => {
       if (target === null) link.removeAttribute("target"); else link.setAttribute("target", target);
       if (event.defaultPrevented) return;
-      if (href[0] !== "#") return tell({ href });
+      if (href[0] !== "#") return tell({ href, outside });
       let id = href.slice(1);
       try { id = decodeURIComponent(id); } catch {}
       const part = document.getElementById(id) ?? document.getElementsByName(id)[0];
@@ -26,9 +31,7 @@
 
   addEventListener("click", event => {
     if (!event.isTrusted) return;
-    const path = event.composedPath().filter(node => node instanceof Element);
-    const link = path.find(node => /^(a|area)$/i.test(node.localName) &&
-      (node.hasAttribute("href") || node.hasAttributeNS(xlink, "href")));
+    const path = nodesOf(event), link = linkIn(path);
     if (link) return follow(event, link);
     const button = path.find(node => node.matches("button[data-d][data-o]"));
     // After the page's own handler, which marks the choice.
@@ -36,6 +39,15 @@
       const { d: id, o: option } = button.dataset;
       later(() => { if (button.hasAttribute("aria-pressed")) tell({ answer: { id, option, pressed: pressed(button) } }); });
     }
+  }, true);
+
+  // Set once the app says that it has a menu of its own for links.
+  let menus = false;
+  addEventListener("contextmenu", event => {
+    const link = menus && event.isTrusted && linkIn(nodesOf(event));
+    if (!link || !/^https?:\/\//i.test(hrefOf(link))) return;
+    event.preventDefault();
+    tell({ menu: { href: hrefOf(link), x: event.clientX, y: event.clientY } });
   }, true);
 
   // The app's shortcuts also work while the page has the focus.
@@ -136,6 +148,7 @@
     event.stopImmediatePropagation();
     if (event.data?.answers) mark(event.data.answers);
     if (event.data?.find) find(event.data.find);
+    if (event.data?.menus) menus = true;
   }, true);
 
   addEventListener("load", () => {
