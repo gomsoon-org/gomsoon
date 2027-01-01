@@ -1,4 +1,13 @@
-import { createContext, useContext, useState, useEffect, useRef, useCallback, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useCallback,
+  type ReactNode,
+} from "react";
 import type { UsageAccount, UsageWindow, ProviderId } from "@gomsoon/protocol";
 import { fetchUsage } from "../api";
 import { providerName } from "../lib/provider-labels";
@@ -10,6 +19,7 @@ import {
   amount,
   color,
   defaultPins,
+  fitCount,
   ordered,
   preferences,
   duration,
@@ -223,18 +233,56 @@ function pinned(usage: Context) {
 export function UsageStrip() {
   const usage = useUsage();
   const ref = useRef<HTMLButtonElement>(null);
-  const [width, setWidth] = useState(230);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-  if (!usage) return null;
-  const items = pinned(usage);
+  const measureRef = useRef<HTMLSpanElement>(null);
+  const items = usage ? pinned(usage) : [];
   const multiple = new Set(items.map((x) => x.a.provider)).size < items.length;
-  const count = Math.max(1, Math.min(usage.limit, Math.floor((width - 18) / (multiple ? 94 : 66))));
+  const [count, setCount] = useState(items.length);
+  const measureKey = usage
+    ? items
+        .map(
+          ({ a, w }) =>
+            `${itemKey(a, w)}:${multiple ? shortLabel(w) : ""}:${a.status}:${amount(w.remaining, usage.used)}`,
+        )
+        .join("|") + `|${usage.failed ? 1 : 0}`
+    : "";
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const measureEl = measureRef.current;
+    if (!el || !measureEl) return;
+    const measure = () => {
+      const style = getComputedStyle(el);
+      const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const gap = parseFloat(style.columnGap) || parseFloat(style.gap) || 9;
+      const availableWidth = el.getBoundingClientRect().width - padding;
+      const itemWidths = Array.from(
+        measureEl.querySelectorAll<HTMLElement>("[data-usage-measure-item]"),
+        (node) => node.getBoundingClientRect().width,
+      );
+      const badgeWidth =
+        measureEl.querySelector<HTMLElement>("[data-usage-measure-overflow]")?.getBoundingClientRect().width ?? 0;
+      const next = fitCount(availableWidth, itemWidths, gap, () => badgeWidth);
+      setCount((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    let live = true;
+    const fontsReady = document.fonts?.ready;
+    if (fontsReady) void fontsReady.then(() => live && measure());
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        live = false;
+      };
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => {
+      live = false;
+      observer.disconnect();
+    };
+  }, [measureKey]);
+
+  if (!usage) return null;
+  const visibleCount = items.length ? Math.max(1, Math.min(items.length, count || items.length)) : 0;
   const label = items
     .map(({ a, w }) =>
       [providerName(a.provider), a.label, w.label, amount(w.remaining, usage.used) + "%"].join(" "),
@@ -250,14 +298,26 @@ export function UsageStrip() {
       onClick={usage.open}
     >
       {!items.length && (usage.failed ? "Usage unavailable" : "Usage")}
-      {items.slice(0, count).map(({ a, w }) => (
+      {items.slice(0, visibleCount).map(({ a, w }) => (
         <span key={itemKey(a, w)} title={a.label + " · " + w.label}>
           <Icon provider={a.provider} />
           {multiple && <small>{shortLabel(w)}</small>}
           <Percent a={a} w={w} />
         </span>
       ))}
-      {items.length > count && <small>+{items.length - count}</small>}
+      {items.length > visibleCount && <small>+{items.length - visibleCount}</small>}
+      {items.length > 0 && (
+        <span ref={measureRef} className="usage-strip-measure" aria-hidden="true">
+          {items.map(({ a, w }) => (
+            <span key={itemKey(a, w)} data-usage-measure-item="">
+              <Icon provider={a.provider} />
+              {multiple && <small>{shortLabel(w)}</small>}
+              <Percent a={a} w={w} />
+            </span>
+          ))}
+          <small data-usage-measure-overflow="">+{Math.max(1, items.length - 1)}</small>
+        </span>
+      )}
     </button>
   );
 }
@@ -310,7 +370,7 @@ function Panel({
   close: () => void;
 }) {
   const usage = useUsage()!;
-  const { used, failed, limit } = usage;
+  const { used, failed } = usage;
   const accounts = ordered(usage.accounts, usage.order);
   const pins = usage.pins ?? defaultPins(usage.accounts);
   const [history, setHistory] = useState(false);
@@ -372,24 +432,6 @@ function Panel({
           <History accounts={accounts} used={used} />
         ) : (
           <>
-            <div className="usage-line">
-              <small>Sidebar limit</small>
-              <button
-                aria-label="Decrease"
-                disabled={limit <= 1}
-                onClick={() => update({ limit: limit - 1 })}
-              >
-                −
-              </button>
-              {limit}
-              <button
-                aria-label="Increase"
-                disabled={limit >= 5}
-                onClick={() => update({ limit: limit + 1 })}
-              >
-                ＋
-              </button>
-            </div>
             {!accounts.length && !failed && <p>{busy ? "Loading…" : "No usage data"}</p>}
             {accounts.map((a, i) => (
               <section

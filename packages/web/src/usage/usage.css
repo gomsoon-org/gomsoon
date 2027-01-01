@@ -19,11 +19,29 @@
   font-size: 13px;
 }
 .usage-strip {
+  position: relative;
   width: 100%;
   gap: 9px;
   min-height: 39px;
   padding: 2px 9px;
   white-space: nowrap;
+  overflow: hidden;
+}
+.usage-strip > .usage-strip-measure {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  width: max-content;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+}
+.usage-strip-measure > span {
+  flex: none;
 }
 .usage-strip span {
   gap: 4px;
