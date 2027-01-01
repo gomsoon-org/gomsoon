@@ -539,10 +539,10 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
   {
     id: "notifications.phones",
     section: "notifications",
-    title: "Paired phones · Only when away from Mac",
-    description: "Skip alerts on each paired phone while you are using this Mac.",
+    title: "Paired phones",
+    description: "Skip alerts on paired phones while you are at your desk.",
     controlId: "ctrl-notifications-phones",
-    keywords: ["phone", "mobile", "away", "skip", "silence", "mac", "notification"],
+    keywords: ["phone", "mobile", "away", "skip", "silence", "mac", "only when away", "notification"],
   },
   {
     id: "notifications.test",
