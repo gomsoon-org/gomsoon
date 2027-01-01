@@ -198,7 +198,7 @@ export function inferToolKind(call: Pick<ChatToolCall, "name" | "kind">): ChatTo
     return "edit";
   }
   if (/search|grep|glob|websearch|web_search|webfetch|web_fetch|fetch/.test(n)) return "search";
-  if (/^(agent|task|invoke_subagent|subagent|swarm|run_workflow)$/.test(n)) return "subagent";
+  if (/^(agent|task|invoke_subagent|subagent|swarm|run_workflow)$/.test(n) || /(^|[/:_])(create_agent|send_agent_message)$/.test(n)) return "subagent";
   if (/^(update_steps|todowrite|todo_write|taskcreate|task_create|taskupdate|task_update|plan|update_plan)$/.test(n)) return "plan";
   return "other";
 }

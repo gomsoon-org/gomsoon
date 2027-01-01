@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatToolCall } from "@gomsoon/protocol";
 import { ToolActivity } from "./ToolActivity";
+import { SubagentOpenContext } from "./SubagentsPane";
 import { workLabel } from "./conversation";
 
 const sampleCall: ChatToolCall = {
@@ -112,6 +113,44 @@ describe("ToolActivity mode transitions", () => {
       });
       expect(node.querySelector("details.ws-activity")).toBe(details);
       expect(details.open).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      node.remove();
+    }
+  });
+
+  it("renders an Open button on create_agent tool cards when SubagentOpenContext is provided", () => {
+    const onOpen = vi.fn();
+    const node = document.createElement("div");
+    document.body.appendChild(node);
+    const root = createRoot(node);
+    const call = {
+      id: "call-sub-1",
+      name: "mcp__gomsoon__create_agent",
+      status: "done" as const,
+      summary: "Spec Review",
+      output: '{"agentId":"chat-sub-1"}',
+    };
+    try {
+      act(() => {
+        root.render(
+          <SubagentOpenContext.Provider value={onOpen}>
+            <ToolActivity
+              calls={[call]}
+              thoughts={[]}
+              streaming={false}
+              hasText={false}
+              work={{ failed: 0, text: "1 subagent", summary: "1 subagent" }}
+              notes={[]}
+              displayMode="detailed"
+            />
+          </SubagentOpenContext.Provider>,
+        );
+      });
+      const openBtn = node.querySelector<HTMLButtonElement>(".ws-tool-open-btn");
+      expect(openBtn).not.toBeNull();
+      act(() => openBtn!.click());
+      expect(onOpen).toHaveBeenCalledWith("chat-sub-1");
     } finally {
       act(() => root.unmount());
       node.remove();

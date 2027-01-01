@@ -130,6 +130,12 @@ import { useLatestHandlers } from "./lib/latest-handlers";
 import { latestLoad } from "./lib/latest-load";
 import type { MoveChat } from "./sidebar/ChatDestinations";
 import { withDescendants } from "./sidebar/nestChats";
+import {
+  collectSubagentTree,
+  escalateSidebarStatus,
+  isSubagentSession,
+  rootParentId,
+} from "./sidebar/subagents";
 import { PROVIDER_DISPLAY, buildBulkImportSummary } from "./sessions-view-model";
 import {
   newChatSettings,
@@ -550,24 +556,42 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     const projectIds = new Set(projects.map(ws => ws.id));
     // Removed projects no longer have a heading. Keep their archived chats in Recents.
     const archivedProject = (id?: string | null) => id && projectIds.has(id) ? id : null;
-    const activeEntries = unifiedSessions.map((session) => ({
-      id: session.id,
-      projectId: session.projectId,
-      name: session.title,
-      parentId: session.parentId,
-      status: sidebarStatus(session),
-      archived: archives.leaving.has(session.id),
-      createdAt: listed[session.id]?.createdAt ?? session.updatedAt,
-      updatedAt: session.updatedAt,
-    }));
+    const byId = new Map(unifiedSessions.map((session) => [session.id, session]));
+    const descendantsByRoot = new Map<string, typeof unifiedSessions>();
+    for (const session of unifiedSessions) {
+      if (!session.parentId) continue;
+      let cur: string | undefined = session.parentId;
+      const seen = new Set<string>([session.id]);
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        const parent = byId.get(cur);
+        if (!parent?.parentId) break;
+        cur = parent.parentId;
+      }
+      if (cur && byId.has(cur)) {
+        const list = descendantsByRoot.get(cur);
+        if (list) list.push(session);
+        else descendantsByRoot.set(cur, [session]);
+      }
+    }
+    const activeEntries = unifiedSessions
+      .filter((session) => !isSubagentSession(session))
+      .map((session) => ({
+        id: session.id,
+        projectId: session.projectId,
+        name: session.title,
+        status: escalateSidebarStatus(session, descendantsByRoot.get(session.id) ?? []),
+        archived: archives.leaving.has(session.id),
+        createdAt: listed[session.id]?.createdAt ?? session.updatedAt,
+        updatedAt: session.updatedAt,
+      }));
     const activeIds = new Set(activeEntries.map((entry) => entry.id));
     const archivedChats = Object.values(listed)
-      .filter(session => session.archivedAt && !session.importedAt && !session.sideChat && !activeIds.has(session.sessionId))
+      .filter(session => session.archivedAt && !session.importedAt && !session.sideChat && !isSubagentSession(session) && !activeIds.has(session.sessionId))
       .map(session => ({
         id: session.sessionId,
         projectId: archivedProject(session.projectId),
         name: session.title,
-        parentId: session.parentSessionId,
         status: sidebarStatus({ ...session, pendingPermissionCount: session.pendingPermissions.length }),
         archived: true,
         createdAt: session.createdAt ?? session.updatedAt,
@@ -635,7 +659,10 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     const names=new Map([...workspaces,...archiveGroups].map(w=>[w.id,w.name]));
     const all=new Map<string,CommandCenterSessionSummary>();
     for(const c of importedSessions) all.set(c.id,{id:c.id,title:c.title,provider:c.provider,status:"idle",updatedAt:c.updatedAt,workspaceName:names.get(c.workspaceId)??"Recents",archived:!!c.archivedAt||hiddenChats.has(c.id)});
-    for(const c of Object.values(chatSessionsMap)) all.set(c.sessionId,{id:c.sessionId,title:c.title,provider:c.provider,status:c.status,updatedAt:c.updatedAt,workspaceName:names.get(c.projectId??c.workspaceId)??"Recents",archived:!!c.archivedAt||hiddenChats.has(c.sessionId)||!!all.get(c.sessionId)?.archived||recordLeftOut(c)});
+    for(const c of Object.values(chatSessionsMap)) {
+      if (c.parentSessionId || c.sideChat) continue;
+      all.set(c.sessionId,{id:c.sessionId,title:c.title,provider:c.provider,status:c.status,updatedAt:c.updatedAt,workspaceName:names.get(c.projectId??c.workspaceId)??"Recents",archived:!!c.archivedAt||hiddenChats.has(c.sessionId)||!!all.get(c.sessionId)?.archived||recordLeftOut(c)});
+    }
     return [...all.values()];
   },[commandCenterOpen,workspaces,archiveGroups,importedSessions,chatSessionsMap,hiddenChats,recordLeftOut]);
   const archivedAt = selectedImportedRecord?.archivedAt ?? selectedLiveSession?.archivedAt ??
@@ -1702,6 +1729,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     if (!archiveOpen) return [];
     const chats = new Map<string, ArchivedChat>();
     for (const c of Object.values(chatSessionsMap)) {
+      if (c.parentSessionId || c.sideChat) continue;
       const date = c.archivedAt ?? hiddenChats.get(c.sessionId);
       if (date && !c.importedAt) chats.set(c.sessionId, {
         id: c.sessionId, title: c.title, workspaceId: c.workspaceId,
@@ -1766,13 +1794,22 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     setActiveView("schedules");
   }, []);
 
+  const [requestedSubagent, setRequestedSubagent] = useState<{ parentId: string; subagentId: string; nonce: number } | null>(null);
   const handleOpenRunChat = useCallback(
     (sessionId: string) => {
+      const parent = rootParentId(chatSessionsMap, sessionId);
+      if (parent) {
+        setOpenedRunChatId(parent);
+        sidebarController.selectWorkspace(parent);
+        handleSelectWorkspace();
+        setRequestedSubagent({ parentId: parent, subagentId: sessionId, nonce: Date.now() });
+        return;
+      }
       setOpenedRunChatId(sessionId);
       sidebarController.selectWorkspace(sessionId);
       handleSelectWorkspace();
     },
-    [sidebarController, handleSelectWorkspace],
+    [chatSessionsMap, sidebarController, handleSelectWorkspace],
   );
 
   const shared = useShareReview();
@@ -2487,6 +2524,18 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                   await cancelChatTurn(id);
                 }}
                 onRespondSidePermission={async (id, permissionId, decision) => {
+                  await respondToPermission(id, permissionId, decision);
+                }}
+                subagents={collectSubagentTree(Object.values(chatSessionsMap), selectedLiveSession.sessionId)}
+                requestedSubagent={requestedSubagent}
+                onEnsureSubagentLoaded={async (id) => {
+                  const full = await fetchChatSession(id);
+                  setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, full));
+                }}
+                onCancelSubagent={async (id) => {
+                  await cancelChatTurn(id);
+                }}
+                onRespondSubagentPermission={async (id, permissionId, decision) => {
                   await respondToPermission(id, permissionId, decision);
                 }}
               />
