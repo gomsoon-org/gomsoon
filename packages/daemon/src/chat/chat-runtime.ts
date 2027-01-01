@@ -3122,12 +3122,16 @@ export class ChatRuntimeManager {
       const previous = state.queue;
       const previousSources = state.providerSources;
       const source = request.provider && this.options.providerRegistry?.source(request.provider);
+      const willDispatch =
+        stops === this.stopRequests.get(sessionId) &&
+        (!run || request.behavior !== "queue" || (!this.activeTurns.has(sessionId) &&
+          state.status === "idle" && !state.queuePaused));
       try {
         if (stops !== this.stopRequests.get(sessionId) || this.sessions.get(sessionId) !== state)
           throw new ChatTurnStoppedError(sessionId);
         if (request.provider && source) state.providerSources = { ...previousSources, [request.provider]: source };
         state.queue = [...(previous ?? []), { ...request, id, clientRequestId: id }];
-        await this.publishQueue(state);
+        if (!willDispatch) await this.publishQueue(state);
       } catch (error) {
         state.queue = previous;
         state.providerSources = previousSources;
@@ -3135,10 +3139,11 @@ export class ChatRuntimeManager {
         throw error;
       }
       await hold?.commit().catch(() => undefined);
-      if (stops === this.stopRequests.get(sessionId) &&
-          (!run || request.behavior !== "queue" || (!this.activeTurns.has(sessionId) &&
-            state.status === "idle" && !state.queuePaused))) {
+      if (willDispatch) {
         await this.dispatchQueue(state, true);
+        if (this.sessions.get(sessionId) === state && state.queue?.some(item => item.id === id)) {
+          await this.publishQueue(state);
+        }
       }
       return { session: cloneState(state), turnId: `turn-${id}` };
     });

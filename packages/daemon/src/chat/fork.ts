@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants, existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { ChatMessage, ForkPreview, ForkRequest } from "@gomsoon/protocol";
 import { runGit } from "../git/run-git.js";
@@ -25,8 +25,65 @@ async function commit(cwd: string, ref: string) {
   return result.exitCode === 0 ? result.stdout.trim() : undefined;
 }
 
+const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+
+async function readHeadFast(cwd: string): Promise<string | undefined> {
+  const dotGit = join(cwd, ".git");
+  const info = await lstat(dotGit);
+  let gitDir = dotGit;
+  if (info.isFile()) {
+    const line = (await readFile(dotGit, "utf8")).trim();
+    if (!line.startsWith("gitdir:")) return undefined;
+    gitDir = resolve(cwd, line.slice("gitdir:".length).trim());
+  } else if (!info.isDirectory()) {
+    return undefined;
+  }
+
+  let commonDir = gitDir;
+  try {
+    const common = (await readFile(join(gitDir, "commondir"), "utf8")).trim();
+    if (common) commonDir = resolve(gitDir, common);
+  } catch {
+    // Normal repository without a separate commondir.
+  }
+
+  const head = (await readFile(join(gitDir, "HEAD"), "utf8")).trim();
+  if (COMMIT_SHA.test(head)) return head;
+  if (!head.startsWith("ref:")) return undefined;
+  const ref = head.slice("ref:".length).trim();
+  if (!ref || ref.startsWith("/") || ref.includes("..")) return undefined;
+
+  for (const base of commonDir === gitDir ? [gitDir] : [gitDir, commonDir]) {
+    try {
+      const sha = (await readFile(join(base, ref), "utf8")).trim();
+      if (COMMIT_SHA.test(sha)) return sha;
+    } catch {
+      // Fall through to packed-refs.
+    }
+  }
+
+  try {
+    const packed = await readFile(join(commonDir, "packed-refs"), "utf8");
+    const suffix = ` ${ref}`;
+    for (const raw of packed.split(/\r?\n/)) {
+      if (!raw || raw.startsWith("#") || raw.startsWith("^") || !raw.endsWith(suffix)) continue;
+      const sha = raw.slice(0, raw.length - suffix.length).trim();
+      if (COMMIT_SHA.test(sha)) return sha;
+    }
+  } catch {
+    // No packed-refs file.
+  }
+  return undefined;
+}
+
 export async function headAt(cwd: string) {
   if (!cwd || !existsSync(join(cwd, ".git"))) return undefined;
+  try {
+    const fast = await readHeadFast(cwd);
+    if (fast) return fast;
+  } catch {
+    // Fall back to git rev-parse for unusual repository layouts.
+  }
   return commit(cwd, "HEAD").catch(() => undefined);
 }
 

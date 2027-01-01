@@ -537,6 +537,21 @@ dialog.gm-dialog[open] {
   cursor: not-allowed;
 }
 
+.ws-btn.sending:disabled {
+  opacity: 0.85;
+  cursor: progress;
+}
+
+.ws-btn-spinner {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: ws-spin 0.8s linear infinite;
+}
+
 .ws-btn.active {
   border-color: var(--gm-accent);
   background: var(--gm-accent-soft);
@@ -962,6 +977,50 @@ dialog.gm-dialog[open] {
   border-radius: 20px;
   padding: 12px 18px;
   margin-bottom: var(--action-height);
+}
+
+.ws-pending-send {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.ws-msg-user.ws-msg-pending {
+  opacity: 0.72;
+  border: 1px dashed var(--gm-accent);
+  margin-bottom: 0;
+}
+
+.ws-pending-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.ws-pending-attachment {
+  font-size: 12px;
+  color: var(--gm-ink-soft);
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+
+.ws-sending-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--gm-accent);
+  padding-right: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-btn-spinner,
+  .ws-sending-meta .ws-spinner {
+    animation: none;
+  }
 }
 
 .ws-user-actions {
