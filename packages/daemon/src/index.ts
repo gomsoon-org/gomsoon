@@ -68,6 +68,7 @@ import {
   ACCOUNT_ID_PATTERN,
   AgentProfileSchema,
   ForkRequestSchema, ForkMessageSchema,
+  OpenSideChatRequestSchema,
   RewindChatRequestSchema,
   CancelTurnRequestSchema,
   CreateChatSessionRequestSchema,
@@ -1607,6 +1608,24 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           return { status: 409, body: { error: "turn_already_running", message: err.message } };
         }
         if (err instanceof AttachmentError) return attachmentErrorResult(err);
+        throw err;
+      }
+    }
+
+    const sideChatMatch = /^\/api\/chat\/sessions\/([^/]+)\/side-chat$/.exec(pathname);
+    if (method === "POST" && sideChatMatch) {
+      const id = safeDecodePathParam(sideChatMatch[1]!);
+      const body = await readBody();
+      const parsed = OpenSideChatRequestSchema.safeParse(body);
+      if (!parsed.success) return { status: 400, body: { error: "invalid_side_chat_request" } };
+      try {
+        const session = await chatRuntime.openSideChat(id, parsed.data);
+        return { status: 201, body: { session } };
+      } catch (err) {
+        if (err instanceof ChatSessionNotFoundError) return { status: 404, body: { error: "session_not_found" } };
+        if (err instanceof ChatSessionArchivedError) return { status: 409, body: { error: "session_archived" } };
+        if (err instanceof ChatTurnConflictError) return { status: 409, body: { error: "turn_already_running" } };
+        if (err instanceof ChatAccessChangedError) return { status: 409, body: { error: "access_mode_changed", message: err.message } };
         throw err;
       }
     }

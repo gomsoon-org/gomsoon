@@ -3,7 +3,7 @@ import { withoutSentDraft } from "../failed-sends";
 import { loadPromptDrafts, savePromptDrafts, type DraftStorage } from "../lib/prompt-drafts";
 import type { Sheet } from "../lib/sheet";
 import { changeSheet } from "../lib/sheet-draft";
-import { addReply, changeReply, draftReplies, removeReply } from "./passage-replies";
+import { addReply, changeReply, draftReplies, isIncomplete, removeReply } from "./passage-replies";
 import { chooseItem, draftText, editDraft, renderPrompt, type PromptDraft } from "./prompt-choices";
 
 const first = { id: "1", quote: "Keep each draft.", text: "Sync them." };
@@ -138,4 +138,12 @@ it("removes only the number of duplicate pairs that were actually sent", () => {
   const prompt = renderPrompt(addReply("Go", one), "claude");
   const after = withoutSentDraft({ a: { text: "Go on", skills: [], replies: [one, two] } }, "a", prompt);
   expect(draftReplies(after.a!)).toEqual([two]);
+});
+
+it("allows quoting a side answer without extra text while preserving existing draft", () => {
+  const sideQuote = { id: "s1", quote: "Use a serialized write queue.", text: "", source: "side" as const };
+  expect(isIncomplete(sideQuote)).toBe(false);
+  const draft = addReply("Existing draft text", sideQuote);
+  expect(renderPrompt(draft, "claude")).toBe("> Use a serialized write queue.\n\nExisting draft text");
+  expect(renderPrompt(addReply("", sideQuote), "claude")).toBe("> Use a serialized write queue.");
 });

@@ -4,7 +4,7 @@ import { activeView, closeFile, fileKey, openFile, openWebTab, readLayout, updat
 afterEach(() => { vi.unstubAllGlobals(); });
 
 it("starts new chats with no tools and restores only the requested chat", () => {
-  const saved = { diff: true, terminal: true, width: 46, split: 35, selected: "term-a", files: [], view: null };
+  const saved = { diff: true, terminal: true, side: false, width: 46, split: 35, selected: "term-a", files: [], view: null };
   vi.stubGlobal("localStorage", { getItem: (key: string) => key === "a" ? JSON.stringify(saved) : null });
   expect(readLayout("a")).toEqual(saved);
   expect(readLayout("b")).toMatchObject({ diff: false, terminal: false, selected: null });
@@ -40,7 +40,7 @@ it("shows a neighbour after closing a file, and the tools as before after the la
   const both = layout({ diff: true, files: [a, b], view: fileKey(b) });
   const one = layout({ ...both, ...closeFile(both, fileKey(b)) });
   expect(activeView(one, tools)).toBe(fileKey(a));
-  expect(closeFile(one, fileKey(a))).toEqual({ files: [], view: null, diff: true, terminal: false });
+  expect(closeFile(one, fileKey(a))).toEqual({ files: [], view: null, diff: true, terminal: false, side: false });
   expect(closeFile(layout({ files: [a], view: "terminal" }), fileKey(a))).toMatchObject({ files: [], diff: false, terminal: true });
 });
 

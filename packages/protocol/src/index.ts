@@ -1091,10 +1091,27 @@ export const OriginalChatFolderSchema = z.object({
   birth: z.string().min(1),
 });
 
+export const SideChatOriginSchema = z.object({
+  parentSessionId: z.string().min(1),
+  messageId: z.string().min(1).optional(),
+  quote: z.string().min(1),
+  contextMessageCount: z.number().int().nonnegative(),
+  teamTree: z.string().min(1).optional(),
+  teamChat: z.string().min(1).optional(),
+});
+export type SideChatOrigin = z.infer<typeof SideChatOriginSchema>;
+
+export const OpenSideChatRequestSchema = z.object({
+  quote: z.string().trim().min(1),
+  messageId: z.string().min(1).optional(),
+});
+export type OpenSideChatRequest = z.infer<typeof OpenSideChatRequestSchema>;
+
 export const ChatSessionStateSchema = z.object({
   forkedFrom: ForkMessageSchema.extend({
     sessionId: z.string(), title: z.string(), requestId: z.string().uuid(),
   }).optional(),
+  sideChat: SideChatOriginSchema.optional(),
   contextUsage: ContextUsageSchema.optional(),
   contextLimit: contextLimit.nullable().optional(),
   followUpSettings: StoredFollowUpSettingsSchema.optional(),

@@ -165,6 +165,7 @@ export function PassageReplies({
   messages,
   jumpRequest,
   onAdd,
+  onSideChat,
   onSelectReply,
   onResolvedChange,
 }: {
@@ -180,6 +181,7 @@ export function PassageReplies({
   messages?: unknown;
   jumpRequest?: JumpRequest | null;
   onAdd: (reply: Pick<PassageReply, "quote" | "text" | "anchor">) => void;
+  onSideChat?: (passage: { quote: string; messageId?: string }) => void;
   onSelectReply?: (id: string) => void;
   onResolvedChange?: (ids: ReadonlySet<string>) => void;
 }) {
@@ -282,6 +284,13 @@ export function PassageReplies({
             passage={selected}
             scroll={scroll}
             onCopy={() => copyText((current() ?? selected).quote)}
+            onSideChat={onSideChat ? () => {
+              const passage = current() ?? selected;
+              if (!passage) return setSelected(null);
+              setSelected(null);
+              getSelection()?.removeAllRanges();
+              onSideChat({ quote: passage.quote, messageId: passage.anchor?.messageId });
+            } : undefined}
             onReply={() => {
               const passage = current();
               if (!passage) return setSelected(null);
@@ -438,11 +447,12 @@ function PassageMarkers({
   );
 }
 
-function PassageTools({ passage, scroll, onCopy, onReply }: {
+function PassageTools({ passage, scroll, onCopy, onReply, onSideChat }: {
   passage: Passage;
   scroll: RefObject<HTMLElement | null>;
   onCopy: () => void;
   onReply: () => void;
+  onSideChat?: () => void;
 }) {
   const bar = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -481,6 +491,16 @@ function PassageTools({ passage, scroll, onCopy, onReply }: {
         </svg>
         Reply
       </button>
+      {onSideChat && (
+        <button type="button" onClick={onSideChat}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="2" />
+            <line x1="10" y1="2.5" x2="10" y2="13.5" />
+          </svg>
+          Side chat
+        </button>
+      )}
       <button type="button" onClick={onCopy}>{ICONS.copy}Copy</button>
     </div>
   );
@@ -612,15 +632,16 @@ export function DraftReplies({
   if (!replies.length) return null;
   return (
     <ol ref={listRef} className="passage-drafts" aria-label="Passage replies">
-      {replies.map(({ id, quote, text, anchor }, index) => {
+      {replies.map(({ id, quote, text, anchor, source }, index) => {
         const canJump = Boolean(anchor && (!resolvedIds || resolvedIds.has(id)));
+        const isSide = source === "side";
         return (
           <li key={id} data-reply-id={id} className={focusedId === id ? "passage-draft-flash" : undefined}>
             <button
               type="button"
               className="passage-num"
-              aria-label={`Jump to passage ${index + 1}`}
-              title={canJump ? `Jump to passage ${index + 1}` : "Passage not currently visible"}
+              aria-label={isSide ? `Quoted side answer ${index + 1}` : `Jump to passage ${index + 1}`}
+              title={isSide ? "Quoted from side chat" : canJump ? `Jump to passage ${index + 1}` : "Passage not currently visible"}
               disabled={!canJump}
               onClick={() => onJump?.(id)}
             >
@@ -628,14 +649,19 @@ export function DraftReplies({
             </button>
             {editing === id ? (
               <div className="passage-fields">
+                {isSide && <span className="passage-side-badge">Side answer</span>}
                 <blockquote>{quote}</blockquote>
-                <textarea ref={focusAtEnd} aria-label="Reply" rows={2} value={text} readOnly={disabled}
+                <textarea ref={focusAtEnd} aria-label={isSide ? "Optional note" : "Reply"} placeholder={isSide ? "Optional note…" : undefined} rows={2} value={text} readOnly={disabled}
                   onChange={(event) => onChange(id, { text: event.target.value })} />
               </div>
             ) : (
-              <div><blockquote>{quote}</blockquote><p>{text}</p></div>
+              <div>
+                {isSide && <span className="passage-side-badge">Side answer</span>}
+                <blockquote>{quote}</blockquote>
+                {text ? <p>{text}</p> : isSide ? <p className="passage-side-hint">Ready to send (optional note)</p> : null}
+              </div>
             )}
-            {isIncomplete({ id, quote, text }) && (
+            {isIncomplete({ id, quote, text, source }) && (
               <p className="passage-missing">Fill in your reply, or remove this comment.</p>
             )}
             <button type="button" aria-label={editing === id ? "Done editing" : "Edit reply"}

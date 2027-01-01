@@ -252,7 +252,7 @@ export interface UnifiedSidebarSession {
 
 const ROW_FIELDS = [
   "sessionId", "workspaceId", "projectId", "parentSessionId", "provider", "title", "cwd", "status",
-  "sidebarOutcome", "pendingPermissions", "createdAt", "updatedAt", "importedAt", "archivedAt", "forkedFrom",
+  "sidebarOutcome", "pendingPermissions", "createdAt", "updatedAt", "importedAt", "archivedAt", "forkedFrom", "sideChat",
 ] as const satisfies readonly (keyof ChatSessionState)[];
 
 export type ListedChat = Pick<ChatSessionState, (typeof ROW_FIELDS)[number]>;

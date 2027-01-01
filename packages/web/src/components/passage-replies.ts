@@ -17,6 +17,7 @@ const reply = z.object({
   quote: z.string(),
   text: z.string(),
   anchor: anchor.optional(),
+  source: z.enum(["passage", "side"]).optional(),
 });
 export type PassageReply = z.infer<typeof reply>;
 
@@ -64,11 +65,15 @@ export function removeReply(draft: PromptDraft, id: string): PromptDraft {
 /** Without the empty lines around it. The first line keeps its indentation, which matters in code. */
 export const trimPassage = (text: string) => text.replace(/^(?:[^\S\n]*\n)+/, "").trimEnd();
 
-/** An edit can empty the reply text. Such a pair would reach the agent without an answer. */
-export const isIncomplete = ({ quote, text }: PassageReply) => !quote.trim() || !text.trim();
+/** An edit can empty the reply text. Side-answer quotes may be sent with or without a note. */
+export const isIncomplete = ({ quote, text, source }: PassageReply) =>
+  !quote.trim() || (source !== "side" && !text.trim());
 
-const renderPair = ({ quote, text }: PassageReply) =>
-  `${trimPassage(quote).split("\n").map((line) => `> ${line}`.trimEnd()).join("\n")}\n\n${text.trim()}`;
+const renderPair = ({ quote, text }: PassageReply) => {
+  const quoted = trimPassage(quote).split("\n").map((line) => `> ${line}`.trimEnd()).join("\n");
+  const note = text.trim();
+  return note ? `${quoted}\n\n${note}` : quoted;
+};
 
 /** Takes out the pairs that went with the sent message `prompt`. */
 export function withoutSentReplies(draft: PromptDraft, prompt: string): PromptDraft {

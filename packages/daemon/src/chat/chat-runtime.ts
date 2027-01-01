@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { cp } from "node:fs/promises";
 import { ForkError, forkHistory, forkPreview, forkWorkspaceId, headAt } from "./fork.js";
-import type { ForkRequest, ForkPreview } from "@gomsoon/protocol";
+import type { ForkRequest, ForkPreview, OpenSideChatRequest } from "@gomsoon/protocol";
 import { z } from "zod";
 import { TurnActivity } from "./activity.js";
 import { acpEffort } from "../providers/gemini.js";
@@ -2796,10 +2796,60 @@ export class ChatRuntimeManager {
     });
   }
 
+  async openSideChat(sessionId: string, request: OpenSideChatRequest): Promise<ChatSessionState> {
+    if (this.disposed) throw new Error("Chat runtime is shutting down");
+    const source = this.sessions.get(sessionId) ?? await this.hydrateImportedSessionIfPresent(sessionId);
+    if (!source || this.sessions.get(sessionId) !== source) throw new ChatSessionNotFoundError(sessionId);
+    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
+    if (source.archivedAt) throw new ChatSessionArchivedError(sessionId);
+    this.requireProvider(source.provider, source.mode, source);
+
+    const messages: ChatMessage[] = [];
+    for (const raw of source.messages) {
+      if (raw.omitted) continue;
+      if (raw.role === "assistant" && raw.streaming && !raw.text.trim() && !raw.toolCalls.length) continue;
+      const copy = structuredClone(raw);
+      delete copy.rewind;
+      delete copy.steerAt;
+      copy.streaming = false;
+      messages.push(copy);
+    }
+    const ids = messages.flatMap((m) => m.attachments?.map((a) => a.id) ?? []);
+    const files = ids.length ? await this.attachments.resolve(sessionId, ids) : [];
+    const quote = request.quote.trim();
+    const compact = quote.replace(/\s+/g, " ");
+    const title = (compact.length > 48 ? compact.slice(0, 47) + "…" : compact) || "Side chat";
+    return this.createSession(
+      {
+        provider: source.provider,
+        model: source.model,
+        reasoningEffort: source.reasoningEffort,
+        title,
+        mode: source.mode,
+        workspaceId: source.projectId === null ? null : source.workspaceId,
+      },
+      {
+        localOwner: true,
+        sideChat: {
+          messages,
+          files,
+          source,
+          origin: {
+            parentSessionId: source.sessionId,
+            ...(request.messageId ? { messageId: request.messageId } : {}),
+            quote,
+            contextMessageCount: messages.length,
+          },
+        },
+      },
+    );
+  }
+
   async createSession(
     request: Omit<CreateChatSessionRequest, "mode"> & { mode?: PermissionMode },
     origin: { parentSessionId?: string; localOwner?: boolean;
-      fork?: { messages: ChatMessage[]; files: { path: string; id: string }[]; source: ChatSessionState; from: NonNullable<ChatSessionState["forkedFrom"]> } } = {},
+      fork?: { messages: ChatMessage[]; files: { path: string; id: string }[]; source: ChatSessionState; from: NonNullable<ChatSessionState["forkedFrom"]> };
+      sideChat?: { messages: ChatMessage[]; files: { path: string; id: string }[]; source: ChatSessionState; origin: NonNullable<ChatSessionState["sideChat"]> } } = {},
   ): Promise<ChatSessionState> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -2814,7 +2864,11 @@ export class ChatRuntimeManager {
     let workspaceId = request.workspaceId;
     let projectId = request.workspaceId;
     let cwd: string;
-    if (workspaceId === null) {
+    if (origin.sideChat) {
+      workspaceId = origin.sideChat.source.workspaceId;
+      projectId = origin.sideChat.source.projectId ?? null;
+      cwd = origin.sideChat.source.cwd;
+    } else if (workspaceId === null) {
       workspaceId = privateWorkspaceId(sessionId);
       cwd = "";
     } else if (parent && ownsPrivateWorkspace(parent, workspaceId)) {
@@ -2873,11 +2927,27 @@ export class ChatRuntimeManager {
             { recursive: true, force: false, errorOnExist: true });
         }
       }
+    } else if (origin.sideChat) {
+      const { origin: sideOrigin, messages, files, source: parentChat } = origin.sideChat;
+      state.commandVersions = structuredClone(parentChat.commandVersions);
+      state.providerSources = structuredClone(parentChat.providerSources);
+      state.transcriptTruncated = parentChat.transcriptTruncated;
+      state.speed = parentChat.speed;
+      state.activeAccountId = parentChat.activeAccountId ?? parentChat.nativeAccountId ?? null;
+      state.sideChat = sideOrigin;
+      state.messages = messages;
+      state.pendingProviderHandoff = true;
+      if (files.length) {
+        for (const file of files) {
+          await cp(dirname(file.path), join(this.attachments.sessionDir(sessionId), file.id),
+            { recursive: true, force: false, errorOnExist: true });
+        }
+      }
     }
     state.followUpSettings = this.followUpSettings;
-    if (!origin.fork) this.sessions.set(sessionId, state);
+    if (!origin.fork && !origin.sideChat) this.sessions.set(sessionId, state);
     await this.persistSession(state);
-    if (origin.fork) this.sessions.set(sessionId, state);
+    if (origin.fork || origin.sideChat) this.sessions.set(sessionId, state);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
     return cloneState(state);
   }
@@ -4054,10 +4124,15 @@ export class ChatRuntimeManager {
       const rewoundToHandoff = !state.nativeId && journal(state)?.provider === "codex" &&
         this.priorTurnMessages(state, assistantMessage).some(m => m.role === "user");
       if (state.pendingProviderHandoff || rewoundToHandoff || (input.recovery && !state.nativeId)) {
+        const handoffPrefix = state.sideChat
+          ? `This is a side chat about a selected passage from the main conversation. Earlier messages are context up to when this side chat opened; later messages in either chat do not enter the other. Earlier actions and approvals are history only. File changes share the same folder as the main chat.\nSelected passage:\n${state.sideChat.quote.split("\n").map((line) => `> ${line}`).join("\n")}\n\n`
+          : state.forkedFrom
+            ? "This is an independent fork. Work in the current folder. Earlier actions and approvals are history only. Do not modify the source folder.\n"
+            : "";
         input = {
           ...input,
           request: input.prompt,
-          prompt: (state.forkedFrom ? "This is an independent fork. Work in the current folder. Earlier actions and approvals are history only. Do not modify the source folder.\n" : "") + buildProviderHandoff({
+          prompt: handoffPrefix + buildProviderHandoff({
             priorMessages: this.priorTurnMessages(state, assistantMessage),
             currentUserPrompt: input.prompt,
             agentSecrets: this.options.providerRegistry?.customSecrets(),

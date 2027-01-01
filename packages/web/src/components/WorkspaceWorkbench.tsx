@@ -35,6 +35,9 @@ import { BranchIcon, ForkIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
 import { activeView, closeFile, Divider, fileKey, isWebTab, openFile, openWebTab, updateWebTab, useChatPanels, type OpenFile, type WebTab } from "./ChatPanels";
+import { newRequestId } from "../failed-sends";
+import { addReply } from "./passage-replies";
+import { SideChatPane } from "./SideChatPane";
 import { ChatTimeline, type ChatTimelineProps } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { FilePanes, FileTabs } from "./FilePanel";
@@ -90,6 +93,12 @@ export interface WorkspaceWorkbenchProps {
   onArchiveSession?: (sessionId: string) => void;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
+  sideSession?: ChatSessionState | null;
+  onOpenSideChat?: (passage: { quote: string; messageId?: string }) => Promise<ChatSessionState>;
+  onEnsureSideSessionLoaded?: (sessionId: string) => Promise<void>;
+  onSendSideTurn?: (sessionId: string, prompt: string) => Promise<void>;
+  onCancelSideTurn?: (sessionId: string) => Promise<void>;
+  onRespondSidePermission?: (sessionId: string, permissionId: string, decision: PermissionDecision) => Promise<void>;
 }
 
 export function WorkspaceWorkbench({
@@ -131,9 +140,73 @@ export function WorkspaceWorkbench({
   onArchiveSession,
   sidebarCollapsed = false,
   onToggleSidebar,
+  sideSession = null,
+  onOpenSideChat,
+  onEnsureSideSessionLoaded,
+  onSendSideTurn,
+  onCancelSideTurn,
+  onRespondSidePermission,
 }: WorkspaceWorkbenchProps) {
   const { layout, change } = useChatPanels(hostKey, session.sessionId);
-  const { diff: diffOpen, terminal: termOpen, selected: selectedTerminalId } = layout;
+  const { diff: diffOpen, terminal: termOpen, side: sideOpen, selected: selectedTerminalId } = layout;
+  const [phoneSideOpen, setPhoneSideOpen] = useState(false);
+  const [sideOpeningError, setSideOpeningError] = useState<string | null>(null);
+  const savedScrollTopRef = useRef<number | null>(null);
+  const chatColRef = useRef<HTMLElement>(null);
+
+  const captureMainScroll = useCallback(() => {
+    const scroller = chatColRef.current?.querySelector<HTMLElement>(".ws-scroll");
+    if (scroller) savedScrollTopRef.current = scroller.scrollTop;
+  }, []);
+
+  const restoreMainScroll = useCallback(() => {
+    const top = savedScrollTopRef.current;
+    if (top === null) return;
+    savedScrollTopRef.current = null;
+    requestAnimationFrame(() => {
+      const scroller = chatColRef.current?.querySelector<HTMLElement>(".ws-scroll");
+      if (scroller) scroller.scrollTop = top;
+    });
+  }, []);
+
+  const openSidePane = useCallback(() => {
+    captureMainScroll();
+    if (isMobileViewport) {
+      setPhoneSideOpen(true);
+    } else {
+      change(prev => (prev.files.length ? { side: true, view: "side" } : { side: true }));
+    }
+  }, [captureMainScroll, change, isMobileViewport]);
+
+  const closeSidePane = useCallback(() => {
+    if (isMobileViewport) {
+      setPhoneSideOpen(false);
+    } else {
+      change(prev => (prev.view === "side" ? { side: false, view: null } : { side: false }));
+    }
+    restoreMainScroll();
+  }, [change, isMobileViewport, restoreMainScroll]);
+
+  const handleOpenSideChat = useCallback(async (passage: { quote: string; messageId?: string }) => {
+    if (!onOpenSideChat) return;
+    setSideOpeningError(null);
+    captureMainScroll();
+    try {
+      await onOpenSideChat(passage);
+      if (isMobileViewport) setPhoneSideOpen(true);
+      else change(prev => (prev.files.length ? { side: true, view: "side" } : { side: true }));
+    } catch (err) {
+      setSideOpeningError(err instanceof Error ? err.message : String(err));
+    }
+  }, [captureMainScroll, change, isMobileViewport, onOpenSideChat]);
+
+  useEffect(() => {
+    if (!sideSession) return;
+    const visible = isMobileViewport ? phoneSideOpen : (layout.view ? layout.view === "side" : layout.side);
+    if (visible && (sideSession as ChatSessionState & { messagesStale?: boolean }).messagesStale) {
+      void onEnsureSideSessionLoaded?.(sideSession.sessionId);
+    }
+  }, [sideSession, isMobileViewport, phoneSideOpen, layout.view, layout.side, onEnsureSideSessionLoaded]);
   const usage = useUsage();
   const [tab, setTab] = useState<PhoneView>("chat");
   const [hiddenNames, setHiddenNames] = useState<string | null>(null);
@@ -151,15 +224,31 @@ export function WorkspaceWorkbench({
   }, [workspace.id, session.sessionId, session.newWorktreeOnSend]);
   // Interactive terminals attach to a persisted daemon chat sessionId.
   const canUseTerminal = !privateFolder && !session.archivedAt && !isDraft;
-  const tools = [...(privateFolder ? [] : ["diff"]), ...(canUseTerminal ? ["terminal"] : [])];
+  const hasSideChat = Boolean(sideSession?.sideChat);
+  const tools = [
+    ...(hasSideChat ? ["side"] : []),
+    ...(privateFolder ? [] : ["diff"]),
+    ...(canUseTerminal ? ["terminal"] : []),
+  ];
   // With a file open the panel has tabs and shows one thing. Without, it holds the tools alone.
   const view = isMobileViewport ? null : activeView(layout, tools);
+  const showSideDesktop = hasSideChat && (view ? view === "side" : sideOpen);
   const showDiffDesktop = view ? view === "diff" : !privateFolder && diffOpen;
   const showTermDesktop = view ? view === "terminal" : canUseTerminal && termOpen;
   const showFile = view !== null && !tools.includes(view);
-  const toggleTool = (tool: "diff" | "terminal", shown: boolean) =>
+  const toggleTool = (tool: "diff" | "terminal" | "side", shown: boolean) => {
+    if (tool === "side") {
+      if (shown) closeSidePane();
+      else openSidePane();
+      return;
+    }
     change(view ? { view: shown ? null : tool } : { [tool]: !shown });
-  const closePanel = () => change({ diff: false, terminal: false, files: [], view: null });
+  };
+  const closePanel = () => {
+    const hadSide = showSideDesktop;
+    change({ diff: false, terminal: false, side: false, files: [], view: null });
+    if (hadSide) restoreMainScroll();
+  };
   const toolsRef = useRef<HTMLDivElement>(null);
   const [tabChange, setTabChange] = useState(0);
   const openPanelFile = useCallback((file: OpenFile) => {
@@ -214,9 +303,10 @@ export function WorkspaceWorkbench({
   const here = terminals.filter(item => item.workspaceId === workspace.id &&
     (item.purpose === "setup" || item.sessionId === session.sessionId));
   const activeTerminal = workspaceTerminal(here, workspace.id, selectedTerminalId);
+  const showSide = !isMobileViewport && showSideDesktop;
   const showDiff = isMobileViewport ? mobileTab === "diff" : showDiffDesktop;
   const showTerminal = isMobileViewport ? mobileTab === "terminal" : showTermDesktop;
-  const toolsOpen = showDiff || showTerminal || showFile;
+  const toolsOpen = showSide || showDiff || showTerminal || showFile;
 
   // Clear previous diff immediately on workspace or scope change so stale data never flashes.
   useEffect(() => {
@@ -423,6 +513,16 @@ export function WorkspaceWorkbench({
 
         <div className="ws-header-actions">
           {teamAction}
+          {hasSideChat && (
+            <button
+              type="button"
+              className={`ws-btn va-desktop-only${showSideDesktop ? " active" : ""}`}
+              aria-pressed={showSideDesktop}
+              onClick={() => toggleTool("side", showSideDesktop)}
+            >
+              Side chat
+            </button>
+          )}
           {!privateFolder && (
             <>
               <button
@@ -456,12 +556,25 @@ export function WorkspaceWorkbench({
         </div>
       </header>}
       {phone && phoneTeam?.notice && <div className="phone-notice">{phoneTeam.notice}</div>}
+      {phone && hasSideChat && !phoneSideOpen && (
+        <div className="phone-notice">
+          <button type="button" className="ws-btn" onClick={openSidePane}>
+            Open side chat
+          </button>
+        </div>
+      )}
+      {sideOpeningError && (
+        <div className="phone-notice" role="alert">
+          {sideOpeningError}
+        </div>
+      )}
       {archiveNotice}
 
       <div className="va-body">
         <div className={`va-upper${toolsOpen ? " with-tools" : ""}`}
           style={{ "--tool-width": layout.width + "%" } as React.CSSProperties}>
           <section
+            ref={chatColRef}
             className={`va-chat-col${mobileTab !== "chat" ? " va-desktop-only" : ""}`}
             aria-label="Streaming chat timeline"
           >
@@ -526,6 +639,7 @@ export function WorkspaceWorkbench({
                   }
                   onRewind={onRewind}
                   onForked={onForked}
+                  onSideChat={onOpenSideChat && !isDraft ? (passage) => void handleOpenSideChat(passage) : undefined}
                   onOpenChat={onOpenChat}
                   onLoadOlder={onLoadOlder}
                   files={view && fileSlot && filesReady && createPortal(
@@ -551,6 +665,32 @@ export function WorkspaceWorkbench({
                   onClose={closePanelFile} onClosePanel={closePanel} />
               )}
               {view && <div className="reply-panes" ref={setFileSlot} />}
+              {showSide && sideSession?.sideChat && (
+                <SideChatPane
+                  quote={sideSession.sideChat.quote}
+                  contextCount={sideSession.sideChat.contextMessageCount}
+                  messages={sideSession.messages.slice(sideSession.sideChat.contextMessageCount)}
+                  running={sideSession.status === "running"}
+                  pendingPermissions={sideSession.pendingPermissions}
+                  error={sideSession.error}
+                  phone={false}
+                  hideHeader={Boolean(view)}
+                  onSend={(prompt) => onSendSideTurn ? onSendSideTurn(sideSession.sessionId, prompt) : Promise.resolve()}
+                  onCancel={() => onCancelSideTurn ? onCancelSideTurn(sideSession.sessionId) : Promise.resolve()}
+                  onRespondPermission={onRespondSidePermission
+                    ? (permId, decision) => onRespondSidePermission(sideSession.sessionId, permId, decision)
+                    : undefined}
+                  onQuoteAnswer={(answerText) => {
+                    onDraftChange(addReply(draft, {
+                      id: newRequestId(),
+                      quote: answerText,
+                      text: "",
+                      source: "side",
+                    }));
+                  }}
+                  onClose={closeSidePane}
+                />
+              )}
               {showDiff && (
                 <aside
                   className="va-diff-col"
@@ -601,6 +741,31 @@ export function WorkspaceWorkbench({
           )}
         </div>
       </div>
+      {isMobileViewport && phoneSideOpen && sideSession?.sideChat && (
+        <SideChatPane
+          quote={sideSession.sideChat.quote}
+          contextCount={sideSession.sideChat.contextMessageCount}
+          messages={sideSession.messages.slice(sideSession.sideChat.contextMessageCount)}
+          running={sideSession.status === "running"}
+          pendingPermissions={sideSession.pendingPermissions}
+          error={sideSession.error}
+          phone
+          onSend={(prompt) => onSendSideTurn ? onSendSideTurn(sideSession.sessionId, prompt) : Promise.resolve()}
+          onCancel={() => onCancelSideTurn ? onCancelSideTurn(sideSession.sessionId) : Promise.resolve()}
+          onRespondPermission={onRespondSidePermission
+            ? (permId, decision) => onRespondSidePermission(sideSession.sessionId, permId, decision)
+            : undefined}
+          onQuoteAnswer={(answerText) => {
+            onDraftChange(addReply(draft, {
+              id: newRequestId(),
+              quote: answerText,
+              text: "",
+              source: "side",
+            }));
+          }}
+          onClose={closeSidePane}
+        />
+      )}
     </div>
   );
 }
