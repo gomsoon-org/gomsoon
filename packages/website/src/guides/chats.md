@@ -15,7 +15,7 @@ order: 40
 
 1. In a private chat, or a shared chat on a Mac where you have AI access, select text in an agent's reply. On a phone, touch and hold the text, then drag the handles.
 2. Choose **Reply** and write your answer under the passage. Press **Add to draft**, or Command Enter on a Mac.
-3. Repeat for other passages. Each one waits above the message box, where you can edit or remove it. Send them together as one message.
+3. Repeat for other passages. Each passage gets a numbered marker that stays in sync with its numbered entry above the message box, where you can jump between them, edit your answer, or remove a comment. Send them together as one message.
 
 > Text in an open reply editor is not saved. Add it to the draft before you switch chats.
 

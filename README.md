@@ -157,9 +157,9 @@ For other agents, open **Settings → Providers & Accounts → Catalog** on the 
 
 ### Reply to part of an answer
 
-In a private chat, or a shared chat on a Mac where you have AI access, select text in an agent's reply with the mouse, or touch and hold it on a phone. Choose **Reply** in the bar that appears and write your answer under the passage. **Add to draft** puts the passage and your answer above the message box. Repeat this for other passages, then send everything as one message.
+In a private chat, or a shared chat on a Mac where you have AI access, select text in an agent's reply with the mouse, or touch and hold it on a phone. Choose **Reply** in the bar that appears and write your answer under the passage. **Add to draft** marks the passage with a number and adds a matching numbered entry above the message box. Repeat this for other passages, then send everything as one message.
 
-Before sending, use **Edit** to change the passage or your answer and **X** to remove both. **Cancel** closes the editor and leaves the draft as it was.
+Before sending, click a number in the reply to highlight its draft entry, or click a draft number to jump back to the passage. Use **Edit** to change your answer and **X** to remove a comment while keeping the remaining numbers in sync. **Cancel** closes the editor and leaves the draft as it was.
 
 ### Open a report beside the chat
 

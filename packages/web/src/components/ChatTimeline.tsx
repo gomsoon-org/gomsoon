@@ -2,7 +2,7 @@ import { SheetContext } from "./ReplyFiles";
 import { normalizeSheet } from "../lib/sheet-draft";
 import { draftText, editDraft, type PromptDraft, renderPrompt } from "./prompt-choices";
 import { addReply, changeReply, draftReplies, isIncomplete, removeReply } from "./passage-replies";
-import { DraftReplies, PassageReplies } from "./PassageReply";
+import { DraftReplies, FOCUS_MS, PassageReplies, type JumpRequest } from "./PassageReply";
 import { newRequestId } from "../failed-sends";
 import { ContextMeter, ContextRing } from "./ContextMeter";
 import { PromptInput } from "./PromptInput";
@@ -254,6 +254,23 @@ export function ChatTimeline({
   const [listOpenFor, setListOpenFor] = useState<string | null>(null);
   const [dropping, setDropping] = useState(false);
   const { items: attachments, notice } = useAttachmentDrafts(session.sessionId);
+  const [focusedReplyId, setFocusedReplyId] = useState<string | null>(null);
+  const [jumpRequest, setJumpRequest] = useState<JumpRequest | null>(null);
+  const [resolvedReplyIds, setResolvedReplyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const focusReplyTimer = useRef<number | null>(null);
+  const selectDraftReply = useCallback((id: string) => {
+    setFocusedReplyId(id);
+    if (focusReplyTimer.current !== null) window.clearTimeout(focusReplyTimer.current);
+    focusReplyTimer.current = window.setTimeout(() => {
+      focusReplyTimer.current = null;
+      setFocusedReplyId(null);
+    }, FOCUS_MS);
+  }, []);
+  useEffect(() => () => {
+    if (focusReplyTimer.current !== null) window.clearTimeout(focusReplyTimer.current);
+  }, []);
+  const currentReplies = draftReplies(draft);
+
   const listOpen = listOpenFor === session.sessionId && attachments.length > 0;
 
 
@@ -875,6 +892,11 @@ export function ChatTimeline({
         writing={replying}
         // A lost connection takes a shared chat off the screen at any time.
         keep={!!shared}
+        replies={currentReplies}
+        messages={session.messages}
+        jumpRequest={jumpRequest}
+        onSelectReply={selectDraftReply}
+        onResolvedChange={setResolvedReplyIds}
         onAdd={(reply) => {
           onDraftChange(addReply(draft, { id: newRequestId(), ...reply }));
           // On a phone this would bring the keyboard back over the chat.
@@ -1031,10 +1053,13 @@ export function ChatTimeline({
           )}
           <DraftReplies
             key={`replies:${session.sessionId}`}
-            replies={draftReplies(draft)}
+            replies={currentReplies}
             disabled={submitting || !!shared?.busy}
+            focusedId={focusedReplyId}
+            resolvedIds={resolvedReplyIds}
             onChange={(id, change) => onDraftChange(changeReply(draft, id, change))}
             onRemove={(id) => onDraftChange(removeReply(draft, id))}
+            onJump={(id) => setJumpRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }))}
           />
           <PromptInput
             key={`prompt:${session.sessionId}`}

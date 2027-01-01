@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { createPortal } from "react-dom";
 import { useBackHandler } from "../lib/back-stack";
 import { copyText, ICONS } from "./LinkMenu";
-import { isIncomplete, trimPassage, type PassageReply } from "./passage-replies";
+import { isIncomplete, trimPassage, type PassageAnchor, type PassageReply } from "./passage-replies";
 import "./passage-reply.css";
 
 interface Passage {
@@ -10,11 +10,113 @@ interface Passage {
   range: Range;
   /** What the range held when it was read. New output can draw that part anew. */
   held: string;
+  anchor?: PassageAnchor;
+}
+
+export interface JumpRequest {
+  id: string;
+  seq: number;
 }
 
 /** Selection handles move in many small steps on a phone. */
 const SETTLE_MS = 250;
 const HIGHLIGHT = "gm-passage";
+const SAVED_HIGHLIGHT = "gm-passage-saved";
+const FOCUS_HIGHLIGHT = "gm-passage-focus";
+export const FOCUS_MS = 1200;
+
+function scrollBehavior(): ScrollBehavior {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+}
+
+function toReplyPayload(passage: Passage, text: string): Pick<PassageReply, "quote" | "text" | "anchor"> {
+  return passage.anchor ? { quote: passage.quote, text, anchor: passage.anchor } : { quote: passage.quote, text };
+}
+
+function contentTexts(message: Element): Text[] {
+  const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    const parent = node.parentElement;
+    if (
+      !parent?.closest(".ws-markdown") ||
+      parent.closest(".ws-code-head, .passage-editor, .ws-tool-activity, [hidden], details:not([open])")
+    ) {
+      continue;
+    }
+    texts.push(node);
+  }
+  return texts;
+}
+
+function measureAnchor(message: Element, range: Range): PassageAnchor | null {
+  const messageId = message.getAttribute("data-message-id");
+  if (!messageId) return null;
+  let offset = 0;
+  let start: number | null = null;
+  let end: number | null = null;
+  for (const node of contentTexts(message)) {
+    if (node === range.startContainer) start = offset + range.startOffset;
+    if (node === range.endContainer) {
+      end = offset + range.endOffset;
+      break;
+    }
+    offset += node.length;
+  }
+  return start !== null && end !== null && end > start ? { messageId, start, end } : null;
+}
+
+const compactText = (text: string) => text.replace(/\s+/g, "");
+
+function resolveInMessage(message: Element, anchor: PassageAnchor, quote: string): Range | null {
+  let offset = 0;
+  let startNode: Text | null = null;
+  let startOffset = 0;
+  let endNode: Text | null = null;
+  let endOffset = 0;
+  let sliceText = "";
+  for (const node of contentTexts(message)) {
+    const next = offset + node.length;
+    if (!startNode && next > anchor.start) {
+      startNode = node;
+      startOffset = anchor.start - offset;
+    }
+    if (startNode) {
+      const from = node === startNode ? startOffset : 0;
+      const to = next >= anchor.end ? anchor.end - offset : node.length;
+      sliceText += node.data.slice(from, to);
+    }
+    if (next >= anchor.end) {
+      endNode = node;
+      endOffset = anchor.end - offset;
+      break;
+    }
+    offset = next;
+  }
+  if (!startNode || !endNode) return null;
+  if (compactText(sliceText) !== compactText(quote)) return null;
+  const range = document.createRange();
+  range.setStart(startNode, startOffset);
+  range.setEnd(endNode, endOffset);
+  return range;
+}
+
+function resolveAnchor(root: HTMLElement, anchor: PassageAnchor, quote: string): Range | null {
+  const exact: Element[] = [];
+  const split: Element[] = [];
+  const prefix = `${anchor.messageId}:before:`;
+  for (const candidate of root.querySelectorAll(".ws-msg-assistant")) {
+    const id = candidate.getAttribute("data-message-id");
+    if (id === anchor.messageId) exact.push(candidate);
+    else if (id?.startsWith(prefix)) split.push(candidate);
+  }
+  for (const message of [...exact, ...split]) {
+    const range = resolveInMessage(message, anchor, quote);
+    if (range) return range;
+  }
+  return null;
+}
 
 function selectedTexts(range: Range): Text[] {
   const top = range.commonAncestorContainer;
@@ -24,6 +126,8 @@ function selectedTexts(range: Range): Text[] {
   while (walker.nextNode()) {
     const node = walker.currentNode as Text;
     if (!range.intersectsNode(node)) continue;
+    const parent = node.parentElement;
+    if (parent?.closest(".ws-code-head, .passage-editor, .ws-tool-activity")) continue;
     const from = node === range.startContainer ? range.startOffset : 0;
     const to = node === range.endContainer ? range.endOffset : node.length;
     if (node.data.slice(from, to).trim()) texts.push(node);
@@ -46,11 +150,24 @@ function readPassage(root: HTMLElement): Passage | null {
   // A triple click also takes the start of the next block, which shows no text.
   if (range.startContainer !== first) range.setStart(first, 0);
   if (range.endContainer !== last) range.setEnd(last, last.length);
-  return { quote, range, held: range.toString() };
+  const anchor = measureAnchor(message, range) ?? undefined;
+  return { quote, range, held: range.toString(), anchor };
 }
 
-/** Lets the user answer a selected passage of an agent reply, beside that passage. */
-export function PassageReplies({ scroll, enabled, busy, writing, keep = false, onAdd }: {
+/** Lets the user answer selected passages of agent replies, and marks saved comments in place. */
+export function PassageReplies({
+  scroll,
+  enabled,
+  busy,
+  writing,
+  keep = false,
+  replies = [],
+  messages,
+  jumpRequest,
+  onAdd,
+  onSelectReply,
+  onResolvedChange,
+}: {
   scroll: RefObject<HTMLElement | null>;
   enabled: boolean;
   busy: boolean;
@@ -58,7 +175,13 @@ export function PassageReplies({ scroll, enabled, busy, writing, keep = false, o
   writing: RefObject<boolean>;
   /** Adds an unfinished reply to the draft when the chat leaves the screen. */
   keep?: boolean;
-  onAdd: (reply: Pick<PassageReply, "quote" | "text">) => void;
+  replies?: readonly PassageReply[];
+  /** Reference that changes whenever rendered messages update. */
+  messages?: unknown;
+  jumpRequest?: JumpRequest | null;
+  onAdd: (reply: Pick<PassageReply, "quote" | "text" | "anchor">) => void;
+  onSelectReply?: (id: string) => void;
+  onResolvedChange?: (ids: ReadonlySet<string>) => void;
 }) {
   const [selected, setSelected] = useState<Passage | null>(null);
   const [target, setTarget] = useState<Passage | null>(null);
@@ -74,7 +197,7 @@ export function PassageReplies({ scroll, enabled, busy, writing, keep = false, o
     leave.current = () => {
       const text = typed.current.trim();
       typed.current = "";
-      if (keep && target && text) onAdd({ quote: target.quote, text });
+      if (keep && target && text) onAdd(toReplyPayload(target, text));
     };
   });
   useEffect(() => () => leave.current(), []);
@@ -129,17 +252,189 @@ export function PassageReplies({ scroll, enabled, busy, writing, keep = false, o
     return selected.range.startContainer.isConnected && selected.range.toString() === selected.held ? selected : null;
   };
 
-  if (open) {
-    return <PassageEditor passage={target} scroll={scroll} busy={busy || !enabled} typed={typed} onClose={close}
-      onAdd={(text) => { onAdd({ quote: target.quote, text }); close(); }} />;
-  }
-  return enabled && selected && (
-    <PassageTools passage={selected} scroll={scroll} onCopy={() => copyText((current() ?? selected).quote)} onReply={() => {
-      const passage = current();
-      if (!passage) return setSelected(null);
-      setTarget(passage);
-      getSelection()?.removeAllRanges();
-    }} />
+  return (
+    <>
+      <PassageMarkers
+        scroll={scroll}
+        replies={replies}
+        messages={messages}
+        editorOpen={open}
+        jumpRequest={jumpRequest}
+        onSelectReply={onSelectReply}
+        onResolvedChange={onResolvedChange}
+      />
+      {open ? (
+        <PassageEditor
+          passage={target}
+          scroll={scroll}
+          busy={busy || !enabled}
+          typed={typed}
+          onClose={close}
+          onAdd={(text) => {
+            onAdd(toReplyPayload(target, text));
+            close();
+          }}
+        />
+      ) : (
+        enabled &&
+        selected && (
+          <PassageTools
+            passage={selected}
+            scroll={scroll}
+            onCopy={() => copyText((current() ?? selected).quote)}
+            onReply={() => {
+              const passage = current();
+              if (!passage) return setSelected(null);
+              setTarget(passage);
+              getSelection()?.removeAllRanges();
+            }}
+          />
+        )
+      )}
+    </>
+  );
+}
+
+interface MarkerBadge {
+  id: string;
+  num: number;
+  top: number;
+  left: number;
+}
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+function PassageMarkers({
+  scroll,
+  replies,
+  messages,
+  editorOpen,
+  jumpRequest,
+  onSelectReply,
+  onResolvedChange,
+}: {
+  scroll: RefObject<HTMLElement | null>;
+  replies: readonly PassageReply[];
+  messages?: unknown;
+  editorOpen: boolean;
+  jumpRequest?: JumpRequest | null;
+  onSelectReply?: (id: string) => void;
+  onResolvedChange?: (ids: ReadonlySet<string>) => void;
+}) {
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  const [badges, setBadges] = useState<MarkerBadge[]>([]);
+  const [pulsedId, setPulsedId] = useState<string | null>(null);
+  const rangesRef = useRef<Map<string, Range>>(new Map());
+  const resolvedRef = useRef<ReadonlySet<string>>(new Set());
+  const reportResolved = useCallback(
+    (next: Set<string>) => {
+      if (setsEqual(resolvedRef.current, next)) return;
+      resolvedRef.current = next;
+      onResolvedChange?.(next);
+    },
+    [onResolvedChange],
+  );
+
+  useLayoutEffect(() => {
+    const view = scroll.current;
+    const timeline = view?.querySelector<HTMLElement>(".ws-timeline") ?? null;
+    setHost(timeline);
+    const highlights = typeof Highlight === "function" ? CSS.highlights : null;
+    if (!view || !timeline || !replies.length) {
+      rangesRef.current.clear();
+      highlights?.delete(SAVED_HIGHLIGHT);
+      setBadges([]);
+      reportResolved(new Set());
+      return;
+    }
+
+    const compute = () => {
+      const origin = timeline.getBoundingClientRect();
+      const maxLeft = Math.max(0, origin.width - 22);
+      const nextRanges = new Map<string, Range>();
+      const nextBadges: MarkerBadge[] = [];
+      const allRanges: Range[] = [];
+      replies.forEach((item, index) => {
+        if (!item.anchor) return;
+        const range = resolveAnchor(timeline, item.anchor, item.quote);
+        if (!range) return;
+        const rects = typeof range.getClientRects === "function" ? range.getClientRects() : null;
+        const rect = (rects && rects.length > 0 ? rects[rects.length - 1] : null) ?? range.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) return;
+        nextRanges.set(item.id, range);
+        allRanges.push(range);
+        const top = rect.top - origin.top - 7;
+        let left = Math.min(maxLeft, Math.max(0, rect.right - origin.left + 2));
+        // Offset overlapping pills when two comments end at the same spot.
+        while (nextBadges.some((b) => Math.abs(b.top - top) < 16 && Math.abs(b.left - left) < 20)) {
+          left = Math.min(maxLeft, left + 20);
+          if (left >= maxLeft) break;
+        }
+        nextBadges.push({ id: item.id, num: index + 1, top, left });
+      });
+      rangesRef.current = nextRanges;
+      if (highlights) {
+        if (allRanges.length) highlights.set(SAVED_HIGHLIGHT, new Highlight(...allRanges));
+        else highlights.delete(SAVED_HIGHLIGHT);
+      }
+      setBadges(nextBadges);
+      reportResolved(new Set(nextRanges.keys()));
+    };
+
+    compute();
+    const observer = new ResizeObserver(compute);
+    observer.observe(timeline);
+    observer.observe(view);
+    window.addEventListener("resize", compute);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", compute);
+      highlights?.delete(SAVED_HIGHLIGHT);
+    };
+  }, [scroll, replies, messages, editorOpen, reportResolved]);
+
+  useEffect(() => {
+    if (!jumpRequest) return;
+    const range = rangesRef.current.get(jumpRequest.id);
+    if (!range) return;
+    const el = range.startContainer.parentElement;
+    el?.scrollIntoView({ block: "center", behavior: scrollBehavior() });
+    const highlights = typeof Highlight === "function" ? CSS.highlights : null;
+    highlights?.set(FOCUS_HIGHLIGHT, new Highlight(range));
+    setPulsedId(jumpRequest.id);
+    const timer = window.setTimeout(() => {
+      highlights?.delete(FOCUS_HIGHLIGHT);
+      setPulsedId((cur) => (cur === jumpRequest.id ? null : cur));
+    }, FOCUS_MS);
+    return () => {
+      window.clearTimeout(timer);
+      highlights?.delete(FOCUS_HIGHLIGHT);
+    };
+  }, [jumpRequest]);
+
+  if (!host || !badges.length) return null;
+  return createPortal(
+    <div className="passage-markers-layer">
+      {badges.map((badge) => (
+        <button
+          key={badge.id}
+          type="button"
+          className={`passage-marker${pulsedId === badge.id ? " pulse" : ""}`}
+          data-reply-id={badge.id}
+          aria-label={`Jump to draft comment ${badge.num}`}
+          title={`Comment #${badge.num}`}
+          style={{ top: `${badge.top}px`, left: `${badge.left}px` }}
+          onClick={() => onSelectReply?.(badge.id)}
+        >
+          {badge.num}
+        </button>
+      ))}
+    </div>,
+    host,
   );
 }
 
@@ -283,42 +578,77 @@ function focusAtEnd(field: HTMLTextAreaElement | null) {
   field?.setSelectionRange(field.value.length, field.value.length);
 }
 
-/** The pairs that go out with the next message. */
-export function DraftReplies({ replies, disabled, onChange, onRemove }: {
+/** The numbered pairs that go out with the next message. */
+export function DraftReplies({
+  replies,
+  disabled,
+  focusedId,
+  resolvedIds,
+  onChange,
+  onRemove,
+  onJump,
+}: {
   replies: readonly PassageReply[];
   disabled: boolean;
-  onChange: (id: string, change: Partial<Pick<PassageReply, "quote" | "text">>) => void;
+  focusedId?: string | null;
+  resolvedIds?: ReadonlySet<string>;
+  onChange: (id: string, change: Pick<PassageReply, "text">) => void;
   onRemove: (id: string) => void;
+  onJump?: (id: string) => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+
+  useEffect(() => {
+    if (!focusedId || !listRef.current) return;
+    for (const item of listRef.current.querySelectorAll<HTMLLIElement>("li[data-reply-id]")) {
+      if (item.getAttribute("data-reply-id") === focusedId) {
+        item.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
+        break;
+      }
+    }
+  }, [focusedId]);
+
   if (!replies.length) return null;
   return (
-    <ul className="passage-drafts" aria-label="Passage replies">
-      {replies.map(({ id, quote, text }) => (
-        <li key={id}>
-          {editing === id ? (
-            <div className="passage-fields">
-              <textarea aria-label="Quote" rows={2} value={quote} readOnly={disabled}
-                onChange={(event) => onChange(id, { quote: event.target.value })} />
-              <textarea ref={focusAtEnd} aria-label="Reply" rows={2} value={text} readOnly={disabled}
-                onChange={(event) => onChange(id, { text: event.target.value })} />
-            </div>
-          ) : (
-            <div><blockquote>{quote}</blockquote><p>{text}</p></div>
-          )}
-          {isIncomplete({ id, quote, text }) && (
-            <p className="passage-missing">Fill in the passage and your reply, or remove both.</p>
-          )}
-          <button type="button" aria-label={editing === id ? "Done editing" : "Edit reply"}
-            onClick={() => setEditing(editing === id ? null : id)}>
-            {editing === id ? "Done" : "Edit"}
-          </button>
-          <button type="button" aria-label="Remove reply" title="Remove" disabled={disabled}
-            onClick={() => onRemove(id)}>
-            {ICONS.stop}
-          </button>
-        </li>
-      ))}
-    </ul>
+    <ol ref={listRef} className="passage-drafts" aria-label="Passage replies">
+      {replies.map(({ id, quote, text, anchor }, index) => {
+        const canJump = Boolean(anchor && (!resolvedIds || resolvedIds.has(id)));
+        return (
+          <li key={id} data-reply-id={id} className={focusedId === id ? "passage-draft-flash" : undefined}>
+            <button
+              type="button"
+              className="passage-num"
+              aria-label={`Jump to passage ${index + 1}`}
+              title={canJump ? `Jump to passage ${index + 1}` : "Passage not currently visible"}
+              disabled={!canJump}
+              onClick={() => onJump?.(id)}
+            >
+              {index + 1}
+            </button>
+            {editing === id ? (
+              <div className="passage-fields">
+                <blockquote>{quote}</blockquote>
+                <textarea ref={focusAtEnd} aria-label="Reply" rows={2} value={text} readOnly={disabled}
+                  onChange={(event) => onChange(id, { text: event.target.value })} />
+              </div>
+            ) : (
+              <div><blockquote>{quote}</blockquote><p>{text}</p></div>
+            )}
+            {isIncomplete({ id, quote, text }) && (
+              <p className="passage-missing">Fill in your reply, or remove this comment.</p>
+            )}
+            <button type="button" aria-label={editing === id ? "Done editing" : "Edit reply"}
+              onClick={() => setEditing(editing === id ? null : id)}>
+              {editing === id ? "Done" : "Edit"}
+            </button>
+            <button type="button" aria-label="Remove reply" title="Remove" disabled={disabled}
+              onClick={() => onRemove(id)}>
+              {ICONS.stop}
+            </button>
+          </li>
+        );
+      })}
+    </ol>
   );
 }

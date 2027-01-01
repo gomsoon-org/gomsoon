@@ -89,3 +89,53 @@ it("takes out the pairs that were sent, and no others, when the text changed on 
 it("keeps the indentation of a quote", () => {
   expect(renderPrompt(addReply("", { id: "1", quote: "    go()\nend", text: "Why?" }), "claude")).toBe(">     go()\n> end\n\nWhy?");
 });
+
+it("persists passage anchors and drops invalid ones on load", () => {
+  const data = new Map<string, string>();
+  const storage: DraftStorage = {
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => void data.set(key, value),
+    removeItem: (key) => void data.delete(key),
+  };
+  const anchored = {
+    id: "1",
+    quote: "Ship it now",
+    text: "Not yet.",
+    anchor: { messageId: "a", start: 20, end: 31 },
+  };
+  const draft = addReply("Free text", anchored);
+  savePromptDrafts(null, { one: draft }, storage);
+  expect(loadPromptDrafts(null, storage)).toEqual({ one: draft });
+
+  // Invalid anchor (end <= start) drops only the anchor, preserving the reply and sibling entries.
+  const validSibling = { id: "2", quote: "Other", text: "Keep me." };
+  savePromptDrafts(
+    "phone",
+    {
+      one: {
+        text: "Free",
+        skills: [],
+        replies: [
+          { ...anchored, anchor: { messageId: "a", start: 10, end: 10 } },
+          validSibling,
+        ],
+      },
+    },
+    storage,
+  );
+  expect(loadPromptDrafts("phone", storage)).toEqual({
+    one: {
+      text: "Free",
+      skills: [],
+      replies: [{ id: "1", quote: "Ship it now", text: "Not yet." }, validSibling],
+    },
+  });
+});
+
+it("removes only the number of duplicate pairs that were actually sent", () => {
+  const one = { id: "1", quote: "Ship it now", text: "Wait." };
+  const two = { id: "2", quote: "Ship it now", text: "Wait." };
+  const prompt = renderPrompt(addReply("Go", one), "claude");
+  const after = withoutSentDraft({ a: { text: "Go on", skills: [], replies: [one, two] } }, "a", prompt);
+  expect(draftReplies(after.a!)).toEqual([two]);
+});

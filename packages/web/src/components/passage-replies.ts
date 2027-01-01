@@ -1,12 +1,37 @@
 import { z } from "zod";
 import type { PromptDraft } from "./prompt-choices";
 
+/** Where a commented passage lives inside one assistant message. */
+const anchor = z
+  .object({
+    messageId: z.string().min(1),
+    start: z.number().int().nonnegative(),
+    end: z.number().int().positive(),
+  })
+  .refine((a) => a.end > a.start);
+export type PassageAnchor = z.infer<typeof anchor>;
+
 /** A selected passage of an agent reply, and what the user answers to it. */
-const reply = z.object({ id: z.string(), quote: z.string(), text: z.string() });
+const reply = z.object({
+  id: z.string(),
+  quote: z.string(),
+  text: z.string(),
+  anchor: anchor.optional(),
+});
 export type PassageReply = z.infer<typeof reply>;
 
 export function readReplies(raw: unknown): PassageReply[] {
-  return reply.array().safeParse(raw).data ?? [];
+  if (!Array.isArray(raw)) return [];
+  const items: PassageReply[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const candidate = entry as Record<string, unknown>;
+    const base = reply.omit({ anchor: true }).safeParse(candidate);
+    if (!base.success) continue;
+    const parsedAnchor = candidate.anchor === undefined ? undefined : anchor.safeParse(candidate.anchor).data;
+    items.push(parsedAnchor ? { ...base.data, anchor: parsedAnchor } : base.data);
+  }
+  return items;
 }
 
 export function draftReplies(draft: PromptDraft): readonly PassageReply[] {
@@ -27,7 +52,7 @@ export function addReply(draft: PromptDraft, added: PassageReply): PromptDraft {
 export function changeReply(
   draft: PromptDraft,
   id: string,
-  change: Partial<Pick<PassageReply, "quote" | "text">>,
+  change: Pick<PassageReply, "text">,
 ): PromptDraft {
   return withReplies(draft, draftReplies(draft).map((item) => (item.id === id ? { ...item, ...change } : item)));
 }
@@ -39,7 +64,7 @@ export function removeReply(draft: PromptDraft, id: string): PromptDraft {
 /** Without the empty lines around it. The first line keeps its indentation, which matters in code. */
 export const trimPassage = (text: string) => text.replace(/^(?:[^\S\n]*\n)+/, "").trimEnd();
 
-/** An edit can empty one side. Such a pair would reach the agent as something else. */
+/** An edit can empty the reply text. Such a pair would reach the agent without an answer. */
 export const isIncomplete = ({ quote, text }: PassageReply) => !quote.trim() || !text.trim();
 
 const renderPair = ({ quote, text }: PassageReply) =>
@@ -48,7 +73,14 @@ const renderPair = ({ quote, text }: PassageReply) =>
 /** Takes out the pairs that went with the sent message `prompt`. */
 export function withoutSentReplies(draft: PromptDraft, prompt: string): PromptDraft {
   const replies = draftReplies(draft);
-  const rest = replies.filter((item) => !`\n\n${prompt}\n\n`.includes(`\n\n${renderPair(item)}\n\n`));
+  let remaining = `\n\n${prompt}\n\n`;
+  const rest: PassageReply[] = [];
+  for (const item of replies) {
+    const needle = `\n\n${renderPair(item)}\n\n`;
+    const at = remaining.indexOf(needle);
+    if (at === -1) rest.push(item);
+    else remaining = remaining.slice(0, at) + "\n\n" + remaining.slice(at + needle.length);
+  }
   return rest.length === replies.length ? draft : withReplies(draft, rest);
 }
 

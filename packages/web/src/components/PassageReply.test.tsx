@@ -162,17 +162,18 @@ it("leaves the draft alone on Cancel and Escape", async () => {
   }
 });
 
-it("edits and removes the pair before sending", async () => {
+it("edits and removes the pair before sending, keeping the quote read-only", async () => {
   await show();
   await selectItem();
   await click("Reply");
   await type(editor()!.querySelector("textarea")!, "No");
   await click("Add to draft");
   await click("Edit reply");
-  await type(host.querySelector('textarea[aria-label="Quote"]')!, "Ship it");
+  expect(host.querySelector('textarea[aria-label="Quote"]')).toBeNull();
+  expect(host.querySelector(".passage-drafts blockquote")!.textContent).toBe("Ship it now");
   await type(host.querySelector('textarea[aria-label="Reply"]')!, "Yes");
   await send(false);
-  expect(sends[0]!.prompt).toBe("> Ship it\n\nYes\n\nGo ahead.");
+  expect(sends[0]!.prompt).toBe("> Ship it now\n\nYes\n\nGo ahead.");
 
   await selectItem();
   await click("Reply");
@@ -341,26 +342,23 @@ it("does not send while the key that added the answer is still held", async () =
   expect(sends).toEqual([]);
 });
 
-it("sends no pair that lost its passage or its answer", async () => {
+it("sends no pair that lost its answer", async () => {
   await show();
   await selectItem();
   await click("Reply");
   await type(editor()!.querySelector("textarea")!, "/handoff");
   await click("Add to draft");
   await click("Edit reply");
-  const [quote, text] = host.querySelectorAll<HTMLTextAreaElement>(".passage-fields textarea");
+  const text = host.querySelector<HTMLTextAreaElement>('.passage-fields textarea[aria-label="Reply"]')!;
   const sendButton = () => host.querySelector<HTMLButtonElement>(".ws-composer-wrap .ws-btn.primary")!;
   expect(sendButton().disabled).toBe(false);
-  await type(quote!, " ");
+  await type(text, " ");
   expect(sendButton().disabled).toBe(true);
   expect(host.querySelector(".passage-drafts")!.textContent).toContain("remove");
   await act(async () => box().dispatchEvent(
     new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })));
   expect(sends).toEqual([]);
-  await type(quote!, "Ship it now");
-  await type(text!, "");
-  expect(sendButton().disabled).toBe(true);
-  await type(text!, "No.");
+  await type(text, "No.");
   expect(sendButton().disabled).toBe(false);
 });
 
@@ -405,4 +403,116 @@ it("brings back a failed message that only looks like the end of an added answer
   await click("Edit and resend");
   expect(box().value).toBe("Yes");
   expect(button("Remove reply")).toBeDefined();
+});
+
+it("marks multiple passages with synced numbers, handles repeated text, restores after chat switch, and retries on failure", async () => {
+  await show("one");
+  const firstPara = message("a").querySelector("p")!;
+  const strong = firstPara.querySelector("strong")!;
+  // First comment on "Ship it now" in the paragraph.
+  await select(firstPara.firstChild!, 0, strong.firstChild!, 6);
+  await click("Reply");
+  await type(editor()!.querySelector("textarea")!, "First note.");
+  await click("Add to draft");
+
+  // Second comment on repeated "Ship it now" in the list item.
+  await selectItem();
+  await click("Reply");
+  await type(editor()!.querySelector("textarea")!, "Second note.");
+  await click("Add to draft");
+
+  const markers = () => [...host.querySelectorAll<HTMLButtonElement>(".passage-marker")];
+  const draftNums = () => [...host.querySelectorAll<HTMLButtonElement>(".passage-drafts .passage-num")];
+  expect(markers().map((m) => m.textContent)).toEqual(["1", "2"]);
+  expect(draftNums().map((n) => n.textContent)).toEqual(["1", "2"]);
+
+  // Clicking marker 2 highlights draft entry 2 without opening Edit mode.
+  await act(async () => markers()[1]!.click());
+  const secondItem = host.querySelectorAll<HTMLLIElement>(".passage-drafts li")[1]!;
+  expect(secondItem.classList.contains("passage-draft-flash")).toBe(true);
+  expect(host.querySelector('.passage-fields textarea[aria-label="Reply"]')).toBeNull();
+
+  // Clicking draft number 2 jumps to the second occurrence (<li>), not the first (<p>).
+  const jumped: Element[] = [];
+  Element.prototype.scrollIntoView = function () { jumped.push(this); };
+  await act(async () => draftNums()[1]!.click());
+  expect(jumped.some((el) => item().contains(el))).toBe(true);
+  expect(jumped.some((el) => firstPara.contains(el))).toBe(false);
+
+  // Opening a new reply editor on the first paragraph keeps existing markers intact.
+  await select(firstPara.firstChild!, 0, strong.firstChild!, 2);
+  await click("Reply");
+  expect(markers().map((m) => m.textContent)).toEqual(["1", "2"]);
+  await click("Cancel");
+
+  // Editing comment 2 changes only pair 2; markers stay synced.
+  const editButtons = () => [...host.querySelectorAll<HTMLButtonElement>('.passage-drafts button[aria-label="Edit reply"]')];
+  await act(async () => editButtons()[1]!.click());
+  await type(host.querySelector<HTMLTextAreaElement>('.passage-fields textarea[aria-label="Reply"]')!, "Updated second.");
+  await click("Done editing");
+  expect(markers().map((m) => m.textContent)).toEqual(["1", "2"]);
+  expect(draftNums().map((n) => n.textContent)).toEqual(["1", "2"]);
+
+  // Switching chats hides markers and entries; returning restores both.
+  await show("two");
+  expect(markers()).toEqual([]);
+  expect(draftNums()).toEqual([]);
+  await show("one");
+  expect(markers().map((m) => m.textContent)).toEqual(["1", "2"]);
+  expect(draftNums().map((n) => n.textContent)).toEqual(["1", "2"]);
+
+  // Removing comment 1 renumbers remaining comment 2 -> 1 in both markers and draft entries.
+  const removeButtons = () => [...host.querySelectorAll<HTMLButtonElement>('.passage-drafts button[aria-label="Remove reply"]')];
+  await act(async () => removeButtons()[0]!.click());
+  expect(markers().map((m) => m.textContent)).toEqual(["1"]);
+  expect(draftNums().map((n) => n.textContent)).toEqual(["1"]);
+  expect(host.querySelector(".passage-drafts p")!.textContent).toBe("Updated second.");
+
+  // Add a second comment on message "b" so two different comments go out together.
+  const msgB = message("b").querySelector(".ws-markdown p span")!.firstChild!;
+  await select(msgB, 0, msgB, "Another reply".length);
+  await click("Reply");
+  await type(editor()!.querySelector("textarea")!, "Clarify this.");
+  await click("Add to draft");
+  expect(markers().map((m) => m.textContent)).toEqual(["1", "2"]);
+
+  // Failed send keeps both pairs and markers for retry.
+  failing = true;
+  await send(false);
+  expect(markers().map((m) => m.textContent)).toEqual(["1", "2"]);
+  expect(draftNums().map((n) => n.textContent)).toEqual(["1", "2"]);
+
+  // Retry succeeds once with both comments and free text.
+  failing = false;
+  await send(false);
+  expect(sends).toEqual([
+    {
+      chat: "one",
+      prompt: "> Ship it now\n\nUpdated second.\n\n> Another reply\n\nClarify this.\n\nGo ahead.",
+      attachmentIds: undefined,
+    },
+  ]);
+  expect(markers()).toEqual([]);
+  expect(draftNums()).toEqual([]);
+});
+
+it("marks a comment that spans a code block header without mismatch", async () => {
+  await show("one");
+  const listItem = item();
+  const code = message("a").querySelector("pre code")!;
+  await select(listItem.firstChild!, 0, code.firstChild!, 4);
+  // Real browsers omit user-select: none (.ws-code-head) from selection.toString().
+  const origToString = Selection.prototype.toString;
+  vi.spyOn(Selection.prototype, "toString").mockImplementation(function (this: Selection) {
+    return origToString.call(this).replace(/ts\s*Copy/g, "");
+  });
+  await act(async () => {
+    document.dispatchEvent(new Event("selectionchange"));
+    vi.advanceTimersByTime(400);
+  });
+  await click("Reply");
+  await type(editor()!.querySelector("textarea")!, "Keep this together.");
+  await click("Add to draft");
+  expect([...host.querySelectorAll<HTMLButtonElement>(".passage-marker")].map((m) => m.textContent)).toEqual(["1"]);
+  expect(host.querySelector<HTMLButtonElement>(".passage-drafts .passage-num")!.disabled).toBe(false);
 });
