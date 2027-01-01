@@ -9,7 +9,7 @@ const account = (id: string): ProviderAccount => ProviderAccountSchema.parse({
 });
 it("uses workspace order, excludes disabled accounts and respects pinned cooldowns", () => {
   const pool = { accounts: [account("work"), account("personal")], workspaceOrders: { repo: ["personal", "work"] },
-    policy: { autoFallbackEnabled: false, waitOnAllExhaustedEnabled: true } };
+    policy: { autoFallbackEnabled: false, waitOnAllExhaustedEnabled: true, prioritizeEarliestWeeklyReset: false } };
   expect(availableAccounts(pool, "repo").map(a => a.id)).toEqual(["personal"]);
   expect(availableAccounts(pool, "other").map(a => a.id)).toEqual(["work"]);
   pool.accounts[1]!.status = "cooldown";
@@ -37,7 +37,7 @@ it("hides the picker when a pinned account needs login and never reuses a disabl
   pinned.status = "reauth_required";
   const runtime = hostRuntime({
     pool: () => ({accounts:[account("other"),pinned], workspaceOrders:{project:["work","other"]},
-      policy:{autoFallbackEnabled:false,waitOnAllExhaustedEnabled:true}}),
+      policy:{autoFallbackEnabled:false,waitOnAllExhaustedEnabled:true,prioritizeEarliestWeeklyReset:false}}),
     launch: async () => { throw new Error("unexpected launch"); },
     discover: async () => { throw new Error("unexpected model discovery"); },
   }, () => "project");

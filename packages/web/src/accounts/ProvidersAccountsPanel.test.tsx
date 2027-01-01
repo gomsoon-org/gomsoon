@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { AccountOnboardingSession, AccountsState } from "@gomsoon/protocol";
+import type { AccountOnboardingSession, AccountsState, UsageAccount } from "@gomsoon/protocol";
 import { createEmptyAccountsState } from "./accounts-state";
 import { ProvidersAccountsPanel } from "./ProvidersAccountsPanel";
 
@@ -16,7 +16,11 @@ function buildSampleState(): AccountsState {
       ...base.providers,
       claude: {
         provider: "claude",
-        policy: { autoFallbackEnabled: true, waitOnAllExhaustedEnabled: true },
+        policy: {
+          autoFallbackEnabled: true,
+          waitOnAllExhaustedEnabled: true,
+          prioritizeEarliestWeeklyReset: false,
+        },
         workspaceOrders: {},
         accounts: [
           {
@@ -75,7 +79,11 @@ function buildSampleState(): AccountsState {
       },
       codex: {
         provider: "codex",
-        policy: { autoFallbackEnabled: false, waitOnAllExhaustedEnabled: true },
+        policy: {
+          autoFallbackEnabled: false,
+          waitOnAllExhaustedEnabled: true,
+          prioritizeEarliestWeeklyReset: false,
+        },
         workspaceOrders: {},
         accounts: [
           {
@@ -95,7 +103,11 @@ function buildSampleState(): AccountsState {
       },
       gemini: {
         provider: "gemini",
-        policy: { autoFallbackEnabled: true, waitOnAllExhaustedEnabled: false },
+        policy: {
+          autoFallbackEnabled: true,
+          waitOnAllExhaustedEnabled: false,
+          prioritizeEarliestWeeklyReset: false,
+        },
         workspaceOrders: {},
         accounts: [],
       },
@@ -104,6 +116,8 @@ function buildSampleState(): AccountsState {
 }
 
 function renderPanel(overrides?: {
+  accountsState?: AccountsState;
+  usageAccounts?: readonly UsageAccount[];
   activeProvider?: "claude" | "codex" | "gemini" | "antigravity";
   onboardingSessions?: AccountOnboardingSession[];
   error?: string | null;
@@ -116,7 +130,8 @@ function renderPanel(overrides?: {
     <ProvidersAccountsPanel
       catalog={overrides?.catalog}
       custom={overrides?.custom}
-      accountsState={buildSampleState()}
+      accountsState={overrides?.accountsState ?? buildSampleState()}
+      usageAccounts={overrides?.usageAccounts}
       onboardingSessions={overrides?.onboardingSessions ?? []}
       activeProvider={overrides?.activeProvider ?? "claude"}
       removingAccountIds={new Set()}
@@ -255,6 +270,101 @@ describe("ProvidersAccountsPanel rendering", () => {
       error: "Managing provider accounts is restricted to local loopback clients",
     });
     expect(errHtml).toContain("restricted to local loopback clients");
+  });
+
+  it("shows Prioritize earliest weekly reset for weekly-quota providers, hides it for gemini, and highlights earliest-reset account", () => {
+    const geminiHtml = renderPanel({ activeProvider: "gemini" });
+    expect(geminiHtml).not.toContain("Prioritize earliest weekly reset");
+
+    const nowMs = Date.parse("2026-12-23T10:00:00.000Z");
+    const hour = 3_600_000;
+    const day = 24 * hour;
+    const base = buildSampleState();
+    base.providers.antigravity = {
+      provider: "antigravity",
+      policy: {
+        autoFallbackEnabled: true,
+        waitOnAllExhaustedEnabled: true,
+        prioritizeEarliestWeeklyReset: true,
+      },
+      accounts: [
+        {
+          id: "def",
+          provider: "antigravity",
+          label: "Antigravity Default",
+          kind: "default_cli",
+          enabled: true,
+          status: "ready",
+          cooldownUntil: null,
+          lastError: null,
+          accountHint: null,
+          createdAt: "2026-12-20T00:00:00.000Z",
+          updatedAt: "2026-12-20T00:00:00.000Z",
+        },
+        {
+          id: "soon",
+          provider: "antigravity",
+          label: "Work",
+          kind: "isolated",
+          enabled: true,
+          status: "ready",
+          cooldownUntil: null,
+          lastError: null,
+          accountHint: null,
+          createdAt: "2026-12-21T00:00:00.000Z",
+          updatedAt: "2026-12-21T00:00:00.000Z",
+        },
+      ],
+      workspaceOrders: {},
+    };
+
+    const html = renderPanel({
+      accountsState: base,
+      activeProvider: "antigravity",
+      usageAccounts: [
+        {
+          provider: "antigravity",
+          accountId: "def",
+          label: "Antigravity Default",
+          status: "ready",
+          windows: [
+            {
+              id: "gemini-weekly",
+              label: "Gemini · Weekly",
+              periodMinutes: 10080,
+              remaining: 49,
+              resetsAt: nowMs + 3 * day + 11 * hour,
+              observedAt: nowMs,
+              history: [],
+              runsOutAt: null,
+            },
+          ],
+        },
+        {
+          provider: "antigravity",
+          accountId: "soon",
+          label: "Work",
+          status: "ready",
+          windows: [
+            {
+              id: "gemini-weekly",
+              label: "Gemini · Weekly",
+              periodMinutes: 10080,
+              remaining: 100,
+              resetsAt: nowMs + day + 4 * hour,
+              observedAt: nowMs,
+              history: [],
+              runsOutAt: null,
+            },
+          ],
+        },
+      ],
+    });
+    expect(html).toContain("Prioritize earliest weekly reset");
+    expect(html).toContain("#2 Work");
+    expect(html).toContain("Weekly resets in 1d 4h");
+    expect(html).toContain("Weekly resets in 3d 11h");
+    expect(html).toContain("Drag accounts to set the manual tie-breaker order");
   });
 });
 

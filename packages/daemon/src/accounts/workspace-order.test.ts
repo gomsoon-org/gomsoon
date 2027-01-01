@@ -344,6 +344,77 @@ describe("TurnRouter per-workspace account order", () => {
     expect(attempted).toEqual(["a2"]);
     expect(outcome.finalAccount?.id).toBe("a2");
   });
+
+  it("prioritizes earliest weekly reset when enabled, falls back to next earliest on 5h limit, and respects custom workspace order", async () => {
+    const nowMs = Date.parse(NOW);
+    const hour = 3_600_000;
+    const day = 24 * hour;
+    const wsCustom = "repo:/Users/dev/work/pinned/.git";
+    const store = makeInMemoryStore(
+      AccountsStateSchema.parse({
+        providers: {
+          antigravity: {
+            provider: "antigravity",
+            policy: {
+              autoFallbackEnabled: true,
+              waitOnAllExhaustedEnabled: true,
+              prioritizeEarliestWeeklyReset: true,
+            },
+            accounts: [
+              { ...makeAccount("def", "Antigravity Default"), provider: "antigravity" },
+              { ...makeAccount("soon", "Soon"), provider: "antigravity" },
+              { ...makeAccount("later", "Later"), provider: "antigravity" },
+            ],
+            workspaceOrders: {
+              [wsCustom]: ["def", "soon", "later"],
+            },
+          },
+        },
+      }),
+    );
+
+    const weekly = new Map([
+      ["def", [{ periodMinutes: 10080, resetsAt: nowMs + 3 * day + 11 * hour, remaining: 49 }]],
+      ["soon", [{ periodMinutes: 10080, resetsAt: nowMs + day + 4 * hour, remaining: 100 }]],
+      ["later", [{ periodMinutes: 10080, resetsAt: nowMs + 3 * day + 9 * hour, remaining: 100 }]],
+    ]);
+
+    const router = new TurnRouter({
+      accountStore: store,
+      now: () => nowMs,
+      getWeeklyWindows: () => weekly,
+    });
+
+    // 1. Default workspace picks soon first (1d 4h); when soon hits 5h limit, falls back to later (3d 9h), not def (3d 11h).
+    const attempted: string[] = [];
+    const outcome = await router.executeTurn({
+      provider: "antigravity",
+      workspaceKey: "ws-default",
+      runAttempt: async ({ account }) => {
+        attempted.push(account.id);
+        if (account.id === "soon") {
+          throw new ProviderTurnFailure({
+            provider: "antigravity",
+            message: "Individual quota reached. Resets in 4h55m.",
+          });
+        }
+      },
+    });
+    expect(attempted).toEqual(["soon", "later"]);
+    expect(outcome.finalAccount?.id).toBe("later");
+
+    // 2. Custom workspace order overrides prioritizeEarliestWeeklyReset -> picks def first.
+    const customAttempted: string[] = [];
+    const customOutcome = await router.executeTurn({
+      provider: "antigravity",
+      workspaceKey: wsCustom,
+      runAttempt: async ({ account }) => {
+        customAttempted.push(account.id);
+      },
+    });
+    expect(customAttempted).toEqual(["def"]);
+    expect(customOutcome.finalAccount?.id).toBe("def");
+  });
 });
 
 describe("Daemon HTTP API for workspace account orders", () => {

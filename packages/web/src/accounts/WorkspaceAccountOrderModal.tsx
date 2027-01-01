@@ -5,13 +5,17 @@ import {
   type AccountsState,
   type ProviderAccount,
   type ProviderId,
+  type UsageAccount,
 } from "@gomsoon/protocol";
 import { useNow } from "../lib/use-now";
+import { useUsage } from "../usage/Usage";
 import { SortableDragHandle, SortableList } from "../sidebar/SortableList";
 import {
   ACCOUNT_BADGE_LABELS,
+  buildWeeklyWindowsMap,
   deriveAccountBadge,
   deriveActiveAccountId,
+  formatAccountWeeklyResetLabel,
   formatRemainingCooldown,
 } from "./accounts-state";
 import type { AccountsStore } from "./accounts-store";
@@ -28,6 +32,7 @@ export interface WorkspaceAccountOrderModalViewProps {
   workspaceKey: string;
   workspaceName: string;
   accountsState: AccountsState;
+  usageAccounts?: readonly UsageAccount[];
   activeProvider: ProviderId;
   nowMs: number;
   error: string | null;
@@ -42,6 +47,7 @@ export function WorkspaceAccountOrderModalView({
   workspaceKey,
   workspaceName,
   accountsState,
+  usageAccounts,
   activeProvider,
   nowMs,
   error,
@@ -53,7 +59,16 @@ export function WorkspaceAccountOrderModalView({
 }: WorkspaceAccountOrderModalViewProps) {
   const tabRefs = useRef<Partial<Record<ProviderId, HTMLButtonElement | null>>>({});
   const pool = accountsState.providers[activeProvider];
-  const { accounts: ordered, isCustom } = resolveProviderAccountOrder(pool, workspaceKey);
+  const weeklyWindows = buildWeeklyWindowsMap(usageAccounts, activeProvider);
+  const {
+    accounts: ordered,
+    isCustom,
+    orderedByWeeklyReset,
+    overridesWeeklyReset,
+  } = resolveProviderAccountOrder(pool, workspaceKey, {
+    weeklyWindowsByAccountId: weeklyWindows,
+    nowMs,
+  });
   const activeId = deriveActiveAccountId(ordered, nowMs, pool.policy.autoFallbackEnabled);
 
   const onTabKeyDown = (event: KeyboardEvent) => {
@@ -124,11 +139,26 @@ export function WorkspaceAccountOrderModalView({
 
       <div className={`wao-scope-note${isCustom ? " custom" : ""}`}>
         <div>
-          <strong>{isCustom ? "Using this workspace's order" : "Using the default order"}</strong>
+          <div className="wao-scope-title">
+            <strong>
+              {isCustom
+                ? "Using this workspace's order"
+                : orderedByWeeklyReset
+                  ? "Ordering by earliest weekly reset"
+                  : "Using the default order"}
+            </strong>
+            {overridesWeeklyReset && (
+              <span className="wao-override-pill">Overrides earliest weekly reset</span>
+            )}
+          </div>
           <div className="gm-setting-desc">
             {isCustom
-              ? "Changes only the order for this workspace. Accounts, sign-in, quota, and on/off stay shared."
-              : "Drag an account below to set a custom order for this workspace without changing the default."}
+              ? overridesWeeklyReset
+                ? `Fixed order for this workspace takes priority over ${PROVIDER_META[activeProvider].label}'s earliest-weekly-reset setting. Click "Use default order" to follow weekly resets again.`
+                : "Changes only the order for this workspace. Accounts, sign-in, quota, and on/off stay shared."
+              : orderedByWeeklyReset
+                ? "Using the provider setting: accounts whose weekly quota resets soonest run first. Drag an account below to override with a fixed order for this workspace."
+                : "Drag an account below to set a custom order for this workspace without changing the default."}
           </div>
         </div>
         {isCustom ? (
@@ -181,6 +211,10 @@ export function WorkspaceAccountOrderModalView({
               badge === "cooldown" && account.cooldownUntil
                 ? `${ACCOUNT_BADGE_LABELS.cooldown} · ${formatRemainingCooldown(account.cooldownUntil, nowMs)}`
                 : ACCOUNT_BADGE_LABELS[badge];
+            const weeklyResetLabel =
+              orderedByWeeklyReset || overridesWeeklyReset
+                ? formatAccountWeeklyResetLabel(weeklyWindows, account.id, nowMs)
+                : null;
             return (
               <div className={`pa-row ${badge}`}>
                 <div className="pa-row-main">
@@ -194,6 +228,15 @@ export function WorkspaceAccountOrderModalView({
                     <div className="pa-row-sub">
                       <span>{account.kind === "default_cli" ? "Default CLI" : "Isolated"}</span>
                       {account.accountHint && <span className="gm-mono">{account.accountHint}</span>}
+                      {weeklyResetLabel && (
+                        <span
+                          className={`pa-reset-chip${
+                            orderedByWeeklyReset && account.id === activeId ? " primary" : ""
+                          }`}
+                        >
+                          {weeklyResetLabel}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -228,10 +271,13 @@ export function WorkspaceAccountOrderModal({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [activeProvider, setActiveProvider] = useState<ProviderId>(initialProvider);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const hasCooldown = Object.values(snapshot.accounts.providers).some((pool) =>
-    pool.accounts.some((account) => account.status === "cooldown"),
+  const hasCooldown = Object.values(snapshot.accounts.providers).some(
+    (pool) =>
+      pool.policy.prioritizeEarliestWeeklyReset ||
+      pool.accounts.some((account) => account.status === "cooldown"),
   );
   const nowMs = useNow(hasCooldown);
+  const usage = useUsage();
 
   useEffect(() => {
     setActiveProvider(initialProvider);
@@ -267,6 +313,7 @@ export function WorkspaceAccountOrderModal({
         workspaceKey={workspaceKey}
         workspaceName={workspaceName}
         accountsState={snapshot.accounts}
+        usageAccounts={usage?.accounts}
         activeProvider={activeProvider}
         nowMs={nowMs}
         error={snapshot.error}

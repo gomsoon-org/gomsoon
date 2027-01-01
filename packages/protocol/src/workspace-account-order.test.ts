@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   AccountsStateSchema,
+  ProviderAccountPolicySchema,
   ProviderAccountsPoolSchema,
   SetWorkspaceAccountOrderRequestSchema,
+  UpdateProviderAccountPolicyPatchSchema,
   accountOrderScopeId,
+  extractAccountWeeklyReset,
+  providerSupportsWeeklyReset,
   resolveProviderAccountOrder,
   type ProviderAccount,
 } from "./index.js";
@@ -121,5 +125,125 @@ describe("workspace account order protocol", () => {
     const noKey = resolveProviderAccountOrder(pool, null);
     expect(noKey.isCustom).toBe(false);
     expect(noKey.accounts.map((a) => a.id)).toEqual(["a1", "a2", "a3"]);
+  });
+
+  it("defaults prioritizeEarliestWeeklyReset to false and validates policy patch", () => {
+    expect(ProviderAccountPolicySchema.parse({}).prioritizeEarliestWeeklyReset).toBe(false);
+    expect(
+      UpdateProviderAccountPolicyPatchSchema.parse({ prioritizeEarliestWeeklyReset: true }),
+    ).toEqual({ prioritizeEarliestWeeklyReset: true });
+    expect(providerSupportsWeeklyReset("antigravity")).toBe(true);
+    expect(providerSupportsWeeklyReset("claude")).toBe(true);
+    expect(providerSupportsWeeklyReset("codex")).toBe(true);
+    expect(providerSupportsWeeklyReset("gemini")).toBe(false);
+  });
+
+  it("orders by earliest weekly reset across models, places unknown after known, and deprioritizes 0% exhausted", () => {
+    const nowMs = Date.parse(NOW);
+    const hour = 3_600_000;
+    const day = 24 * hour;
+    const makeAgy = (id: string, label: string): ProviderAccount => ({
+      ...makeAccount(id, label),
+      provider: "antigravity",
+    });
+    const def = makeAgy("def", "Antigravity Default");
+    const soon = makeAgy("soon", "Soon");
+    const later = makeAgy("later", "Later");
+    const unknown = makeAgy("unk", "Unknown");
+    const empty = makeAgy("empty", "Empty");
+
+    const pool = ProviderAccountsPoolSchema.parse({
+      provider: "antigravity",
+      policy: { prioritizeEarliestWeeklyReset: true },
+      accounts: [def, soon, later, unknown, empty],
+    });
+
+    const weekly = new Map([
+      [
+        "def",
+        [
+          { periodMinutes: 10080, resetsAt: nowMs + 3 * day + 11 * hour, remaining: 49 },
+          { periodMinutes: 300, resetsAt: nowMs + 4 * hour, remaining: 100 },
+          { periodMinutes: 10080, resetsAt: null, remaining: 100 },
+        ],
+      ],
+      [
+        "soon",
+        [
+          { periodMinutes: 10080, resetsAt: nowMs + day + 4 * hour, remaining: 100 },
+          { periodMinutes: 300, resetsAt: nowMs + 5 * hour, remaining: 100 },
+        ],
+      ],
+      [
+        "later",
+        [{ periodMinutes: 10080, resetsAt: nowMs + 3 * day + 9 * hour, remaining: 100 }],
+      ],
+      ["unk", [{ periodMinutes: 10080, resetsAt: null, remaining: 100 }]],
+      ["empty", [{ periodMinutes: 10080, resetsAt: nowMs + 3 * hour, remaining: 0 }]],
+    ]);
+
+    const resolved = resolveProviderAccountOrder(pool, "ws-default", {
+      weeklyWindowsByAccountId: weekly,
+      nowMs,
+    });
+    expect(resolved.isCustom).toBe(false);
+    expect(resolved.orderedByWeeklyReset).toBe(true);
+    expect(resolved.overridesWeeklyReset).toBe(false);
+    // Known >0% earliest first (soon, later, def), then unknown (unk), then 0% exhausted (empty).
+    expect(resolved.accounts.map((a) => a.id)).toEqual(["soon", "later", "def", "unk", "empty"]);
+
+    // Once empty's reset time elapses, it is no longer treated as exhausted.
+    const afterReset = extractAccountWeeklyReset(weekly.get("empty")!, nowMs + 4 * hour);
+    expect(afterReset).toEqual({ resetsAt: null, exhausted: false });
+  });
+
+  it("lets workspace custom order override prioritizeEarliestWeeklyReset and flags overridesWeeklyReset", () => {
+    const nowMs = Date.parse(NOW);
+    const day = 86_400_000;
+    const def = { ...makeAccount("def", "Default"), provider: "antigravity" as const };
+    const soon = { ...makeAccount("soon", "Soon"), provider: "antigravity" as const };
+    const pool = ProviderAccountsPoolSchema.parse({
+      provider: "antigravity",
+      policy: { prioritizeEarliestWeeklyReset: true },
+      accounts: [def, soon],
+      workspaceOrders: {
+        "repo:/Users/dev/work/.git": ["def", "soon"],
+      },
+    });
+    const weekly = new Map([
+      ["def", [{ periodMinutes: 10080, resetsAt: nowMs + 3 * day, remaining: 50 }]],
+      ["soon", [{ periodMinutes: 10080, resetsAt: nowMs + day, remaining: 100 }]],
+    ]);
+
+    const custom = resolveProviderAccountOrder(pool, "repo:/Users/dev/work/.git", {
+      weeklyWindowsByAccountId: weekly,
+      nowMs,
+    });
+    expect(custom.isCustom).toBe(true);
+    expect(custom.orderedByWeeklyReset).toBe(false);
+    expect(custom.overridesWeeklyReset).toBe(true);
+    expect(custom.accounts.map((a) => a.id)).toEqual(["def", "soon"]);
+  });
+
+  it("ignores prioritizeEarliestWeeklyReset for gemini which has no weekly quota", () => {
+    const nowMs = Date.parse(NOW);
+    const day = 86_400_000;
+    const g1 = { ...makeAccount("g1", "G1"), provider: "gemini" as const };
+    const g2 = { ...makeAccount("g2", "G2"), provider: "gemini" as const };
+    const pool = ProviderAccountsPoolSchema.parse({
+      provider: "gemini",
+      policy: { prioritizeEarliestWeeklyReset: true },
+      accounts: [g1, g2],
+    });
+    const weekly = new Map([
+      ["g1", [{ periodMinutes: 10080, resetsAt: nowMs + 3 * day, remaining: 50 }]],
+      ["g2", [{ periodMinutes: 10080, resetsAt: nowMs + day, remaining: 100 }]],
+    ]);
+    const resolved = resolveProviderAccountOrder(pool, null, {
+      weeklyWindowsByAccountId: weekly,
+      nowMs,
+    });
+    expect(resolved.orderedByWeeklyReset).toBe(false);
+    expect(resolved.accounts.map((a) => a.id)).toEqual(["g1", "g2"]);
   });
 });

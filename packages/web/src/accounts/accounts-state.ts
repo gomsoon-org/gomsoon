@@ -1,5 +1,6 @@
 import {
   AccountsStateSchema,
+  extractAccountWeeklyReset,
   type AccountOnboardingSession,
   type AccountOnboardingStatus,
   type AccountsState,
@@ -7,6 +8,8 @@ import {
   type ProviderAccountPolicy,
   type ProviderId,
   type UpdateProviderAccountPatch,
+  type UsageAccount,
+  type UsageWindow,
 } from "@gomsoon/protocol";
 
 export type AccountBadgeKind =
@@ -88,6 +91,49 @@ export function formatRemainingCooldown(cooldownUntil: string, nowMs: number): s
   if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m`;
   if (mins > 0) return `${mins}m ${String(secs).padStart(2, "0")}s`;
   return `${secs}s`;
+}
+
+export function formatWeeklyResetRemaining(resetsAt: number, nowMs: number): string {
+  const totalMin = Math.ceil((resetsAt - nowMs) / 60_000);
+  if (totalMin <= 0) return "<1m";
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  return `${mins}m`;
+}
+
+export function buildWeeklyWindowsMap(
+  usageAccounts: readonly UsageAccount[] | undefined,
+  provider: ProviderId,
+): Map<string, readonly UsageWindow[]> | undefined {
+  if (!usageAccounts?.length) return undefined;
+  const map = new Map<string, readonly UsageWindow[]>();
+  for (const item of usageAccounts) {
+    if (item.provider === provider && item.windows.length > 0) {
+      map.set(item.accountId, item.windows);
+    }
+  }
+  return map.size > 0 ? map : undefined;
+}
+
+export function formatAccountWeeklyResetLabel(
+  weeklyWindows: ReadonlyMap<string, readonly UsageWindow[]> | undefined,
+  accountId: string,
+  nowMs: number,
+  compact = false,
+): string | null {
+  if (!weeklyWindows) return null;
+  const summary = extractAccountWeeklyReset(weeklyWindows.get(accountId) ?? [], nowMs);
+  if (summary.resetsAt === null) return null;
+  const remaining = formatWeeklyResetRemaining(summary.resetsAt, nowMs);
+  if (compact) {
+    return summary.exhausted ? `0% · ${remaining}` : remaining;
+  }
+  return summary.exhausted
+    ? `Weekly 0% · resets in ${remaining}`
+    : `Weekly resets in ${remaining}`;
 }
 
 /** Ignores out-of-order snapshots. `force` is for `hello`, which is authoritative after a reconnect. */

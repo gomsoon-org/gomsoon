@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import {
+  providerSupportsWeeklyReset,
   resolveProviderAccountOrder,
   type AccountSwitchReason,
   type AccountStatus,
   type AccountsState,
   type ContinuityMode,
   type ProviderAccount,
+  type ProviderAccountsPool,
   type ProviderId,
   type QuotaWaitCancelReason,
+  type WeeklyResetWindowLike,
 } from "@gomsoon/protocol";
 import {
   classifyProviderError,
@@ -103,6 +106,7 @@ export interface TurnRouterOptions {
   maxWaitCycles?: number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   sanitizeErrorMessage?: (provider: ProviderId, message: string) => string;
+  getWeeklyWindows?: (provider: ProviderId) => ReadonlyMap<string, readonly WeeklyResetWindowLike[]>;
 }
 
 export interface AccountSwitchEvent {
@@ -240,6 +244,9 @@ export class TurnRouter {
   private readonly maxWaitCycles: number;
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   private readonly sanitizeErrorMessage: (provider: ProviderId, message: string) => string;
+  private readonly getWeeklyWindows?: (
+    provider: ProviderId,
+  ) => ReadonlyMap<string, readonly WeeklyResetWindowLike[]>;
 
   constructor(options: TurnRouterOptions) {
     this.accountStore = options.accountStore;
@@ -252,6 +259,21 @@ export class TurnRouter {
     this.sleep = options.sleep ?? defaultAbortableSleep;
     this.sanitizeErrorMessage =
       options.sanitizeErrorMessage ?? ((_provider, msg) => msg.slice(0, 512));
+    this.getWeeklyWindows = options.getWeeklyWindows;
+  }
+
+  private resolveOrderedAccounts(
+    pool: ProviderAccountsPool,
+    workspaceKey?: string | null,
+  ): ProviderAccount[] {
+    const weeklyWindowsByAccountId =
+      pool.policy.prioritizeEarliestWeeklyReset && providerSupportsWeeklyReset(pool.provider)
+        ? this.getWeeklyWindows?.(pool.provider)
+        : undefined;
+    return resolveProviderAccountOrder(pool, workspaceKey, {
+      weeklyWindowsByAccountId,
+      nowMs: this.now(),
+    }).accounts;
   }
 
   /**
@@ -304,7 +326,7 @@ export class TurnRouter {
     let knownReadyIds = readyIdsOf(eligibleAtStart);
     const check = () => {
       const pool = this.accountStore.getState().providers[provider];
-      const orderedAccounts = resolveProviderAccountOrder(pool, workspaceKey).accounts;
+      const orderedAccounts = this.resolveOrderedAccounts(pool, workspaceKey);
       const eligible = getEligibleAccountsForPool(orderedAccounts, pool.policy.autoFallbackEnabled);
       const readyIds = readyIdsOf(eligible);
       const hasNewReady = [...readyIds].some((id) => !knownReadyIds.has(id));
@@ -381,7 +403,7 @@ export class TurnRouter {
       }
 
       const pool = this.accountStore.getState().providers[provider];
-      const orderedAccounts = resolveProviderAccountOrder(pool, workspaceKey).accounts;
+      const orderedAccounts = this.resolveOrderedAccounts(pool, workspaceKey);
       const eligible = getEligibleAccountsForPool(orderedAccounts, pool.policy.autoFallbackEnabled);
       const maxTotalAttempts = Math.max(eligible.length * (this.maxWaitCycles + 2), 24);
       if (allAttempted.length < maxTotalAttempts) {
@@ -503,7 +525,7 @@ export class TurnRouter {
         if (!wokenEarly) waitCycles += 1;
 
         const refreshedPool = this.accountStore.getState().providers[provider];
-        const refreshedOrdered = resolveProviderAccountOrder(refreshedPool, workspaceKey).accounts;
+        const refreshedOrdered = this.resolveOrderedAccounts(refreshedPool, workspaceKey);
         const refreshedEligible = getEligibleAccountsForPool(
           refreshedOrdered,
           refreshedPool.policy.autoFallbackEnabled,

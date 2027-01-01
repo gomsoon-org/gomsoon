@@ -2,20 +2,25 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import {
   CHAT_PROVIDER_IDS,
   SUPPORTED_OAUTH_LOGIN_MODES,
+  providerSupportsWeeklyReset,
+  resolveProviderAccountOrder,
   type AccountOnboardingSession,
   type AccountsState,
   type OAuthLoginMode,
   type ProviderAccount,
   type ProviderAccountPolicy,
   type ProviderId,
+  type UsageAccount,
 } from "@gomsoon/protocol";
 import { ToggleSwitch } from "../settings/ToggleSwitch";
 import { PlusIcon, RefreshIcon } from "../settings/icons";
 import { SortableDragHandle, SortableList } from "../sidebar/SortableList";
 import {
   ACCOUNT_BADGE_LABELS,
+  buildWeeklyWindowsMap,
   deriveAccountBadge,
   deriveActiveAccountId,
+  formatAccountWeeklyResetLabel,
   formatRemainingCooldown,
   getFailedOnboardingSession,
   isAccountUsable,
@@ -68,6 +73,7 @@ type TabId = ProviderId | "custom" | "catalog";
 
 export interface ProvidersAccountsPanelProps {
   accountsState: AccountsState;
+  usageAccounts?: readonly UsageAccount[];
   onboardingSessions: readonly AccountOnboardingSession[];
   removingAccountIds: ReadonlySet<string>;
   activeProvider: ProviderId;
@@ -121,12 +127,27 @@ function CliDisclosure(props: ProvidersAccountsPanelProps) {
 export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
   const { accountsState, activeProvider, highlightedControlId, nowMs } = props;
   const tab = PROVIDER_TABS[activeProvider];
-  const { accounts, policy } = accountsState.providers[activeProvider];
+  const pool = accountsState.providers[activeProvider];
+  const { accounts, policy } = pool;
   const highlight = (controlId: string) =>
     highlightedControlId === controlId ? " highlighted" : "";
 
-  const activeId = deriveActiveAccountId(accounts, nowMs, policy.autoFallbackEnabled);
+  const supportsWeeklyReset = providerSupportsWeeklyReset(activeProvider);
+  const weeklyWindows = buildWeeklyWindowsMap(props.usageAccounts, activeProvider);
+  const resolvedOrder = resolveProviderAccountOrder(pool, null, {
+    weeklyWindowsByAccountId: weeklyWindows,
+    nowMs,
+  });
+  const activeId = deriveActiveAccountId(
+    resolvedOrder.accounts,
+    nowMs,
+    policy.autoFallbackEnabled,
+  );
   const activeIndex = accounts.findIndex((account) => account.id === activeId);
+  const activeWeeklyResetLabel =
+    resolvedOrder.orderedByWeeklyReset && activeId
+      ? formatAccountWeeklyResetLabel(weeklyWindows, activeId, nowMs)
+      : null;
   const activeSessions = listActiveOnboardingSessions(props.onboardingSessions, activeProvider);
   const failedSession = getFailedOnboardingSession(props.onboardingSessions, activeProvider);
   const hasDefaultAccount = accounts.some((account) => account.kind === "default_cli");
@@ -242,6 +263,9 @@ export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
                       ? `#${activeIndex + 1} ${accounts[activeIndex]!.label}`
                       : "No account available"}
                   </strong>
+                  {activeWeeklyResetLabel && (
+                    <span className="pa-reset-chip primary">{activeWeeklyResetLabel}</span>
+                  )}
                   {activeIndex < 0 &&
                     !policy.autoFallbackEnabled &&
                     accounts.some((account) => isAccountUsable(account, nowMs)) && (
@@ -275,6 +299,20 @@ export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
                   void props.onUpdatePolicy(activeProvider, { waitOnAllExhaustedEnabled: next })
                 }
               />
+              {supportsWeeklyReset && (
+                <PolicyCard
+                  controlId="ctrl-providers-earliest-weekly-reset"
+                  className={highlight("ctrl-providers-earliest-weekly-reset")}
+                  label="Prioritize earliest weekly reset"
+                  description="Start with the account whose weekly quota resets soonest. Manual order stays the tie-breaker."
+                  checked={policy.prioritizeEarliestWeeklyReset}
+                  onChange={(next) =>
+                    void props.onUpdatePolicy(activeProvider, {
+                      prioritizeEarliestWeeklyReset: next,
+                    })
+                  }
+                />
+              )}
             </div>
 
             {failedSession && (
@@ -337,21 +375,34 @@ export function ProvidersAccountsPanel(props: ProvidersAccountsPanelProps) {
                   enabled={accounts.length > 1}
                   onReorder={(ids) => void props.onReorder(activeProvider, ids)}
                   className="pa-list"
-                  renderItem={(account, index) => (
-                    <AccountRow
-                      account={account}
-                      rank={index + 1}
-                      badge={deriveAccountBadge(account, activeId, nowMs)}
-                      nowMs={nowMs}
-                      removing={props.removingAccountIds.has(account.id)}
-                      onToggleEnabled={props.onToggleEnabled}
-                      onRenameAlias={props.onRenameAlias}
-                      onRetryCooldown={props.onRetryCooldown}
-                      onStartReauth={props.onStartReauth}
-                      onRemoveAccount={props.onRemoveAccount}
-                    />
-                  )}
+                  renderItem={(account, index) => {
+                    const weeklyResetLabel = resolvedOrder.orderedByWeeklyReset
+                      ? formatAccountWeeklyResetLabel(weeklyWindows, account.id, nowMs)
+                      : null;
+                    return (
+                      <AccountRow
+                        account={account}
+                        rank={index + 1}
+                        badge={deriveAccountBadge(account, activeId, nowMs)}
+                        weeklyResetLabel={weeklyResetLabel}
+                        weeklyResetPrimary={account.id === activeId}
+                        nowMs={nowMs}
+                        removing={props.removingAccountIds.has(account.id)}
+                        onToggleEnabled={props.onToggleEnabled}
+                        onRenameAlias={props.onRenameAlias}
+                        onRetryCooldown={props.onRetryCooldown}
+                        onStartReauth={props.onStartReauth}
+                        onRemoveAccount={props.onRemoveAccount}
+                      />
+                    );
+                  }}
                 />
+              )}
+              {resolvedOrder.orderedByWeeklyReset && accounts.length > 1 && (
+                <p className="pa-tiebreaker-hint">
+                  Drag accounts to set the manual tie-breaker order (used when weekly resets match
+                  or are unknown).
+                </p>
               )}
             </div>
           </>
@@ -725,6 +776,8 @@ function AccountRow({
   account,
   rank,
   badge,
+  weeklyResetLabel,
+  weeklyResetPrimary,
   nowMs,
   removing,
   onToggleEnabled,
@@ -736,6 +789,8 @@ function AccountRow({
   account: ProviderAccount;
   rank: number;
   badge: AccountBadgeKind;
+  weeklyResetLabel?: string | null;
+  weeklyResetPrimary?: boolean;
   nowMs: number;
   removing: boolean;
 } & Pick<
@@ -815,6 +870,11 @@ function AccountRow({
           <div className="pa-row-sub">
             <span>{isDefault ? "Default CLI" : "Isolated"}</span>
             {account.accountHint && <span className="gm-mono">{account.accountHint}</span>}
+            {weeklyResetLabel && (
+              <span className={`pa-reset-chip${weeklyResetPrimary ? " primary" : ""}`}>
+                {weeklyResetLabel}
+              </span>
+            )}
             {account.lastError && <span className="pa-row-error">{account.lastError}</span>}
           </div>
         </div>

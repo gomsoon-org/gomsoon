@@ -210,4 +210,130 @@ describe("WorkspaceAccountOrderModalView", () => {
     expect(defaultHtml).not.toContain("Use default order");
     expect(defaultHtml).toContain("Open default settings");
   });
+
+  it("shows clear override messaging when workspace custom order overrides earliest weekly reset, and weekly ordering when not custom", () => {
+    const wsKey = "repo:/Users/dev/work/company-api/.git";
+    const state = makeState({ [wsKey]: ["a1", "a2", "a3"] });
+    state.providers.claude.policy.prioritizeEarliestWeeklyReset = true;
+    const hour = 3_600_000;
+    const day = 24 * hour;
+    const usageAccounts = [
+      {
+        provider: "claude" as const,
+        accountId: "a1",
+        label: "Personal",
+        status: "ready" as const,
+        windows: [
+          {
+            id: "seven_day",
+            label: "Weekly",
+            periodMinutes: 10080,
+            remaining: 60,
+            resetsAt: NOW + 4 * day,
+            observedAt: NOW,
+            history: [],
+            runsOutAt: null,
+          },
+        ],
+      },
+      {
+        provider: "claude" as const,
+        accountId: "a2",
+        label: "Work",
+        status: "ready" as const,
+        windows: [
+          {
+            id: "seven_day",
+            label: "Weekly",
+            periodMinutes: 10080,
+            remaining: 100,
+            resetsAt: NOW + day + 2 * hour,
+            observedAt: NOW,
+            history: [],
+            runsOutAt: null,
+          },
+        ],
+      },
+    ];
+
+    const overrideHtml = renderToStaticMarkup(
+      <WorkspaceAccountOrderModalView
+        workspaceKey={wsKey}
+        workspaceName="company-api"
+        accountsState={state}
+        usageAccounts={usageAccounts}
+        activeProvider="claude"
+        nowMs={NOW}
+        error={null}
+        onSelectProvider={vi.fn()}
+        onReorder={vi.fn(async () => true)}
+        onReset={vi.fn(async () => true)}
+        onOpenDefaultSettings={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(overrideHtml).toContain("Overrides earliest weekly reset");
+    expect(overrideHtml).toContain("Weekly resets in 1d 2h");
+
+    const weeklyHtml = renderToStaticMarkup(
+      <WorkspaceAccountOrderModalView
+        workspaceKey="ws-plain"
+        workspaceName="personal-notes"
+        accountsState={state}
+        usageAccounts={usageAccounts}
+        activeProvider="claude"
+        nowMs={NOW}
+        error={null}
+        onSelectProvider={vi.fn()}
+        onReorder={vi.fn(async () => true)}
+        onReset={vi.fn(async () => true)}
+        onOpenDefaultSettings={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(weeklyHtml).toContain("Ordering by earliest weekly reset");
+    expect(weeklyHtml).not.toContain("Overrides earliest weekly reset");
+
+    const idleSession = ChatSessionStateSchema.parse({
+      sessionId: "s-weekly",
+      workspaceId: "w1",
+      provider: "claude",
+      title: "Chat",
+      cwd: "/Users/dev/work/company-api",
+      updatedAt: STAMP,
+    });
+
+    const chatHtml = renderToStaticMarkup(
+      <ChatAccountStatusView
+        session={idleSession}
+        provider="claude"
+        pool={state.providers.claude}
+        usageAccounts={usageAccounts}
+        workspaceKey="ws-plain"
+        nowMs={NOW}
+        menuId="menu-weekly"
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const [pill = "", menu = ""] = chatHtml.split('popover="auto"');
+    expect(pill).toContain("Work");
+    expect(menu).toContain("Ordering by earliest weekly reset");
+    expect(menu).toContain("1d 2h");
+
+    const chatOverrideHtml = renderToStaticMarkup(
+      <ChatAccountStatusView
+        session={idleSession}
+        provider="claude"
+        pool={state.providers.claude}
+        usageAccounts={usageAccounts}
+        workspaceKey={wsKey}
+        nowMs={NOW}
+        menuId="menu-override"
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const [oPill = "", oMenu = ""] = chatOverrideHtml.split('popover="auto"');
+    expect(oPill).toContain("Personal");
+    expect(oMenu).toContain("Overrides weekly reset");
+  });
 });

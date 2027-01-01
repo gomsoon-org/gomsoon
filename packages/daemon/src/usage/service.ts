@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   UsageStoreSchema,
   type ProviderAccount,
+  type ProviderId,
   type UsageAccount,
   type UsagePoint,
   type UsageSnapshot,
@@ -245,6 +246,23 @@ export class UsageService {
       };
     });
     return { observedAt: now, accounts };
+  }
+
+  /**
+   * Returns cached usage windows keyed by accountId for a provider, and kicks off a throttled
+   * background refresh when stale so routing stays synchronous without blocking turns.
+   */
+  readWindowsForRouting(provider: ProviderId): Map<string, readonly UsageWindow[]> {
+    const out = new Map<string, readonly UsageWindow[]>();
+    for (const a of this.accounts()) {
+      if (a.provider !== provider || !a.enabled) continue;
+      const rows = this.windows.get(key(a));
+      if (rows?.length) out.set(a.id, rows);
+      if (!this.stop.signal.aborted && (a.status === "ready" || a.status === "cooldown")) {
+        void this.refresh(a, false);
+      }
+    }
+    return out;
   }
 
   async close() {

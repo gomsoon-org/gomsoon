@@ -2645,7 +2645,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     getConfig: () => config,
     baseEnv: options.baseEnv,
     accountManager,
-    turnRouterOptions: options.turnRouterOptions,
+    turnRouterOptions: {
+      getWeeklyWindows: (provider) => usage.readWindowsForRouting(provider),
+      ...(options.turnRouterOptions ?? {}),
+    },
     supportsSpeed: providerRegistry.supportsSpeed.bind(providerRegistry),
     modelsWithout: (provider, account, model) => providerRegistry.modelsWithout(provider, account, model),
     createChatWorktree: async (workspaceId) => {
