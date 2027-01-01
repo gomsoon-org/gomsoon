@@ -95,3 +95,56 @@ it("switches previews without changing answers or replacing the scrolled sheet",
   expect(change).not.toHaveBeenCalled();
   expect(outer).not.toHaveBeenCalled();
 });
+
+it("switches viewer candidates with left and right arrow keys including while zoomed", () => {
+  const background = vi.fn();
+  window.addEventListener("keydown", background);
+  try {
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="View Mac A"]')!.click());
+    // Clicking the photo zooms in and mimics focus not resting on a footer button.
+    act(() => document.querySelector<HTMLDivElement>("dialog .answer-photo")!.click());
+    expect(document.querySelector("dialog img.enlarged")).toBeTruthy();
+
+    const sendKey = (key: string, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+      act(() => { document.body.dispatchEvent(event); });
+      return event;
+    };
+
+    const right1 = sendKey("ArrowRight");
+    expect(right1.defaultPrevented).toBe(true);
+    expect(document.querySelector("dialog img")?.getAttribute("src")).toBe("b.png");
+    expect(document.querySelector("dialog img.enlarged")).toBeTruthy();
+
+    sendKey("ArrowRight");
+    expect(document.querySelector("dialog img")?.getAttribute("src")).toBe("c.png");
+
+    // Wraps from last back to first, and from first back to last.
+    sendKey("ArrowRight");
+    expect(document.querySelector("dialog img")?.getAttribute("src")).toBe("a.png");
+
+    sendKey("ArrowLeft");
+    expect(document.querySelector("dialog img")?.getAttribute("src")).toBe("c.png");
+
+    // Background keydown listeners should not receive handled arrow keys.
+    expect(background).not.toHaveBeenCalled();
+
+    // Modified arrow keys are ignored so shortcuts keep working.
+    const modified = sendKey("ArrowRight", { metaKey: true });
+    expect(modified.defaultPrevented).toBe(false);
+    expect(document.querySelector("dialog img")?.getAttribute("src")).toBe("c.png");
+    expect(background).toHaveBeenCalledTimes(1);
+
+    // Syncs focus when a footer candidate button is focused.
+    const footerButtons = [...document.querySelectorAll<HTMLButtonElement>("dialog footer button")];
+    act(() => footerButtons[2]!.focus());
+    expect(document.activeElement).toBe(footerButtons[2]);
+    sendKey("ArrowRight");
+    expect(document.querySelector("dialog img")?.getAttribute("src")).toBe("a.png");
+    expect(document.activeElement).toBe(footerButtons[0]);
+
+    expect(change).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", background);
+  }
+});

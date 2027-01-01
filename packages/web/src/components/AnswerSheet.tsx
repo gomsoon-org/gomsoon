@@ -15,6 +15,7 @@ type Preview = { name: string; photos: Record<string, string>; initial: string }
 
 function Viewer({ preview, close }: { preview: Preview; close(): void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const footer = useRef<HTMLElement>(null);
   const [active, setActive] = useState(preview.initial);
   const [zoom, setZoom] = useState(false);
   useBackHandler(true, close);
@@ -23,6 +24,25 @@ function Viewer({ preview, close }: { preview: Preview; close(): void }) {
     element.showModal();
     return () => element.close();
   }, []);
+  useEffect(() => {
+    const candidates = Object.keys(preview.photos);
+    if (candidates.length < 2) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const index = candidates.indexOf(active);
+      const delta = event.key === "ArrowRight" ? 1 : -1;
+      const nextIndex = index < 0 ? 0 : (index + delta + candidates.length) % candidates.length;
+      setActive(candidates[nextIndex]!);
+      if (footer.current?.contains(document.activeElement)) {
+        footer.current.querySelectorAll<HTMLButtonElement>("button")[nextIndex]?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [preview, active]);
   return createPortal(
     <dialog className="answer-viewer" ref={dialog} aria-label={preview.name} onCancel={close}>
       <header>
@@ -33,7 +53,7 @@ function Viewer({ preview, close }: { preview: Preview; close(): void }) {
       <div className="answer-photo" onClick={() => setZoom(!zoom)}>
         <img className={zoom ? "enlarged" : ""} alt={preview.name + " " + active} src={preview.photos[active]} />
       </div>
-      <footer>
+      <footer ref={footer}>
         {Object.keys(preview.photos).map(key =>
           <button key={key} type="button" aria-pressed={active === key} onClick={() => setActive(key)}>{key}</button>,
         )}
