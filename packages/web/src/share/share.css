@@ -1,0 +1,59 @@
+/* Covers the whole app on a phone. The pairing confirmation (1000) still shows above it. */
+.share-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  background: var(--gm-canvas);
+  color: var(--gm-ink);
+  font-size: 14.5px;
+}
+.share-head { flex: none; display: flex; align-items: center; min-height: 52px; padding: 0 4px; background: var(--gm-panel); }
+.share-head h1 { margin: 0; font-size: 16px; font-weight: 650; outline: none; }
+.share-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 16px; }
+/* With no paired Mac there is no host row to keep the content off the header. */
+.share-body > :first-child:not(.share-host) { margin-top: 16px; }
+.share-host { display: flex; align-items: center; gap: 6px; min-height: 48px; font-size: 13px; color: var(--gm-ink-soft); }
+.share-host .phone-dot { flex: none; margin: 0 2px 0 0; }
+.share-host strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gm-ink); font-weight: 600; }
+.share-host button { margin-left: auto; min-height: 44px; padding: 0 14px; }
+.share-alert { margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; background: var(--gm-danger-soft); color: #fecaca; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.share-alert p { margin: 0; }
+.share-alert p + p { margin-top: 6px; }
+
+.share-photos { display: flex; gap: 8px; margin: 0 -16px 12px; padding: 0 16px; overflow-x: auto; list-style: none; }
+.share-photos li { position: relative; flex: none; display: grid; width: 92px; height: 92px; overflow: hidden; border-radius: 10px; background: var(--gm-elevated); }
+.share-photos li > * { grid-area: 1 / 1; }
+.share-photos li > span { align-self: end; padding: 6px; overflow: hidden; color: var(--gm-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.share-photos img { width: 92px; height: 92px; object-fit: cover; }
+.share-photos img[hidden] { display: none; }
+.share-photos button { justify-self: end; display: grid; justify-items: end; width: 44px; height: 44px; padding: 4px; border: 0; background: none; cursor: pointer; }
+.share-photos button span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: rgb(0 0 0 / 0.72); color: #fff; font-size: 16px; }
+
+.share-message { display: block; min-height: 76px; max-height: 32vh; padding: 10px 12px; font-size: 16px; line-height: 1.45; resize: none; field-sizing: content; }
+
+.share-chats { min-width: 0; margin: 18px 0 0; padding: 0; border: 0; }
+.share-chats legend { padding: 0 0 4px; color: var(--gm-muted); font-size: 13px; font-weight: 600; }
+.share-chat { display: flex; align-items: center; gap: 12px; min-height: 54px; margin: 0 -8px; padding: 6px 8px; border-radius: 10px; cursor: pointer; }
+.share-chat:has(:checked) { background: var(--gm-accent-soft); }
+.share-chat:has(:focus-visible) { outline: 2px solid var(--gm-accent); }
+.share-chat input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--gm-accent); }
+.share-chat > span { flex: 1; min-width: 0; }
+.share-chat :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-chat strong { font-weight: 550; }
+.share-chat small { color: var(--gm-muted); font-size: 12.5px; }
+.share-chat .share-new { color: var(--gm-accent-ink); }
+.share-project { display: flex; align-items: center; gap: 12px; margin: 4px 0 10px; padding-left: 32px; color: var(--gm-ink-soft); font-size: 13px; }
+.share-project select { flex: 1; min-width: 0; min-height: 44px; }
+.share-chats > button { width: 100%; min-height: 44px; margin-top: 8px; }
+
+.share-pair { padding: 28px 0; }
+.share-pair h2 { margin: 0 0 6px; font-size: 16px; }
+.share-pair p { margin: 0; color: var(--gm-ink-soft); line-height: 1.5; }
+
+.share-foot { flex: none; padding: 10px 16px calc(14px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--gm-border); background: var(--gm-panel); }
+.share-foot p { margin: 0 0 8px; color: var(--gm-ink-soft); font-size: 13px; line-height: 1.4; }
+.share-foot p:empty { display: none; }
+.share-add { width: 100%; min-height: 48px; border: 0; border-radius: 10px; background: var(--gm-accent); color: #06231b; font-size: 15px; font-weight: 650; cursor: pointer; }
+.share-add:disabled { background: var(--gm-elevated); color: var(--gm-muted); cursor: default; }

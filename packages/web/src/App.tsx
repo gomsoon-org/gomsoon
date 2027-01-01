@@ -15,6 +15,7 @@ import { UsageProvider } from "./usage/Usage";
 import { useArchiveActions } from "./components/ArchiveActions";
 
 import { draftText, editDraft, type PromptDraft } from "./components/prompt-choices";
+import { draftReplies } from "./components/passage-replies";
 import { FolderPicker } from "./components/FolderPicker";
 import { folderPath, localFolderPicker } from "./components/folder-choices";
 import { ArchivedTasks, groupTasks, type ArchivedChat } from "./sidebar/ArchivedTasks";
@@ -45,10 +46,12 @@ import {
 } from "@gomsoon/protocol";
 import { computePublicKeyFingerprint } from "@gomsoon/relay/e2ee";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { heldChoices, type OutgoingTurn } from "./lib/provider-switch";
+import { flushSync } from "react-dom";
+import { attachmentSupport, heldChoices, type OutgoingTurn } from "./lib/provider-switch";
 import {
   applyDraftSettings,
   createPendingDraft,
+  draftKey,
   pendingDraftToSession,
   sendPendingDraft,
   type DraftSendFailureContext,
@@ -102,6 +105,8 @@ import {
   type TerminalWsEvent,
 } from "./api";
 import { clearRemoteSnapshot, loadRemoteSnapshot, saveRemoteSnapshot } from "./remote-cache";
+import { draftWithShare, ShareScreen, type ShareTarget } from "./share/ShareScreen";
+import { photoUrl, shareReview, useShareReview } from "./share/inbox";
 import { subscribePairingDeepLinks } from "./pairing-deeplink";
 import { useBackHandler } from "./lib/back-stack";
 import { useUpdateState } from "./components/UpdateCard";
@@ -140,7 +145,7 @@ import {
   type SettingsSearchItem,
   forPhone,
 } from "./settings/search";
-import { repositoryBlocks } from "./sidebar/repoBlocks";
+import { branchLabel, repositoryBlocks } from "./sidebar/repoBlocks";
 import { Sidebar } from "./sidebar/Sidebar";
 import { DesktopSidebar } from "./sidebar/DesktopSidebar";
 import { MenuIcon } from "./sidebar/SidebarIcons";
@@ -1765,6 +1770,36 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     [sidebarController, handleSelectWorkspace],
   );
 
+  const shared = useShareReview();
+  // Pairing happens in Settings, so the share screen steps aside until the user is done there.
+  const [pairingForShare, setPairingForShare] = useState(false);
+  useEffect(() => {
+    if (hostKey || activeView !== "settings") setPairingForShare(false);
+  }, [hostKey, activeView]);
+  const shareKey = (target: ShareTarget) =>
+    "chat" in target ? target.chat : draftKey(target.workspaceId, target.newWorktreeOnSend, hostKey);
+  // The Mac can go offline, and a chat can go, while the photos are read.
+  const shareBlockRef = useRef<(target: ShareTarget) => string | null>(() => null);
+  const addShare = async (target: ShareTarget) => {
+    const host = hostGenerationRef.current;
+    const key = shareKey(target);
+    await shareReview.handOver((text, files) => {
+      if (host !== hostGenerationRef.current) throw new Error("The paired Mac changed. Choose a chat again.");
+      const block = shareBlockRef.current(target);
+      if (block) throw new Error(block);
+      if (draftSendingKeysRef.current.has(key)) throw new Error("That draft is being sent. Try again in a moment.");
+      if (files.length) attachmentDrafts.add(key, files, "chat" in target ? undefined : { deferUpload: true });
+      // The draft is saved before the share is forgotten, in case Android closes the app in between.
+      flushSync(() => setDraftsBySession((prev) => ({ ...prev, [key]: draftWithShare(prev[key] ?? "", text) })));
+      setMobileOpen(false);
+      setCommandCenterOpen(false);
+      setFind(null);
+      if ("chat" in target) handleOpenRunChat(target.chat);
+      else if (pendingDraftRef.current?.key === key) selectPersonal(team.leaveRoom, setActiveView);
+      else openPendingDraft(target.workspaceId, target.newWorktreeOnSend);
+    });
+  };
+
   const handleForked = useCallback<OnForked>(
     async (session, stillHere) => {
       const host = hostGenerationRef.current;
@@ -2087,6 +2122,35 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     />
   );
 
+  const projectChoices = () => repositoryBlocks(sidebarController.projected.projectGroups, worktrees.places)
+    .map(block => block.kind === "repository"
+      ? { id: block.id, name: block.name, workspaceId: block.groups[0]!.project.id, newWorktreeOnSend: true as const }
+      : { id: block.id, name: block.group.project.name, workspaceId: block.id });
+  const chatPlace = (projectId: string | null) => {
+    const project = workspaces.find(w => w.id === projectId);
+    if (!project) return "Recents";
+    const git = worktrees.places.get(project.id)?.git;
+    return git ? `${git.repository} · ${branchLabel({ git }, project.name)}` : project.name;
+  };
+  const sharePhase = displayPhase === "quiet" || (displayPhase === "connected" && !hasInitialRemoteSync)
+    ? "connecting" : displayPhase;
+  const shareChats = shared ? unifiedSessions.filter(s => !hiddenChats.has(s.id) && !archives.leaving.has(s.id)) : [];
+  const shareProjects = shared ? projectChoices() : [];
+  shareBlockRef.current = (target) => {
+    if (sharePhase !== "connected") return "The Mac went offline. Add this when it is back.";
+    const there = "chat" in target
+      ? shareChats.some(s => s.id === target.chat)
+      : target.workspaceId === null || shareProjects.some(p => p.workspaceId === target.workspaceId);
+    return there ? null : "That chat or project is gone. Choose another one.";
+  };
+  const shareProvider = (target: ShareTarget) => {
+    const key = shareKey(target);
+    return heldChoices.get(key)?.provider
+      ?? ("chat" in target
+        ? unifiedSessions.find(s => s.id === target.chat)?.provider
+        : pendingDraft?.key === key ? pendingDraft.provider : undefined)
+      ?? chatProvider;
+  };
   const drawerOpen = isMobileViewport && mobileOpen;
   const phoneNav = {
     onOpenSidebar: () => setMobileOpen(true),
@@ -2612,10 +2676,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
         open={commandCenterOpen}
         resume={resumeSearch}
         project={selectedWorkspace?.name??""}
-        projects={commandCenterOpen ? repositoryBlocks(sidebarController.projected.projectGroups, worktrees.places)
-          .map(block => block.kind === "repository"
-            ? { id: block.id, name: block.name, workspaceId: block.groups[0]!.project.id, newWorktreeOnSend: true as const }
-            : { id: block.id, name: block.group.project.name, workspaceId: block.id }) : []}
+        projects={commandCenterOpen ? projectChoices() : []}
         onNewProjectChat={({ workspaceId, newWorktreeOnSend }) => {
           setArchiveOpen(false);
           setMobileOpen(false);
@@ -2648,6 +2709,39 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       />
 
       {thisPhone && <PhoneOffer phone={thisPhone} />}
+
+      {shared && !pairingForShare && !pendingDeepLinkPair && (
+        <ShareScreen
+          key={hostKey ?? "unpaired"}
+          review={shared}
+          photoUrl={photoUrl}
+          host={activeRemoteHost && {
+            name: activeRemoteHost.hostName,
+            phase: sharePhase,
+          }}
+          chats={shareChats.map(s => ({ id: s.id, title: s.title, place: chatPlace(s.projectId) }))}
+          projects={shareProjects}
+          draftOf={target => {
+            const key = shareKey(target);
+            const provider = shareProvider(target);
+            return {
+              written: !!draftText(draftsBySession[key] ?? "").trim() || draftReplies(draftsBySession[key] ?? "").length > 0,
+              files: attachmentDrafts.items(key).length,
+              takesPhotos: attachmentSupport(provider, catalogOf(provider)) !== "none",
+            };
+          }}
+          onWrite={message => shareReview.write(message)}
+          onRemovePhoto={photo => void shareReview.removePhoto(photo)}
+          onCancel={() => void shareReview.cancel()}
+          onAdd={addShare}
+          onRetry={reconnectRemoteHost}
+          onPair={() => {
+            setPairingForShare(true);
+            setSettingsJumpTarget({ section: "remote", controlId: "ctrl-remote-qr", nonce: ++jumpNonceRef.current });
+            setActiveView("settings");
+          }}
+        />
+      )}
 
       {pendingDeepLinkPair && (
         <div

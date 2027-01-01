@@ -3,9 +3,14 @@ import type {
   ChatMessage,
   ChatSessionProvider,
   PermissionMode,
+  ProviderCatalogSnapshot,
   SendTurnRequest,
   UpdateChatSettingsRequest,
 } from "@gomsoon/protocol";
+
+/** Which files a provider's messages can carry. */
+export const attachmentSupport = (provider: ChatSessionProvider, catalog: ProviderCatalogSnapshot | undefined) =>
+  catalog?.attachmentSupport ?? (provider.startsWith("acp-") ? "none" : "files");
 
 export interface HeldChoice extends UpdateChatSettingsRequest {
   provider: ChatSessionProvider;

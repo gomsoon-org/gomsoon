@@ -32,6 +32,7 @@ export const FEATURES: Feature[] = [
       "Schedules, worktrees and plugins work from the phone as well.",
       "Accounts, API keys and pairing stay on the Mac.",
       "Opt in to notifications on supported Android phones. Tap an alert to open its chat.",
+      "Share text, links and photos from other Android apps into a chat draft.",
     ],
   },
   {
