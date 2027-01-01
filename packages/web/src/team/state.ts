@@ -5,6 +5,8 @@ import {
   type ChatSessionProvider,
 } from "@gomsoon/protocol";
 import type { ChatChoice } from "../lib/chat-options";
+import { readReplies, withReplies, type PassageReply } from "../components/passage-replies";
+import { draftText, type PromptDraft } from "../components/prompt-choices";
 import { deviceStorage, writeCappedEnvelope } from "../lib/prompt-drafts";
 
 type State = Extract<TeamEvent, { type: "state" }>["body"];
@@ -112,10 +114,18 @@ export function taskTitles(view: TeamView, tree: string, chat: string | null) {
 type Room = { share: string; owner: boolean };
 type Draft = ChatChoice & {
   text: string;
+  replies?: PassageReply[];
   id: string;
   provider?: ChatSessionProvider;
   checked?: string | null;
 };
+/** A message in the form of the personal message box. Shared chats offer no skills or answer sheets. */
+export const promptOf = (draft?: Pick<Draft, "text" | "replies">): PromptDraft =>
+  withReplies(draft?.text ?? "", draft?.replies ?? []);
+export const fromPrompt = (prompt: PromptDraft): Pick<Draft, "text" | "replies"> => ({
+  text: draftText(prompt),
+  ...(typeof prompt !== "string" && prompt.replies?.length ? { replies: prompt.replies } : {}),
+});
 const roomId = ({ share, owner }: Room) => JSON.stringify([share, owner]);
 const TEAM_DRAFTS_KEY = "gomsoon.teamDrafts.v1";
 
@@ -136,7 +146,8 @@ function teamDraftKey(room: Room, member: string, tree: string, chat: string | n
 function parseStoredTeamDraft(value: unknown): Omit<Draft, "checked"> | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Record<string, unknown>;
-  if (typeof candidate.text !== "string" || candidate.text.length === 0) return null;
+  const replies = readReplies(candidate.replies);
+  if (typeof candidate.text !== "string" || (!candidate.text && !replies.length)) return null;
   if (typeof candidate.id !== "string" || candidate.id.length === 0) return null;
   const provider =
     candidate.provider !== undefined
@@ -150,6 +161,7 @@ function parseStoredTeamDraft(value: unknown): Omit<Draft, "checked"> | null {
     id: candidate.id,
     text: candidate.text,
     mode,
+    ...(replies.length ? { replies } : {}),
     ...(provider !== undefined ? { provider } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
@@ -247,7 +259,7 @@ export function createChatMemory() {
         else entry.drafts.delete(key(tree, chat));
         const records = readTeamDraftRecords();
         const storageKey = teamDraftKey(room, member, tree, chat);
-        if (draft && draft.text.length > 0) {
+        if (draft && (draft.text.length > 0 || draft.replies?.length)) {
           const { checked: _, ...persisted } = draft;
           records[storageKey] = {
             share: room.share,

@@ -13,7 +13,7 @@ order: 40
 
 ## Reply to part of an answer
 
-1. In a private chat, select text in an agent's reply. On a phone, touch and hold the text, then drag the handles.
+1. In a private chat, or a shared chat on a Mac where you have AI access, select text in an agent's reply. On a phone, touch and hold the text, then drag the handles.
 2. Choose **Reply** and write your answer under the passage. Press **Add to draft**, or Command Enter on a Mac.
 3. Repeat for other passages. Each one waits above the message box, where you can edit or remove it. Send them together as one message.
 

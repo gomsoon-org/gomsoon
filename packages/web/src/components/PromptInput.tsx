@@ -10,6 +10,9 @@ const SIZES_ITSELF = typeof CSS !== "undefined" && !!CSS.supports?.("field-sizin
 interface Props {
   sessionId: string;
   suggestionTarget?: SuggestionTarget;
+  /** False where the files and skills are on another person's computer. */
+  suggests?: boolean;
+  readOnly?: boolean;
   wsConnected?: boolean;
   provider: ChatSessionProvider;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -32,7 +35,7 @@ export function suggestionCacheKey(
   return JSON.stringify([targetKey, provider, kind, search]);
 }
 
-export function PromptInput({ sessionId, suggestionTarget, wsConnected = true, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder, shortcutHint }: Props) {
+export function PromptInput({ sessionId, suggestionTarget, suggests = true, readOnly = false, wsConnected = true, provider, textareaRef, draft, onChange, onFiles, sendKey, onSubmit, placeholder, shortcutHint }: Props) {
   const mobile = isNativeMobileRuntime() ||
     (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches);
   const text = draftText(draft);
@@ -42,7 +45,7 @@ export function PromptInput({ sessionId, suggestionTarget, wsConnected = true, p
   const restore = useRef<number | null>(null);
   const menu = useRef<HTMLDivElement>(null);
   const id = useId();
-  const token = caret === null ? null : activeToken(text, caret);
+  const token = caret === null || !suggests ? null : activeToken(text, caret);
   const kind = token?.kind;
   const query = token?.query.toLowerCase() ?? "";
   const search = kind === "file" ? query : "";
@@ -134,9 +137,9 @@ export function PromptInput({ sessionId, suggestionTarget, wsConnected = true, p
       </button>)}
     </div>}
     <textarea ref={textareaRef} className="ws-textarea" aria-label="Prompt input"
-      aria-autocomplete="list" aria-controls={token ? id : undefined}
+      aria-autocomplete={suggests ? "list" : undefined} aria-controls={token ? id : undefined}
       aria-activedescendant={token && items.length ? id + selected : undefined}
-      rows={1} value={text} placeholder={placeholder} title={mobile ? undefined : shortcutHint}
+      readOnly={readOnly} rows={1} value={text} placeholder={placeholder} title={mobile ? undefined : shortcutHint}
       onChange={e => {
         setCaret(e.target.selectionStart);
         setIndex(0);

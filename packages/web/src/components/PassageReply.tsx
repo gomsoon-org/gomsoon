@@ -50,19 +50,34 @@ function readPassage(root: HTMLElement): Passage | null {
 }
 
 /** Lets the user answer a selected passage of an agent reply, beside that passage. */
-export function PassageReplies({ scroll, enabled, busy, writing, onAdd }: {
+export function PassageReplies({ scroll, enabled, busy, writing, keep = false, onAdd }: {
   scroll: RefObject<HTMLElement | null>;
   enabled: boolean;
   busy: boolean;
   /** True while a reply is being written, so that new output does not scroll its passage away. */
   writing: RefObject<boolean>;
+  /** Adds an unfinished reply to the draft when the chat leaves the screen. */
+  keep?: boolean;
   onAdd: (reply: Pick<PassageReply, "quote" | "text">) => void;
 }) {
   const [selected, setSelected] = useState<Passage | null>(null);
   const [target, setTarget] = useState<Passage | null>(null);
   // An open editor stays while the chat loads again, because it holds unsaved text.
   const open = target !== null;
-  const close = useCallback(() => setTarget(null), []);
+  const typed = useRef("");
+  const close = useCallback(() => {
+    typed.current = "";
+    setTarget(null);
+  }, []);
+  const leave = useRef(() => {});
+  useLayoutEffect(() => {
+    leave.current = () => {
+      const text = typed.current.trim();
+      typed.current = "";
+      if (keep && target && text) onAdd({ quote: target.quote, text });
+    };
+  });
+  useEffect(() => () => leave.current(), []);
 
   useLayoutEffect(() => {
     writing.current = open;
@@ -115,7 +130,7 @@ export function PassageReplies({ scroll, enabled, busy, writing, onAdd }: {
   };
 
   if (open) {
-    return <PassageEditor passage={target} scroll={scroll} busy={busy || !enabled} onClose={close}
+    return <PassageEditor passage={target} scroll={scroll} busy={busy || !enabled} typed={typed} onClose={close}
       onAdd={(text) => { onAdd({ quote: target.quote, text }); close(); }} />;
   }
   return enabled && selected && (
@@ -176,10 +191,11 @@ function PassageTools({ passage, scroll, onCopy, onReply }: {
   );
 }
 
-function PassageEditor({ passage, scroll, busy, onAdd, onClose }: {
+function PassageEditor({ passage, scroll, busy, typed, onAdd, onClose }: {
   passage: Passage;
   scroll: RefObject<HTMLElement | null>;
   busy: boolean;
+  typed: RefObject<string>;
   onAdd: (text: string) => void;
   onClose: () => void;
 }) {
@@ -238,7 +254,10 @@ function PassageEditor({ passage, scroll, busy, onAdd, onClose }: {
         onFocus={() => { typing.current = true; }}
         // The field stays the active one when only the window loses the focus.
         onBlur={(event) => { typing.current = document.activeElement === event.target; }}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          typed.current = event.target.value;
+          setText(event.target.value);
+        }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Escape") onClose();

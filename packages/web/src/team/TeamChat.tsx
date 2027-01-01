@@ -1,10 +1,9 @@
 import type { OwnerHistory, Target } from "./sidebar";
-import { MarkdownContent } from "../components/MarkdownContent";
-import { scrollElementToBottom } from "../components/scroll-on-send";
-import { type ReactNode, useState, useRef, useEffect, useMemo, useLayoutEffect } from "react";
-import { ChatSettings } from "../components/ChatSettings";
+import { useState, useRef, useEffect, useMemo } from "react";
+import { ChatTimeline } from "../components/ChatTimeline";
+import { draftReplies, isIncomplete, type PassageReply } from "../components/passage-replies";
+import { renderPrompt, type PromptDraft } from "../components/prompt-choices";
 import { modeChoices, pickedModel, startMode, usedMode, type ChatChoice } from "../lib/chat-options";
-import { providerName } from "../lib/provider-labels";
 import type { ChatSessionProvider, TeamEvent, TeamRequest, TeamTyping } from "@gomsoon/protocol";
 import { Changes, Downloads, FileActions } from "./Changes";
 import { Sheet } from "./Sheet";
@@ -27,10 +26,12 @@ import {
   canReview,
   reduceTeam,
   shouldWarn,
+  promptOf,
+  fromPrompt,
   type Run,
-  type Item,
   type ChatMemory,
 } from "./state";
+import { keepSame, teamSession, teamTranscript } from "./session";
 
 type Act = (action: TeamRequest["action"], body: object) => void;
 
@@ -165,6 +166,13 @@ type Props = {
   pending: boolean;
   refresh: () => void;
 };
+/** A shared chat never has the status that offers these. */
+const unavailable = async (): Promise<never> => {
+  throw new Error("Not available in a shared chat.");
+};
+/** Replies that joined the draft after it was sent. */
+const lateReplies = (now: { replies?: PassageReply[] }, sent: { replies?: PassageReply[] }) =>
+  now.replies?.filter((reply) => !sent.replies?.some((old) => old.id === reply.id)) ?? [];
 type Panel = "tasks" | "files" | "create" | "archive" | "warning" | { run: string };
 export function TeamChat({ initial, ownerHistory, onTarget, session, memory, connected, close, refresh, manage, pending }: Props) {
   const { share, owner } = session;
@@ -185,7 +193,8 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
   const [typing, setTyping] = useState<TeamTyping["body"][]>([]);
   const [permissions, setPermissions] = useState(new Map<string, Body<"permission">>());
   const [limits, setLimits] = useState(new Map<string, Body<"limit">>());
-  const [pendingRun, setPendingRun] = useState("");
+  /** The task of a message sent from a new chat, and the draft it came from. */
+  const [pendingRun, setPendingRun] = useState<{ run: string; from: string }>();
   const epoch = useRef(0);
   const action = useAction();
   const view = useMemo(() => reduceTeam(events), [events]);
@@ -198,9 +207,12 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
   const chat = current?.chat || null;
   const key = JSON.stringify([member, tree, chat]);
   const draft = author?.draft(tree, chat);
-  const text = draft?.text || "";
+  const prompt = promptOf(draft);
+  const written = prompt !== "";
   const runs = [...view.runs.values()].filter((r) => r.tree === tree && r.chat === chat);
-  const items = [...view.items.values()].filter((i) => i.tree === tree && i.chat === chat);
+  const transcript = useMemo(() => teamTranscript(view, tree, chat), [view, tree, chat]);
+  const drawn = useRef<ReturnType<typeof keepSame>>([]);
+  const messages = useMemo(() => (drawn.current = keepSame(drawn.current, transcript.messages)), [transcript]);
   const name = (id: string | null) =>
     id ? (view.people.get(id)?.name || id) + (id === member ? " · You" : "") : "Earlier chat";
   const titles = taskTitles(view, tree, chat);
@@ -229,29 +241,31 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
   const choice = { model: selection?.model, effort: selection?.effort, mode };
   const writable = live && selectedTree?.state === "active" && !current?.archived;
   const canSend = writable && !!catalog && modes.includes(mode);
-  const input = useRef<HTMLTextAreaElement>(null);
-  const list = useRef<HTMLDivElement>(null);
-  const bottom = useRef(true);
+  const room = useRef<HTMLElement>(null);
   const hide = () => setPanel(undefined);
-  useLayoutEffect(() => {
-    if (list.current && bottom.current) list.current.scrollTop = list.current.scrollHeight;
-  }, [view.cursor, key, live]);
   useEffect(() => {
     if (!live) return;
     if (!treeId) setTree(tree);
     if (chatId === undefined) setChat(chat ?? "");
   }, [live, key, treeId, chatId, tree, chat]);
+  const focused = useRef("");
   useEffect(() => {
-    if (canSend) input.current?.focus();
+    // Once per chat. Regained access must not take the focus from what the member does now.
+    if (!canSend || focused.current === key) return;
+    focused.current = key;
+    room.current?.querySelector<HTMLTextAreaElement>(".ws-textarea")?.focus();
   }, [canSend, key]);
   useEffect(() => {
-    const run = view.runs.get(pendingRun);
+    const run = pendingRun && view.runs.get(pendingRun.run);
     if (run) {
-      setTree(run.tree);
-      setChat(run.chat);
-      setPendingRun("");
+      // A member who went to another chat meanwhile stays there.
+      if (pendingRun.from === key) {
+        setTree(run.tree);
+        setChat(run.chat);
+      }
+      setPendingRun(undefined);
     }
-  }, [view, pendingRun]);
+  }, [view, pendingRun, key]);
 
   useEffect(() => {
     const generation = ++epoch.current;
@@ -332,7 +346,7 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
   }, [connected, share, owner, version, memory, ownerHistory]);
 
   useEffect(() => {
-    if (!canSend || !chat || !text) return;
+    if (!canSend || !chat || !written) return;
     let sent = false;
     const send = (active: boolean) => {
       if (sent === active) return;
@@ -346,21 +360,49 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
       clearTimeout(stop);
       send(false);
     };
-  }, [canSend, tree, chat, share, owner, text]);
+  }, [canSend, tree, chat, share, owner, draft?.id, written]);
 
-  const edit = (text: string, next: ChatChoice = choice, ai: ChatSessionProvider = provider) => {
-    author?.edit(tree, chat, { id: crypto.randomUUID(), text, provider: ai, ...next });
+  const waiting = pendingRun?.from === key;
+  const locked = action.busy || waiting;
+  const edit = (prompt: PromptDraft, next: ChatChoice = choice, ai: ChatSessionProvider = provider) => {
+    author?.edit(tree, chat, { id: crypto.randomUUID(), ...fromPrompt(prompt), provider: ai, ...next });
     refreshDraft((v) => v + 1);
   };
-  const send = (continued = false) =>
-    action.run(async () => {
-      if (!author || !canSend || !draft || !text.trim() || pendingRun) return;
+  /** What the message box changes, and a passage reply that was open when the chat left the screen. */
+  const change = (next: PromptDraft) => {
+    if (!author) return;
+    const content = fromPrompt(next);
+    if (locked) {
+      // Only such a reply gets here. It joins the draft behind what is being sent.
+      const late = draft ? lateReplies(content, draft) : [];
+      if (draft && late.length) author.edit(tree, chat, { ...draft, replies: [...(draft.replies ?? []), ...late] });
+    } else if (draft && !catalog) {
+      // Without AI access there is no model list, so the saved choice stays.
+      const { replies: _, checked: __, ...saved } = draft;
+      author.edit(tree, chat, { ...saved, ...content, id: crypto.randomUUID() });
+    } else return edit(next);
+    refreshDraft((v) => v + 1);
+  };
+  const cancelled = useRef(false);
+  const cancelSend = () => {
+    cancelled.current = true;
+    hide();
+  };
+  /** False when the message did not go out, so that its draft stays. */
+  const send = async (continued = false) => {
+    let sent = false;
+    await action.run(async () => {
+      cancelled.current = false;
+      if (!author || !canSend || !draft || waiting) return;
+      const text = renderPrompt(prompt, provider).trim();
+      if (!text || draftReplies(prompt).some(isIncomplete)) return;
       const generation = epoch.current;
       let checked = draft.checked;
       if (chat && checked === undefined) {
         const answer = await teamRequest(session, "history", { of: "context", tree, chat, recover: true });
         if (generation !== epoch.current) return;
         if (answer.type !== "context" || answer.body.member !== member) throw new Error("stale");
+        if (cancelled.current) return;
         const context = answer.body;
         if (
           shouldWarn(author.last(tree, chat), context.version) &&
@@ -375,8 +417,6 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
         author.edit(tree, chat, { ...draft, checked });
       }
       hide();
-      bottom.current = true;
-      scrollElementToBottom(list.current, "auto");
       try {
         // The host validates catalog IDs and effort separately, even for Antigravity.
         const answer = await teamRequest(
@@ -390,18 +430,26 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
           draft.id
         );
         if (answer.type !== "accepted" || !answer.body.run) throw new Error("invalid");
-        if (author.draft(tree, chat)?.id === draft.id) {
-          author.edit(tree, chat, { id: crypto.randomUUID(), text: "", provider, ...choice });
+        sent = true;
+        // A chat that was closed and opened again can have a newer draft.
+        const now = author.draft(tree, chat);
+        if (now?.id === draft.id) {
+          const replies = lateReplies(now, draft);
+          author.edit(tree, chat, { id: crypto.randomUUID(), text: "", ...(replies.length ? { replies } : {}), provider, ...choice });
         }
         if (generation !== epoch.current) return;
         refreshDraft((v) => v + 1);
-        if (!chat) setPendingRun(answer.body.run);
-        if (bottom.current) scrollElementToBottom(list.current, "auto");
+        if (!chat) setPendingRun({ run: answer.body.run, from: key });
       } catch (e) {
-        if (e instanceof Error && e.message === "stale" && generation === epoch.current) edit(text);
+        const now = author.draft(tree, chat);
+        // Other content needs another request ID.
+        if (now?.id === draft.id && lateReplies(now, draft).length) author.edit(tree, chat, { ...now, id: crypto.randomUUID() });
+        if (e instanceof Error && e.message === "stale" && generation === epoch.current) edit(prompt);
         throw e;
       }
     });
+    return sent;
+  };
   const act: Act = (op, body) =>
     action.run(async () => {
       if (!live) return;
@@ -428,13 +476,38 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
   const tasks = runs.filter(active);
   const status = (r: Run) =>
     r.waiting ? "Waiting for account limit" : r.permission && active(r) ? "Waiting for approval" : r.state;
+  const chatSession = useMemo(
+    () => teamSession("team:" + key, messages, {
+      revision: view.cursor,
+      title: current?.title || "New chat",
+      truncated: !!current?.truncated,
+      provider, mode, model: choice.model, effort: choice.effort,
+    }),
+    [key, messages, view.cursor, current?.title, current?.truncated, provider, mode, choice.model, choice.effort]
+  );
+  const result = (r: Run) => (
+    <div className="team-result" key={r.run}>
+      {name(r.member)} · {status(r)} {r.completion && " · #" + r.completion}{" "}
+      {r.change && " · " + r.change.state} {r.error && issue(r.error)}
+      {canReview(r, member, owner) && (
+        <button className="ws-btn active" onClick={() => setPanel({ run: r.run })}>
+          Review held changes
+        </button>
+      )}
+      {(active(r) || r.error) && (
+        <button className="team-link" onClick={() => setPanel("tasks")}>
+          View task
+        </button>
+      )}
+    </div>
+  );
   const retry = (
     <button className="ws-btn" onClick={refreshHistory}>
       Reload history
     </button>
   );
   return (
-    <section className="team-chat" aria-label="Team chat" onKeyDown={(e) => e.stopPropagation()}>
+    <section className="team-chat" ref={room} aria-label="Team chat" onKeyDown={(e) => e.stopPropagation()}>
       <header>
         <button className="ws-btn" onClick={close}>
           Back to project
@@ -450,7 +523,6 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
               value={tree}
               disabled={action.busy}
               onChange={(e) => {
-                bottom.current = true;
                 setTree(e.target.value);
                 setChat(undefined);
               }}
@@ -466,10 +538,7 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
               aria-label="Team chat"
               disabled={action.busy}
               value={chat || ""}
-              onChange={(e) => {
-                bottom.current = true;
-                setChat(e.target.value);
-              }}
+              onChange={(e) => setChat(e.target.value)}
             >
               <option value="">New chat</option>
               {chats.map((c) => (
@@ -518,104 +587,75 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
         </p>
       ) : (
         <>
-          <div
-            className="team-timeline"
-            ref={list}
-            onScroll={(e) => {
-              const n = e.currentTarget;
-              bottom.current = n.scrollHeight - n.scrollTop - n.clientHeight < 80;
+          <ChatTimeline
+            key={key}
+            session={chatSession}
+            shared={{
+              author: (id) => (transcript.members.has(id) ? name(transcript.members.get(id)!) : undefined),
+              after: (id) => {
+                const files = transcript.attachments.get(id);
+                const run = transcript.results.get(id);
+                return (
+                  <>
+                    {files?.map((a) => (
+                      <div key={a.attachment}>
+                        {a.name}
+                        <FileActions
+                          session={session}
+                          kind="attachment"
+                          name={a.name}
+                          body={{ tree, chat, attachment: a.attachment }}
+                        />
+                      </div>
+                    ))}
+                    {run && result(run)}
+                  </>
+                );
+              },
+              end: transcript.loose.map(result),
+              empty: `Start a shared chat in ${selectedTree?.name}.`,
+              notice: (
+                <div role="status" className="team-note">
+                  {[
+                    writable && !canSend &&
+                      (access === undefined ? "Checking AI access…"
+                        : !access ? "Read only. Couldn’t verify AI access. Retrying…"
+                        : !access.allowed ? "Read only. Ask the project owner to allow AI tasks."
+                        : "Read only. No supported AI models are available on the host."),
+                    ...typing
+                      .filter((t) => t.chat === chat && t.tree === tree && t.member !== member)
+                      .map((t) => name(t.member) + " is typing…"),
+                  ].filter(Boolean).join(" ")}
+                </div>
+              ),
+              readOnly: !canSend,
+              busy: locked,
+              paused: (id) => !!transcript.results.get(id)?.waiting,
+              onPick: (ai, change) => {
+                if (locked) return;
+                const kept = ai === provider ? choice : undefined;
+                edit(prompt, {
+                  model: change.model === undefined ? kept?.model : change.model ?? undefined,
+                  effort: change.reasoningEffort === undefined ? kept?.effort : change.reasoningEffort ?? undefined,
+                  mode: change.mode ?? mode,
+                }, ai);
+              },
             }}
-          >
-            {current?.truncated && <p>Earlier messages are unavailable.</p>}
-            {!chat && <p>Start a shared chat in {selectedTree?.name}.</p>}
-            <TeamConversation
-              items={items}
-              runs={runs}
-              session={session}
-              name={name}
-              result={(r) => (
-                <div className="team-result" key={r.run}>
-                  {name(r.member)} · {status(r)} {r.completion && " · #" + r.completion}{" "}
-                  {r.change && " · " + r.change.state} {r.error && issue(r.error)}
-                  {canReview(r, member, owner) && (
-                    <button className="ws-btn active" onClick={() => setPanel({ run: r.run })}>
-                      Review held changes
-                    </button>
-                  )}
-                  {(active(r) || r.error) && (
-                    <button className="team-link" onClick={() => setPanel("tasks")}>
-                      View task
-                    </button>
-                  )}
-                </div>
-              )}
-            />
-          </div>
-          <div role="status">
-            {typing
-              .filter((t) => t.chat === chat && t.tree === tree && t.member !== member)
-              .map((t) => name(t.member) + " is typing…")
-              .join(" ")}
-          </div>
-          {!panel && action.error && <p role="alert">{action.error}</p>}
-          {writable && !canSend && (
-            <p role="status">
-              {access === undefined ? "Checking AI access…"
-                : !access ? "Read only. Couldn’t verify AI access. Retrying…"
-                : !access.allowed ? "Read only. Ask the project owner to allow AI tasks."
-                : "Read only. No supported AI models are available on the host."}
-            </p>
-          )}
-          {canSend && (
-            <form className="ws-composer-wrap" onSubmit={(e) => {
-              e.preventDefault();
-              void send();
-            }}>
-              <div className="ws-composer-box">
-                <textarea
-                  className="ws-textarea"
-                  ref={input}
-                  aria-label="Team message"
-                  placeholder={`Message ${providerName(provider)}…`}
-                  value={text}
-                  disabled={action.busy || !!pendingRun}
-                  onChange={(e) => edit(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void send();
-                    }
-                  }}
-                />
-                <div className="ws-composer-bar">
-                  <div className="ws-composer-pills">
-                    <ChatSettings
-                      shared
-                      provider={provider}
-                      catalogs={catalogs}
-                      choice={choice}
-                      leavesRoom={false}
-                      modeDisabled={action.busy || !!pendingRun}
-                      onPick={(ai, change) => {
-                        if (action.busy || pendingRun) return;
-                        edit(text, {
-                          model: change.model ?? undefined,
-                          effort: change.reasoningEffort ?? undefined,
-                          mode,
-                        }, ai);
-                      }}
-                      onPickMode={(mode) => edit(text, { ...choice, mode })}
-                    />
-                  </div>
-                  <div className="ws-composer-actions">
-                    <button className="ws-btn primary" disabled={!text.trim() || action.busy || !!pendingRun}>
-                      {action.busy ? "Working…" : "Send"} <kbd>↵</kbd>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </form>
-          )}
+            catalogs={catalogs}
+            draft={prompt}
+            onDraftChange={change}
+            loading={false}
+            sendError={panel ? null : action.error || null}
+            onSendTurn={async () => {
+              if (!(await send())) throw new Error("The message was not sent.");
+            }}
+            onFollowUp={unavailable}
+            onChangeSettings={unavailable}
+            onCancelTurn={unavailable}
+            onRespondPermission={unavailable}
+            onRetryAccount={unavailable}
+            onLoadOlder={unavailable}
+          />
           {panel && (
             <Sheet
               title={
@@ -633,7 +673,7 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
                           ? "Archive for everyone?"
                           : "Review held changes"
               }
-              close={hide}
+              close={panel === "warning" ? cancelSend : hide}
             >
               {action.error && <p role="alert">{action.error}</p>}
               {panel === "files" && (
@@ -683,7 +723,7 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
                 </>
               )}
               {panel === "warning" && warning && (
-                <ChangeWarning warning={warning} cancel={hide} proceed={() => send(true)} />
+                <ChangeWarning warning={warning} cancel={cancelSend} proceed={() => void send(true)} />
               )}
               {panel === "create" && (
                 <>
@@ -737,84 +777,5 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
         </>
       )}
     </section>
-  );
-}
-
-/** A reply belongs beside its request even when a later request finishes first. */
-export function TeamConversation({
-  items,
-  runs,
-  session,
-  name,
-  result,
-}: {
-  items: Item[];
-  runs: Run[];
-  session: Session;
-  name: (id: string | null) => string;
-  result: (run: Run) => ReactNode;
-}) {
-  const byRun = new Map(runs.map((run) => [run.run, run]));
-  const groups = new Map<string, Item[]>();
-  const order: (string | Item)[] = [];
-  for (const item of items) {
-    if (!item.run) {
-      order.push(item);
-      continue;
-    }
-    if (!groups.has(item.run)) {
-      groups.set(item.run, []);
-      order.push(item.run);
-    }
-    groups.get(item.run)!.push(item);
-  }
-  // A retry has a run but no duplicate user message.
-  for (const run of runs) if (!groups.has(run.run)) order.push(run.run);
-  const item = (i: Item) =>
-    i.of === "message" ? (
-      <article className={i.role} key={i.message}>
-        <header>
-          <b>
-            {i.role === "assistant" &&
-              (i.run && byRun.has(i.run) ? providerName(byRun.get(i.run)!.provider) : "Assistant") + " · "}
-            {name(i.member)}
-            {i.role === "user" && " · Shared"}
-          </b>
-          <time>{new Date(i.createdAt).toLocaleString()}</time>
-        </header>
-        {i.role === "assistant" ? <MarkdownContent text={i.text} localLinks={false} /> : i.text}
-        {i.attachments?.map((a) => (
-          <div key={a.attachment}>
-            {a.name}
-            <FileActions
-              session={session}
-              kind="attachment"
-              name={a.name}
-              body={{ tree: i.tree, chat: i.chat, attachment: a.attachment }}
-            />
-          </div>
-        ))}
-      </article>
-    ) : (
-      <details key={i.call}>
-        <summary>
-          {name(i.run ? (byRun.get(i.run)?.member ?? null) : null)} · {i.name} · {i.status}
-        </summary>
-        <pre className="team-preview">{i.detail}</pre>
-      </details>
-    );
-  return (
-    <>
-      {order.map((entry) => {
-        if (typeof entry !== "string") return item(entry);
-        const run = byRun.get(entry);
-        return (
-          <section key={"run:" + entry}>
-            {groups.get(entry)?.map(item)}
-            {run && result(run)}
-          </section>
-        );
-      })}
-    </>
   );
 }

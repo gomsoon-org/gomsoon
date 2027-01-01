@@ -14,9 +14,9 @@ export function draftReplies(draft: PromptDraft): readonly PassageReply[] {
 }
 
 /** A draft with nothing but text stays a string. */
-function withReplies(draft: PromptDraft, replies: PassageReply[]): PromptDraft {
+export function withReplies(draft: PromptDraft, replies: readonly PassageReply[]): PromptDraft {
   const { replies: _, ...rest } = typeof draft === "string" ? { text: draft, skills: [] } : draft;
-  if (replies.length) return { ...rest, replies };
+  if (replies.length) return { ...rest, replies: [...replies] };
   return rest.skills.length || rest.entries?.length ? rest : rest.text;
 }
 

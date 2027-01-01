@@ -98,6 +98,7 @@ it.each([true, false])("opens the exact shared conversation or a blank draft (ow
     return { ok: true, value: owner ? [answer] : answer };
   });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("gomsoonDesktop", { team: { call, onUpdate: (fn: (event: unknown) => void) => {
     listeners.add(fn);
     return () => listeners.delete(fn);
