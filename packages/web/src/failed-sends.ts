@@ -1,4 +1,5 @@
 import { afterSend, normalizeSheet } from "./lib/sheet-draft";
+import { withoutSentReplies } from "./components/passage-replies";
 import { type PromptDraft, renderPrompt } from "./components/prompt-choices";
 import type { ChatSessionState } from "@gomsoon/protocol";
 
@@ -67,5 +68,7 @@ export function withoutSentDraft(
   provider: ChatSessionState["provider"] = "claude",
 ): Record<string, PromptDraft> {
   const draft = drafts[sessionId];
-  return draft !== undefined && renderPrompt(normalizeSheet(draft), provider).trim() === prompt ? { ...drafts, [sessionId]: afterSend(draft) } : drafts;
+  if (draft === undefined) return drafts;
+  const left = renderPrompt(normalizeSheet(draft), provider).trim() === prompt ? afterSend(draft) : withoutSentReplies(draft, prompt);
+  return left === draft ? drafts : { ...drafts, [sessionId]: left };
 }

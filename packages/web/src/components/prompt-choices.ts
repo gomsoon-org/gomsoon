@@ -1,4 +1,5 @@
 import type { Entry } from "../lib/sheet-draft";
+import { draftReplies, renderReplies, type PassageReply } from "./passage-replies";
 import type { ChatSessionProvider, PromptSuggestion } from "@gomsoon/protocol";
 
 export function activeToken(text: string, caret: number) {
@@ -12,7 +13,7 @@ export function activeToken(text: string, caret: number) {
 
 /** Only explicit skill picks use Codex syntax. Identical paths and pasted text stay literal. */
 type SkillPick = { start: number; name: string };
-export type PromptDraft = string | { text: string; skills: SkillPick[]; entries?: Entry[] };
+export type PromptDraft = string | { text: string; skills: SkillPick[]; entries?: Entry[]; replies?: PassageReply[] };
 
 export function draftText(draft: PromptDraft) {
   return typeof draft === "string" ? draft : draft.text;
@@ -46,14 +47,19 @@ export function editDraft(draft: PromptDraft, text: string, caret: number): Prom
     if (end <= prefix) skills.push(pick);
     else if (sameSuffix && pick.start >= oldEnd) skills.push({ ...pick, start: pick.start + delta });
   }
+  const replies = draft.replies?.length ? { replies: draft.replies } : undefined;
   if (draft.entries) {
     const entries = moveEntries(draft.entries, text, prefix, sameSuffix ? oldEnd : draft.text.length, delta);
-    if (entries.length) return { text, skills, entries };
+    if (entries.length) return { text, skills, entries, ...replies };
   }
-  return skills.length ? { text, skills } : text;
+  return skills.length || replies ? { text, skills, ...replies } : text;
 }
 
 export function renderPrompt(draft: PromptDraft, provider: ChatSessionProvider) {
+  return renderReplies(draftReplies(draft), renderText(draft, provider));
+}
+
+function renderText(draft: PromptDraft, provider: ChatSessionProvider) {
   if (typeof draft === "string" || provider !== "codex") return draftText(draft);
   const { text, skills } = draft;
   let result = "";

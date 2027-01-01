@@ -11,6 +11,14 @@ order: 40
 
 ![Active CLI conversations available to import](../assets/screens/d-import.webp)
 
+## Reply to part of an answer
+
+1. In a private chat, select text in an agent's reply. On a phone, touch and hold the text, then drag the handles.
+2. Choose **Reply** and write your answer under the passage. Press **Add to draft**, or Command Enter on a Mac.
+3. Repeat for other passages. Each one waits above the message box, where you can edit or remove it. Send them together as one message.
+
+> Text in an open reply editor is not saved. Add it to the draft before you switch chats.
+
 ## Check a photo before sending
 
 Select the photo thumbnail in your draft. Use **Zoom in** to read small text in a screenshot and **Zoom out** to see the whole image. Choose **Back to draft** to keep editing the message.

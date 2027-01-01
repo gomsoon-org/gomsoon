@@ -1,6 +1,7 @@
 /** Unsent prompt drafts and active new-chat drafts persisted per host on this device. */
 import { readEntries } from "./sheet-draft";
 import { ChatSessionProviderSchema, PermissionModeSchema } from "@gomsoon/protocol";
+import { draftReplies, readReplies } from "../components/passage-replies";
 import { draftText, type PromptDraft } from "../components/prompt-choices";
 import type { PendingChatDraft } from "./pending-draft";
 
@@ -71,7 +72,7 @@ function parsePromptDraft(value: unknown): PromptDraft | null {
     return value.length > 0 ? value : null;
   }
   if (!value || typeof value !== "object") return null;
-  const candidate = value as { text?: unknown; skills?: unknown; entries?: unknown };
+  const candidate = value as { text?: unknown; skills?: unknown; entries?: unknown; replies?: unknown };
   if (typeof candidate.text !== "string") return null;
   if (!Array.isArray(candidate.skills)) return null;
   const skills: { start: number; name: string }[] = [];
@@ -93,7 +94,10 @@ function parsePromptDraft(value: unknown): PromptDraft | null {
     prevEnd = pick.start + 1 + pick.name.length;
   }
   const entries = readEntries(candidate.entries, candidate.text);
-  if (entries.length) return { text: candidate.text, skills, entries };
+  const replies = readReplies(candidate.replies);
+  const pairs = replies.length ? { replies } : undefined;
+  if (entries.length) return { text: candidate.text, skills, entries, ...pairs };
+  if (pairs) return { text: candidate.text, skills, ...pairs };
   if (!candidate.text) return null;
   return skills.length > 0 ? { text: candidate.text, skills } : candidate.text;
 }
@@ -101,7 +105,7 @@ function parsePromptDraft(value: unknown): PromptDraft | null {
 function draftsEqual(a: PromptDraft, b: PromptDraft): boolean {
   if (a === b) return true;
   if (typeof a === "string" || typeof b === "string") return a === b;
-  if (a.entries !== b.entries) return false;
+  if (a.entries !== b.entries || a.replies !== b.replies) return false;
   if (a.text !== b.text || a.skills.length !== b.skills.length) return false;
   for (let i = 0; i < a.skills.length; i++) {
     if (a.skills[i]!.start !== b.skills[i]!.start || a.skills[i]!.name !== b.skills[i]!.name) {
@@ -185,7 +189,8 @@ export function savePromptDrafts(
   const activeKeys = new Set<string>();
 
   for (const [key, draft] of Object.entries(drafts)) {
-    if (!key || (draftText(draft).length === 0 && (typeof draft === "string" || !draft.entries?.length))) continue;
+    const empty = typeof draft === "string" || (!draft.entries?.length && !draftReplies(draft).length);
+    if (!key || (draftText(draft).length === 0 && empty)) continue;
     activeKeys.add(key);
     const prev = seen.get(key);
     const updatedAt = prev && draftsEqual(prev.draft, draft) ? prev.updatedAt : now();

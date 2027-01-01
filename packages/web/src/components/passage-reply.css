@@ -1,0 +1,121 @@
+::highlight(gm-passage) { background-color: color-mix(in srgb, var(--gm-accent) 40%, transparent); }
+
+.passage-tools {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 9px;
+  background: var(--gm-elevated);
+  box-shadow: 0 8px 22px rgb(0 0 0 / 0.45);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.passage-tools button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--gm-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.passage-tools button + button { border-left: 1px solid var(--gm-border-strong); border-radius: 0 8px 8px 0; }
+.passage-tools button:hover { background: color-mix(in srgb, var(--gm-ink) 10%, transparent); }
+
+.passage-editor {
+  display: grid;
+  gap: 10px;
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid var(--gm-accent);
+  border-radius: 12px;
+  background: var(--gm-elevated);
+  font-size: 14px;
+}
+:is(.passage-editor, .passage-drafts) blockquote {
+  margin: 0;
+  color: var(--gm-muted);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.passage-editor blockquote { max-height: 20dvh; overflow-y: auto; }
+:is(.passage-editor, .passage-drafts) textarea {
+  field-sizing: content;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 52px;
+  max-height: 30dvh;
+  padding: 8px 10px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 8px;
+  background: var(--gm-surface-deep);
+  color: var(--gm-ink);
+  font: inherit;
+  line-height: 1.5;
+  resize: none;
+}
+/* It floats where the editor's own buttons come to rest. */
+.ws-chat-surface:has(.passage-editor) .ws-jump-btn { display: none; }
+.passage-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.passage-drafts {
+  display: grid;
+  gap: 6px;
+  max-height: 30dvh;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+.passage-drafts li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 9px 4px 9px 12px;
+  border-radius: 9px;
+  background: var(--gm-elevated);
+}
+.passage-drafts li > div { flex: 1; min-width: 0; }
+.passage-drafts li > div:not(.passage-fields) blockquote {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.passage-drafts p { margin: 4px 0 0; color: var(--gm-ink); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.passage-drafts .passage-missing { order: 1; flex-basis: 100%; margin: 0; color: var(--gm-amber); font-size: 13px; }
+.passage-fields { display: grid; gap: 6px; }
+.passage-drafts button {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--gm-ink-soft);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.passage-drafts button:hover:enabled { background: color-mix(in srgb, var(--gm-ink) 10%, transparent); }
+.passage-drafts button:disabled { opacity: 0.48; cursor: default; }
+
+@media (pointer: coarse) {
+  .passage-tools button, .passage-actions .ws-btn, .passage-drafts button { min-height: 44px; }
+  .passage-drafts button { min-width: 44px; }
+  :is(.passage-editor, .passage-drafts) textarea { font-size: 16px; }
+}

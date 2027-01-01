@@ -107,7 +107,7 @@ function replace(draft: PromptDraft, entry: Entry, value: Values[string]) {
     left.length + body.length,
   );
   return rest.length
-    ? { text: updated, skills: typeof edited === "string" ? [] : edited.skills, entries: rest }
+    ? { ...(typeof edited === "string" ? { skills: [] } : edited), text: updated, entries: rest }
     : edited;
 }
 

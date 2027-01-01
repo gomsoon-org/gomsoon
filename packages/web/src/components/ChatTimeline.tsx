@@ -1,6 +1,9 @@
 import { SheetContext } from "./ReplyFiles";
 import { normalizeSheet } from "../lib/sheet-draft";
-import { draftText, type PromptDraft, renderPrompt } from "./prompt-choices";
+import { draftText, editDraft, type PromptDraft, renderPrompt } from "./prompt-choices";
+import { addReply, changeReply, draftReplies, isIncomplete, removeReply } from "./passage-replies";
+import { DraftReplies, PassageReplies } from "./PassageReply";
+import { newRequestId } from "../failed-sends";
 import { ContextMeter, ContextRing } from "./ContextMeter";
 import { PromptInput } from "./PromptInput";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -301,7 +304,9 @@ export function ChatTimeline({
   }, [scrollCtrl]);
 
   const composing = useRef(false);
-  composing.current = Boolean(draftText(draft).trim());
+  composing.current = Boolean(draftText(draft).trim()) || draftReplies(draft).length > 0;
+  const replying = useRef(false);
+  const isComposing = () => composing.current || replying.current;
 
   // Auto-follow streaming output only while user is anchored near bottom
   const lastMsg = session.messages.at(-1);
@@ -309,7 +314,7 @@ export function ChatTimeline({
   const lastMsgToolSig = lastMsg?.toolCalls.map((t) => `${t.id}:${t.status}`).join(",") ?? "";
   const lastMsgPlanSig = lastMsg?.plan?.entries.map((e) => e.status).join(",") ?? "";
   useEffect(() => {
-    scrollCtrl.followIfSticking(composing.current);
+    scrollCtrl.followIfSticking(isComposing());
   }, [
     session.sessionId,
     session.messages.length,
@@ -335,14 +340,14 @@ export function ChatTimeline({
     const el = scrollRef.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
-      scrollCtrl.followIfSticking(composing.current);
+      scrollCtrl.followIfSticking(isComposing());
     });
     observer.observe(el);
     return () => observer.disconnect();
   }, [scrollCtrl]);
 
   const followCards = useCallback(() => {
-    scrollCtrl.followIfSticking(composing.current);
+    scrollCtrl.followIfSticking(isComposing());
   }, [scrollCtrl]);
 
   // A file dropped outside the chat would otherwise replace the app with the file.
@@ -523,6 +528,7 @@ export function ChatTimeline({
   }, [held, outdated, session.provider, isRunning, waitingForQuota, setHeld, handleChangeSettings]);
 
   const outgoingPrompt = renderPrompt(normalizeSheet(draft), provider);
+  const ready = readyToSend(outgoingPrompt, attachments) && !draftReplies(draft).some(isIncomplete);
   const picked = pickedModel(provider, models, choice);
   const hasMessage = outgoingPrompt.trim() !== "" || attachments.length > 0;
   const writingFollowUp = phone && busy && hasMessage;
@@ -553,7 +559,7 @@ export function ChatTimeline({
     <button type="button" className="gm-ghost-btn" onClick={onCancelTurn}>Stop resume</button>
   );
   const handleSubmit = async (behavior: FollowUpBehavior = followUps.behavior) => {
-    if (rewinding || session.archivedAt || !readyToSend(outgoingPrompt, attachments) || submitting) return;
+    if (rewinding || session.archivedAt || !ready || submitting) return;
     const sending = attachments;
     setSubmitting(true);
     try {
@@ -656,7 +662,11 @@ export function ChatTimeline({
     session.archivedAt || prompt === null
       ? null
       : () => {
-          onDraftChange(draftWithPrompt(outgoingPrompt, prompt));
+          // The box may still hold that prompt, with its passage replies.
+          if (outgoingPrompt.trim() !== prompt.trim()) {
+            const text = draftWithPrompt(draftText(draft), prompt);
+            onDraftChange(editDraft(draft, text, text.length));
+          }
           textareaRef.current?.focus();
         };
 
@@ -823,6 +833,19 @@ export function ChatTimeline({
         </SheetContext.Provider>
       </div>
 
+      <PassageReplies
+        key={`passage:${session.sessionId}`}
+        scroll={scrollRef}
+        enabled={!session.archivedAt && !loading && !rewinding}
+        busy={submitting}
+        writing={replying}
+        onAdd={(reply) => {
+          onDraftChange(addReply(draft, { id: newRequestId(), ...reply }));
+          // On a phone this would bring the keyboard back over the chat.
+          if (!phone) textareaRef.current?.focus({ preventScroll: true });
+        }}
+      />
+
       {showJumpBottom && session.messages.length > 0 && (
         <div className="ws-jump-anchor">
           <button type="button" className="ws-jump-btn" onClick={() => scrollToBottom("smooth")}>
@@ -969,6 +992,13 @@ export function ChatTimeline({
               {notice}
             </div>
           )}
+          <DraftReplies
+            key={`replies:${session.sessionId}`}
+            replies={draftReplies(draft)}
+            disabled={submitting}
+            onChange={(id, change) => onDraftChange(changeReply(draft, id, change))}
+            onRemove={(id) => onDraftChange(removeReply(draft, id))}
+          />
           <PromptInput
             key={`prompt:${session.sessionId}`}
             sessionId={session.sessionId}
@@ -1038,7 +1068,7 @@ export function ChatTimeline({
                     key={behavior}
                     type="button"
                     className={`${phone ? "phone-follow-up" : "ws-btn"}${behavior === followUps.behavior ? " primary" : ""}`}
-                    disabled={submitting || !readyToSend(outgoingPrompt, attachments)}
+                    disabled={submitting || !ready}
                     onClick={() => void handleSubmit(behavior)}
                   >
                     {phone ? (
@@ -1056,7 +1086,7 @@ export function ChatTimeline({
                   type="button"
                   className={phone ? "phone-disc send" : "ws-btn primary"}
                   aria-label={phone ? "Send" : undefined}
-                  disabled={rewinding || !readyToSend(outgoingPrompt, attachments)}
+                  disabled={rewinding || !ready}
                   onClick={() => void handleSubmit()}
                 >
                   {phone ? <span><SendIcon size={18} /></span> : <>Send <kbd>{shortcutKeys.default}</kbd></>}

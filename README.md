@@ -155,6 +155,12 @@ For other agents, open **Settings → Providers & Accounts → Catalog** on the 
 2. On your Mac, open Settings and then Remote access to show the pairing QR code.
 3. In the Android app, choose Pair with Mac, scan the QR code, and confirm. After pairing, the phone reconnects on its own.
 
+### Reply to part of an answer
+
+In a private chat, select text in an agent's reply with the mouse, or touch and hold it on a phone. Choose **Reply** in the bar that appears and write your answer under the passage. **Add to draft** puts the passage and your answer above the message box. Repeat this for other passages, then send everything as one message.
+
+Before sending, use **Edit** to change the passage or your answer and **X** to remove both. **Cancel** closes the editor and leaves the draft as it was.
+
 ### Open a report beside the chat
 
 On your Mac, click an HTML file in a reply to open it in the side panel. The chat and message box stay in view. Each file gets a tab next to Diff and Terminal. Press Command+F after opening or clicking the report to search it. Click the chat first to search the chat instead. Choices in a [supported report](docs/answer-sheets.md#reports-with-choices) go straight into your draft.
