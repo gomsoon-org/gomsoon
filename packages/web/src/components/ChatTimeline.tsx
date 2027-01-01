@@ -1,5 +1,5 @@
 import { SheetContext } from "./ReplyFiles";
-import { normalizeSheet } from "../lib/sheet-draft";
+import { afterSend, normalizeSheet } from "../lib/sheet-draft";
 import { draftText, editDraft, type PromptDraft, renderPrompt } from "./prompt-choices";
 import { addReply, changeReply, draftReplies, isIncomplete, removeReply } from "./passage-replies";
 import { DraftReplies, FOCUS_MS, PassageReplies, type JumpRequest } from "./PassageReply";
@@ -205,6 +205,15 @@ function SendIcon({ size }: { size: number }) {
   );
 }
 
+interface PendingSend {
+  sessionId: string;
+  text: string;
+  behavior?: FollowUpBehavior;
+  attachmentNames: string[];
+  beforeMessages: number;
+  beforeQueue: number;
+}
+
 export function ChatTimeline({
   shared,
   usageAccount,
@@ -248,7 +257,9 @@ export function ChatTimeline({
   );
   const [mainFor, setMainFor] = useState<string | null>(null);
   const useMain = mainFolderAvailable && mainFor === session.sessionId;
-  const [submitting, setSubmitting] = useState(false);
+  const [pendingSend, setPendingSend] = useState<PendingSend | null>(null);
+  const activePending = pendingSend?.sessionId === session.sessionId ? pendingSend : null;
+  const submitting = activePending !== null;
   const [cancelling, setCancelling] = useState(false);
   const [permBusyId, setPermBusyId] = useState<string | null>(null);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
@@ -418,8 +429,9 @@ export function ChatTimeline({
 
   const handleScroll = () => scrollCtrl.handleScroll();
 
-  const isRunning =
-    !shared && (session.status === "running" || session.status === "waiting_permission" || submitting);
+  const isActiveRun =
+    !shared && (session.status === "running" || session.status === "waiting_permission");
+  const isRunning = isActiveRun || (!shared && submitting);
 
   const [target, setTarget] = useState<{ message: ChatMessage; revision: number } | null>(null);
   const [rewinding, setRewinding] = useState(false);
@@ -475,6 +487,15 @@ export function ChatTimeline({
     }
   }, [session.sessionId, session.status, session.provider, session.quotaWait, session.error, loading]);
   const shortcutKeys = sendShortcuts(followUps.sendKey);
+  const optimisticClear = submitting && !shared;
+  const showPendingBubble = optimisticClear &&
+    !session.messages.slice(activePending.beforeMessages).some(
+      (m) => m.role === "user" && m.text === activePending.text,
+    ) &&
+    !(session.queue ?? []).slice(activePending.beforeQueue).some(
+      (q) => q.prompt === activePending.text,
+    );
+
   const queue = session.queue ?? [];
   const switching = held !== null && held.provider !== session.provider;
   const provider = held?.provider ?? session.provider;
@@ -577,7 +598,7 @@ export function ChatTimeline({
   const ready = readyToSend(outgoingPrompt, attachments) && !draftReplies(draft).some(isIncomplete);
   const picked = pickedModel(provider, models, choice);
   const hasMessage = outgoingPrompt.trim() !== "" || attachments.length > 0;
-  const writingFollowUp = phone && busy && hasMessage;
+  const writingFollowUp = phone && busy && (hasMessage || submitting);
   const hiddenNames = writingFollowUp
     ? [
       [picked.label, picked.effort && effortLabel(picked.effort, picked.model)].filter(Boolean).join(" "),
@@ -607,11 +628,21 @@ export function ChatTimeline({
   const handleSubmit = async (behavior: FollowUpBehavior = followUps.behavior) => {
     if (rewinding || session.archivedAt || !ready || submitting || shared?.readOnly || shared?.busy) return;
     const sending = attachments;
-    setSubmitting(true);
+    const text = outgoingPrompt.trim();
+    const nextPending: PendingSend = {
+      sessionId: session.sessionId,
+      text,
+      ...(busy ? { behavior } : {}),
+      attachmentNames: sending.map((item) => item.name),
+      beforeMessages: session.messages.length,
+      beforeQueue: session.queue?.length ?? 0,
+    };
+    setPendingSend(nextPending);
+    setSendScrollSeq((n) => n + 1);
     try {
       const turn = asFollowUp(
         {
-          prompt: outgoingPrompt.trim(),
+          prompt: text,
           firstFolder: session.newWorktreeOnSend
             ? { workspaceId: session.workspaceId, target: useMain ? "main" : "worktree" }
             : undefined,
@@ -649,7 +680,7 @@ export function ChatTimeline({
         setSendScrollSeq((n) => n + 1);
       }
     } finally {
-      setSubmitting(false);
+      setPendingSend((prev) => (prev === nextPending ? null : prev));
     }
   };
 
@@ -796,7 +827,7 @@ export function ChatTimeline({
             <div className="ws-pane-empty">{sendError || "No messages in this archived chat."}</div>
           ) : shared && session.messages.length === 0 ? (
             <div className="ws-pane-empty">{shared.empty}</div>
-          ) : session.messages.length === 0 ? (
+          ) : session.messages.length === 0 && !showPendingBubble ? (
             <div className="ws-pane-empty">
               <h2>Start chatting with {providerLabel}</h2>
               {session.newWorktreeOnSend && !useMain ? (
@@ -855,6 +886,25 @@ export function ChatTimeline({
                 )}
               </Fragment>
             ))
+          )}
+
+          {showPendingBubble && (
+            <div className="ws-pending-send" role="status" aria-live="polite">
+              <article className="ws-msg ws-msg-user ws-msg-pending">
+                {activePending.attachmentNames.length > 0 && (
+                  <div className="ws-pending-attachments">
+                    {activePending.attachmentNames.map((name, i) => (
+                      <span key={`${name}-${i}`} className="ws-pending-attachment">{name}</span>
+                    ))}
+                  </div>
+                )}
+                {activePending.text && <div className="ws-user-text">{activePending.text}</div>}
+              </article>
+              <div className="ws-sending-meta">
+                <span className="ws-spinner" aria-hidden="true" />
+                <span>{activePending.behavior === "queue" ? "Queueing…" : "Sending…"}</span>
+              </div>
+            </div>
           )}
 
           {shared?.end}
@@ -1042,7 +1092,7 @@ export function ChatTimeline({
         {!shared?.readOnly && <div className={`ws-composer-box${mode === "full" ? " full-access" : ""}`}>
           <ComposerAttachments
             key={`attachments:${session.sessionId}`}
-            items={attachments}
+            items={optimisticClear ? [] : attachments}
             originalImage={(id) => attachmentDrafts.originalImage(session.sessionId, id)}
             open={listOpen}
             onOpenChange={(open) => setListOpenFor(open ? session.sessionId : null)}
@@ -1057,7 +1107,7 @@ export function ChatTimeline({
           )}
           <DraftReplies
             key={`replies:${session.sessionId}`}
-            replies={currentReplies}
+            replies={optimisticClear ? [] : currentReplies}
             disabled={submitting || !!shared?.busy}
             focusedId={focusedReplyId}
             resolvedIds={resolvedReplyIds}
@@ -1069,12 +1119,12 @@ export function ChatTimeline({
             key={`prompt:${session.sessionId}`}
             sessionId={session.sessionId}
             suggests={!shared}
-            readOnly={shared?.busy}
+            readOnly={submitting || !!shared?.busy}
             suggestionTarget={isDraft ? { workspaceId: session.projectId ?? null } : session.sessionId}
             wsConnected={wsConnected}
             provider={provider}
             textareaRef={textareaRef}
-            draft={draft}
+            draft={optimisticClear ? afterSend(draft) : draft}
             onChange={onDraftChange}
             onFiles={addFiles}
             sendKey={followUps.sendKey}
@@ -1119,7 +1169,7 @@ export function ChatTimeline({
             )}
             <div className="ws-composer-actions">
               {!phone && stopResume}
-              {isRunning && (
+              {isActiveRun && (
                 <button
                   type="button"
                   className={phone ? "phone-disc stop" : "ws-btn danger"}
@@ -1132,33 +1182,54 @@ export function ChatTimeline({
               )}
               {busy ? (
                 // The default is last, where Send is, and the only one highlighted.
-                (!phone || hasMessage) && [otherBehavior(followUps.behavior), followUps.behavior].map((behavior) => (
-                  <button
-                    key={behavior}
-                    type="button"
-                    className={`${phone ? "phone-follow-up" : "ws-btn"}${behavior === followUps.behavior ? " primary" : ""}`}
-                    disabled={submitting || !ready}
-                    onClick={() => void handleSubmit(behavior)}
-                  >
-                    {phone ? (
-                      <span>{behavior === followUps.behavior && <SendIcon size={15} />}{BEHAVIOR_LABELS[behavior]}</span>
-                    ) : <>
-                      {BEHAVIOR_LABELS[behavior]}{" "}
-                      <kbd>
-                        {behavior === followUps.behavior ? shortcutKeys.default : shortcutKeys.opposite}
-                      </kbd>
-                    </>}
-                  </button>
-                ))
-              ) : isRunning ? null : (
+                (!phone || hasMessage || submitting) && [otherBehavior(followUps.behavior), followUps.behavior].map((behavior) => {
+                  const active = submitting && activePending?.behavior === behavior;
+                  const busyLabel = behavior === "queue" ? "Queueing…" : "Sending…";
+                  return (
+                    <button
+                      key={behavior}
+                      type="button"
+                      className={`${phone ? "phone-follow-up" : "ws-btn"}${behavior === followUps.behavior ? " primary" : ""}${active ? " sending" : ""}`}
+                      disabled={submitting || !ready}
+                      onClick={() => void handleSubmit(behavior)}
+                    >
+                      {phone ? (
+                        <span>
+                          {active
+                            ? <span className="ws-btn-spinner" aria-hidden="true" />
+                            : behavior === followUps.behavior && <SendIcon size={15} />}
+                          {active ? busyLabel : BEHAVIOR_LABELS[behavior]}
+                        </span>
+                      ) : active ? (
+                        <>
+                          <span className="ws-btn-spinner" aria-hidden="true" />
+                          {busyLabel}
+                        </>
+                      ) : <>
+                        {BEHAVIOR_LABELS[behavior]}{" "}
+                        <kbd>
+                          {behavior === followUps.behavior ? shortcutKeys.default : shortcutKeys.opposite}
+                        </kbd>
+                      </>}
+                    </button>
+                  );
+                })
+              ) : isActiveRun ? null : (
                 <button
                   type="button"
-                  className={phone ? "phone-disc send" : "ws-btn primary"}
-                  aria-label={phone ? "Send" : undefined}
-                  disabled={rewinding || !ready || shared?.busy}
+                  className={phone ? `phone-disc send${submitting ? " sending" : ""}` : `ws-btn primary${submitting ? " sending" : ""}`}
+                  aria-label={phone ? (submitting ? "Sending…" : "Send") : undefined}
+                  disabled={submitting || rewinding || !ready || shared?.busy}
                   onClick={() => void handleSubmit()}
                 >
-                  {phone ? <span><SendIcon size={18} /></span> : <>Send <kbd>{shortcutKeys.default}</kbd></>}
+                  {phone ? (
+                    <span>{submitting ? <span className="ws-btn-spinner" aria-hidden="true" /> : <SendIcon size={18} />}</span>
+                  ) : submitting ? (
+                    <>
+                      <span className="ws-btn-spinner" aria-hidden="true" />
+                      Sending…
+                    </>
+                  ) : <>Send <kbd>{shortcutKeys.default}</kbd></>}
                 </button>
               )}
             </div>

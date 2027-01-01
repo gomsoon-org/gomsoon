@@ -32,7 +32,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function render(draft: string, overrides: Partial<ChatSessionState> = {}, phone = true) {
+function render(
+  draft: string,
+  overrides: Partial<ChatSessionState> = {},
+  phone = true,
+  onSendTurn: () => Promise<void> = async () => undefined,
+) {
   const session = ChatSessionStateSchema.parse({
     sessionId: "s1", workspaceId: "w1", provider: "claude", title: "Chat", cwd: "/repo", status: "running",
     contextUsage: {
@@ -46,7 +51,7 @@ function render(draft: string, overrides: Partial<ChatSessionState> = {}, phone 
   act(() => root.render(
     <ChatTimeline session={session} phone={phone} onHiddenNames={onHiddenNames} worktreeBase="origin/main"
       mainFolderAvailable catalogs={[]} draft={draft} onDraftChange={() => undefined} loading={false} sendError={null}
-      onSendTurn={async () => undefined} onFollowUp={async () => true} onChangeSettings={async () => undefined}
+      onSendTurn={onSendTurn} onFollowUp={async () => true} onChangeSettings={async () => undefined}
       onCancelTurn={async () => undefined} onRespondPermission={async () => undefined}
       onRetryAccount={async () => null} onRewind={async () => undefined} onLoadOlder={async () => undefined} />,
   ));
@@ -130,4 +135,56 @@ it.each([true, false])("opens the failed Codex turn's rewind confirmation (phone
   expect(rewind).not.toBeNull();
   act(() => rewind!.click());
   expect(host.querySelector("dialog[open]")?.textContent).toContain("Original request");
+});
+
+it.each([true, false])("shows a pending bubble and button spinner while sending, hides duplicates, and restores on failure (phone=%s)", async phone => {
+  let rejectSend!: (error: Error) => void;
+  const onSendTurn = () => new Promise<void>((_, reject) => { rejectSend = reject; });
+  render("Ship it", { status: "idle" }, phone, onSendTurn);
+
+  const sendBtn = host.querySelector<HTMLButtonElement>(phone ? ".phone-disc.send" : ".ws-composer-actions .ws-btn.primary")!;
+  await act(async () => { sendBtn.click(); });
+
+  const pending = host.querySelector(".ws-pending-send");
+  expect(pending?.textContent).toContain("Ship it");
+  expect(pending?.textContent).toContain("Sending…");
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
+  expect(host.querySelector(".ws-composer-actions .ws-btn-spinner")).not.toBeNull();
+  expect(actions()).not.toContain("Stop");
+  expect(actions()).not.toContain("■ Stop");
+
+  // If the server pushes the real user message before the HTTP response settles, do not duplicate it.
+  render("Ship it", {
+    status: "running",
+    messages: [
+      { id: "u1", role: "user", text: "Hello", timestamp: "2026-12-28T14:14:00.000Z", streaming: false, toolCalls: [] },
+      { id: "u2", role: "user", text: "Ship it", timestamp: "2026-12-28T14:15:00.000Z", streaming: false, toolCalls: [] },
+    ],
+  }, phone, onSendTurn);
+  expect(host.querySelector(".ws-pending-send")).toBeNull();
+
+  // Failure clears the pending state and restores the draft in the composer.
+  render("Ship it", { status: "idle" }, phone, onSendTurn);
+  await act(async () => { rejectSend(new Error("network")); });
+  expect(host.querySelector(".ws-pending-send")).toBeNull();
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Ship it");
+});
+
+it.each([true, false])("shows queueing feedback on the clicked follow-up button while busy (phone=%s)", async phone => {
+  let resolveSend!: () => void;
+  const onSendTurn = () => new Promise<void>((resolve) => { resolveSend = resolve; });
+  render("Next step", { status: "running" }, phone, onSendTurn);
+
+  const queueBtn = [...host.querySelectorAll<HTMLButtonElement>(".ws-composer-actions button")]
+    .find((btn) => btn.textContent?.includes("Queue"))!;
+  await act(async () => { queueBtn.click(); });
+
+  const pending = host.querySelector(".ws-pending-send");
+  expect(pending?.textContent).toContain("Next step");
+  expect(pending?.textContent).toContain("Queueing…");
+  expect(host.querySelector(".ws-composer-actions button.sending .ws-btn-spinner")).not.toBeNull();
+  expect(host.querySelector(".ws-composer-actions button.sending")?.textContent).toContain("Queueing…");
+
+  await act(async () => { resolveSend(); });
+  expect(host.querySelector(".ws-pending-send")).toBeNull();
 });

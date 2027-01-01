@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect, vi } from "vitest";
 import { ChatRuntimeManager } from "./chat/chat-runtime.js";
+import { headAt } from "./chat/fork.js";
 import { startDaemon } from "./index.js";
 import { registeredFixture } from "./chat/registered-fixture.js";
 import { runGit } from "./git/run-git.js";
@@ -96,3 +97,40 @@ it("forks an earlier reply while the source runs, then forks the dirty worktree 
     await rm(root, { recursive: true, force: true });
   }
 }, 20000);
+
+it("resolves headAt across unborn, loose, packed, detached, and worktree repositories", async () => {
+  const root = await mkdtemp(join(tmpdir(), "head-at-"));
+  const repo = join(root, "repo");
+  const wt = join(root, "wt");
+  await mkdir(repo);
+  const git = async (cwd: string, ...args: string[]) => {
+    const result = await runGit(cwd, [
+      "-c", "user.name=Test",
+      "-c", "user.email=test@example.org",
+      ...args,
+    ]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    return result.stdout.trim();
+  };
+  try {
+    await git(repo, "init", "-q");
+    expect(await headAt(repo)).toBeUndefined();
+
+    await writeFile(join(repo, "a.txt"), "one");
+    await git(repo, "add", "a.txt");
+    await git(repo, "commit", "-m", "test: initial commit");
+    const firstSha = await git(repo, "rev-parse", "HEAD");
+    expect(await headAt(repo)).toBe(firstSha);
+
+    await git(repo, "pack-refs", "--all", "--prune");
+    expect(await headAt(repo)).toBe(firstSha);
+
+    await git(repo, "worktree", "add", "-q", "-b", "feature", wt);
+    expect(await headAt(wt)).toBe(firstSha);
+
+    await git(wt, "checkout", "-q", "--detach", firstSha);
+    expect(await headAt(wt)).toBe(firstSha);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
