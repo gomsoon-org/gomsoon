@@ -21,6 +21,8 @@ interface TimelineMessageProps {
   sourceId?: string;
   sessionId: string;
   cwd: string;
+  /** The person who wrote the message or asked for the reply, in a shared chat. */
+  author?: string;
   /** The chat's provider, for a message that does not name its own. */
   provider: ChatSessionProvider;
   reply: ReturnType<ReturnType<typeof conversation>["replies"]["get"]>;
@@ -54,7 +56,7 @@ function sameProps(before: TimelineMessageProps, after: TimelineMessageProps): b
 
 /** One message. While a reply streams, the messages before it are not drawn again. */
 export const TimelineMessage = memo(function TimelineMessage({
-  msg, sourceId, sessionId, cwd, provider, reply, unanswered, movedFrom, movedTo, isStreaming, isPaused, pausedAt, activityDisplay, onRewind, onFork, onEdit, notices,
+  msg, sourceId, sessionId, cwd, author, provider, reply, unanswered, movedFrom, movedTo, isStreaming, isPaused, pausedAt, activityDisplay, onRewind, onFork, onEdit, notices,
 }: TimelineMessageProps) {
   const waits = unanswered.split(",");
   const work = workLabel(msg.toolCalls, reply?.notes.length ?? 0);
@@ -108,14 +110,16 @@ export const TimelineMessage = memo(function TimelineMessage({
         data-message-id={msg.id}
         className={`ws-msg ${msg.role === "user" ? "ws-msg-user" : "ws-msg-assistant"}`}
       >
-        {msg.role !== "user" && (
+        {(msg.role !== "user" || author) && (
           <div className="ws-msg-head">
             <strong className={`ws-msg-author ${msg.role}`}>
-              {providerName(msg.provider ?? provider)}
+              {[msg.role !== "user" && providerName(msg.provider ?? provider), author].filter(Boolean).join(" · ")}
             </strong>
-            <span className="gm-mono">
-              {formatMessageTimestamp(msg.timestamp)}
-            </span>
+            {msg.role !== "user" && (
+              <span className="gm-mono">
+                {formatMessageTimestamp(msg.timestamp)}
+              </span>
+            )}
           </div>
         )}
 

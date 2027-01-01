@@ -6,7 +6,8 @@ import { ChatSessionStateSchema, type ChatSessionState } from "@gomsoon/protocol
 import { ChatTimeline } from "./ChatTimeline";
 
 const drawn = vi.hoisted(() => [] as string[]);
-vi.mock("./MarkdownContent", () => ({
+vi.mock("./MarkdownContent", async (original) => ({
+  ...(await original<typeof import("./MarkdownContent")>()),
   MarkdownContent: ({ text }: { text: string }) => { drawn.push(text); return <p>{text}</p>; },
 }));
 

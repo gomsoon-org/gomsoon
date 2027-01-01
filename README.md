@@ -157,7 +157,7 @@ For other agents, open **Settings → Providers & Accounts → Catalog** on the 
 
 ### Reply to part of an answer
 
-In a private chat, select text in an agent's reply with the mouse, or touch and hold it on a phone. Choose **Reply** in the bar that appears and write your answer under the passage. **Add to draft** puts the passage and your answer above the message box. Repeat this for other passages, then send everything as one message.
+In a private or shared chat, select text in an agent's reply with the mouse, or touch and hold it on a phone. Choose **Reply** in the bar that appears and write your answer under the passage. **Add to draft** puts the passage and your answer above the message box. Repeat this for other passages, then send everything as one message.
 
 Before sending, use **Edit** to change the passage or your answer and **X** to remove both. **Cancel** closes the editor and leaves the draft as it was.
 

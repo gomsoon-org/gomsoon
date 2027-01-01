@@ -6,6 +6,7 @@ import { DraftReplies, PassageReplies } from "./PassageReply";
 import { newRequestId } from "../failed-sends";
 import { ContextMeter, ContextRing } from "./ContextMeter";
 import { PromptInput } from "./PromptInput";
+import { LocalLinksContext } from "./MarkdownContent";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ForkConfirm, type OnForked } from "./ForkConfirm";
 import { ForkDivider } from "./ForkDivider";
@@ -61,7 +62,25 @@ import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWait
 import { revealMessage, transcripts } from "./transcript-find";
 import { createBottomScrollController, isAtBottom, type BottomScrollController } from "./scroll-on-send";
 
+/** What a shared project adds to a chat. Its text comes from other people, and its files are on the host's Mac. */
+export interface SharedChat {
+  author: (messageId: string) => string | undefined;
+  /** What a message has below it, such as how its task ended. */
+  after: (messageId: string) => React.ReactNode;
+  /** Below the last message. */
+  end: React.ReactNode;
+  empty: string;
+  /** Above the message box, or in its place while the chat is read-only. */
+  notice: React.ReactNode;
+  readOnly: boolean;
+  /** A sent message has yet to show up. */
+  waiting: boolean;
+  onPick: (provider: ChatSessionProvider, change: UpdateChatSettingsRequest) => void;
+}
+
 export interface ChatTimelineProps {
+  /** Turns off what works only on the user's own computer: local files, skills, plugins and uploads. */
+  shared?: SharedChat;
   usageAccount?: (provider: ChatSessionState["provider"]) => string | null | undefined;
   session: ChatSessionState;
   isDraft?: boolean;
@@ -183,6 +202,7 @@ function SendIcon({ size }: { size: number }) {
 }
 
 export function ChatTimeline({
+  shared,
   usageAccount,
   session,
   isDraft = false,
@@ -435,11 +455,11 @@ export function ChatTimeline({
   const switching = held !== null && held.provider !== session.provider;
   const provider = held?.provider ?? session.provider;
   const catalog = catalogs.find((c) => c.provider === provider);
-  const support = catalog?.attachmentSupport ?? (provider.startsWith("acp-") ? "none" : "files");
+  const support = shared ? "none" : catalog?.attachmentSupport ?? (provider.startsWith("acp-") ? "none" : "files");
   const addFiles = (files: File[]) => {
     if (support === "none" || (support === "images" && files.some(file => !file.type.startsWith("image/")))) {
       attachmentDrafts.setNotice(session.sessionId, support === "none"
-        ? "This agent does not accept attachments." : "This agent only accepts images.");
+        ? shared ? "Shared chats do not accept attachments yet." : "This agent does not accept attachments." : "This agent only accepts images.");
       return;
     }
     attachmentDrafts.add(session.sessionId, files, isDraft ? { deferUpload: true } : undefined);
@@ -457,6 +477,7 @@ export function ChatTimeline({
     mode: chosen.mode ?? saved.mode ?? "auto",
     // An imported chat, or a Codex thread, has a model of its own even when the app was not told it.
     keepsOwnModel:
+      !shared &&
       !switching &&
       (Boolean(session.importedAt) || (session.provider === "codex" && session.messages.length > 0)),
   };
@@ -497,6 +518,7 @@ export function ChatTimeline({
   };
 
   const pick = (next: ChatSessionProvider, change: UpdateChatSettingsRequest) => {
+    if (shared) return shared.onPick(next, change);
     if (next === session.provider) {
       if (isRunning || waitingForQuota) {
         setHeld({ ...(held?.provider === next ? held : {}), provider: next, seen, ...change });
@@ -559,7 +581,7 @@ export function ChatTimeline({
     <button type="button" className="gm-ghost-btn" onClick={onCancelTurn}>Stop resume</button>
   );
   const handleSubmit = async (behavior: FollowUpBehavior = followUps.behavior) => {
-    if (rewinding || session.archivedAt || !ready || submitting) return;
+    if (rewinding || session.archivedAt || !ready || submitting || shared?.readOnly || shared?.waiting) return;
     const sending = attachments;
     setSubmitting(true);
     try {
@@ -636,7 +658,7 @@ export function ChatTimeline({
   };
 
   const providerLabel = providerName(provider);
-  const moves = useMemo(() => providerSwitches(session.messages), [session.messages]);
+  const moves = useMemo(() => providerSwitches(shared ? [] : session.messages), [!shared, session.messages]);
   const quotaWait = session.quotaWait ?? null;
   const latestSwitch = session.accountSwitches?.at(-1);
   const switchesByMessage = useMemo(
@@ -695,6 +717,7 @@ export function ChatTimeline({
     : -1;
 
   return (
+    <LocalLinksContext.Provider value={!shared}>
     <div
       ref={surfaceRef}
       className={`ws-chat-surface${dropping ? " att-drop" : ""}`}
@@ -721,11 +744,13 @@ export function ChatTimeline({
         onScroll={handleScroll}
         aria-label="Conversation timeline"
       >
-        <SheetContext.Provider value={session.archivedAt || loading || rewinding || submitting ? null :
+        <SheetContext.Provider value={shared || session.archivedAt || loading || rewinding || submitting ? null :
           { sessionId: session.sessionId, draft, onDraftChange }}>
         <div className="ws-timeline">
           {session.hasOlderMessages ? (
             <OlderMessages front={front} paused={loading} onLoad={loadOlder} />
+          ) : shared ? (
+            session.transcriptTruncated && <div className="ws-older">Earlier messages are unavailable.</div>
           ) : session.importedAt || session.transcriptTruncated ? (
             <div className="gm-banner info" role="note">
               <span>
@@ -745,6 +770,8 @@ export function ChatTimeline({
             </div>
           ) : session.archivedAt && session.messages.length === 0 ? (
             <div className="ws-pane-empty">{sendError || "No messages in this archived chat."}</div>
+          ) : shared && session.messages.length === 0 ? (
+            <div className="ws-pane-empty">{shared.empty}</div>
           ) : session.messages.length === 0 ? (
             <div className="ws-pane-empty">
               <h2>Start chatting with {providerLabel}</h2>
@@ -767,6 +794,7 @@ export function ChatTimeline({
                   msg={msg}
                   sessionId={session.sessionId}
                   cwd={session.cwd}
+                  author={shared?.author(msg.id)}
                   provider={session.provider}
                   reply={replies.get(msg.id)}
                   unanswered={unansweredIn(replies.get(msg.id))}
@@ -783,6 +811,7 @@ export function ChatTimeline({
                   onEdit={index === lastIndex && !isRunning && canEditLast ? editLast : undefined}
                   notices={switchesByMessage.get(msg.id)}
                 />
+                {shared?.after(msg.id)}
                 {/* Not tied to `canFork`: a reload during a long fork must not drop it. */}
                 {onForked && forking === msg.id && !msg.sourceId && !session.archivedAt && (
                   <ForkConfirm
@@ -804,6 +833,7 @@ export function ChatTimeline({
             ))
           )}
 
+          {shared?.end}
           {!session.archivedAt && quotaWait && (
             <QuotaWaitCard
               key={quotaWait.waitToken}
@@ -813,7 +843,7 @@ export function ChatTimeline({
             />
           )}
 
-          {!session.archivedAt && <PluginCards agentId={session.sessionId} onGrow={followCards} />}
+          {!session.archivedAt && !shared && <PluginCards agentId={session.sessionId} onGrow={followCards} />}
 
           {session.error && (
             <div className="gm-banner error" role="alert">
@@ -836,7 +866,7 @@ export function ChatTimeline({
       <PassageReplies
         key={`passage:${session.sessionId}`}
         scroll={scrollRef}
-        enabled={!session.archivedAt && !loading && !rewinding}
+        enabled={!session.archivedAt && !loading && !rewinding && !shared?.readOnly}
         busy={submitting}
         writing={replying}
         onAdd={(reply) => {
@@ -913,6 +943,7 @@ export function ChatTimeline({
           </div>
         )}
 
+        {shared?.notice}
         {heldText && (
           <div className="ws-switch">
             <ProviderMark provider={provider} />
@@ -976,7 +1007,7 @@ export function ChatTimeline({
         ) : !switching && session.speedNotice && (
           <p role="status" className="ws-composer-banner">{session.speedNotice}</p>
         )}
-        <div className={`ws-composer-box${mode === "full" ? " full-access" : ""}`}>
+        {!shared?.readOnly && <div className={`ws-composer-box${mode === "full" ? " full-access" : ""}`}>
           <ComposerAttachments
             key={`attachments:${session.sessionId}`}
             items={attachments}
@@ -1002,6 +1033,8 @@ export function ChatTimeline({
           <PromptInput
             key={`prompt:${session.sessionId}`}
             sessionId={session.sessionId}
+            suggests={!shared}
+            readOnly={shared?.waiting}
             suggestionTarget={isDraft ? { workspaceId: session.projectId ?? null } : session.sessionId}
             wsConnected={wsConnected}
             provider={provider}
@@ -1019,7 +1052,7 @@ export function ChatTimeline({
             }
             shortcutHint={`${shortcutKeys.default} to send, ${shortcutKeys.newline} for newline`}
           />
-          {phone && <PluginControls agentId={session.sessionId} />}
+          {phone && !shared && <PluginControls agentId={session.sessionId} />}
           <div className={`ws-composer-bar${busy ? " busy" : ""}`}>
             <div className="ws-composer-pills">
               {support !== "none" && <AttachButton
@@ -1028,20 +1061,21 @@ export function ChatTimeline({
                 onNotice={(message) => attachmentDrafts.setNotice(session.sessionId, message)}
               />}
               <ChatSettings
+                shared={!!shared}
                 usageAccount={usageAccount}
                 provider={provider}
                 catalogs={catalogs}
                 choice={{ ...choice, mode }}
-                leavesRoom={!held && session.messages.length > 0}
+                leavesRoom={!shared && !held && session.messages.length > 0}
                 // A reply waiting for quota resumes with the permission it started with.
-                modeDisabled={waitingForQuota && !switching}
+                modeDisabled={(waitingForQuota && !switching) || (!!shared && (submitting || shared.waiting))}
                 onPick={pick}
                 onPickMode={(next) => {
                   if (switching) setHeld({ ...held, mode: next, modePicked: true });
                   else pick(session.provider, { mode: next });
                 }}
               />
-              {!phone && <PluginControls agentId={session.sessionId} />}
+              {!phone && !shared && <PluginControls agentId={session.sessionId} />}
             </div>
 
             {phone && showContext && (
@@ -1086,7 +1120,7 @@ export function ChatTimeline({
                   type="button"
                   className={phone ? "phone-disc send" : "ws-btn primary"}
                   aria-label={phone ? "Send" : undefined}
-                  disabled={rewinding || !ready}
+                  disabled={rewinding || !ready || shared?.waiting}
                   onClick={() => void handleSubmit()}
                 >
                   {phone ? <span><SendIcon size={18} /></span> : <>Send <kbd>{shortcutKeys.default}</kbd></>}
@@ -1094,8 +1128,9 @@ export function ChatTimeline({
               )}
             </div>
           </div>
-        </div>
+        </div>}
       </div>}
     </div>
+    </LocalLinksContext.Provider>
   );
 }

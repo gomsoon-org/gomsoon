@@ -1,7 +1,10 @@
 import { ReplyFile, useReplySource } from "./ReplyFiles";
 import { WebLink } from "./LinkMenu";
-import { memo, useState } from "react";
+import { createContext, memo, useContext, useState } from "react";
 import { parseCodeSpanTokens, parseInlineTokens, parseMarkdownBlocks, type InlineToken } from "../lib/markdown";
+
+/** False around text from other people, whose paths are not files on this computer. */
+export const LocalLinksContext = createContext(true);
 
 function renderLinkToken(
   tok: Extract<InlineToken, { kind: "local" | "link" }>,
@@ -131,7 +134,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
 
 export const MarkdownContent = memo(function MarkdownContent({
   text,
-  localLinks = true,
+  localLinks: wanted = true,
   cwd,
 }: {
   text: string;
@@ -139,6 +142,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   cwd?: string;
 }) {
   const blocks = parseMarkdownBlocks(text);
+  const localLinks = useContext(LocalLinksContext) && wanted;
   if (blocks.length === 0) return null;
 
   return (
