@@ -136,6 +136,7 @@ import {
   type NativeSessionProvider,
   type NativeSessionsListResponse,
   type NotificationPreferences,
+  type PhoneNotificationPreferences,
   type OAuthLoginMode,
   type PairedDevice,
   type RemoteSessionCursor,
@@ -1828,7 +1829,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     body: unknown,
   ): Promise<{ status: number; body: unknown }> => {
     const invalid = { status: 400, body: { error: "bad_request", message: "Invalid request" } };
-    const answer = (preferences: NotificationPreferences) => ({
+    const answer = (preferences: PhoneNotificationPreferences) => ({
       status: 200,
       body: { preferences },
     });

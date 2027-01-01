@@ -47,6 +47,7 @@ const PLUGIN_MESSAGES: NotificationRow = {
 
 export function NotificationRows({
   main,
+  afterMain,
   preferences,
   disabled,
   mainDisabled = disabled,
@@ -57,6 +58,8 @@ export function NotificationRows({
 }: {
   /** The switch over all others. */
   main: NotificationRow;
+  /** Optional device-specific row directly below the main switch. */
+  afterMain?: ReactNode;
   preferences: NotificationPreferences | null;
   disabled: boolean;
   mainDisabled?: boolean;
@@ -85,6 +88,7 @@ export function NotificationRows({
   return (
     <>
       {row(main)}
+      {afterMain}
       <h2 className="gm-section-label">Tell me when an agent is</h2>
       {EVENTS.map(row)}
       <h2 className="gm-section-label">From agents</h2>

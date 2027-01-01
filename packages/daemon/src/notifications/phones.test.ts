@@ -79,9 +79,30 @@ describe("phones that get notifications", () => {
       permission: true,
       agentMessages: true,
       pluginMessages: true,
+      onlyWhenAway: true,
     });
     expect(await phones.send(failed)).toMatchObject({ sent: false });
     expect(requests).toEqual([]);
+  });
+
+  it("respects onlyWhenAway per phone while at the Mac, and still sends tests", async () => {
+    const { phones, requests } = await setup();
+    await phones.register("dev-a", phoneA);
+    await phones.register("dev-b", phoneB);
+    await phones.setPreferences("dev-b", { onlyWhenAway: false });
+
+    expect(phones.wants("failed", { atMac: true })).toBe(true);
+    expect(await phones.send(failed, { atMac: true })).toEqual({ sent: true });
+    expect(requests.map((r) => r.token)).toEqual([phoneB.token]);
+
+    await phones.setPreferences("dev-b", { onlyWhenAway: true });
+    expect(phones.wants("failed", { atMac: true })).toBe(false);
+    expect(await phones.send(failed, { atMac: true })).toMatchObject({ sent: false });
+    expect(requests).toHaveLength(1);
+
+    // Send test always reaches the requested phone even when onlyWhenAway is on.
+    expect(await phones.sendTest("dev-a")).toEqual({ sent: true });
+    expect(requests.map((r) => r.token)).toEqual([phoneB.token, phoneA.token]);
   });
 
   it("sends a notification only the phone can read", async () => {

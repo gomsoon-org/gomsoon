@@ -5,14 +5,15 @@
  * has been left. A chat another agent started is only reported when it has waited for permission
  * long enough that no agent seems to be going to answer.
  *
- * Phones are told later than the Mac while the user is at it, and only of what they have not opened
- * by then. What was opened or answered is taken back from the phones that already show it.
+ * Phones skip notifications while the user is at the Mac when their `onlyWhenAway` preference is
+ * enabled (the default), and receive them immediately otherwise. What was opened or answered is
+ * taken back from the phones that already show it.
  */
 import { randomUUID } from "node:crypto";
 import type { Schedule, ScheduleRun } from "@gomsoon/protocol";
 import { clip, oneLine } from "../agent-tools/notifications.js";
 import type { ChatRuntimeEvent } from "../chat/chat-runtime.js";
-import { isSeen, shownFrom, type Phones, type Seen } from "./phones.js";
+import { type Phones, type Seen } from "./phones.js";
 import type { Notification, NotificationChannel, NotificationDelivery } from "./types.js";
 
 const MAX_TITLE_CHARS = 120;
@@ -24,8 +25,6 @@ const MAX_PREVIEW_CHARS = 220;
 const PERMISSION_WAIT_MS = 60_000;
 /** A chat's agent may write one message in this long. */
 const AGENT_MESSAGE_GAP_MS = 60_000;
-/** How long someone at the Mac has to open a notification before their phones ring. */
-const PHONE_WAIT_MS = 60_000;
 
 export type AgentMessageResult =
   | { status: "sent" }
@@ -94,8 +93,6 @@ export class NotificationCenter {
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   /** Permission requests the user has been told about, and their chats. */
   private readonly reported = new Map<string, string>();
-  /** Notifications the phones have not been told of yet. */
-  private readonly beforePhones = new Map<string, Notification>();
   /** Chats with an open request that arrived while they were on screen. */
   private readonly unseen = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -113,28 +110,17 @@ export class NotificationCenter {
     this.presence.delete(client);
   }
 
-  /** The user has left the Mac, so the phones are told now of what is still unopened. */
-  userLeft(): void {
-    const { phones } = this.options;
-    for (const notification of this.beforePhones.values()) {
-      void phones?.send(notification).then((delivery) => this.logged(delivery));
-    }
-    this.beforePhones.clear();
-  }
+  /** Kept for desktop-bridge compatibility; alerts emitted while at the Mac are not replayed. */
+  userLeft(): void {}
 
   close(): void {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.unseen.clear();
-    // Quitting the Mac app takes away what it shows, and nobody would tell the phones later.
-    this.userLeft();
   }
 
   /** The user has seen these, so no phone needs to say them any more. */
   private settle(seen: Seen, seenOn?: string): void {
-    for (const [id, item] of this.beforePhones) {
-      if (isSeen(shownFrom(item), seen)) this.beforePhones.delete(id);
-    }
     void this.options.phones?.settle(seen, seenOn);
   }
 
@@ -332,6 +318,10 @@ export class NotificationCenter {
     return this.deliver({ kind: "test", title: "Gomsoon", body: "Notifications work on this Mac." });
   }
 
+  private atMac(): boolean {
+    return this.options.userIsHere?.() ?? false;
+  }
+
   /** There is a way to reach the user, and the user has switched this kind off on all of them. */
   private turnedOff(kind: Notification["kind"]): boolean {
     const { channels, phones } = this.options;
@@ -340,38 +330,28 @@ export class NotificationCenter {
   }
 
   /** A test is about the place it was asked for from. */
-  private phonesWant(kind: Notification["kind"]): boolean {
-    return kind !== "test" && (this.options.phones?.wants(kind) ?? false);
+  private phonesWant(kind: Notification["kind"], atMac = this.atMac()): boolean {
+    return kind !== "test" && (this.options.phones?.wants(kind, { atMac }) ?? false);
   }
 
   /** Sent when it was shown on the Mac or a phone's push service took it. */
   private async deliver(content: Omit<Notification, "id">): Promise<NotificationDelivery> {
+    const atMac = this.atMac();
     if (this.turnedOff(content.kind)) {
       return { sent: false, reason: "Notifications are turned off" };
     }
     const notification = { ...content, id: randomUUID() };
-    const { id } = notification;
     const { phones } = this.options;
-    if (phones && this.phonesWant(notification.kind)) {
-      this.beforePhones.set(id, notification);
-    }
+    const sendToPhones = Boolean(phones && this.phonesWant(notification.kind, atMac));
     const onMac = await this.showOnMac(notification);
-    // Nothing for the phones, or it was seen in the meantime.
-    if (!phones || !this.beforePhones.has(id)) return this.logged(onMac);
-    if (onMac.sent && this.options.userIsHere?.()) {
-      this.later(() => {
-        if (this.beforePhones.delete(id)) void phones.send(notification).then((r) => this.logged(r));
-      }, PHONE_WAIT_MS);
-      return onMac;
-    }
-    this.beforePhones.delete(id);
+    if (!sendToPhones || !phones) return this.logged(onMac);
     if (onMac.sent) {
-      void phones.send(notification).then((delivery) => this.logged(delivery));
+      void phones.send(notification, { atMac }).then((delivery) => this.logged(delivery));
       return onMac;
     }
     // Only these wait for the answer.
     const awaited = notification.kind === "agent_message" || notification.kind === "plugin_message";
-    return this.logged(await phones.send(notification, { awaited }));
+    return this.logged(await phones.send(notification, { awaited, atMac }));
   }
 
   private logged(delivery: NotificationDelivery): NotificationDelivery {
