@@ -2759,6 +2759,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     }, (id, revision) => agentTools.archiveChat(id, revision));
   const sidebarArchive = new SidebarArchive(sessionImportService, chatRuntime, agentTools, worktrees, ptyManager, removing, refuseSharedChat);
   sidebarArchive.resume();
+  worktrees.onBranchesChanged(() => { void sidebarArchive.pruneMissingWorktrees(); });
   schedules = createSchedules({
     providerSource: id => providerRegistry.source(id),
     homeDir,

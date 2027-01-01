@@ -720,7 +720,7 @@ export const Sidebar = memo(function Sidebar({
               },
               removeItem(name, home),
             ], openRowMenu === menuKey && onNewChatInProject && groups
-              .filter(group => !group.workspaces.length &&
+              .filter(group => !group.workspaces.length && places.get(group.project.id)?.git &&
                 (group.project.id !== home || places.get(home)?.git?.linked || places.get(home)?.managed))
               .map(({ project }) => {
                 const label = projectLabel(project.id);

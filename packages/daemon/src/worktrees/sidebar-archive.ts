@@ -31,6 +31,7 @@ export class SidebarArchive {
   private readonly chatTurns = new OverlapQueue((a, b) => a === b);
   private readonly folderTurns = new OverlapQueue((a, b) => isWithin(a, b) || isWithin(b, a));
   private cleanups = Promise.resolve();
+  private closed = false;
 
   constructor(
     private folders: SessionImportService,
@@ -46,9 +47,60 @@ export class SidebarArchive {
     for (const folder of this.folders.allWorkspaces()) {
       if (folder.releaseAfter && !folder.archivedAt) this.schedule(folder.id, folder.releaseAfter);
     }
+    void this.pruneMissingWorktrees();
+  }
+
+  /**
+   * Auto-archives managed worktrees whose folder was removed outside Gomsoon once they hold no
+   * active chats or running terminals. Serialized with delayed releases to avoid racing Undo.
+   */
+  pruneMissingWorktrees(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    const candidates = this.folders
+      .allWorkspaces()
+      .filter((w) => !w.archivedAt && Boolean(w.worktree?.commonDir) && !w.releaseAfter);
+    if (candidates.length === 0) return Promise.resolve();
+    const run = this.cleanups.then(async () => {
+      for (const candidate of candidates) {
+        if (this.closed) return;
+        await this.folderTurns.run([candidate.cwd], async () => {
+          if (this.closed) return;
+          const current = this.folders.getWorkspace(candidate.id);
+          if (!current || current.archivedAt || !current.worktree?.commonDir || current.releaseAfter) return;
+          if (this.removing.has(current.cwd)) return;
+          const missing = await lstat(current.cwd).then(
+            () => false,
+            (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+          );
+          if (!missing) return;
+          const live = this.runtime.listSessionSummaries();
+          if (live.some((s) => s.workspaceId === current.id || s.projectId === current.id || isWithin(s.cwd, current.cwd))) {
+            return;
+          }
+          const imported = this.folders.listImportedSessions();
+          if (imported.some((s) => s.workspaceId === current.id || isWithin(s.cwd, current.cwd))) {
+            return;
+          }
+          if (this.terminals.list().some((t) => t.workspaceId === current.id && t.status === "running")) {
+            return;
+          }
+          try {
+            await this.trees.checkProjectRemoval(current);
+          } catch {
+            return;
+          }
+          await this.folders.archiveWorkspace(current.id);
+        });
+      }
+    }).catch((error) => {
+      console.warn("Could not prune missing worktrees", error);
+    });
+    this.cleanups = run;
+    return run;
   }
 
   close() {
+    this.closed = true;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
   }
@@ -358,7 +410,9 @@ export class SidebarArchive {
     const all = this.folders.listWorkspaces();
     const first = all.find(w => w.id === ids[0]);
     if (!first) throw new WorktreeRequestError(409, changed);
-    const members = first.git ? all.filter(w => w.git?.repositoryId === first.git?.repositoryId) : [first];
+    const repoId = (w: WorkspaceRecord) => w.git?.repositoryId ?? w.worktree?.commonDir;
+    const firstRepo = repoId(first);
+    const members = firstRepo ? all.filter(w => repoId(w) === firstRepo) : [first];
     if (members.length !== new Set(ids).size || ids.some(id => !members.some(w => w.id === id))) throw new WorktreeRequestError(409, changed);
     return members;
   }

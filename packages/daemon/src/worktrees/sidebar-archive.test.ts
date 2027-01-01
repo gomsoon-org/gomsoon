@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { SidebarArchive } from "./sidebar-archive.js";
 
@@ -301,4 +304,98 @@ it("rolls back a single archive if saving the release schedule fails", async () 
     expect(result).toMatchObject({ status: 409, body: { message: "Disk full" } });
     expect(h.rows.get("root")!.archivedAt).toBeFalsy();
   } finally { h.service.close(); }
+});
+
+it("auto-archives managed worktrees whose folder is gone and that have no active chats or terminals", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gomsoon-prune-"));
+  const existing = join(dir, "existing");
+  const missingEmpty = join(dir, "missing-empty");
+  const missingActiveChat = join(dir, "missing-active-chat");
+  const missingImported = join(dir, "missing-imported");
+  const missingTerminal = join(dir, "missing-terminal");
+  const missingPlainProject = join(dir, "missing-plain");
+  const missingRemoving = join(dir, "missing-removing");
+  const commonDir = join(dir, "repo", ".git");
+  try {
+    // Only `existing` exists on disk.
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(existing, { recursive: true });
+
+    const workspaces = new Map<string, {
+      id: string; name: string; cwd: string; archivedAt?: string;
+      worktree?: { commonDir: string; base: string; baseCommit: string };
+    }>([
+      ["wt-existing", { id: "wt-existing", name: "existing", cwd: existing, worktree: { commonDir, base: "origin/main", baseCommit: "abc" } }],
+      ["wt-empty", { id: "wt-empty", name: "empty", cwd: missingEmpty, worktree: { commonDir, base: "origin/main", baseCommit: "abc" } }],
+      ["wt-chat", { id: "wt-chat", name: "chat", cwd: missingActiveChat, worktree: { commonDir, base: "origin/main", baseCommit: "abc" } }],
+      ["wt-imported", { id: "wt-imported", name: "imported", cwd: missingImported, worktree: { commonDir, base: "origin/main", baseCommit: "abc" } }],
+      ["wt-term", { id: "wt-term", name: "term", cwd: missingTerminal, worktree: { commonDir, base: "origin/main", baseCommit: "abc" } }],
+      ["plain", { id: "plain", name: "plain", cwd: missingPlainProject }],
+      ["wt-removing", { id: "wt-removing", name: "removing", cwd: missingRemoving, worktree: { commonDir, base: "origin/main", baseCommit: "abc" } }],
+    ]);
+
+    const archiveWorkspace = vi.fn(async (id: string) => {
+      workspaces.get(id)!.archivedAt = "2027-01-02T00:00:00.000Z";
+      return workspaces.get(id)!;
+    });
+
+    const service = new SidebarArchive(...([
+      {
+        listWorkspaces: () => [...workspaces.values()].filter(w => !w.archivedAt),
+        allWorkspaces: () => [...workspaces.values()],
+        getWorkspace: (id: string) => workspaces.get(id) ?? null,
+        listImportedSessions: () => [{ id: "imp-1", workspaceId: "wt-imported", cwd: missingImported, archivedAt: null }],
+        archiveWorkspace,
+      },
+      {
+        listSessionSummaries: () => [{ sessionId: "chat-1", workspaceId: "wt-chat", cwd: missingActiveChat }],
+        listSidebarSummaries: () => [{ sessionId: "chat-1", workspaceId: "wt-chat", cwd: missingActiveChat }],
+        peekSession: () => undefined,
+        isArchived: () => false,
+        isBusy: () => false,
+      },
+      { isAwaiting: () => false },
+      { checkProjectRemoval: vi.fn(async () => {}) },
+      { list: () => [{ id: "term-1", workspaceId: "wt-term", status: "running" }] },
+      { has: (cwd: string) => cwd === missingRemoving },
+      () => {},
+    ] as unknown as ConstructorParameters<typeof SidebarArchive>));
+
+    try {
+      await service.pruneMissingWorktrees();
+      expect(archiveWorkspace).toHaveBeenCalledTimes(1);
+      expect(archiveWorkspace).toHaveBeenCalledWith("wt-empty");
+    } finally {
+      service.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("includes missing-folder managed worktrees of the same repository in project removal preview", async () => {
+  const commonDir = "/repo/.git";
+  const all = [
+    { id: "main", name: "repo", cwd: "/repo", git: { repositoryId: commonDir, repository: "repo", branch: "main", linked: false, root: true } },
+    { id: "gone", name: "old-wt", cwd: "/worktrees/old-wt", worktree: { commonDir, base: "origin/main", baseCommit: "abc" } },
+  ];
+  const service = new SidebarArchive(...([
+    {
+      listWorkspaces: () => all,
+      listImportedSessions: () => [],
+      getWorkspace: (id: string) => all.find(w => w.id === id) ?? null,
+    },
+    { listSessionSummaries: () => [], peekSession: () => undefined, isBusy: () => false },
+    { isAwaiting: () => false },
+    { checkProjectRemoval: vi.fn(async () => {}), canRelease: vi.fn(async () => false) },
+    { list: () => [] },
+    { has: () => false },
+    () => {},
+  ] as unknown as ConstructorParameters<typeof SidebarArchive>));
+  try {
+    const res = await service.handle("/api/archive/preview", { workspaceIds: ["main", "gone"] });
+    expect(res.status).toBe(200);
+  } finally {
+    service.close();
+  }
 });
