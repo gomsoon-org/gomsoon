@@ -96,3 +96,11 @@ it("keeps the chat context without claiming a pending connection is live", () =>
   expect(detail()).toBe("demo · main");
   expect(host.querySelector(".phone-dot")).toBeNull();
 });
+
+it("offers Subagents in the More menu when subagents exist and flags alerts", () => {
+  const onOpenSubagents = vi.fn();
+  render({ subagentCount: 2, subagentAlert: "needs_input", onOpenSubagents });
+  expect(button("More (subagent needs attention)")!.querySelector(".sb-update-dot")).not.toBeNull();
+  act(() => button("Subagents")!.click());
+  expect(onOpenSubagents).toHaveBeenCalledOnce();
+});

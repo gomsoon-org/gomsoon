@@ -38,6 +38,7 @@ import { activeView, closeFile, Divider, fileKey, isWebTab, openFile, openWebTab
 import { newRequestId } from "../failed-sends";
 import { addReply } from "./passage-replies";
 import { SideChatPane } from "./SideChatPane";
+import { SubagentOpenContext, SubagentsPane } from "./SubagentsPane";
 import { ChatTimeline, type ChatTimelineProps } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { FilePanes, FileTabs } from "./FilePanel";
@@ -99,6 +100,11 @@ export interface WorkspaceWorkbenchProps {
   onSendSideTurn?: (sessionId: string, prompt: string) => Promise<void>;
   onCancelSideTurn?: (sessionId: string) => Promise<void>;
   onRespondSidePermission?: (sessionId: string, permissionId: string, decision: PermissionDecision) => Promise<void>;
+  subagents?: readonly ChatSessionState[];
+  requestedSubagent?: { parentId: string; subagentId: string; nonce: number } | null;
+  onEnsureSubagentLoaded?: (sessionId: string) => Promise<void>;
+  onCancelSubagent?: (sessionId: string) => Promise<void>;
+  onRespondSubagentPermission?: (sessionId: string, permissionId: string, decision: PermissionDecision) => Promise<void>;
 }
 
 export function WorkspaceWorkbench({
@@ -146,10 +152,17 @@ export function WorkspaceWorkbench({
   onSendSideTurn,
   onCancelSideTurn,
   onRespondSidePermission,
+  subagents = [],
+  requestedSubagent = null,
+  onEnsureSubagentLoaded,
+  onCancelSubagent,
+  onRespondSubagentPermission,
 }: WorkspaceWorkbenchProps) {
   const { layout, change } = useChatPanels(hostKey, session.sessionId);
-  const { diff: diffOpen, terminal: termOpen, side: sideOpen, selected: selectedTerminalId } = layout;
+  const { diff: diffOpen, terminal: termOpen, side: sideOpen, subagents: subagentsOpen, selected: selectedTerminalId } = layout;
   const [phoneSideOpen, setPhoneSideOpen] = useState(false);
+  const [phoneSubagentOpen, setPhoneSubagentOpen] = useState(false);
+  const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null);
   const [sideOpeningError, setSideOpeningError] = useState<string | null>(null);
   const savedScrollTopRef = useRef<number | null>(null);
   const chatColRef = useRef<HTMLElement>(null);
@@ -186,6 +199,31 @@ export function WorkspaceWorkbench({
     }
     restoreMainScroll();
   }, [change, isMobileViewport, restoreMainScroll]);
+
+  const openSubagentPane = useCallback((targetId?: string) => {
+    captureMainScroll();
+    if (targetId) setSelectedSubagentId(targetId);
+    else if (!selectedSubagentId && subagents[0]) setSelectedSubagentId(subagents[0].sessionId);
+    if (isMobileViewport) {
+      setPhoneSubagentOpen(true);
+    } else {
+      change(prev => (prev.files.length ? { subagents: true, view: "subagents" } : { subagents: true }));
+    }
+  }, [captureMainScroll, change, isMobileViewport, selectedSubagentId, subagents]);
+
+  const closeSubagentPane = useCallback(() => {
+    if (isMobileViewport) {
+      setPhoneSubagentOpen(false);
+    } else {
+      change(prev => (prev.view === "subagents" ? { subagents: false, view: null } : { subagents: false }));
+    }
+    restoreMainScroll();
+  }, [change, isMobileViewport, restoreMainScroll]);
+
+  useEffect(() => {
+    if (!requestedSubagent || requestedSubagent.parentId !== session.sessionId) return;
+    openSubagentPane(requestedSubagent.subagentId);
+  }, [requestedSubagent, session.sessionId, openSubagentPane]);
 
   const handleOpenSideChat = useCallback(async (passage: { quote: string; messageId?: string }) => {
     if (!onOpenSideChat) return;
@@ -225,28 +263,43 @@ export function WorkspaceWorkbench({
   // Interactive terminals attach to a persisted daemon chat sessionId.
   const canUseTerminal = !privateFolder && !session.archivedAt && !isDraft;
   const hasSideChat = Boolean(sideSession?.sideChat);
+  const hasSubagents = subagents.length > 0;
+  const subagentAlert: "needs_input" | "failed" | null = subagents.some(
+    (s) => s.pendingPermissions.length > 0 || s.status === "waiting_permission",
+  )
+    ? "needs_input"
+    : subagents.some((s) => s.status === "error")
+      ? "failed"
+      : null;
   const tools = [
+    ...(hasSubagents ? ["subagents"] : []),
     ...(hasSideChat ? ["side"] : []),
     ...(privateFolder ? [] : ["diff"]),
     ...(canUseTerminal ? ["terminal"] : []),
   ];
   // With a file open the panel has tabs and shows one thing. Without, it holds the tools alone.
   const view = isMobileViewport ? null : activeView(layout, tools);
+  const showSubagentsDesktop = hasSubagents && (view ? view === "subagents" : subagentsOpen);
   const showSideDesktop = hasSideChat && (view ? view === "side" : sideOpen);
   const showDiffDesktop = view ? view === "diff" : !privateFolder && diffOpen;
   const showTermDesktop = view ? view === "terminal" : canUseTerminal && termOpen;
   const showFile = view !== null && !tools.includes(view);
-  const toggleTool = (tool: "diff" | "terminal" | "side", shown: boolean) => {
+  const toggleTool = (tool: "diff" | "terminal" | "side" | "subagents", shown: boolean) => {
     if (tool === "side") {
       if (shown) closeSidePane();
       else openSidePane();
       return;
     }
+    if (tool === "subagents") {
+      if (shown) closeSubagentPane();
+      else openSubagentPane();
+      return;
+    }
     change(view ? { view: shown ? null : tool } : { [tool]: !shown });
   };
   const closePanel = () => {
-    const hadSide = showSideDesktop;
-    change({ diff: false, terminal: false, side: false, files: [], view: null });
+    const hadSide = showSideDesktop || showSubagentsDesktop;
+    change({ diff: false, terminal: false, side: false, subagents: false, files: [], view: null });
     if (hadSide) restoreMainScroll();
   };
   const toolsRef = useRef<HTMLDivElement>(null);
@@ -303,10 +356,11 @@ export function WorkspaceWorkbench({
   const here = terminals.filter(item => item.workspaceId === workspace.id &&
     (item.purpose === "setup" || item.sessionId === session.sessionId));
   const activeTerminal = workspaceTerminal(here, workspace.id, selectedTerminalId);
+  const showSubagents = !isMobileViewport && showSubagentsDesktop;
   const showSide = !isMobileViewport && showSideDesktop;
   const showDiff = isMobileViewport ? mobileTab === "diff" : showDiffDesktop;
   const showTerminal = isMobileViewport ? mobileTab === "terminal" : showTermDesktop;
-  const toolsOpen = showSide || showDiff || showTerminal || showFile;
+  const toolsOpen = showSubagents || showSide || showDiff || showTerminal || showFile;
 
   // Clear previous diff immediately on workspace or scope change so stale data never flashes.
   useEffect(() => {
@@ -459,6 +513,9 @@ export function WorkspaceWorkbench({
         pendingCount={pendingCount}
         account={account}
         menuAlert={phoneTeam?.pending ? "team needs approval" : null}
+        subagentCount={subagents.length}
+        subagentAlert={subagentAlert}
+        onOpenSubagents={() => openSubagentPane()}
       >{phoneTeam?.buttons}</PhoneHeader> : <header className="ws-header">
         <div className="ws-header-left">
           {onToggleSidebar && (
@@ -513,6 +570,17 @@ export function WorkspaceWorkbench({
 
         <div className="ws-header-actions">
           {teamAction}
+          {hasSubagents && (
+            <button
+              type="button"
+              className={`ws-btn va-desktop-only${showSubagentsDesktop ? " active" : ""}`}
+              aria-pressed={showSubagentsDesktop}
+              onClick={() => toggleTool("subagents", showSubagentsDesktop)}
+            >
+              {subagentAlert && <span className={`subagents-dot is-${subagentAlert}`} aria-hidden="true" />}
+              Subagents ({subagents.length})
+            </button>
+          )}
           {hasSideChat && (
             <button
               type="button"
@@ -592,6 +660,7 @@ export function WorkspaceWorkbench({
               <ChatErrorBoundary key={session.sessionId} onReload={onReloadChat}>
                 <FilePanelContext.Provider value={isMobileViewport ? null : openPanelFile}>
                 <WebPanelContext.Provider value={webPanel}>
+                <SubagentOpenContext.Provider value={hasSubagents ? (id) => openSubagentPane(id) : null}>
                 <ChatTimeline
                   usageAccount={(provider) => {
                     const snapshot = accountsStore.getSnapshot();
@@ -646,6 +715,7 @@ export function WorkspaceWorkbench({
                     <FilePanes sessionId={session.sessionId} files={layout.files} view={view} find={find}
                       onWebTab={changeWebTab} />, fileSlot)}
                 />
+                </SubagentOpenContext.Provider>
                 </WebPanelContext.Provider>
                 </FilePanelContext.Provider>
               </ChatErrorBoundary>
@@ -661,10 +731,25 @@ export function WorkspaceWorkbench({
               style={{ "--diff-height": layout.split + "%" } as React.CSSProperties}>
               {view && (
                 <FileTabs files={layout.files} tools={tools} view={view} diffCount={diffCount}
+                  subagentCount={subagents.length}
                   find={isPage ? find : null} onView={next => change({ view: next })}
                   onClose={closePanelFile} onClosePanel={closePanel} />
               )}
               {view && <div className="reply-panes" ref={setFileSlot} />}
+              {showSubagents && hasSubagents && (
+                <SubagentsPane
+                  subagents={subagents}
+                  selectedId={selectedSubagentId}
+                  parentTitle={session.title}
+                  phone={false}
+                  hideHeader={Boolean(view)}
+                  onSelect={setSelectedSubagentId}
+                  onClose={closeSubagentPane}
+                  onEnsureLoaded={onEnsureSubagentLoaded}
+                  onCancel={onCancelSubagent}
+                  onRespondPermission={onRespondSubagentPermission}
+                />
+              )}
               {showSide && sideSession?.sideChat && (
                 <SideChatPane
                   quote={sideSession.sideChat.quote}
@@ -764,6 +849,19 @@ export function WorkspaceWorkbench({
             }));
           }}
           onClose={closeSidePane}
+        />
+      )}
+      {isMobileViewport && phoneSubagentOpen && hasSubagents && (
+        <SubagentsPane
+          subagents={subagents}
+          selectedId={selectedSubagentId}
+          parentTitle={session.title}
+          phone
+          onSelect={setSelectedSubagentId}
+          onClose={closeSubagentPane}
+          onEnsureLoaded={onEnsureSubagentLoaded}
+          onCancel={onCancelSubagent}
+          onRespondPermission={onRespondSubagentPermission}
         />
       )}
     </div>

@@ -32,11 +32,14 @@ export interface PhoneHeaderProps {
   account: ReactNode;
   /** Something in the menu waits for an answer. */
   menuAlert?: string | null;
+  subagentCount?: number;
+  subagentAlert?: "needs_input" | "failed" | null;
+  onOpenSubagents?: () => void;
   children?: ReactNode;
 }
 
 export function PhoneHeader({
-  nav, title, forked, place,hiddenNames, view, onView, diffCount, canUseTerminal, pendingCount, account, menuAlert, children,
+  nav, title, forked, place,hiddenNames, view, onView, diffCount, canUseTerminal, pendingCount, account, menuAlert, subagentCount = 0, subagentAlert = null, onOpenSubagents, children,
 }: PhoneHeaderProps) {
   const menu = useRef<HTMLDivElement>(null);
   const menuId = `phone-menu-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
@@ -81,12 +84,17 @@ export function PhoneHeader({
           <DiffIcon /><b aria-hidden="true">{diffCount > 99 ? "99+" : diffCount}</b>
         </button>
       )}
-      <button type="button" className="phone-icon" aria-label={menuAlert ? `More (${menuAlert})` : "More"} popoverTarget={menuId}>
+      <button type="button" className="phone-icon" aria-label={menuAlert || subagentAlert ? `More (${menuAlert ?? "subagent needs attention"})` : "More"} popoverTarget={menuId}>
         <MoreIcon size={22} />
-        {menuAlert && <span className="sb-update-dot" />}
+        {(menuAlert || subagentAlert) && <span className="sb-update-dot" />}
       </button>
       <div ref={menu} id={menuId} popover="auto" className="phone-menu" role="group" aria-label="Chat options"
         onToggle={event => { if (event.target === event.currentTarget) setOpen(event.newState === "open"); }}>
+        {subagentCount > 0 && onOpenSubagents && (
+          <button type="button" onClick={run(onOpenSubagents)}>
+            <SubagentsIcon /><span>Subagents</span><small>{subagentCount}</small>
+          </button>
+        )}
         {diffCount !== null && <>
           <button type="button" aria-current={view === "diff" || undefined} onClick={run(() => onView("diff"))}>
             <DiffIcon /><span>Diff</span><small>{files}</small>
@@ -111,3 +119,4 @@ const stroke = {
 const DiffIcon = () => <svg {...stroke}><path d="M8 3v6M5 6h6M5 12.5h6" /></svg>;
 const AccountIcon = () => <svg {...stroke}><circle cx="8" cy="5.3" r="2.8" /><path d="M2.8 13.5c.6-2.6 2.6-4 5.2-4s4.6 1.4 5.2 4" /></svg>;
 const TerminalIcon = () => <svg {...stroke}><path d="M2.5 4.5 6 8l-3.5 3.5M8 11.5h5.5" /></svg>;
+const SubagentsIcon = () => <svg {...stroke}><circle cx="5.5" cy="5.5" r="2.2" /><circle cx="11.5" cy="10.5" r="2.2" /><path d="M7.3 6.8 9.7 9.2" /></svg>;

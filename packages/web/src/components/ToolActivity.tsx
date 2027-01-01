@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import type { ActivityDisplay, ChatPlan, ChatThought, ChatToolCall, ChatToolKind } from "@gomsoon/protocol";
 import { useNow } from "../lib/use-now";
+import { extractToolSubagentId } from "../sidebar/subagents";
 import { formatElapsed, inferToolKind } from "./conversation";
 import { MarkdownContent } from "./MarkdownContent";
+import { SubagentOpenContext } from "./SubagentsPane";
 
 const KIND_BADGE: Record<ChatToolKind, string | null> = {
   command: "Command",
@@ -64,6 +66,8 @@ function ToolDetails({
   open?: boolean;
   onToggleOpen?: (id: string, isOpen: boolean) => void;
 }) {
+  const onOpenSubagent = useContext(SubagentOpenContext);
+  const subagentId = onOpenSubagent ? extractToolSubagentId(call) : null;
   const kind = inferToolKind(call);
   const badge = KIND_BADGE[kind];
   const target = call.summary || (badge ? call.name : "");
@@ -84,7 +88,22 @@ function ToolDetails({
         )}
         {target && <span className="gm-mono ws-tool-target">{target}</span>}
       </span>
-      <span className="gm-mono ws-tool-status">{call.status}</span>
+      <span className="gm-mono ws-tool-status">
+        {call.status}
+        {subagentId && onOpenSubagent && (
+          <button
+            type="button"
+            className="ws-tool-open-btn"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenSubagent(subagentId);
+            }}
+          >
+            Open →
+          </button>
+        )}
+      </span>
     </>
   );
   if (!hasBody) {
