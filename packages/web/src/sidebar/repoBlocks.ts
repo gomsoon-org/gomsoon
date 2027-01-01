@@ -9,8 +9,28 @@ export interface GitPlace {
   git?: WorkspaceGit;
   /** Gomsoon made this worktree, so archiving it deletes the folder. */
   managed: boolean;
+  /** Shared repository id, falling back to `worktree.commonDir` when `git` is missing. */
+  repositoryId?: string;
+  /** Repository name fallback derived from `worktree.commonDir` when `git` is missing. */
+  repositoryName?: string;
   /** Canonical scope key for per-workspace account orders. */
   orderScopeId?: string;
+}
+
+function repositoryNameFromCommonDir(commonDir: string): string {
+  const parts = commonDir.replace(/\\/g, "/").replace(/\/+$/, "").split("/").filter(Boolean);
+  const last = parts.at(-1) ?? commonDir;
+  if (last === ".git") return parts.at(-2) ?? last;
+  return last.replace(/\.git$/, "");
+}
+
+function placeRepositoryId(place: GitPlace | undefined): string | undefined {
+  return place?.git?.repositoryId ?? place?.repositoryId;
+}
+
+function checkoutRank(place: GitPlace | undefined): number {
+  if (!place?.git) return 2;
+  return place.git.linked ? 1 : 0;
 }
 
 export function gitPlaces(
@@ -19,9 +39,13 @@ export function gitPlaces(
   const places = new Map<string, GitPlace>();
   for (const { id, git, worktree } of workspaces) {
     if (git || worktree) {
+      const repositoryId = git?.repositoryId ?? worktree?.commonDir;
+      const repositoryName = git?.repository ?? (worktree ? repositoryNameFromCommonDir(worktree.commonDir) : undefined);
       places.set(id, {
         git,
         managed: worktree !== undefined,
+        repositoryId,
+        repositoryName,
         orderScopeId: accountOrderScopeId({ id, git, worktree }),
       });
     }
@@ -38,29 +62,32 @@ export function repositoryBlocks<G extends { project: { id: string } }>(
   places: ReadonlyMap<string, GitPlace>,
 ): SidebarBlock<G>[] {
   const blocks: SidebarBlock<G>[] = [];
-  const repositories = new Map<string, G[]>();
+  const repositories = new Map<string, Extract<SidebarBlock<G>, { kind: "repository" }>>();
   for (const group of groups) {
-    const git = places.get(group.project.id)?.git;
-    if (!git) {
+    const place = places.get(group.project.id);
+    const repositoryId = placeRepositoryId(place);
+    if (!repositoryId) {
       blocks.push({ kind: "project", id: group.project.id, group });
       continue;
     }
-    const members = repositories.get(git.repositoryId);
-    if (members) {
-      members.push(group);
+    const existing = repositories.get(repositoryId);
+    if (existing) {
+      existing.groups.push(group);
+      if (place?.git?.repository) existing.name = place.git.repository;
       continue;
     }
-    const first = [group];
-    repositories.set(git.repositoryId, first);
-    blocks.push({
+    const block: Extract<SidebarBlock<G>, { kind: "repository" }> = {
       kind: "repository",
-      id: `repo:${git.repositoryId}`,
-      name: git.repository,
-      groups: first,
-    });
+      id: `repo:${repositoryId}`,
+      name: place?.git?.repository ?? place?.repositoryName ?? repositoryNameFromCommonDir(repositoryId),
+      groups: [group],
+    };
+    repositories.set(repositoryId, block);
+    blocks.push(block);
   }
-  const linked = (group: G) => Number(places.get(group.project.id)!.git!.linked);
-  for (const members of repositories.values()) members.sort((a, b) => linked(a) - linked(b));
+  for (const block of repositories.values()) {
+    block.groups.sort((a, b) => checkoutRank(places.get(a.project.id)) - checkoutRank(places.get(b.project.id)));
+  }
   return blocks;
 }
 
@@ -89,7 +116,7 @@ export function projectWorkspaceIds(
   projects: readonly { id: string }[],
   places: ReadonlyMap<string, GitPlace>,
 ): string[] {
-  const repositoryId = places.get(home)?.git?.repositoryId;
+  const repositoryId = placeRepositoryId(places.get(home));
   if (!repositoryId) return [home];
-  return projects.filter(p => places.get(p.id)?.git?.repositoryId === repositoryId).map(p => p.id);
+  return projects.filter(p => placeRepositoryId(places.get(p.id)) === repositoryId).map(p => p.id);
 }

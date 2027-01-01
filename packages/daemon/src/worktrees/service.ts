@@ -128,6 +128,7 @@ export class WorktreeService {
   private readonly busySessions = new Set<string>();
   private readonly watcher: NodeJS.Timeout;
   private branches: string;
+  private readonly branchListeners = new Set<() => void>();
 
   constructor(private readonly deps: WorktreeServiceDeps) {
     this.root = join(deps.homeDir, "worktrees");
@@ -139,13 +140,20 @@ export class WorktreeService {
       if (next === this.branches) return;
       this.branches = next;
       deps.workspaces.announce();
+      for (const listener of this.branchListeners) listener();
     }, BRANCH_CHECK_MS);
     this.watcher.unref();
+  }
+
+  onBranchesChanged(listener: () => void): () => void {
+    this.branchListeners.add(listener);
+    return () => { this.branchListeners.delete(listener); };
   }
 
   close(): void {
     this.closed = true;
     clearInterval(this.watcher);
+    this.branchListeners.clear();
     for (const job of this.naming.values()) job.abort();
     this.remoteSync.close();
     this.busySessions.clear();
@@ -191,7 +199,9 @@ export class WorktreeService {
   }
 
   private readBranches(): string {
-    return JSON.stringify(this.deps.workspaces.listWorkspaces().map((w) => [w.id, w.git?.branch]));
+    return JSON.stringify(
+      this.deps.workspaces.listWorkspaces().map((w) => [w.id, Boolean(w.git), w.git?.branch ?? null]),
+    );
   }
 
   /** The workspace, unless it is unknown or archived. */
