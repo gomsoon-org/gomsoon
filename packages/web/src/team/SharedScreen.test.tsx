@@ -230,6 +230,91 @@ it("keeps a reply that is still being written when the connection ends", async (
   expect(sends).toEqual([]);
 });
 
+const connect = async (state: "disconnected" | "connected") => {
+  await act(async () => receive({ type: "status", share: "one", state }));
+  await act(async () => vi.advanceTimersByTimeAsync(50));
+};
+const openReply = async (text: string) => {
+  await selectIn("a-one");
+  await click("Reply");
+  await type(host.querySelector<HTMLTextAreaElement>(".passage-editor textarea")!, text);
+};
+const saved = () => createChatMemory().open({ share: "one", owner: false }, "sam").draft("main", "topic");
+
+it("leaves a newer draft alone when a late answer arrives after the chat was opened again", async () => {
+  const { hold, release } = pause();
+  server.hold = hold;
+  await show();
+  await type(box()!, "First");
+  await send();
+  act(() => root.unmount());
+  root = createRoot(host);
+  await show();
+  await type(box()!, "Second");
+  await release();
+  expect(sends).toHaveLength(1);
+  expect(saved()).toMatchObject({ text: "Second" });
+});
+
+it.each(["", "busy"])("keeps an open reply when the connection ends during a send (error %j)", async (error) => {
+  const { hold, release } = pause();
+  server.hold = hold;
+  await show();
+  await type(box()!, "First");
+  await openReply("Half a thought");
+  await send();
+  const { id } = saved()!;
+  await connect("disconnected");
+  server.error = error;
+  await release();
+  expect(sends).toHaveLength(error ? 0 : 1);
+  expect(saved()).toMatchObject({ text: error ? "First" : "", replies: [{ text: "Half a thought" }] });
+  expect(saved()!.id).not.toBe(id);
+});
+
+it("does not send after Cancel, also while Continue checks the files again", async () => {
+  server.version = "v1";
+  await show();
+  await type(box()!, "First");
+  await send();
+  const { hold, release } = pause();
+  server.holdCheck = hold;
+  await click("Continue");
+  await click("Cancel");
+  await release();
+  expect(tries).toEqual([]);
+  expect(box()!.value).toBe("First");
+  expect(box()!.readOnly).toBe(false);
+});
+
+it("locks only the new chat that waits for its task, and does not pull the member back", async () => {
+  await show([], "");
+  await type(box()!, "Start here");
+  await send();
+  await choose("other");
+  expect(box()!.readOnly).toBe(false);
+  await type(box()!, "Elsewhere");
+  await act(async () => tell(run("next", "sam", "running"), message("next", "sam", "user", "Start here")));
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="Team chat"]')!.value).toBe("other");
+  expect(box()!.value).toBe("Elsewhere");
+});
+
+it("keeps the chosen mode when a reply is saved without AI access", async () => {
+  await show();
+  await act(async () => host.querySelector<HTMLButtonElement>(".ws-pick-mode")!.click());
+  await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Plan"))!.click());
+  memory.open({ share: "one", owner: false }, "sam").edit("main", "topic", {
+    ...saved()!, text: "First", provider: "claude", model: "claude-1", mode: "plan",
+  });
+  await openReply("Half a thought");
+  server.allowed = false;
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  await choose("other");
+  expect(saved()).toMatchObject({
+    text: "First", provider: "claude", model: "claude-1", mode: "plan", replies: [{ text: "Half a thought" }],
+  });
+});
+
 it("waits for the task of a new chat, then moves to that chat", async () => {
   await show([], "");
   await type(box()!, "Start here");

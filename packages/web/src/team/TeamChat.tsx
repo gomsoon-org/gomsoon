@@ -1,7 +1,7 @@
 import type { OwnerHistory, Target } from "./sidebar";
 import { useState, useRef, useEffect, useMemo } from "react";
 import { ChatTimeline } from "../components/ChatTimeline";
-import { draftReplies, isIncomplete } from "../components/passage-replies";
+import { draftReplies, isIncomplete, type PassageReply } from "../components/passage-replies";
 import { renderPrompt, type PromptDraft } from "../components/prompt-choices";
 import { modeChoices, pickedModel, startMode, usedMode, type ChatChoice } from "../lib/chat-options";
 import type { ChatSessionProvider, TeamEvent, TeamRequest, TeamTyping } from "@gomsoon/protocol";
@@ -170,6 +170,9 @@ type Props = {
 const unavailable = async (): Promise<never> => {
   throw new Error("Not available in a shared chat.");
 };
+/** Replies that joined the draft after it was sent. */
+const lateReplies = (now: { replies?: PassageReply[] }, sent: { replies?: PassageReply[] }) =>
+  now.replies?.filter((reply) => !sent.replies?.some((old) => old.id === reply.id)) ?? [];
 type Panel = "tasks" | "files" | "create" | "archive" | "warning" | { run: string };
 export function TeamChat({ initial, ownerHistory, onTarget, session, memory, connected, close, refresh, manage, pending }: Props) {
   const { share, owner } = session;
@@ -190,7 +193,8 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
   const [typing, setTyping] = useState<TeamTyping["body"][]>([]);
   const [permissions, setPermissions] = useState(new Map<string, Body<"permission">>());
   const [limits, setLimits] = useState(new Map<string, Body<"limit">>());
-  const [pendingRun, setPendingRun] = useState("");
+  /** The task of a message sent from a new chat, and the draft it came from. */
+  const [pendingRun, setPendingRun] = useState<{ run: string; from: string }>();
   const epoch = useRef(0);
   const action = useAction();
   const view = useMemo(() => reduceTeam(events), [events]);
@@ -252,13 +256,16 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
     room.current?.querySelector<HTMLTextAreaElement>(".ws-textarea")?.focus();
   }, [canSend, key]);
   useEffect(() => {
-    const run = view.runs.get(pendingRun);
+    const run = pendingRun && view.runs.get(pendingRun.run);
     if (run) {
-      setTree(run.tree);
-      setChat(run.chat);
-      setPendingRun("");
+      // A member who went to another chat meanwhile stays there.
+      if (pendingRun.from === key) {
+        setTree(run.tree);
+        setChat(run.chat);
+      }
+      setPendingRun(undefined);
     }
-  }, [view, pendingRun]);
+  }, [view, pendingRun, key]);
 
   useEffect(() => {
     const generation = ++epoch.current;
@@ -355,16 +362,38 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
     };
   }, [canSend, tree, chat, share, owner, draft?.id, written]);
 
-  const locked = action.busy || !!pendingRun;
+  const waiting = pendingRun?.from === key;
+  const locked = action.busy || waiting;
   const edit = (prompt: PromptDraft, next: ChatChoice = choice, ai: ChatSessionProvider = provider) => {
     author?.edit(tree, chat, { id: crypto.randomUUID(), ...fromPrompt(prompt), provider: ai, ...next });
     refreshDraft((v) => v + 1);
+  };
+  /** What the message box changes, and a passage reply that was open when the chat left the screen. */
+  const change = (next: PromptDraft) => {
+    if (!author) return;
+    const content = fromPrompt(next);
+    if (locked) {
+      // Only such a reply gets here. It joins the draft behind what is being sent.
+      const late = draft ? lateReplies(content, draft) : [];
+      if (draft && late.length) author.edit(tree, chat, { ...draft, replies: [...(draft.replies ?? []), ...late] });
+    } else if (draft && !catalog) {
+      // Without AI access there is no model list, so the saved choice stays.
+      const { replies: _, checked: __, ...saved } = draft;
+      author.edit(tree, chat, { ...saved, ...content, id: crypto.randomUUID() });
+    } else return edit(next);
+    refreshDraft((v) => v + 1);
+  };
+  const cancelled = useRef(false);
+  const cancelSend = () => {
+    cancelled.current = true;
+    hide();
   };
   /** False when the message did not go out, so that its draft stays. */
   const send = async (continued = false) => {
     let sent = false;
     await action.run(async () => {
-      if (!author || !canSend || !draft || pendingRun) return;
+      cancelled.current = false;
+      if (!author || !canSend || !draft || waiting) return;
       const text = renderPrompt(prompt, provider).trim();
       if (!text || draftReplies(prompt).some(isIncomplete)) return;
       const generation = epoch.current;
@@ -373,6 +402,7 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
         const answer = await teamRequest(session, "history", { of: "context", tree, chat, recover: true });
         if (generation !== epoch.current) return;
         if (answer.type !== "context" || answer.body.member !== member) throw new Error("stale");
+        if (cancelled.current) return;
         const context = answer.body;
         if (
           shouldWarn(author.last(tree, chat), context.version) &&
@@ -401,11 +431,19 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
         );
         if (answer.type !== "accepted" || !answer.body.run) throw new Error("invalid");
         sent = true;
-        author.edit(tree, chat, { id: crypto.randomUUID(), text: "", provider, ...choice });
+        // A chat that was closed and opened again can have a newer draft.
+        const now = author.draft(tree, chat);
+        if (now?.id === draft.id) {
+          const replies = lateReplies(now, draft);
+          author.edit(tree, chat, { id: crypto.randomUUID(), text: "", ...(replies.length ? { replies } : {}), provider, ...choice });
+        }
         if (generation !== epoch.current) return;
         refreshDraft((v) => v + 1);
-        if (!chat) setPendingRun(answer.body.run);
+        if (!chat) setPendingRun({ run: answer.body.run, from: key });
       } catch (e) {
+        const now = author.draft(tree, chat);
+        // Other content needs another request ID.
+        if (now?.id === draft.id && lateReplies(now, draft).length) author.edit(tree, chat, { ...now, id: crypto.randomUUID() });
         if (e instanceof Error && e.message === "stale" && generation === epoch.current) edit(prompt);
         throw e;
       }
@@ -605,9 +643,7 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
             }}
             catalogs={catalogs}
             draft={prompt}
-            onDraftChange={(next) => {
-              if (!locked) edit(next);
-            }}
+            onDraftChange={change}
             loading={false}
             sendError={panel ? null : action.error || null}
             onSendTurn={async () => {
@@ -637,7 +673,7 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
                           ? "Archive for everyone?"
                           : "Review held changes"
               }
-              close={hide}
+              close={panel === "warning" ? cancelSend : hide}
             >
               {action.error && <p role="alert">{action.error}</p>}
               {panel === "files" && (
@@ -687,7 +723,7 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
                 </>
               )}
               {panel === "warning" && warning && (
-                <ChangeWarning warning={warning} cancel={hide} proceed={() => void send(true)} />
+                <ChangeWarning warning={warning} cancel={cancelSend} proceed={() => void send(true)} />
               )}
               {panel === "create" && (
                 <>
