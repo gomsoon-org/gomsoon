@@ -178,7 +178,8 @@ export function PromptInput({ sessionId, suggestionTarget, wsConnected = true, p
           onChange(editDraft(draft, box.value, box.selectionStart));
         } else if (action === "default" || action === "opposite") {
           e.preventDefault();
-          onSubmit(action === "opposite");
+          // A held key that did something else first, such as adding a passage reply, must not send.
+          if (!e.repeat) onSubmit(action === "opposite");
         }
         if (["ArrowLeft", "ArrowRight", "Home", "End", "ArrowUp", "ArrowDown"].includes(e.key)) setCaret(null);
       }} />

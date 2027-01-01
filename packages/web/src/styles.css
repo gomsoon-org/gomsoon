@@ -1242,6 +1242,9 @@ dialog.gm-dialog[open] {
   border-bottom: 1px solid var(--gm-border);
   font-size: 11.5px;
   color: var(--gm-muted);
+  /* A selection across the block holds only its code. */
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .ws-copy-btn {
