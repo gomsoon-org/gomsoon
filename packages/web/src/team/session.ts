@@ -4,7 +4,7 @@ import { active, type Item, type Run, type TeamView } from "./state";
 type Message = Extract<Item, { of: "message" }>;
 
 /** A shared chat in the form that the chat screen shows. */
-export interface TeamTranscript {
+interface TeamTranscript {
   messages: ChatMessage[];
   /** Who wrote each message, or whose task a reply belongs to. */
   members: Map<string, string | null>;
@@ -15,9 +15,30 @@ export interface TeamTranscript {
   attachments: Map<string, NonNullable<Message["attachments"]>>;
 }
 
-const toolCall = ({ call, name, status, detail }: Extract<Item, { of: "tool" }>): ChatToolCall => ({
-  id: call, name, status, summary: "", ...(detail === null ? {} : { output: detail }),
-});
+const toolCalls = new WeakMap<Item, ChatToolCall>();
+function toolCall(item: Extract<Item, { of: "tool" }>): ChatToolCall {
+  let made = toolCalls.get(item);
+  if (!made) {
+    const { call, name, status, detail } = item;
+    made = { id: call, name, status, summary: "", ...(detail === null ? {} : { output: detail }) };
+    toolCalls.set(item, made);
+  }
+  return made;
+}
+
+/** Messages that did not change stay the same objects, so that only the one that grew is drawn again. */
+export function keepSame(before: readonly ChatMessage[], now: ChatMessage[]): ChatMessage[] {
+  const known = new Map(before.map((message) => [message.id, message]));
+  return now.map((message) => {
+    const old = known.get(message.id);
+    if (!old) return message;
+    const { toolCalls: calls, ...rest } = message;
+    const same = Object.keys(old).length === Object.keys(message).length &&
+      (Object.keys(rest) as (keyof typeof rest)[]).every((key) => old[key] === message[key]) &&
+      old.toolCalls.length === calls.length && old.toolCalls.every((call, i) => call === calls[i]);
+    return same ? old : message;
+  });
+}
 
 /** A reply belongs beside its request even when a later request finishes first. */
 export function teamTranscript(view: TeamView, tree: string, chat: string | null): TeamTranscript {
@@ -70,13 +91,13 @@ export function teamTranscript(view: TeamView, tree: string, chat: string | null
         reply = add(item, { toolCalls: waiting.splice(0), ...(run ? { provider: run.provider, startedAt: asked } : {}) });
       }
     }
-    const streaming = !!run && active(run) && !run.waiting;
+    const streaming = !!run && active(run);
     if (!reply && (waiting.length || (asked && streaming))) {
       // The ID its text will have, so that the row stays the same one.
       reply = add({
         of: "message", tree, chat: chat ?? "", role: "assistant", run: run?.run ?? null, member: run?.member ?? null,
         message: run ? `a-${run.run}` : `tools-${waiting[0]!.id}`,
-        text: "", createdAt: asked ?? messages.at(-1)?.timestamp ?? new Date(0).toISOString(),
+        text: "", createdAt: asked ?? "",
       }, { toolCalls: waiting, ...(run ? { provider: run.provider } : {}) });
     }
     if (reply) reply.streaming = streaming;
@@ -110,14 +131,14 @@ export function teamTranscript(view: TeamView, tree: string, chat: string | null
 export function teamSession(
   key: string,
   messages: ChatMessage[],
-  settings: { title: string; truncated: boolean; provider: ChatSessionProvider; mode: PermissionMode; model?: string; effort?: string },
+  settings: { revision: number; title: string; truncated: boolean; provider: ChatSessionProvider; mode: PermissionMode; model?: string; effort?: string },
 ): ChatSessionState {
-  const { title, truncated, provider, mode, model, effort } = settings;
+  const { revision, title, truncated, provider, mode, model, effort } = settings;
   return {
     sessionId: key, workspaceId: key, title, cwd: "", provider, mode, model, reasoningEffort: effort,
     // Members' tasks run side by side, so a running one never holds back the next message.
     status: "idle",
-    revision: 0, pendingPermissions: [], messages, transcriptTruncated: truncated,
+    revision, pendingPermissions: [], messages, transcriptTruncated: truncated,
     updatedAt: messages.at(-1)?.timestamp ?? new Date(0).toISOString(),
   };
 }

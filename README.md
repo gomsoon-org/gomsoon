@@ -157,7 +157,7 @@ For other agents, open **Settings → Providers & Accounts → Catalog** on the 
 
 ### Reply to part of an answer
 
-In a private or shared chat, select text in an agent's reply with the mouse, or touch and hold it on a phone. Choose **Reply** in the bar that appears and write your answer under the passage. **Add to draft** puts the passage and your answer above the message box. Repeat this for other passages, then send everything as one message.
+In a private chat, or a shared chat on a Mac where you have AI access, select text in an agent's reply with the mouse, or touch and hold it on a phone. Choose **Reply** in the bar that appears and write your answer under the passage. **Add to draft** puts the passage and your answer above the message box. Repeat this for other passages, then send everything as one message.
 
 Before sending, use **Edit** to change the passage or your answer and **X** to remove both. **Cancel** closes the editor and leaves the draft as it was.
 
@@ -179,7 +179,7 @@ Right-click a link to choose where it opens or to copy it. On an HTML file, the 
 
 With both apps updated and your Mac connected, tap an underlined file link in a private reply to read it full-screen. This also works in earlier replies if the file is still there. Markdown images appear one below another. Tap one to enlarge it, then use Back to return to the chat.
 
-The phone can preview self-contained HTML, PDF, common images, text and source files up to 50 MiB. HTML can run inline scripts. External resources and neighboring files are blocked. The file must be linked in the reply and stored in the workspace, Documents, Desktop, Downloads, Pictures or a temporary folder on your Mac. Shared chats do not provide file access.
+The phone can preview self-contained HTML, PDF, common images, text and source files up to 50 MiB. HTML can run inline scripts. External resources and neighboring files are blocked. The file must be linked in the reply and stored in the workspace, Documents, Desktop, Downloads, Pictures or a temporary folder on your Mac. Shared chats do not open linked files. Use **Files** there to download a permitted copy.
 
 ## Rewind a chat
 

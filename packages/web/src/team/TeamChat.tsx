@@ -1,7 +1,7 @@
 import type { OwnerHistory, Target } from "./sidebar";
 import { useState, useRef, useEffect, useMemo } from "react";
 import { ChatTimeline } from "../components/ChatTimeline";
-import { draftReplies, isIncomplete, withoutSentReplies } from "../components/passage-replies";
+import { draftReplies, isIncomplete } from "../components/passage-replies";
 import { renderPrompt, type PromptDraft } from "../components/prompt-choices";
 import { modeChoices, pickedModel, startMode, usedMode, type ChatChoice } from "../lib/chat-options";
 import type { ChatSessionProvider, TeamEvent, TeamRequest, TeamTyping } from "@gomsoon/protocol";
@@ -31,7 +31,7 @@ import {
   type Run,
   type ChatMemory,
 } from "./state";
-import { teamSession, teamTranscript } from "./session";
+import { keepSame, teamSession, teamTranscript } from "./session";
 
 type Act = (action: TeamRequest["action"], body: object) => void;
 
@@ -207,6 +207,8 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
   const written = prompt !== "";
   const runs = [...view.runs.values()].filter((r) => r.tree === tree && r.chat === chat);
   const transcript = useMemo(() => teamTranscript(view, tree, chat), [view, tree, chat]);
+  const drawn = useRef<ReturnType<typeof keepSame>>([]);
+  const messages = useMemo(() => (drawn.current = keepSame(drawn.current, transcript.messages)), [transcript]);
   const name = (id: string | null) =>
     id ? (view.people.get(id)?.name || id) + (id === member ? " · You" : "") : "Earlier chat";
   const titles = taskTitles(view, tree, chat);
@@ -242,8 +244,12 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
     if (!treeId) setTree(tree);
     if (chatId === undefined) setChat(chat ?? "");
   }, [live, key, treeId, chatId, tree, chat]);
+  const focused = useRef("");
   useEffect(() => {
-    if (canSend) room.current?.querySelector<HTMLTextAreaElement>(".ws-textarea")?.focus();
+    // Once per chat. Regained access must not take the focus from what the member does now.
+    if (!canSend || focused.current === key) return;
+    focused.current = key;
+    room.current?.querySelector<HTMLTextAreaElement>(".ws-textarea")?.focus();
   }, [canSend, key]);
   useEffect(() => {
     const run = view.runs.get(pendingRun);
@@ -349,6 +355,7 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
     };
   }, [canSend, tree, chat, share, owner, draft?.id, written]);
 
+  const locked = action.busy || !!pendingRun;
   const edit = (prompt: PromptDraft, next: ChatChoice = choice, ai: ChatSessionProvider = provider) => {
     author?.edit(tree, chat, { id: crypto.randomUUID(), ...fromPrompt(prompt), provider: ai, ...next });
     refreshDraft((v) => v + 1);
@@ -394,13 +401,7 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
         );
         if (answer.type !== "accepted" || !answer.body.run) throw new Error("invalid");
         sent = true;
-        // What was typed while it was on its way stays.
-        const now = author.draft(tree, chat);
-        if (now?.id === draft.id) author.edit(tree, chat, { id: crypto.randomUUID(), text: "", provider, ...choice });
-        else if (now) {
-          const { replies: _, ...rest } = now;
-          author.edit(tree, chat, { ...rest, ...fromPrompt(withoutSentReplies(promptOf(now), text)) });
-        }
+        author.edit(tree, chat, { id: crypto.randomUUID(), text: "", provider, ...choice });
         if (generation !== epoch.current) return;
         refreshDraft((v) => v + 1);
         if (!chat) setPendingRun(answer.body.run);
@@ -438,12 +439,13 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
   const status = (r: Run) =>
     r.waiting ? "Waiting for account limit" : r.permission && active(r) ? "Waiting for approval" : r.state;
   const chatSession = useMemo(
-    () => teamSession("team:" + key, transcript.messages, {
+    () => teamSession("team:" + key, messages, {
+      revision: view.cursor,
       title: current?.title || "New chat",
       truncated: !!current?.truncated,
       provider, mode, model: choice.model, effort: choice.effort,
     }),
-    [key, transcript, current?.title, current?.truncated, provider, mode, choice.model, choice.effort]
+    [key, messages, view.cursor, current?.title, current?.truncated, provider, mode, choice.model, choice.effort]
   );
   const result = (r: Run) => (
     <div className="team-result" key={r.run}>
@@ -589,9 +591,10 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
                 </div>
               ),
               readOnly: !canSend,
-              waiting: !!pendingRun,
+              busy: locked,
+              paused: (id) => !!transcript.results.get(id)?.waiting,
               onPick: (ai, change) => {
-                if (action.busy || pendingRun) return;
+                if (locked) return;
                 const kept = ai === provider ? choice : undefined;
                 edit(prompt, {
                   model: change.model === undefined ? kept?.model : change.model ?? undefined,
@@ -602,7 +605,9 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
             }}
             catalogs={catalogs}
             draft={prompt}
-            onDraftChange={(next) => edit(next)}
+            onDraftChange={(next) => {
+              if (!locked) edit(next);
+            }}
             loading={false}
             sendError={panel ? null : action.error || null}
             onSendTurn={async () => {

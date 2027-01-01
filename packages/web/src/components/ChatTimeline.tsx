@@ -63,7 +63,7 @@ import { revealMessage, transcripts } from "./transcript-find";
 import { createBottomScrollController, isAtBottom, type BottomScrollController } from "./scroll-on-send";
 
 /** What a shared project adds to a chat. Its text comes from other people, and its files are on the host's Mac. */
-export interface SharedChat {
+interface SharedChat {
   author: (messageId: string) => string | undefined;
   /** What a message has below it, such as how its task ended. */
   after: (messageId: string) => React.ReactNode;
@@ -73,8 +73,10 @@ export interface SharedChat {
   /** Above the message box, or in its place while the chat is read-only. */
   notice: React.ReactNode;
   readOnly: boolean;
-  /** A sent message has yet to show up. */
-  waiting: boolean;
+  /** A message is on its way. Its draft must stay as it is until the answer, as must its request ID. */
+  busy: boolean;
+  /** The task behind a message waits for the account limit. */
+  paused: (messageId: string) => boolean;
   onPick: (provider: ChatSessionProvider, change: UpdateChatSettingsRequest) => void;
 }
 
@@ -346,6 +348,8 @@ export function ChatTimeline({
     session.pendingPermissions.length,
     session.accountSwitches?.length,
     session.quotaWait?.waitToken,
+    // Members' tasks run side by side, so a message above the last one can grow.
+    shared && session.revision,
     scrollCtrl,
   ]);
 
@@ -395,7 +399,7 @@ export function ChatTimeline({
   const handleScroll = () => scrollCtrl.handleScroll();
 
   const isRunning =
-    session.status === "running" || session.status === "waiting_permission" || submitting;
+    !shared && (session.status === "running" || session.status === "waiting_permission" || submitting);
 
   const [target, setTarget] = useState<{ message: ChatMessage; revision: number } | null>(null);
   const [rewinding, setRewinding] = useState(false);
@@ -581,7 +585,7 @@ export function ChatTimeline({
     <button type="button" className="gm-ghost-btn" onClick={onCancelTurn}>Stop resume</button>
   );
   const handleSubmit = async (behavior: FollowUpBehavior = followUps.behavior) => {
-    if (rewinding || session.archivedAt || !ready || submitting || shared?.readOnly || shared?.waiting) return;
+    if (rewinding || session.archivedAt || !ready || submitting || shared?.readOnly || shared?.busy) return;
     const sending = attachments;
     setSubmitting(true);
     try {
@@ -800,8 +804,8 @@ export function ChatTimeline({
                   unanswered={unansweredIn(replies.get(msg.id))}
                   movedFrom={moves.get(msg.id)?.from}
                   movedTo={moves.get(msg.id)?.to}
-                  isStreaming={msg.streaming && !quotaPaused}
-                  isPaused={Boolean(msg.streaming && quotaPaused)}
+                  isStreaming={msg.streaming && !quotaPaused && !shared?.paused(msg.id)}
+                  isPaused={Boolean(msg.streaming && (quotaPaused || shared?.paused(msg.id)))}
                   pausedAt={quotaWait?.startedAt}
                   activityDisplay={activityDisplay}
                   today={today}
@@ -867,8 +871,10 @@ export function ChatTimeline({
         key={`passage:${session.sessionId}`}
         scroll={scrollRef}
         enabled={!session.archivedAt && !loading && !rewinding && !shared?.readOnly}
-        busy={submitting}
+        busy={submitting || !!shared?.busy}
         writing={replying}
+        // A lost connection takes a shared chat off the screen at any time.
+        keep={!!shared}
         onAdd={(reply) => {
           onDraftChange(addReply(draft, { id: newRequestId(), ...reply }));
           // On a phone this would bring the keyboard back over the chat.
@@ -1026,7 +1032,7 @@ export function ChatTimeline({
           <DraftReplies
             key={`replies:${session.sessionId}`}
             replies={draftReplies(draft)}
-            disabled={submitting}
+            disabled={submitting || !!shared?.busy}
             onChange={(id, change) => onDraftChange(changeReply(draft, id, change))}
             onRemove={(id) => onDraftChange(removeReply(draft, id))}
           />
@@ -1034,7 +1040,7 @@ export function ChatTimeline({
             key={`prompt:${session.sessionId}`}
             sessionId={session.sessionId}
             suggests={!shared}
-            readOnly={shared?.waiting}
+            readOnly={shared?.busy}
             suggestionTarget={isDraft ? { workspaceId: session.projectId ?? null } : session.sessionId}
             wsConnected={wsConnected}
             provider={provider}
@@ -1068,7 +1074,7 @@ export function ChatTimeline({
                 choice={{ ...choice, mode }}
                 leavesRoom={!shared && !held && session.messages.length > 0}
                 // A reply waiting for quota resumes with the permission it started with.
-                modeDisabled={(waitingForQuota && !switching) || (!!shared && (submitting || shared.waiting))}
+                modeDisabled={(waitingForQuota && !switching) || (!!shared && (submitting || shared.busy))}
                 onPick={pick}
                 onPickMode={(next) => {
                   if (switching) setHeld({ ...held, mode: next, modePicked: true });
@@ -1120,7 +1126,7 @@ export function ChatTimeline({
                   type="button"
                   className={phone ? "phone-disc send" : "ws-btn primary"}
                   aria-label={phone ? "Send" : undefined}
-                  disabled={rewinding || !ready || shared?.waiting}
+                  disabled={rewinding || !ready || shared?.busy}
                   onClick={() => void handleSubmit()}
                 >
                   {phone ? <span><SendIcon size={18} /></span> : <>Send <kbd>{shortcutKeys.default}</kbd></>}

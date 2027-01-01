@@ -113,7 +113,9 @@ export const TimelineMessage = memo(function TimelineMessage({
         {(msg.role !== "user" || author) && (
           <div className="ws-msg-head">
             <strong className={`ws-msg-author ${msg.role}`}>
-              {[msg.role !== "user" && providerName(msg.provider ?? provider), author].filter(Boolean).join(" · ")}
+              {[msg.role !== "user" &&
+                // Nobody knows which one wrote a shared reply from before sharing.
+                (author && !msg.provider ? "Assistant" : providerName(msg.provider ?? provider)), author].filter(Boolean).join(" · ")}
             </strong>
             {msg.role !== "user" && (
               <span className="gm-mono">

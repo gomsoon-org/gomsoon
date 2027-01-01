@@ -3,7 +3,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TeamChat } from "./TeamChat";
-import { createChatMemory } from "./state";
+import type { TeamEvent } from "@gomsoon/protocol";
+import { keepSame, teamTranscript } from "./session";
+import { createChatMemory, reduceTeam } from "./state";
 
 vi.mock("../usage/Usage", () => ({ useUsage: () => ({ used: true }), UsagePercent: () => null }));
 
@@ -39,7 +41,9 @@ let memory: ReturnType<typeof createChatMemory>;
 let receive: (update: unknown) => void;
 let seq: number;
 let sends: { text: string; chat: string | null; request: string; checked?: string | null }[];
-let server: { allowed: boolean; version: string | null; error: string; hold?: Promise<void> };
+/** Every try, also one that fails. */
+let tries: string[];
+let server: { allowed: boolean; version: string | null; error: string; hold?: Promise<void>; holdCheck?: Promise<void> };
 const noop = () => {};
 const tell = (...bodies: (readonly [string, object])[]) =>
   bodies.forEach(([type, body]) => receive({ type: "message", share: "one", message: { version: 1, type, body, share: "one", request: "r", seq: ++seq } }));
@@ -61,6 +65,7 @@ beforeEach(() => {
   root = createRoot(host);
   memory = createChatMemory();
   sends = [];
+  tries = [];
   server = { allowed: true, version: null, error: "" };
 });
 afterEach(() => {
@@ -80,8 +85,10 @@ async function show(events: (readonly [string, object])[] = talk, chat: string |
     }
     const answer = (type: string, data: object) => ({ ok: true, value: { version: 1, type, body: data, share: "one", request } });
     if (action === "aiAccess") return answer("aiAccess", { member: "sam", allowed: server.allowed, catalogs });
+    if (action === "history" && body.chat) await server.holdCheck;
     if (action === "history") return answer("context", { member: "sam", paths: server.version ? ["a.txt"] : [], version: server.version, latest: seq });
     if (action !== "send") return answer("accepted", { seq, run: null });
+    tries.push(request);
     await server.hold;
     if (server.error) return answer("error", { code: server.error });
     sends.push({ ...body, request });
@@ -166,6 +173,7 @@ it("keeps the replies through the changed files question and a failed send, unde
   expect(sends).toEqual([]);
   expect(button("Remove reply")).toBeDefined();
   // A reply alone is a draft too, also after a restart.
+  expect(tries).toHaveLength(1);
   const { id } = createChatMemory().open({ share: "one", owner: false }, "sam").draft("main", "topic")!;
 
   server.error = "";
@@ -173,48 +181,67 @@ it("keeps the replies through the changed files question and a failed send, unde
   else await send();
   expect(sends).toHaveLength(1);
   expect(sends[0]).toMatchObject({ request: id, checked: "v1" });
+  expect(tries).toEqual([id, id]);
   expect(button("Remove reply")).toBeUndefined();
 });
 
-it("sends once for two quick presses and keeps what was typed meanwhile", async () => {
+const pause = () => {
   let release = noop;
-  server.hold = new Promise((resolve) => { release = resolve; });
+  return { hold: new Promise<void>((resolve) => { release = resolve; }), release: () => act(async () => release()) };
+};
+const primary = () => host.querySelector<HTMLButtonElement>(".ws-composer-wrap .ws-btn.primary")!;
+
+it.each(["holdCheck", "hold"] as const)("sends once and locks the draft until the answer (%s)", async (step) => {
+  const { hold, release } = pause();
+  server[step] = hold;
   await show();
   await replyTo("Not before Friday.");
   await type(box()!, "First");
-  const primary = host.querySelector<HTMLButtonElement>(".ws-composer-wrap .ws-btn.primary")!;
-  await act(async () => { primary.click(); primary.click(); });
-  await choose("other");
-  await choose("topic");
+  await act(async () => {
+    const press = primary();
+    press.click();
+    if (step === "hold") press.click();
+  });
+  expect(box()!.readOnly).toBe(true);
+  expect(primary().disabled).toBe(true);
+  expect(button("Remove reply")!.hasAttribute("disabled")).toBe(true);
+  // A shared chat has no way to call back a message that is on its way.
+  expect(host.querySelector(".ws-btn.danger")).toBeNull();
   await type(box()!, "Second");
-  await replyTo("And tell Kim.");
-  await act(async () => release());
+  expect(box()!.value).toBe("First");
+  await release();
   expect(sends).toHaveLength(1);
-  expect(sends[0]!.text).toContain("First");
-  expect(sends[0]!.text).not.toContain("And tell Kim.");
-  expect(box()!.value).toBe("Second");
-  expect(host.querySelectorAll('[aria-label="Remove reply"]')).toHaveLength(1);
-  await send();
-  expect(sends).toHaveLength(2);
-  expect(sends[1]!.text).toMatch(/And tell Kim\.[\s\S]*Second/);
-  expect(sends[1]!.text).not.toContain("Not before Friday.");
+  expect(sends[0]!.text).toMatch(/Not before Friday\.[\s\S]*First/);
+  expect(box()!.value).toBe("");
+  expect(box()!.readOnly).toBe(false);
+  expect(button("Remove reply")).toBeUndefined();
+});
+
+it("keeps a reply that is still being written when the connection ends", async () => {
+  await show();
+  await selectIn("a-one");
+  await click("Reply");
+  await type(host.querySelector<HTMLTextAreaElement>(".passage-editor textarea")!, "Half a thought");
+  await act(async () => receive({ type: "status", share: "one", state: "disconnected" }));
+  expect(host.textContent).toContain("Disconnected");
+  expect(memory.open({ share: "one", owner: false }, "sam").draft("main", "topic")!.replies).toMatchObject([
+    { quote: "it now", text: "Half a thought" },
+  ]);
+  expect(sends).toEqual([]);
 });
 
 it("waits for the task of a new chat, then moves to that chat", async () => {
   await show([], "");
-  let release = noop;
-  server.hold = new Promise((resolve) => { release = resolve; });
   await type(box()!, "Start here");
   await send();
-  await type(box()!, "Next");
-  await act(async () => release());
   expect(sends).toMatchObject([{ chat: null, text: "Start here" }]);
   expect(box()!.readOnly).toBe(true);
   expect(host.querySelector<HTMLButtonElement>(".ws-composer-wrap .ws-btn.primary")!.disabled).toBe(true);
+  await type(box()!, "Next");
+  expect(box()!.value).toBe("");
   await act(async () => tell(run("next", "sam", "running"), message("next", "sam", "user", "Start here")));
   expect(host.querySelector<HTMLSelectElement>('select[aria-label="Team chat"]')!.value).toBe("topic");
   expect(box()!.readOnly).toBe(false);
-  expect(button("Stop")).toBeUndefined();
 });
 
 it("never reaches this computer for what other people wrote", async () => {
@@ -255,10 +282,11 @@ it("keeps interleaved answers, tools and results with each request, and names th
   expect(html).toMatch(
     /Earlier first.*Earlier next.*Question A.*Read.*<strong>Answer A<\/strong>.*Sam Lee · You · completed.*Question B.*<strong>Answer B<\/strong>.*Kim Park · completed/s
   );
-  expect(html).toMatch(/a\.txt.*b\.txt/s);
+  expect(host.querySelector('[data-message-id="a-one"]')!.textContent).toMatch(/a\.txt.*b\.txt/s);
+  expect(host.querySelector('[data-message-id="a-two"]')!.textContent).not.toMatch(/\.txt/);
   const head = (id: string) => host.querySelector(`[data-message-id="${id}"] .ws-msg-author`)!.textContent;
-  expect([head("m1"), head("u-one"), head("a-one"), head("u-two"), head("a-two")]).toEqual([
-    "Earlier chat", "Sam Lee · You", "Codex · Sam Lee · You", "Kim Park", "Claude Code · Kim Park",
+  expect([head("m1"), head("m2"), head("u-one"), head("a-one"), head("u-two"), head("a-two")]).toEqual([
+    "Earlier chat", "Assistant · Earlier chat", "Sam Lee · You", "Codex · Sam Lee · You", "Kim Park", "Claude Code · Kim Park",
   ]);
 });
 
@@ -281,4 +309,60 @@ it("offers neither a message box nor a passage reply without AI access", async (
   await selectIn("a-one");
   expect(button("Reply")).toBeUndefined();
   expect(host.textContent).toContain("Ship it now today.");
+});
+
+it("tells a task that waits for the account limit from a finished one", async () => {
+  await show([
+    run("one", "kim", "running"), message("one", "kim", "user", "Long task"), tool("one", "read1", "a.txt"),
+    ["limit", { run: "one", state: "waiting" }],
+  ]);
+  const reply = host.querySelector('[data-message-id="a-one"]')!;
+  expect(reply.textContent).toContain("Paused · waiting for quota");
+  expect(reply.textContent).not.toContain("Completed");
+  expect(host.textContent).toContain("Kim Park · Waiting for account limit");
+});
+
+it("shows a retry without a message, and no made-up time once it uses a tool", async () => {
+  await show([...talk, run("again", "kim", "running")]);
+  expect(host.textContent).toContain("Kim Park · running");
+  await act(async () => tell(tool("again", "read9", "a.txt")));
+  const row = host.querySelector('[data-message-id="a-again"]')!;
+  expect(row.textContent).toContain("1 action");
+  expect(row.textContent).not.toMatch(/\d+[hms]\b|[AP]M|NaN|Invalid/);
+});
+
+it("lists attachments and says when the start of the chat is missing", async () => {
+  const [type, body] = message("one", "kim", "user", "See the photo");
+  await show([
+    ["chat", { of: "chat", ...place, title: "Topic", archived: false, truncated: true }],
+    run("one", "kim", "completed"),
+    [type, { ...body, attachments: [{ attachment: "f1", name: "photo.png", mimeType: "image/png", size: 10 }] }],
+  ]);
+  expect(host.textContent).toContain("photo.png");
+  expect(host.textContent).toContain("Earlier messages are unavailable.");
+});
+
+it("keeps unchanged messages, and follows output above the last message", async () => {
+  await show([
+    run("one", "kim", "running"), message("one", "kim", "user", "A"), message("one", "kim", "assistant", "Part"),
+    run("two", "sam", "running"), message("two", "sam", "user", "B"), message("two", "sam", "assistant", "Whole"),
+  ]);
+  const scroll = vi.fn();
+  host.querySelector<HTMLElement>('[aria-label="Conversation timeline"]')!.scrollTo = scroll;
+  await act(async () => tell(["chat", { of: "delta", ...place, message: "a-one", run: "one", text: " two" }]));
+  expect(host.querySelector('[data-message-id="a-one"]')!.textContent).toContain("Part two");
+  expect(scroll).toHaveBeenCalled();
+});
+
+it("reuses the messages that did not change", () => {
+  const events = [...start, run("one", "kim", "running"), message("one", "kim", "user", "A"), tool("one", "r1", "a.txt"),
+    message("one", "kim", "assistant", "Part"), ["chat", { of: "delta", ...place, message: "a-one", run: "one", text: " two" }] as const]
+    .map(([type, body], i) => ({ version: 1, type, body, share: "one", request: "r", seq: i + 1 }) as unknown as TeamEvent);
+  const at = (count: number) => teamTranscript(reduceTeam(events.slice(0, count)), "main", "topic").messages;
+  const before = at(events.length - 1);
+  const same = keepSame(before, at(events.length - 1));
+  expect(same.map((m, i) => m === before[i])).toEqual([true, true]);
+  const grown = keepSame(before, at(events.length));
+  expect(grown.map((m, i) => m === before[i])).toEqual([true, false]);
+  expect(grown[1]!.text).toBe("Part two");
 });

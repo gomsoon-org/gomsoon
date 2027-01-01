@@ -137,7 +137,7 @@ export function PromptInput({ sessionId, suggestionTarget, suggests = true, read
       </button>)}
     </div>}
     <textarea ref={textareaRef} className="ws-textarea" aria-label="Prompt input"
-      aria-autocomplete="list" aria-controls={token ? id : undefined}
+      aria-autocomplete={suggests ? "list" : undefined} aria-controls={token ? id : undefined}
       aria-activedescendant={token && items.length ? id + selected : undefined}
       readOnly={readOnly} rows={1} value={text} placeholder={placeholder} title={mobile ? undefined : shortcutHint}
       onChange={e => {
