@@ -654,6 +654,14 @@ export const PushPreferencesPatchSchema = PhoneNotificationPreferencesSchema.omi
   .strict();
 export type PushPreferencesPatch = Partial<Omit<PhoneNotificationPreferences, "enabled">>;
 
+/** A paired phone's notification summary shown on the local Mac settings page. */
+export const PairedPhoneNotificationSchema = z.object({
+  deviceId: z.string().min(1),
+  name: z.string().min(1).max(128),
+  preferences: PhoneNotificationPreferencesSchema,
+});
+export type PairedPhoneNotification = z.infer<typeof PairedPhoneNotificationSchema>;
+
 /** What the Mac encrypts for a phone. */
 export type PushPayload =
   | {

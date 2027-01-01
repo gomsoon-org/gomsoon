@@ -3601,6 +3601,49 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       return;
     }
 
+    if (method === "GET" && pathname === "/api/notifications/phones") {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, {
+          error: "forbidden",
+          message: "Phone notification controls are restricted to local loopback clients",
+        });
+        return;
+      }
+      sendJson(req, res, 200, {
+        phones: pairingStore.listDevices().map((device) => ({
+          deviceId: device.id,
+          name: device.name,
+          preferences: phones.preferences(device.id),
+        })),
+      });
+      return;
+    }
+
+    const phoneNotificationsMatch = /^\/api\/notifications\/phones\/([^/]+)$/.exec(pathname);
+    if (method === "PATCH" && phoneNotificationsMatch) {
+      if (!isLocalLoopbackAuthorized(req, originOptions)) {
+        sendJson(req, res, 403, {
+          error: "forbidden",
+          message: "Phone notification controls are restricted to local loopback clients",
+        });
+        return;
+      }
+      const deviceId = safeDecodePathParam(phoneNotificationsMatch[1]!);
+      if (!pairingStore.listDevices().some((device) => device.id === deviceId)) {
+        sendJson(req, res, 404, { error: "device_not_found" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const parsed = PushPreferencesPatchSchema.safeParse(body);
+      if (!parsed.success) {
+        sendJson(req, res, 400, { error: "bad_request", message: "Invalid request" });
+        return;
+      }
+      const preferences = await phones.setPreferences(deviceId, parsed.data);
+      sendJson(req, res, 200, { deviceId, preferences });
+      return;
+    }
+
     // Only for this Mac: it changes what macOS starts at login.
     if (pathname === "/api/login-item") {
       if (!isLocalLoopbackAuthorized(req, originOptions)) {

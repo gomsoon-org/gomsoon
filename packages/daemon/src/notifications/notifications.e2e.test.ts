@@ -60,9 +60,31 @@ afterEach(async () => {
   while (roots.length) await rm(roots.pop()!, { recursive: true, force: true });
 });
 
-async function start(options: { noSender?: boolean } = {}) {
+async function start(options: {
+  noSender?: boolean;
+  pairedDevices?: Array<{ id: string; name: string }>;
+} = {}) {
   const root = await mkdtemp(join(tmpdir(), "gomsoon-notifications-"));
   roots.push(root);
+  const home = join(root, "home");
+  if (options.pairedDevices?.length) {
+    await mkdir(home, { recursive: true });
+    const now = new Date().toISOString();
+    await writeFile(
+      join(home, "paired-devices.json"),
+      JSON.stringify({
+        v: 1,
+        devices: options.pairedDevices.map((d) => ({
+          id: d.id,
+          name: d.name,
+          pairedAt: now,
+          lastSeenAt: now,
+          tokenHashHex: "0".repeat(64),
+        })),
+      }),
+      { mode: 0o600 },
+    );
+  }
   const bin = join(root, "bin");
   const work = join(root, "repo");
   await mkdir(bin, { recursive: true });
@@ -71,7 +93,7 @@ async function start(options: { noSender?: boolean } = {}) {
 
   const sent: Notification[] = [];
   const daemon = await startDaemon({
-    homeDir: join(root, "home"),
+    homeDir: home,
     autoDiscoverDefaultAccounts: false,
     accountRoots: { homeDir: join(root, "userhome") },
     scannerRoots: {
@@ -325,5 +347,48 @@ describe("notifications from a running daemon", () => {
         target: { type: "chat", chatId: run.sessionId },
       },
     ]);
+  });
+
+  it("lists paired phones and updates onlyWhenAway from the local Mac API", async () => {
+    const h = await start({
+      pairedDevices: [
+        { id: "phone-galaxy", name: "Galaxy S25" },
+        { id: "phone-iphone", name: "iPhone" },
+      ],
+    });
+    const initial = await h.api("GET", "/api/notifications/phones");
+    expect(initial.status).toBe(200);
+    expect(initial.body.phones).toEqual([
+      {
+        deviceId: "phone-galaxy",
+        name: "Galaxy S25",
+        preferences: expect.objectContaining({ enabled: false, onlyWhenAway: true }),
+      },
+      {
+        deviceId: "phone-iphone",
+        name: "iPhone",
+        preferences: expect.objectContaining({ enabled: false, onlyWhenAway: true }),
+      },
+    ]);
+
+    const patched = await h.api("PATCH", "/api/notifications/phones/phone-galaxy", {
+      onlyWhenAway: false,
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.body.preferences.onlyWhenAway).toBe(false);
+
+    const after = await h.api("GET", "/api/notifications/phones");
+    expect(after.body.phones[0].preferences.onlyWhenAway).toBe(false);
+    expect(after.body.phones[1].preferences.onlyWhenAway).toBe(true);
+
+    const missing = await h.api("PATCH", "/api/notifications/phones/unknown-phone", {
+      onlyWhenAway: false,
+    });
+    expect(missing.status).toBe(404);
+
+    const invalid = await h.api("PATCH", "/api/notifications/phones/phone-galaxy", {
+      enabled: true,
+    });
+    expect(invalid.status).toBe(400);
   });
 });

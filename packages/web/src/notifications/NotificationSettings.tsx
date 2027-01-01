@@ -1,7 +1,19 @@
 /** The settings page for what this Mac notifies about. A switch applies as soon as it is flipped. */
 import { useEffect, useState } from "react";
-import type { NotificationPreferences, RedactedDaemonConfig } from "@gomsoon/protocol";
-import { fetchDaemonConfig, patchDaemonConfig, sendTestNotification } from "../api";
+import type {
+  NotificationPreferences,
+  PairedDevice,
+  PairedPhoneNotification,
+  RedactedDaemonConfig,
+} from "@gomsoon/protocol";
+import {
+  fetchDaemonConfig,
+  fetchPairedPhoneNotifications,
+  patchDaemonConfig,
+  patchPairedPhoneNotifications,
+  sendTestNotification,
+} from "../api";
+import { ToggleSwitch } from "../settings/ToggleSwitch";
 import { NotificationRows, type NotificationRow } from "./NotificationRows";
 import { NotificationSoundRow } from "./NotificationSoundRow";
 
@@ -17,15 +29,21 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 export function NotificationSettings({
   rowClass,
   onConfigSynced,
+  pairedDevices,
 }: {
   rowClass: (controlId: string) => string;
   onConfigSynced: (config: RedactedDaemonConfig) => void;
+  pairedDevices?: PairedDevice[] | null;
 }) {
   const [preferences, setPreferences] = useState<NotificationPreferences | null>(null);
+  const [pairedPhones, setPairedPhones] = useState<PairedPhoneNotification[] | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savingPhones, setSavingPhones] = useState<Record<string, boolean>>({});
   const [testing, setTesting] = useState(false);
   const [tested, setTested] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const pairedDevicesKey = pairedDevices?.map((d) => `${d.id}:${d.name}`).join("|") ?? "";
 
   useEffect(() => {
     fetchDaemonConfig().then(
@@ -33,6 +51,21 @@ export function NotificationSettings({
       (err: unknown) => setError(message(err)),
     );
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetchPairedPhoneNotifications().then(
+      ({ phones }) => {
+        if (active) setPairedPhones(phones);
+      },
+      (err: unknown) => {
+        if (active) setError(message(err));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [pairedDevicesKey]);
 
   const change = async (key: keyof NotificationPreferences, next: boolean) => {
     setSaving(true);
@@ -46,6 +79,31 @@ export function NotificationSettings({
       setError(message(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const changePhoneOnlyWhenAway = async (deviceId: string, next: boolean) => {
+    setSavingPhones((prev) => ({ ...prev, [deviceId]: true }));
+    setError(null);
+    try {
+      const updated = await patchPairedPhoneNotifications(deviceId, { onlyWhenAway: next });
+      setPairedPhones((prev) =>
+        prev
+          ? prev.map((phone) =>
+              phone.deviceId === deviceId
+                ? { ...phone, preferences: updated.preferences }
+                : phone,
+            )
+          : prev,
+      );
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setSavingPhones((prev) => {
+        const rest = { ...prev };
+        delete rest[deviceId];
+        return rest;
+      });
     }
   };
 
@@ -67,6 +125,67 @@ export function NotificationSettings({
     }
   };
 
+  const phonesSection = (
+    <>
+      <h2 className="gm-section-label">Phones</h2>
+      {pairedPhones === null ? (
+        <div
+          className={rowClass("ctrl-notifications-phones")}
+          data-control-id="ctrl-notifications-phones"
+          tabIndex={-1}
+        >
+          <div>
+            <div className="gm-setting-label">Paired phones</div>
+            <div className="gm-setting-desc">Loading paired phones…</div>
+          </div>
+        </div>
+      ) : pairedPhones.length === 0 ? (
+        <div
+          className={rowClass("ctrl-notifications-phones")}
+          data-control-id="ctrl-notifications-phones"
+          tabIndex={-1}
+        >
+          <div>
+            <div className="gm-setting-label">No paired phones</div>
+            <div className="gm-setting-desc">
+              Pair a phone in Remote access to control whether it stays silent while you use this
+              Mac.
+            </div>
+          </div>
+        </div>
+      ) : (
+        pairedPhones.map((phone, index) => {
+          const controlId = index === 0 ? "ctrl-notifications-phones" : `ctrl-notifications-phone-${phone.deviceId}`;
+          return (
+            <div
+              key={phone.deviceId}
+              className={rowClass(controlId)}
+              data-control-id={controlId}
+              tabIndex={-1}
+            >
+              <div>
+                <div className="gm-setting-label">
+                  {phone.name} · Only when away from Mac
+                </div>
+                <div className="gm-setting-desc">
+                  {phone.preferences.enabled
+                    ? "Skip alerts on this phone while you are using this Mac."
+                    : "Notifications are off on this phone. When turned on, skip alerts while you are using this Mac."}
+                </div>
+              </div>
+              <ToggleSwitch
+                label={`${phone.name} — Only when away from Mac`}
+                checked={phone.preferences.onlyWhenAway}
+                disabled={Boolean(savingPhones[phone.deviceId])}
+                onChange={(next) => void changePhoneOnlyWhenAway(phone.deviceId, next)}
+              />
+            </div>
+          );
+        })
+      )}
+    </>
+  );
+
   return (
     <div className="gm-setting-stack">
       {error && (
@@ -81,6 +200,7 @@ export function NotificationSettings({
         rowClass={rowClass}
         onChange={(key, next) => void change(key, next)}
         sound={<NotificationSoundRow className={rowClass("notification-sound")} />}
+        afterSound={phonesSection}
         test={{
           note: tested ?? "Shows one notification now.",
           disabled: testing,

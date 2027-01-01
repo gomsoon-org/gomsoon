@@ -25,6 +25,9 @@ import type {
   NativeSessionProvider,
   NativeSessionsListResponse,
   PairedDevice,
+  PairedPhoneNotification,
+  PhoneNotificationPreferences,
+  PushPreferencesPatch,
   PluginList,
   PluginLogEntry,
   PluginSummary,
@@ -1193,6 +1196,21 @@ export function fetchLoginItem(): Promise<LoginItemStatus> {
 export function sendTestNotification(): Promise<NotificationDelivery> {
   // The daemon waits up to five seconds for macOS to answer.
   return requestJson<NotificationDelivery>("/api/notifications/test", { method: "POST" }, 15_000);
+}
+
+/** Paired phones and their notification preferences, managed from this Mac. */
+export function fetchPairedPhoneNotifications(): Promise<{ phones: PairedPhoneNotification[] }> {
+  return requestJson<{ phones: PairedPhoneNotification[] }>("/api/notifications/phones");
+}
+
+export function patchPairedPhoneNotifications(
+  deviceId: string,
+  patch: PushPreferencesPatch,
+): Promise<{ deviceId: string; preferences: PhoneNotificationPreferences }> {
+  return requestJson<{ deviceId: string; preferences: PhoneNotificationPreferences }>(
+    `/api/notifications/phones/${encodeURIComponent(deviceId)}`,
+    { method: "PATCH", body: JSON.stringify(patch) },
+  );
 }
 
 /** This phone's own notifications, which the paired Mac keeps. */
