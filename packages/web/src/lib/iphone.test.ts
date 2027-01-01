@@ -17,7 +17,7 @@ it("never polls for APKs on a native iPhone", () => {
   expect(startAppUpdates()).toBeNull();
 });
 
-it.each(["App", "Push", "AppUpdate", "ClipboardImage"] as const)("limits %s integration to supported Android devices", (name) => {
+it.each(["App", "Push", "AppUpdate", "ClipboardImage", "ShareInbox"] as const)("limits %s integration to supported Android devices", (name) => {
   const platform = vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
   const available = vi.spyOn(Capacitor, "isPluginAvailable").mockReturnValue(true);
   expect(hasAndroidPlugin(name)).toBe(false);

@@ -209,6 +209,17 @@ The Mac app notifies when an agent finishes, fails, or waits for permission, and
 - The default preview says "Review needed" and "Tap to open Gomsoon." All alert types use the same text. Apple receives the device token and the encrypted envelope, never the chat text or command.
 - A tap opens the linked conversation after checking the pairing. It cannot answer a request. Real locked-device delivery is tracked in #245.
 
+## Sharing from another Android app
+
+- Gomsoon is in the Android share menu for text, a link, or one or more photos. Videos and other files are not accepted.
+- A share opens one screen with the photos, a message box holding the shared text, the paired Mac with its connection, and the chats, newest first. No chat is chosen in advance. **New chat** goes to Recents unless the user picks a project.
+- **Add to draft** puts everything into the draft of the chosen chat and opens it. An unsent draft stays, and the shared text goes below it. The agent gets nothing until the user sends the draft. In an existing chat the photos upload to the Mac at once, as with the attach button; in a new chat they upload with the first message.
+- Another share before **Add to draft** joins the same screen. The message and the chosen chat stay. Each photo can be removed. Cancel, or Back, discards everything on the screen.
+- While no Mac is paired or the Mac is offline, the content waits on the phone, also after the app is closed. **Add to draft** works again once the Mac is connected. It is also off while the AI of the chosen chat does not accept photos, and when the chosen chat or project is gone.
+- What could not be taken is named with the reason: a photo the other app no longer lets Gomsoon read, a file that is not a photo, a file over 50 MB, more than 100 files, a text over 100,000 characters, or a full phone.
+- Each share is added once. Reopening the app from the launcher or from the recent apps does not bring it back.
+- Photos that are already in a draft follow the rules of the attach button: until they are sent, closing the app drops them and keeps the text.
+
 ## Plugins
 
 A plugin is a program the user adds to the daemon from a folder or a GitHub repository. It can register a coding provider, give agents tools, add screens, cards and commands to the app, answer them, react to agent and schedule events, keep data, list agents, workspaces and providers, start agents and send notifications. [The guide](../packages/plugin-sdk/README.md) describes how to write one.
