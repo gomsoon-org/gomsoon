@@ -44,3 +44,43 @@ it("opens only visible chats and clears stale activity across reconnect", async 
     vi.unstubAllGlobals();
   }
 });
+
+it("routes side chat activity to its visible parent chat and hides it when the parent is archived", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div"),
+    root = createRoot(host),
+    open = vi.fn();
+  const rows = [{ mode: "read" as const, action: "Screen", target: "Mac", recent: false }];
+  vi.mocked(fetchActivity).mockResolvedValue({
+    partial: false,
+    groups: [
+      { sessionId: "side-1", rows },
+      { sessionId: "side-old", rows },
+    ],
+  });
+  try {
+    await act(async () =>
+      root.render(
+        <Activity
+          connected
+          chats={{
+            "main-1": { title: "Main chat" },
+            "side-1": { title: "Side question", sideChat: { parentSessionId: "main-1" } },
+            "main-old": { title: "Old chat", archivedAt: "2027-01-01T00:00:00Z" },
+            "side-old": { title: "Old side", sideChat: { parentSessionId: "main-old" } },
+          }}
+          onOpenChat={open}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    const buttons = host.querySelectorAll<HTMLButtonElement>(".activity-chat");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].textContent).toContain("Main chat");
+    buttons[0].click();
+    expect(open).toHaveBeenCalledWith("main-1");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

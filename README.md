@@ -161,6 +161,14 @@ In a private chat, or a shared chat on a Mac where you have AI access, select te
 
 Before sending, click a number in the reply to highlight its draft entry, or click a draft number to jump back to the passage. Use **Edit** to change your answer and **X** to remove a comment while keeping the remaining numbers in sync. **Cancel** closes the editor and leaves the draft as it was.
 
+### Ask a side question
+
+Select text in an agent's reply and choose **Side chat** to ask a follow-up question while the main task keeps running. On desktop it opens beside the chat; on a paired phone it opens as a dialog. The side chat shares the main chat's folder and permission mode while keeping its turns and approvals separate. Choose **Quote in main** on a side answer to add it to the main draft without sending it automatically.
+
+### Fork a chat
+
+Open **More message actions** under any completed prompt or reply and choose **Fork from here**. Gomsoon creates a separate workspace (a new Git branch and worktree for a Git repository, or a copied folder otherwise) and copies the conversation up to that message so you can edit files and continue independently without disturbing the original chat.
+
 ### Open a report beside the chat
 
 On your Mac, click an HTML file in a reply to open it in the side panel. The chat and message box stay in view. Each file gets a tab next to Diff and Terminal. Press Command+F after opening or clicking the report to search it. Click the chat first to search the chat instead. Choices in a [supported report](docs/answer-sheets.md#reports-with-choices) go straight into your draft.

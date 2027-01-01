@@ -2373,6 +2373,19 @@ export class ChatRuntimeManager {
     return this.deletionCandidate(id) === path ? path : null;
   }
 
+  private isSideChatOf(state: ChatSessionState, parentSessionId: string): boolean {
+    return state.sideChat?.parentSessionId === parentSessionId;
+  }
+
+  /** Side chats attached to a parent chat share its lifecycle on archive and delete. */
+  listSideChatIds(parentSessionId: string): string[] {
+    const ids: string[] = [];
+    for (const state of this.sessions.values()) {
+      if (this.isSideChatOf(state, parentSessionId)) ids.push(state.sessionId);
+    }
+    return ids;
+  }
+
   private deletionCandidate(id: string): string | null {
     const state = this.sessions.get(id);
     if (!state || this.activeTurns.has(id) || this.moving.has(id)) return null;
@@ -2381,14 +2394,14 @@ export class ChatRuntimeManager {
       return null;
     }
     for (const other of this.sessions.values()) {
-      if (other === state) continue;
+      if (other === state || this.isSideChatOf(other, id)) continue;
       if (other.workspaceId === privateWorkspaceId(id) || overlapsFolder(path, other.cwd) ||
           overlapsFolder(path, other.originalFolder?.path ?? "")) return null;
     }
     return verifiedOriginal(state, this.options.documentsDir);
   }
 
-  async deleteSession(id: string, trash: boolean): Promise<DeleteChatResult["outcome"]> {
+  async deleteSession(id: string, trash: boolean, deletedIds?: string[]): Promise<DeleteChatResult["outcome"]> {
     const file = this.sessionFilePath(id);
     const imported = !!this.options.resolveImportedSession?.(id);
     if (!file || (!this.sessions.has(id) && !imported)) throw new ChatSessionNotFoundError(id);
@@ -2402,6 +2415,9 @@ export class ChatRuntimeManager {
       await this.hydrating.get(id);
       await this.sessionWriteQueues.get(id);
       if (this.activeTurns.has(id)) throw new ChatTurnConflictError(id);
+      for (const sideId of this.listSideChatIds(id)) {
+        await this.deleteSession(sideId, false, deletedIds);
+      }
       const state = this.sessions.get(id);
       // Children still verify their workspace against the original owner's identity.
       const originalFolder = [...this.sessions.values()].some(s => s !== state && s.workspaceId === privateWorkspaceId(id))
@@ -2432,6 +2448,7 @@ export class ChatRuntimeManager {
         }
       } finally {
         this.sessions.delete(id);
+        deletedIds?.push(id);
       }
     } finally {
       this.deleting.delete(id);
@@ -2500,7 +2517,8 @@ export class ChatRuntimeManager {
     if (!state) throw new ChatSessionNotFoundError(sessionId);
     if (guard) {
       if (state.revision !== guard.revision) throw new ChatRevisionConflictError(sessionId);
-      if (this.isBusy(sessionId) || state.activeTurnId || state.pendingPermissions.length ||
+      if (this.isBusy(sessionId) || this.listSideChatIds(sessionId).some((sideId) => this.isBusy(sideId)) ||
+          state.activeTurnId || state.pendingPermissions.length ||
           !["idle", "error", "failed", "closed"].includes(state.status) || state.queue?.length ||
           state.pendingSteers?.length || state.restartRecovery || state.quotaWait || state.deliveryUnknown ||
           state.pendingDirectoryChange || state.pendingProviderHandoff) throw new ChatTurnConflictError(sessionId);
@@ -2511,6 +2529,12 @@ export class ChatRuntimeManager {
     this.titleJobs.get(sessionId)?.abort();
     try {
       await this.stopForArchive(sessionId);
+      for (const sideId of this.listSideChatIds(sessionId)) {
+        const side = this.sessions.get(sideId);
+        if (side && !side.archivedAt && !this.archiving.has(sideId) && !this.deleting.has(sideId)) {
+          await this.archiveSession(sideId);
+        }
+      }
       if (this.sessions.get(sessionId) !== state) throw new ChatSessionNotFoundError(sessionId);
       if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
       const previous = state.archivedAt;
@@ -2800,7 +2824,7 @@ export class ChatRuntimeManager {
     if (this.disposed) throw new Error("Chat runtime is shutting down");
     const source = this.sessions.get(sessionId) ?? await this.hydrateImportedSessionIfPresent(sessionId);
     if (!source || this.sessions.get(sessionId) !== source) throw new ChatSessionNotFoundError(sessionId);
-    if (this.deleting.has(sessionId)) throw new ChatTurnConflictError(sessionId);
+    if (this.deleting.has(sessionId) || this.archiving.has(sessionId)) throw new ChatTurnConflictError(sessionId);
     if (source.archivedAt) throw new ChatSessionArchivedError(sessionId);
     this.requireProvider(source.provider, source.mode, source);
 
@@ -2947,6 +2971,16 @@ export class ChatRuntimeManager {
     state.followUpSettings = this.followUpSettings;
     if (!origin.fork && !origin.sideChat) this.sessions.set(sessionId, state);
     await this.persistSession(state);
+    if (origin.sideChat) {
+      const parentId = origin.sideChat.origin.parentSessionId;
+      const currentParent = this.sessions.get(parentId);
+      if (!currentParent || currentParent.archivedAt || this.deleting.has(parentId) || this.archiving.has(parentId)) {
+        const file = this.sessionFilePath(sessionId);
+        if (file) await unlink(file).catch(() => undefined);
+        if (currentParent?.archivedAt) throw new ChatSessionArchivedError(parentId);
+        throw new ChatTurnConflictError(parentId);
+      }
+    }
     if (origin.fork || origin.sideChat) this.sessions.set(sessionId, state);
     this.emit({ type: "chat_session_updated", session: cloneState(state) });
     return cloneState(state);

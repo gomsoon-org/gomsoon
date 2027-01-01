@@ -222,4 +222,88 @@ describe("side chat API", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it("stops and archives side chats when the parent chat is archived, and deletes them with the parent", async () => {
+    const root = await mkdtemp(join(tmpdir(), "side-chat-lifecycle-"));
+    const homeDir = join(root, "home");
+    const folder = join(root, "workspace");
+    const logFile = join(root, "prompts.jsonl");
+    await mkdir(folder);
+    await writeFile(logFile, "");
+
+    const daemon = await startDaemon({
+      homeDir,
+      config: { host: "127.0.0.1", port: 0 },
+      autoDiscoverDefaultAccounts: false,
+    });
+
+    async function call(path: string, body?: object) {
+      const res = await fetch(`http://127.0.0.1:${daemon.port}/api/${path}`, {
+        headers: { "content-type": "application/json" },
+        ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+      });
+      const data = await res.json();
+      expect(res.ok, JSON.stringify(data)).toBe(true);
+      return data;
+    }
+
+    try {
+      const script = join(homeDir, "side-fixture.mjs");
+      await writeFile(script, sideChatFixture);
+      const { agents } = await call("custom-agents", {
+        name: "SideFixture",
+        executable: process.execPath,
+        args: [script],
+        enabled: true,
+        env: { SIDE_LOG_FILE: logFile },
+      });
+
+      const { workspace } = await call("workspaces", { cwd: folder });
+      const { session: main } = await call("chat/sessions", {
+        workspaceId: workspace.id,
+        provider: agents[0].id,
+        mode: "ask",
+      });
+      const mainPath = `chat/sessions/${main.sessionId}`;
+
+      await call(`${mainPath}/turns`, { prompt: "parent context" });
+      await vi.waitFor(async () => {
+        expect((await call(mainPath)).session.status).toBe("idle");
+      }, { timeout: 5000 });
+      const replyId = (await call(mainPath)).session.messages[1].id;
+
+      const { session: side } = await call(`${mainPath}/side-chat`, {
+        quote: "reply:parent context",
+        messageId: replyId,
+      });
+      const sidePath = `chat/sessions/${side.sessionId}`;
+
+      // Start a running turn in the side chat, then verify archive-if-idle refuses while side is busy.
+      await call(`${sidePath}/turns`, { prompt: "HANG_TURN side still running" });
+      await vi.waitFor(async () => {
+        expect((await call(sidePath)).session.status).toBe("running");
+      }, { timeout: 5000 });
+
+      const mainRev = (await call(mainPath)).session.revision;
+      const idleArchiveRes = await fetch(
+        `http://127.0.0.1:${daemon.port}/api/${mainPath}/archive-if-idle?revision=${mainRev}`,
+        { method: "POST" },
+      );
+      expect(idleArchiveRes.status).toBe(409);
+
+      // Force-archiving the parent chat stops and archives its side chat too.
+      await call(`${mainPath}/archive`, {});
+      const archivedSide = (await call(sidePath)).session;
+      expect(archivedSide.archivedAt).toBeTruthy();
+      expect(archivedSide.status).toBe("idle");
+
+      // Deleting the parent chat must also delete its side chats so none are orphaned.
+      await call(`${mainPath}/delete`, { trash: false });
+      const sideRes = await fetch(`http://127.0.0.1:${daemon.port}/api/${sidePath}`);
+      expect(sideRes.status).toBe(404);
+    } finally {
+      await daemon.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -4,8 +4,11 @@ import { fetchActivity } from "./api";
 import { MenuIcon, CloseIcon } from "./sidebar/SidebarIcons";
 import "./activity.css";
 
+type ChatTarget = { id: string; title: string };
+type VisibleGroup = { key: string; target: ChatTarget | null; rows: ActivityRow[] };
+
 type Props = {
-  chats: Record<string, { title: string; archivedAt?: string | null }>;
+  chats: Record<string, { title: string; archivedAt?: string | null; sideChat?: { parentSessionId: string } }>;
   connected: boolean;
   onOpenChat(id: string): void;
   onClose(): void;
@@ -50,9 +53,23 @@ export function Activity({ chats, connected, onOpenChat, onClose, showSidebar }:
     };
   }, [connected]);
 
-  const groups = connected
-    ? (snapshot?.groups.filter(({ sessionId: id }) => id === null || (chats[id] && !chats[id].archivedAt)) ??
-      [])
+  const resolveTarget = (id: string): ChatTarget | null => {
+    const chat = chats[id];
+    if (!chat || chat.archivedAt) return null;
+    if (chat.sideChat) {
+      const parent = chats[chat.sideChat.parentSessionId];
+      if (!parent || parent.archivedAt) return null;
+      return { id: chat.sideChat.parentSessionId, title: `${parent.title} · Side chat` };
+    }
+    return { id, title: chat.title };
+  };
+
+  const groups: VisibleGroup[] = connected
+    ? (snapshot?.groups.flatMap((group): VisibleGroup[] => {
+        if (group.sessionId === null) return [{ key: "unknown", target: null, rows: group.rows }];
+        const target = resolveTarget(group.sessionId);
+        return target ? [{ key: group.sessionId, target, rows: group.rows }] : [];
+      }) ?? [])
     : [];
   const rows = groups.flatMap((g) => g.rows);
   const recent = rows.filter((r) => r.recent).length;
@@ -81,11 +98,11 @@ export function Activity({ chats, connected, onOpenChat, onClose, showSidebar }:
                 : rows.length - recent + " active · " + recent + " recent"}
       </p>
       {connected && snapshot?.partial && <p>Other processes could not be checked.</p>}
-      {groups.map(({ sessionId: id, rows }) => (
-        <section key={id ?? "unknown"}>
-          {id ? (
-            <button className="activity-chat" onClick={() => onOpenChat(id)}>
-              {chats[id].title} <span aria-hidden>↗</span>
+      {groups.map(({ key, target, rows }) => (
+        <section key={key}>
+          {target ? (
+            <button className="activity-chat" onClick={() => onOpenChat(target.id)}>
+              {target.title} <span aria-hidden>↗</span>
             </button>
           ) : (
             <h2>Unknown chat</h2>

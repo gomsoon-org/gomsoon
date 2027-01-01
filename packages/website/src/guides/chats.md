@@ -19,6 +19,20 @@ order: 40
 
 > Text in an open reply editor is not saved. Add it to the draft before you switch chats.
 
+## Ask a side question
+
+1. Select text in an agent's reply and choose **Side chat**.
+2. Ask your question while the main chat keeps running. On desktop it opens in the side panel; on a paired phone it opens as a dialog.
+3. Choose **Quote in main** on any side answer to place it in the main draft before sending.
+
+> The side chat shares the main chat's workspace and permission mode, so file edits affect the same folder.
+
+## Fork a chat
+
+1. Open **More message actions** under a completed prompt or reply and choose **Fork from here**.
+2. Review the starting commit or folder summary, then choose **Create fork**.
+3. Continue in the new chat and workspace without interrupting the original conversation or changing its files.
+
 ## Check a photo before sending
 
 Select the photo thumbnail in your draft. Use **Zoom in** to read small text in a screenshot and **Zoom out** to see the whole image. Choose **Back to draft** to keep editing the message.

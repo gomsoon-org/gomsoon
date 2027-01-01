@@ -44,6 +44,7 @@ export const FEATURES: Feature[] = [
       "Ignored files you list in .worktreeinclude are copied into a new worktree.",
       "Setup commands in gomsoon.json run after you allow them.",
       "Before it deletes a worktree, Gomsoon lists uncommitted files and unpushed commits. Ignored files go with the folder. The branch stays.",
+      "Fork any chat at a past message into its own workspace and history without interrupting the original work.",
     ],
   },
   {
@@ -87,6 +88,7 @@ export const FEATURES: Feature[] = [
       "Choose the AI, model, effort and available speeds in one panel.",
       "Switch while a reply is running, and the next message goes to the new AI.",
       "A new chat starts with the model you used last.",
+      "Select text in a reply to ask a side question while the main chat keeps running, then quote the answer you want back into your draft.",
     ],
   },
   {

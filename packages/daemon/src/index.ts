@@ -1034,7 +1034,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         const lost = !!record && record.messageCount > 0 && state.messages.length === 0;
         return { state, truncated: state.transcriptTruncated || lost };
       },
-      isBusy: (sessionId) => chatRuntime.isBusy(sessionId),
+      isBusy: (sessionId) =>
+        chatRuntime.isBusy(sessionId) || chatRuntime.listSideChatIds(sessionId).some((sideId) => chatRuntime.isBusy(sideId)),
       isArchived: (sessionId) => chatRuntime.isArchived(sessionId),
       waitForIdle: (sessionId) => chatRuntime.waitForIdle(sessionId),
       activeTurn: (sessionId) =>
@@ -1471,17 +1472,21 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       const choice = DeleteChatRequestSchema.safeParse(await readBody());
       refuseSharedChat(id);
       if (!choice.success) return { status: 400, body: { error: "invalid_chat_deletion" } };
+      const deletedIds: string[] = [];
       try {
-        const outcome = await chatRuntime.deleteSession(id, choice.data.trash);
-        ptyManager.closeChat(id);
-        broadcastEverywhere({ type: "chat_session_deleted", sessionId: id });
-        await agentTools.chatDeleted(id).catch(() => console.warn("Could not clear chat notifications"));
+        const outcome = await chatRuntime.deleteSession(id, choice.data.trash, deletedIds);
         return { status: 200, body: { outcome } };
       } catch (error) {
         if (error instanceof ChatSessionNotFoundError) {
           return { status: 404, body: { error: "chat_session_not_found" } };
         }
         return { status: 409, body: { error: "delete_failed", message: "Could not stop or delete this chat. Try again." } };
+      } finally {
+        for (const deletedId of deletedIds) {
+          ptyManager.closeChat(deletedId);
+          broadcastEverywhere({ type: "chat_session_deleted", sessionId: deletedId });
+          await agentTools.chatDeleted(deletedId).catch(() => console.warn("Could not clear chat notifications"));
+        }
       }
     }
 
