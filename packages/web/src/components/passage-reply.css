@@ -1,4 +1,37 @@
 ::highlight(gm-passage) { background-color: color-mix(in srgb, var(--gm-accent) 40%, transparent); }
+::highlight(gm-passage-saved) { background-color: color-mix(in srgb, var(--gm-accent) 26%, transparent); }
+::highlight(gm-passage-focus) { background-color: color-mix(in srgb, var(--gm-accent) 48%, transparent); }
+
+.passage-markers-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+.passage-marker {
+  position: absolute;
+  pointer-events: auto;
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--gm-accent);
+  color: #052119;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.4);
+  cursor: pointer;
+}
+.passage-marker:hover { filter: brightness(1.1); }
+.passage-marker.pulse {
+  outline: 2px solid var(--gm-accent-ink);
+  outline-offset: 2px;
+}
 
 .passage-tools {
   position: absolute;
@@ -81,10 +114,35 @@
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 4px;
-  padding: 9px 4px 9px 12px;
+  gap: 8px;
+  padding: 9px 6px 9px 10px;
+  border: 1px solid transparent;
   border-radius: 9px;
   background: var(--gm-elevated);
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+.passage-drafts li.passage-draft-flash {
+  border-color: var(--gm-accent);
+  background: color-mix(in srgb, var(--gm-accent) 14%, var(--gm-elevated));
+}
+.passage-drafts .passage-num {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  min-height: 22px;
+  height: 22px;
+  margin-top: 1px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--gm-accent-soft);
+  color: var(--gm-accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+.passage-drafts .passage-num:hover:enabled {
+  background: color-mix(in srgb, var(--gm-accent) 30%, transparent);
 }
 .passage-drafts li > div { flex: 1; min-width: 0; }
 .passage-drafts li > div:not(.passage-fields) blockquote {
@@ -115,7 +173,15 @@
 .passage-drafts button:disabled { opacity: 0.48; cursor: default; }
 
 @media (pointer: coarse) {
-  .passage-tools button, .passage-actions .ws-btn, .passage-drafts button { min-height: 44px; }
-  .passage-drafts button { min-width: 44px; }
+  .passage-tools button, .passage-actions .ws-btn, .passage-drafts button:not(.passage-num) { min-height: 44px; }
+  .passage-drafts button:not(.passage-num) { min-width: 44px; }
+  .passage-drafts .passage-num { position: relative; min-width: 28px; min-height: 28px; height: 28px; }
+  .passage-marker::after, .passage-drafts .passage-num::after {
+    content: "";
+    position: absolute;
+    inset: -13px;
+    min-width: 44px;
+    min-height: 44px;
+  }
   :is(.passage-editor, .passage-drafts) textarea { font-size: 16px; }
 }
