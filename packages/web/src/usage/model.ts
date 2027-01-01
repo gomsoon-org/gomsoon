@@ -3,7 +3,6 @@ import { z } from "zod";
 
 const prefsSchema = z.object({
   used: z.boolean(),
-  limit: z.number().int().min(1).max(5),
   order: z.array(z.string()),
   pins: z.array(z.string()).nullable(),
 });
@@ -12,8 +11,27 @@ export function preferences(key: string): Preferences {
   try {
     return prefsSchema.parse(JSON.parse(localStorage.getItem(key) ?? "null"));
   } catch {
-    return { used: false, limit: 3, order: [], pins: null };
+    return { used: false, order: [], pins: null };
   }
+}
+
+export function fitCount(
+  availableWidth: number,
+  itemWidths: number[],
+  gap: number,
+  overflowWidth: (hidden: number) => number,
+): number {
+  const total = itemWidths.length;
+  if (total === 0) return 0;
+  if (availableWidth <= 0 || itemWidths.every((w) => w <= 0)) return total;
+  let sum = 0;
+  for (let i = 0; i < total; i++) sum += itemWidths[i];
+  if (sum + gap * (total - 1) <= availableWidth + 0.01) return total;
+  for (let count = total - 1; count >= 1; count--) {
+    sum -= itemWidths[count];
+    if (sum + gap * count + overflowWidth(total - count) <= availableWidth + 0.01) return count;
+  }
+  return 1;
 }
 
 export const accountKey = (a: UsageAccount) => JSON.stringify([a.provider, a.accountId]);

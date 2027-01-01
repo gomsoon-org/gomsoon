@@ -91,7 +91,7 @@ Only the connected host contributes activity. A tab can show its site and a numb
 
 ## Subscription usage
 
-- Select the percentages above Projects to see the limits of each connected account. Pin individual limits, drag accounts or use the arrows to order them, and choose how many fit on the sidebar. The default is three. Additional pins appear behind a count. These choices and the Used or Remaining preference are local to the device and host.
+- Select the percentages above Projects to see the limits of each connected account. Pin individual limits and drag accounts or use the arrows to order them. The sidebar shows as many pinned limits as fit in the available width, with additional pins behind a count. These choices and the Used or Remaining preference are local to the device and host.
 - The AI menu shows a limiting percentage when a reading is available. Use the account cards for model-specific limits and reset times. Low remaining limits change color at 20% and 10%. Usage never changes which model runs or sends a notification.
 - History compares accounts over the same window length. Select a series to hide it. A reset or a long gap breaks the line. A forecast requires a sustained decline within the same reset cycle and appears only when the current pace would exhaust the limit before reset.
 - While the app is visible it checks the host cache every minute. Codex uses the app server. Antigravity uses its usage command. Claude Code and Gemini CLI need compatible English interactive quota screens. The host also accepts quota events from active Codex and Claude turns. Missing readings stay unavailable and failed refreshes mark older values as stale.
