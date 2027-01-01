@@ -7,4 +7,6 @@
     <string name="notification_channel">Agents</string>
     <string name="notifications_missed">Many notifications came while this phone was offline. Open Gomsoon to see your chats.</string>
     <string name="notifications_reconnect">Open Gomsoon to keep getting notifications on this phone.</string>
+    <string name="share_copying">Copying to Gomsoon</string>
+    <string name="share_failed">Gomsoon could not keep this. Check the free space on your phone and share it again.</string>
 </resources>

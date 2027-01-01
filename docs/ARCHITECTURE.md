@@ -176,6 +176,14 @@ Hoplite sends an agent's question as a permission request with one option per an
 
 Clients upload a file to the daemon in 96 KB chunks before the message is sent, then send the attachment ids with the turn, so an upload that breaks off resumes from the last stored byte. The daemon keeps each file under `~/.gomsoon/attachments/<chat>/<id>/` with owner-only permissions, drops uploads that were never sent after a day, and removes a chat's files after the chat is gone. Images go to each provider in its native image input (inline for Claude and ACP agents, up to a size limit; as a local path for Codex); every file is also named by its local path in the prompt.
 
+## Shares from other Android apps
+
+`ShareActivity` receives the share intent, copies its text and photos into `files/shares/<id>/` while the other app still grants access, and then starts `MainActivity` with a plain launcher intent. `MainActivity` never holds a share intent, so Android cannot deliver one again after a restart. A share counts only once its `share.properties` is in place; that file is written last, by a rename.
+
+The activity is exported, so any app can send it addresses. It opens `content://` addresses only, and none that belong to a provider of Gomsoon itself; otherwise another app could have Gomsoon read its own private files.
+
+`SharePlugin` lists, trims and clears these folders for the web app. `packages/web/src/share/review.ts` merges them into one message and photo list and remembers in `localStorage` which shares it has merged and which are done. The draft is saved first, then the share is marked done, and then its folder is deleted, so closing the app in between neither loses the text nor, as long as `localStorage` works, brings the share back. Adding uses the existing drafts: the text goes into the draft of the chosen chat and the photos take the attachment upload above.
+
 ## Shared projects after desktop quit
 
 The desktop-managed daemon owns signaling, direct WebRTC data channels, host

@@ -175,6 +175,15 @@ Right-click a link to choose where it opens or to copy it. On an HTML file, the 
 - They cannot use the camera, microphone, location or notifications. Use **Open externally** for a site that needs them, or for a sign-in that opens a second window.
 - To send every web link to your default browser, turn off **Open web links in Gomsoon** in Settings → Messages.
 
+### Share to a chat from another Android app
+
+In any app, open the share menu and choose Gomsoon. It takes text, a link, or one or more photos.
+
+1. Check the photos and the message. Remove a photo with its ×.
+2. Choose a chat or **New chat**, then tap **Add to draft**. The agent gets nothing until you send the draft. In an existing chat, the photos start uploading to your Mac right away.
+
+Something else you share before you tap **Add to draft** joins the same screen. If your Mac is offline, everything waits on the phone until it is back.
+
 ### Open a file from a reply on Android
 
 With both apps updated and your Mac connected, tap an underlined file link in a private reply to read it full-screen. This also works in earlier replies if the file is still there. Markdown images appear one below another. Tap one to enlarge it, then use Back to return to the chat.

@@ -32,7 +32,7 @@ import { effortLabel } from "../lib/providers";
 import { ChatSettings, ProviderMark } from "./ChatSettings";
 import { isUnrestricted, modeChoices, modeText, pickedModel, turnModel, usedMode } from "../lib/chat-options";
 import { modeAfterSwitch } from "../lib/chat-preferences";
-import { heldAfterSend, heldChoices, isOutdated, providerSwitches, type HeldChoice, type OutgoingTurn } from "../lib/provider-switch";
+import { attachmentSupport, heldAfterSend, heldChoices, isOutdated, providerSwitches, type HeldChoice, type OutgoingTurn } from "../lib/provider-switch";
 import { BranchIcon } from "../sidebar/SidebarIcons";
 import { AttachButton } from "./attachments/AttachButton";
 import { replyLength } from "./reply-length";
@@ -459,7 +459,7 @@ export function ChatTimeline({
   const switching = held !== null && held.provider !== session.provider;
   const provider = held?.provider ?? session.provider;
   const catalog = catalogs.find((c) => c.provider === provider);
-  const support = shared ? "none" : catalog?.attachmentSupport ?? (provider.startsWith("acp-") ? "none" : "files");
+  const support = shared ? "none" : attachmentSupport(provider, catalog);
   const addFiles = (files: File[]) => {
     if (support === "none" || (support === "images" && files.some(file => !file.type.startsWith("image/")))) {
       attachmentDrafts.setNotice(session.sessionId, support === "none"

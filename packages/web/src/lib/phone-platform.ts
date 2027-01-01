@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 
-export function hasAndroidPlugin(name: "App" | "Push" | "AppUpdate" | "ClipboardImage"): boolean {
+export function hasAndroidPlugin(name: "App" | "Push" | "AppUpdate" | "ClipboardImage" | "ShareInbox"): boolean {
   return Capacitor.getPlatform() === "android" && Capacitor.isPluginAvailable(name);
 }
 

@@ -18,6 +18,14 @@ order: 70
 
 > Push requires Google Play services and a build configured for push. While you’re active on the Mac, an alert may wait a minute before reaching the phone.
 
+## Share to a chat from another app
+
+1. Open the share menu of any app and choose Gomsoon. It takes text, a link, or one or more photos.
+2. Check the photos and the message, then choose a chat or New chat.
+3. Tap Add to draft. Gomsoon opens the chat with everything in the message box. The agent gets nothing until you send it. In an existing chat, the photos start uploading to your Mac right away.
+
+If you share something else before you tap Add to draft, it joins the same screen. While your Mac is offline, everything waits on the phone.
+
 ## Continue from your phone
 
 Read the [diff or terminal](/docs/terminal/), [preview a linked report](/docs/phone-files/) or [adjust alerts](/docs/notifications/). If you move to a [different relay](/docs/relay/), scan a fresh code on each phone.
