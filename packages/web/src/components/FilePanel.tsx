@@ -34,6 +34,7 @@ export function FileTabs({ files, tools, view, diffCount, find, onView, onClose,
   return (
     <div className="reply-tabs" role="group" aria-label="Side panel" onKeyDown={find?.onKeyDown}>
       <div className="reply-tab-list">
+        {tools.includes("side") && <span>{tab("side", "Side chat")}</span>}
         {tools.includes("diff") && <span>{tab("diff", `Diff (${diffCount})`)}</span>}
         {tools.includes("terminal") && <span>{tab("terminal", "Terminal")}</span>}
         {files.map(file => {

@@ -95,6 +95,7 @@ import {
   reconnectRemoteHost,
   refreshProviders,
   respondToPermission,
+  openSideChat,
   sendChatTurn,
   sendFollowUpAction,
   updateChatSettings,
@@ -536,7 +537,11 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const listedRef = useRef<ReturnType<typeof listedChats>>({});
   const listed = listedRef.current = listedChats(listedRef.current, chatSessionsMap);
   const unifiedSessions = useMemo(
-    () => mergeSidebarSessions(importedSessions, Object.values(listed), activeRemoteHost === null),
+    () => mergeSidebarSessions(
+      importedSessions,
+      Object.values(listed).filter((session) => !session.sideChat),
+      activeRemoteHost === null,
+    ),
     [importedSessions, listed, activeRemoteHost],
   );
 
@@ -557,7 +562,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     }));
     const activeIds = new Set(activeEntries.map((entry) => entry.id));
     const archivedChats = Object.values(listed)
-      .filter(session => session.archivedAt && !session.importedAt && !activeIds.has(session.sessionId))
+      .filter(session => session.archivedAt && !session.importedAt && !session.sideChat && !activeIds.has(session.sessionId))
       .map(session => ({
         id: session.sessionId,
         projectId: archivedProject(session.projectId),
@@ -2461,6 +2466,29 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                 onArchiveSession={isMobileViewport ? undefined : archiveTask}
                 sidebarCollapsed={desktopSidebarCollapsed}
                 onToggleSidebar={() => setDesktopSidebarCollapsed((v) => !v)}
+                sideSession={
+                  Object.values(chatSessionsMap)
+                    .filter((s) => s.sideChat?.parentSessionId === selectedLiveSession.sessionId && !s.archivedAt)
+                    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0] ?? null
+                }
+                onOpenSideChat={async (passage) => {
+                  const created = await openSideChat(selectedLiveSession.sessionId, passage);
+                  setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, created));
+                  return created;
+                }}
+                onEnsureSideSessionLoaded={async (id) => {
+                  const full = await fetchChatSession(id);
+                  setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, full));
+                }}
+                onSendSideTurn={async (id, prompt) => {
+                  await sendChatTurn(id, { prompt });
+                }}
+                onCancelSideTurn={async (id) => {
+                  await cancelChatTurn(id);
+                }}
+                onRespondSidePermission={async (id, permissionId, decision) => {
+                  await respondToPermission(id, permissionId, decision);
+                }}
               />
             ) : selectedSessionId && unreadableChats.has(selectedSessionId) ? (
               <ChatError key={selectedSessionId} onReload={handleReloadChat} />

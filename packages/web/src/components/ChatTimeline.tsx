@@ -111,6 +111,8 @@ export interface ChatTimelineProps {
   onLoadOlder: () => Promise<void>;
   /** Messages offer "Fork from here" only with this. */
   onForked?: OnForked;
+  /** Opens a side chat for the selected passage without interrupting the main chat. */
+  onSideChat?: (passage: { quote: string; messageId?: string }) => void;
   /** Opens another chat, such as the one this was forked from. */
   onOpenChat?: (sessionId: string) => void;
   /** Files beside the chat. They answer into this chat's draft, so they render with it. */
@@ -227,6 +229,7 @@ export function ChatTimeline({
   onRewind,
   onLoadOlder,
   onForked,
+  onSideChat,
   onOpenChat,
   files,
 }: ChatTimelineProps) {
@@ -897,6 +900,7 @@ export function ChatTimeline({
         jumpRequest={jumpRequest}
         onSelectReply={selectDraftReply}
         onResolvedChange={setResolvedReplyIds}
+        onSideChat={onSideChat}
         onAdd={(reply) => {
           onDraftChange(addReply(draft, { id: newRequestId(), ...reply }));
           // On a phone this would bring the keyboard back over the chat.

@@ -13,6 +13,7 @@ import type {
   AgentProfile,
   ChatSessionProvider,
   ChatSessionState,
+  OpenSideChatRequest,
   RewindChatRequest,
   SendTurnRequest,
   CreateScheduleRequest,
@@ -455,6 +456,14 @@ export function forkChat(sessionId: string, request: ForkRequest): Promise<ChatS
     `/api/chat/sessions/${encodeURIComponent(sessionId)}/fork`,
     { method: "POST", body: JSON.stringify(request) },
     FORK_TIMEOUT_MS,
+  );
+}
+
+/** Opens a side chat for a selected passage without interrupting the main chat. */
+export function openSideChat(sessionId: string, request: OpenSideChatRequest): Promise<ChatSessionState> {
+  return requestChat(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/side-chat`,
+    { method: "POST", body: JSON.stringify(request) },
   );
 }
 

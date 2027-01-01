@@ -1,7 +1,8 @@
 import type { OwnerHistory, Target } from "./sidebar";
 import { useState, useRef, useEffect, useMemo } from "react";
 import { ChatTimeline } from "../components/ChatTimeline";
-import { draftReplies, isIncomplete, type PassageReply } from "../components/passage-replies";
+import { SideChatPane } from "../components/SideChatPane";
+import { addReply, draftReplies, isIncomplete, type PassageReply } from "../components/passage-replies";
 import { renderPrompt, type PromptDraft } from "../components/prompt-choices";
 import { modeChoices, pickedModel, startMode, usedMode, type ChatChoice } from "../lib/chat-options";
 import type { ChatSessionProvider, TeamEvent, TeamRequest, TeamTyping } from "@gomsoon/protocol";
@@ -188,6 +189,30 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
   const [chatId, setChat] = useState<string | undefined>(initial?.chat);
   const [panel, setPanel] = useState<Panel>();
   const [archive, setArchive] = useState<Body<"archive">>();
+  const [sideChat, setSideChat] = useState<{
+    parentKey: string;
+    quote: string;
+    contextCount: number;
+    contextPrefix: string;
+    sideChatId?: string;
+    pendingRunId?: string;
+    open: boolean;
+  } | null>(null);
+  const [hiddenSideChats, setHiddenSideChats] = useState<ReadonlySet<string>>(() => new Set());
+  const savedTeamScrollRef = useRef<number | null>(null);
+  const [teamMobile, setTeamMobile] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 760px)").matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 760px)");
+    const update = () => setTeamMobile(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
   const [warning, setWarning] = useState<Body<"context">>();
   const [branch, setBranch] = useState("");
   const [typing, setTyping] = useState<TeamTyping["body"][]>([]);
@@ -506,6 +531,114 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
       Reload history
     </button>
   );
+  useEffect(() => {
+    if (!sideChat?.pendingRunId) return;
+    const run = view.runs.get(sideChat.pendingRunId);
+    if (run?.chat) {
+      const nextId = run.chat;
+      setHiddenSideChats((prev) => new Set(prev).add(nextId));
+      setSideChat((prev) =>
+        prev && prev.pendingRunId === sideChat.pendingRunId
+          ? { ...prev, sideChatId: nextId, pendingRunId: undefined }
+          : prev,
+      );
+    }
+  }, [view, sideChat?.pendingRunId]);
+
+  const activeSide = sideChat && sideChat.parentKey === key ? sideChat : null;
+  const sideTranscript = useMemo(() => {
+    if (!activeSide?.sideChatId) return null;
+    const side = teamTranscript(view, tree, activeSide.sideChatId);
+    const sideRuns = [...view.runs.values()].filter((r) => r.tree === tree && r.chat === activeSide.sideChatId);
+    return {
+      session: teamSession("team-side:" + activeSide.sideChatId, side.messages, {
+        revision: view.cursor,
+        title: "Side chat",
+        truncated: false,
+        provider,
+        mode,
+        model: choice.model,
+        effort: choice.effort,
+      }),
+      runs: sideRuns,
+    };
+  }, [activeSide?.sideChatId, view, tree, provider, mode, choice.model, choice.effort]);
+
+  const activeSideRun = sideTranscript?.runs.find(active);
+  const sideMessages = useMemo(() => {
+    if (!sideTranscript) return [];
+    const prefix = activeSide?.contextPrefix ?? "";
+    return sideTranscript.session.messages.map((msg, idx) => {
+      if (idx === 0 && msg.role === "user" && prefix && msg.text.startsWith(prefix)) {
+        return { ...msg, text: msg.text.slice(prefix.length).trimStart() };
+      }
+      return msg;
+    });
+  }, [sideTranscript, activeSide?.contextPrefix]);
+
+  const openTeamSideChat = (passage: { quote: string; messageId?: string }) => {
+    const scroller = room.current?.querySelector<HTMLElement>(".ws-scroll");
+    if (scroller) savedTeamScrollRef.current = scroller.scrollTop;
+    const prior = chatSession.messages
+      .filter((m) => m.text.trim())
+      .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.text.trim()}`)
+      .join("\n\n");
+    const quoted = passage.quote.split("\n").map((l) => `> ${l}`).join("\n");
+    const contextPrefix =
+      `[Side chat about a selected passage from the shared conversation. Earlier messages are context up to when this side chat opened. File changes share the same folder as the main chat.]\nSelected passage:\n${quoted}\n` +
+      (prior ? `\nMain conversation context:\n${prior}\n` : "") +
+      `\nSide question:\n`;
+    setSideChat({
+      parentKey: key,
+      quote: passage.quote,
+      contextCount: chatSession.messages.length,
+      contextPrefix,
+      open: true,
+    });
+  };
+
+  const closeTeamSideChat = () => {
+    setSideChat((prev) => (prev ? { ...prev, open: false } : prev));
+    const top = savedTeamScrollRef.current;
+    if (top !== null) {
+      savedTeamScrollRef.current = null;
+      requestAnimationFrame(() => {
+        const scroller = room.current?.querySelector<HTMLElement>(".ws-scroll");
+        if (scroller) scroller.scrollTop = top;
+      });
+    }
+  };
+
+  const sendTeamSideTurn = async (text: string) => {
+    if (!activeSide || !canSend) throw new Error("Read only.");
+    const firstTurn = !activeSide.sideChatId;
+    const payload = firstTurn ? activeSide.contextPrefix + text : text;
+    const answer = await teamRequest(
+      session,
+      "send",
+      {
+        tree,
+        chat: activeSide.sideChatId ?? null,
+        text: payload,
+        mode,
+        provider,
+        model: picked.model?.id,
+        reasoningEffort: picked.effort,
+      },
+      crypto.randomUUID(),
+    );
+    if (answer.type !== "accepted" || !answer.body.run) throw new Error("The side message was not sent.");
+    if (!activeSide.sideChatId) {
+      const runId = answer.body.run;
+      setSideChat((prev) => (prev && prev.parentKey === key ? { ...prev, pendingRunId: runId } : prev));
+    }
+  };
+
+  const cancelTeamSideTurn = async () => {
+    if (!activeSide?.sideChatId || !activeSideRun) return;
+    await act("cancel", { tree, chat: activeSide.sideChatId, run: activeSideRun.run });
+  };
+
   return (
     <section className="team-chat" ref={room} aria-label="Team chat" onKeyDown={(e) => e.stopPropagation()}>
       <header>
@@ -541,13 +674,30 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
               onChange={(e) => setChat(e.target.value)}
             >
               <option value="">New chat</option>
-              {chats.map((c) => (
+              {chats.filter((c) => !hiddenSideChats.has(c.chat)).map((c) => (
                 <option value={c.chat} key={c.chat}>
                   {c.archived ? "Archived · " : ""}
                   {c.title}
                 </option>
               ))}
             </select>
+            {activeSide && (
+              <button
+                type="button"
+                className={activeSide.open ? "ws-btn active" : "ws-btn"}
+                aria-pressed={activeSide.open}
+                onClick={() => {
+                  if (activeSide.open) closeTeamSideChat();
+                  else {
+                    const scroller = room.current?.querySelector<HTMLElement>(".ws-scroll");
+                    if (scroller) savedTeamScrollRef.current = scroller.scrollTop;
+                    setSideChat((prev) => (prev ? { ...prev, open: true } : prev));
+                  }
+                }}
+              >
+                Side chat
+              </button>
+            )}
             <button
               className="ws-btn"
               onClick={() => setPanel("create")}
@@ -587,9 +737,12 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
         </p>
       ) : (
         <>
+          <div className={`team-chat-stage${activeSide?.open && !teamMobile ? " with-side" : ""}`}>
+            <div className="team-chat-main">
           <ChatTimeline
             key={key}
             session={chatSession}
+            onSideChat={canSend ? openTeamSideChat : undefined}
             shared={{
               author: (id) => (transcript.members.has(id) ? name(transcript.members.get(id)!) : undefined),
               after: (id) => {
@@ -656,6 +809,29 @@ export function TeamChat({ initial, ownerHistory, onTarget, session, memory, con
             onRetryAccount={unavailable}
             onLoadOlder={unavailable}
           />
+            </div>
+            {activeSide?.open && (
+              <SideChatPane
+                quote={activeSide.quote}
+                contextCount={activeSide.contextCount}
+                messages={sideMessages}
+                running={Boolean(activeSideRun)}
+                phone={teamMobile}
+                onSend={sendTeamSideTurn}
+                onCancel={cancelTeamSideTurn}
+                onQuoteAnswer={(answerText) => {
+                  change(addReply(prompt, {
+                    id: crypto.randomUUID(),
+                    quote: answerText,
+                    text: "",
+                    source: "side",
+                  }));
+                }}
+                onClose={closeTeamSideChat}
+                extraNotice={activeSideRun ? result(activeSideRun) : undefined}
+              />
+            )}
+          </div>
           {panel && (
             <Sheet
               title={
