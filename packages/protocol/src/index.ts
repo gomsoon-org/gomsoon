@@ -1377,8 +1377,47 @@ export type ProviderAccount = z.infer<typeof ProviderAccountSchema>;
 export const ProviderAccountPolicySchema = z.object({
   autoFallbackEnabled: z.boolean().default(true),
   waitOnAllExhaustedEnabled: z.boolean().default(true),
+  prioritizeEarliestWeeklyReset: z.boolean().default(false),
 });
 export type ProviderAccountPolicy = z.infer<typeof ProviderAccountPolicySchema>;
+
+export const WEEKLY_RESET_PERIOD_MINUTES = 10080;
+
+export function providerSupportsWeeklyReset(provider: ProviderId): boolean {
+  return provider === "antigravity" || provider === "claude" || provider === "codex";
+}
+
+export interface WeeklyResetWindowLike {
+  periodMinutes: number | null;
+  resetsAt: number | null;
+  remaining: number;
+}
+
+export interface AccountWeeklyResetSummary {
+  resetsAt: number | null;
+  exhausted: boolean;
+}
+
+export function extractAccountWeeklyReset(
+  windows: readonly WeeklyResetWindowLike[],
+  nowMs: number,
+): AccountWeeklyResetSummary {
+  const weeklyWindows = windows.filter((w) => w.periodMinutes === WEEKLY_RESET_PERIOD_MINUTES);
+  const activeFuture = weeklyWindows.filter((w) => w.resetsAt !== null && w.resetsAt > nowMs);
+  if (activeFuture.length === 0) {
+    return { resetsAt: null, exhausted: false };
+  }
+  const hasElapsedReset = weeklyWindows.some((w) => w.resetsAt !== null && w.resetsAt <= nowMs);
+  const nonExhaustedFuture = activeFuture.filter((w) => w.remaining > 0);
+  if (nonExhaustedFuture.length > 0) {
+    const earliestResetsAt = Math.min(...nonExhaustedFuture.map((w) => w.resetsAt!));
+    return { resetsAt: earliestResetsAt, exhausted: false };
+  }
+  const earliestResetsAt = Math.min(...activeFuture.map((w) => w.resetsAt!));
+  const hasUnknownWithQuota = weeklyWindows.some((w) => w.resetsAt === null && w.remaining > 0);
+  const exhausted = !hasElapsedReset && !hasUnknownWithQuota;
+  return { resetsAt: earliestResetsAt, exhausted };
+}
 
 export const WorkspaceAccountOrderKeySchema = z.string().trim().min(1).max(4096);
 
@@ -1434,34 +1473,103 @@ export function accountOrderScopeId(
   return repoId ? `repo:${repoId}` : workspace.id;
 }
 
+export interface ResolveAccountOrderOptions {
+  weeklyWindowsByAccountId?: ReadonlyMap<string, readonly WeeklyResetWindowLike[]>;
+  nowMs?: number;
+}
+
+export interface ResolvedProviderAccountOrder {
+  accounts: ProviderAccount[];
+  isCustom: boolean;
+  orderedByWeeklyReset: boolean;
+  overridesWeeklyReset: boolean;
+}
+
 /**
  * Resolves the effective account priority list for a workspace. Accounts added later appear at the
- * end; removed accounts are omitted.
+ * end; removed accounts are omitted. When a workspace has no custom order and the provider enables
+ * `prioritizeEarliestWeeklyReset`, accounts with known non-exhausted weekly resets run soonest
+ * first, followed by accounts with unknown resets (manual order), then 0%-exhausted accounts.
  */
 export function resolveProviderAccountOrder(
-  pool: Pick<ProviderAccountsPool, "accounts" | "workspaceOrders">,
+  pool: Pick<ProviderAccountsPool, "accounts" | "workspaceOrders"> &
+    Partial<Pick<ProviderAccountsPool, "provider" | "policy">>,
   workspaceKey?: string | null,
-): { accounts: ProviderAccount[]; isCustom: boolean } {
-  if (
-    !workspaceKey ||
-    !pool.workspaceOrders ||
-    !Object.prototype.hasOwnProperty.call(pool.workspaceOrders, workspaceKey)
-  ) {
-    return { accounts: pool.accounts, isCustom: false };
+  options?: ResolveAccountOrderOptions,
+): ResolvedProviderAccountOrder {
+  const wantsWeeklyReset = Boolean(
+    pool.policy?.prioritizeEarliestWeeklyReset &&
+      (!pool.provider || providerSupportsWeeklyReset(pool.provider)),
+  );
+  const hasCustom = Boolean(
+    workspaceKey &&
+      pool.workspaceOrders &&
+      Object.prototype.hasOwnProperty.call(pool.workspaceOrders, workspaceKey),
+  );
+  if (hasCustom) {
+    const byId = new Map(pool.accounts.map((account) => [account.id, account]));
+    const ordered: ProviderAccount[] = [];
+    const seen = new Set<string>();
+    for (const id of pool.workspaceOrders[workspaceKey!]!) {
+      const account = byId.get(id);
+      if (!account || seen.has(id)) continue;
+      seen.add(id);
+      ordered.push(account);
+    }
+    for (const account of pool.accounts) {
+      if (!seen.has(account.id)) ordered.push(account);
+    }
+    return {
+      accounts: ordered,
+      isCustom: true,
+      orderedByWeeklyReset: false,
+      overridesWeeklyReset: wantsWeeklyReset,
+    };
   }
-  const byId = new Map(pool.accounts.map((account) => [account.id, account]));
-  const ordered: ProviderAccount[] = [];
-  const seen = new Set<string>();
-  for (const id of pool.workspaceOrders[workspaceKey]!) {
-    const account = byId.get(id);
-    if (!account || seen.has(id)) continue;
-    seen.add(id);
-    ordered.push(account);
+  if (!wantsWeeklyReset) {
+    return {
+      accounts: pool.accounts,
+      isCustom: false,
+      orderedByWeeklyReset: false,
+      overridesWeeklyReset: false,
+    };
   }
-  for (const account of pool.accounts) {
-    if (!seen.has(account.id)) ordered.push(account);
+  const weeklyMap = options?.weeklyWindowsByAccountId;
+  if (!weeklyMap) {
+    return {
+      accounts: pool.accounts,
+      isCustom: false,
+      orderedByWeeklyReset: true,
+      overridesWeeklyReset: false,
+    };
   }
-  return { accounts: ordered, isCustom: true };
+  const WEEKLY_ORDER_TIER_KNOWN_ACTIVE = 0;
+  const WEEKLY_ORDER_TIER_UNKNOWN = 1;
+  const WEEKLY_ORDER_TIER_EXHAUSTED = 2;
+  const nowMs = options?.nowMs ?? Date.now();
+  const ranked = pool.accounts.map((account, manualIndex) => {
+    const summary = extractAccountWeeklyReset(weeklyMap.get(account.id) ?? [], nowMs);
+    const tier =
+      summary.resetsAt === null
+        ? WEEKLY_ORDER_TIER_UNKNOWN
+        : summary.exhausted
+          ? WEEKLY_ORDER_TIER_EXHAUSTED
+          : WEEKLY_ORDER_TIER_KNOWN_ACTIVE;
+    return { account, manualIndex, tier, resetsAt: summary.resetsAt };
+  });
+  ranked.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.resetsAt !== null && b.resetsAt !== null && a.resetsAt !== b.resetsAt) {
+      return a.resetsAt - b.resetsAt;
+    }
+    return a.manualIndex - b.manualIndex;
+  });
+  return {
+    accounts: ranked.map((entry) => entry.account),
+    isCustom: false,
+    orderedByWeeklyReset: true,
+    overridesWeeklyReset: false,
+  };
 }
 
 function makeDefaultProviderPool(provider: ProviderId): ProviderAccountsPool {
@@ -1470,6 +1578,7 @@ function makeDefaultProviderPool(provider: ProviderId): ProviderAccountsPool {
     policy: {
       autoFallbackEnabled: true,
       waitOnAllExhaustedEnabled: true,
+      prioritizeEarliestWeeklyReset: false,
     },
     accounts: [],
     workspaceOrders: {},
@@ -1550,6 +1659,7 @@ export type UpdateProviderAccountPatch = z.infer<typeof UpdateProviderAccountPat
 export const UpdateProviderAccountPolicyPatchSchema = z.object({
   autoFallbackEnabled: z.boolean().optional(),
   waitOnAllExhaustedEnabled: z.boolean().optional(),
+  prioritizeEarliestWeeklyReset: z.boolean().optional(),
 });
 export type UpdateProviderAccountPolicyPatch = z.infer<
   typeof UpdateProviderAccountPolicyPatchSchema

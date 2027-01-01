@@ -2060,7 +2060,7 @@ it.each(["limit", "disconnect"])("uses the host CLI and only retries definite re
     pool: () => ({
       accounts: ["second", "first"].map(id => ({ id, provider: "codex", label: id, kind: "isolated",
         enabled: true, status: "ready", cooldownUntil: null, lastError: null, accountHint: null, createdAt: NOW, updatedAt: NOW })),
-      policy: {autoFallbackEnabled: true, waitOnAllExhaustedEnabled: true}, workspaceOrders: {project:["first","second"]},
+      policy: {autoFallbackEnabled: true, waitOnAllExhaustedEnabled: true, prioritizeEarliestWeeklyReset: false}, workspaceOrders: {project:["first","second"]},
     }),
     discover: async () => ({provider:"codex", enabled:true,available:true,binaryPath:null, discoveredAt: NOW,
       accessModes:["auto"], models:[{provider:"codex",id:"selected",label:"Selected",isDefault:true,

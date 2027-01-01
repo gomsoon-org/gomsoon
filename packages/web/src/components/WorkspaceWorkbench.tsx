@@ -28,7 +28,9 @@ import {
 import type { OutgoingTurn } from "../lib/provider-switch";
 import type { FollowUpAction } from "../lib/follow-ups";
 import type { AccountsStore } from "../accounts/accounts-store";
+import { buildWeeklyWindowsMap } from "../accounts/accounts-state";
 import { describeHeaderAccount, retryAccount } from "../accounts/chat-account-view";
+import { useUsage } from "../usage/Usage";
 import { BranchIcon, ForkIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
@@ -132,6 +134,7 @@ export function WorkspaceWorkbench({
 }: WorkspaceWorkbenchProps) {
   const { layout, change } = useChatPanels(hostKey, session.sessionId);
   const { diff: diffOpen, terminal: termOpen, selected: selectedTerminalId } = layout;
+  const usage = useUsage();
   const [tab, setTab] = useState<PhoneView>("chat");
   const [hiddenNames, setHiddenNames] = useState<string | null>(null);
   // A draft has no execution folder yet. Never start a shell in the source checkout.
@@ -482,10 +485,18 @@ export function WorkspaceWorkbench({
                     if (isRemoteHost || !snapshot.hydrated || !isBuiltinProvider(provider)) return undefined;
                     const pool = snapshot.accounts.providers[provider];
                     if (!pool) return undefined;
-                    const { accounts } = resolveProviderAccountOrder(pool, accountOrderScopeId(workspace));
+                    const nowMs = Date.now();
+                    const { accounts } = resolveProviderAccountOrder(
+                      pool,
+                      accountOrderScopeId(workspace),
+                      {
+                        weeklyWindowsByAccountId: buildWeeklyWindowsMap(usage?.accounts, provider),
+                        nowMs,
+                      },
+                    );
                     return describeHeaderAccount(
                       session.provider === provider ? session : { status: "idle" },
-                      { ...pool, accounts }, Date.now(),
+                      { ...pool, accounts }, nowMs,
                     ).accountId;
                   }}
                   session={session}

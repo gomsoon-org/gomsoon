@@ -248,6 +248,15 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     keywords: ["wait-resume", "quota", "reset", "countdown", "retry"],
   },
   {
+    id: "providers.accounts.earliestWeeklyReset",
+    section: "providers",
+    title: "Prioritize earliest weekly reset",
+    description:
+      "Start with the account whose weekly quota resets soonest. Manual order stays the tie-breaker.",
+    controlId: "ctrl-providers-earliest-weekly-reset",
+    keywords: ["weekly", "reset", "quota", "earliest", "priority", "order", "burn"],
+  },
+  {
     id: "providers.models",
     section: "providers",
     title: "CLI model discovery",

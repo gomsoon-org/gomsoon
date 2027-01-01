@@ -5,13 +5,17 @@ import {
   type ChatSessionState,
   type ProviderAccountsPool,
   type ProviderId,
+  type UsageAccount,
 } from "@gomsoon/protocol";
 import { providerName } from "../lib/provider-labels";
 import { heldChoices } from "../lib/provider-switch";
 import { useNow } from "../lib/use-now";
+import { useUsage } from "../usage/Usage";
 import {
   ACCOUNT_BADGE_LABELS,
+  buildWeeklyWindowsMap,
   deriveAccountBadge,
+  formatAccountWeeklyResetLabel,
   formatRemainingCooldown,
   type AccountBadgeKind,
 } from "./accounts-state";
@@ -55,8 +59,11 @@ export function ChatAccountStatus({
   const provider = (session.messages.length === 0 && held?.provider) || session.provider;
   const pool = isBuiltinProvider(provider) ? snapshot.accounts.providers[provider] : undefined;
   const nowMs = useNow(
-    Boolean(session.quotaWait) || Boolean(pool?.accounts.some((a) => a.status === "cooldown")),
+    Boolean(session.quotaWait) ||
+      Boolean(pool?.policy.prioritizeEarliestWeeklyReset) ||
+      Boolean(pool?.accounts.some((a) => a.status === "cooldown")),
   );
+  const usage = useUsage();
   // React IDs contain characters that a CSS anchor name cannot hold.
   const menuId = `account-status-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
 
@@ -69,6 +76,7 @@ export function ChatAccountStatus({
       session={session}
       provider={provider}
       pool={pool}
+      usageAccounts={usage?.accounts}
       workspaceKey={workspaceKey}
       nowMs={nowMs}
       menuId={menuId}
@@ -81,6 +89,7 @@ export function ChatAccountStatusView({
   session,
   provider,
   pool,
+  usageAccounts,
   workspaceKey = null,
   nowMs,
   menuId,
@@ -89,15 +98,24 @@ export function ChatAccountStatusView({
   session: ChatSessionState;
   provider: ProviderId;
   pool: ProviderAccountsPool;
+  usageAccounts?: readonly UsageAccount[];
   workspaceKey?: string | null;
   nowMs: number;
   menuId: string;
   onOpenSettings: (provider: ProviderId, workspaceKey?: string | null) => void;
 }) {
-  const { accounts: orderedAccounts, isCustom } = resolveProviderAccountOrder(pool, workspaceKey);
-  const effectivePool: ProviderAccountsPool = isCustom
-    ? { ...pool, accounts: orderedAccounts }
-    : pool;
+  const weeklyWindows = buildWeeklyWindowsMap(usageAccounts, provider);
+  const {
+    accounts: orderedAccounts,
+    isCustom,
+    orderedByWeeklyReset,
+    overridesWeeklyReset,
+  } = resolveProviderAccountOrder(pool, workspaceKey, {
+    weeklyWindowsByAccountId: weeklyWindows,
+    nowMs,
+  });
+  const effectivePool: ProviderAccountsPool =
+    isCustom || orderedByWeeklyReset ? { ...pool, accounts: orderedAccounts } : pool;
   const header = describeHeaderAccount(session, effectivePool, nowMs);
   const activeId = header.kind === "active" ? header.accountId : null;
   const providerLabel = providerName(provider);
@@ -162,7 +180,18 @@ export function ChatAccountStatusView({
         ) : (
           <>
             <p className="ca-menu-note">
-              {isCustom ? "Using this workspace's order" : "Using the default order"}
+              {isCustom ? (
+                <>
+                  Using this workspace's order
+                  {overridesWeeklyReset && (
+                    <span className="ca-override-pill">Overrides weekly reset</span>
+                  )}
+                </>
+              ) : orderedByWeeklyReset ? (
+                "Ordering by earliest weekly reset"
+              ) : (
+                "Using the default order"
+              )}
               {!pool.policy.autoFallbackEnabled &&
                 ". Auto-fallback is off, so only the first enabled account runs."}
             </p>
@@ -170,6 +199,10 @@ export function ChatAccountStatusView({
               {orderedAccounts.map((account, index) => {
                 const badge = deriveAccountBadge(account, activeId, nowMs);
                 const tone = BADGE_TONES[badge];
+                const resetChip =
+                  orderedByWeeklyReset || overridesWeeklyReset
+                    ? formatAccountWeeklyResetLabel(weeklyWindows, account.id, nowMs, true)
+                    : null;
                 return (
                   <li
                     key={account.id}
@@ -181,6 +214,15 @@ export function ChatAccountStatusView({
                     <span className="ca-name" title={account.label}>
                       {account.label}
                     </span>{" "}
+                    {resetChip && (
+                      <span
+                        className={`ca-reset-chip${
+                          orderedByWeeklyReset && badge === "active" ? " primary" : ""
+                        }`}
+                      >
+                        {resetChip}
+                      </span>
+                    )}
                     <span className={`ca-status ${tone}`}>
                       <span className={`ca-dot ${tone}`} aria-hidden="true" />
                       {badge === "cooldown" && account.cooldownUntil

@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useNow } from "../lib/use-now";
+import { useUsage } from "../usage/Usage";
 import { createEmptyAccountsState } from "./accounts-state";
 import type { AccountsStore } from "./accounts-store";
 import { ProvidersAccountsPanel, type ProvidersAccountsPanelProps } from "./ProvidersAccountsPanel";
@@ -23,10 +24,13 @@ const NO_ACCOUNTS = createEmptyAccountsState();
 /** Connects the panel to the shared accounts store and keeps cooldown countdowns ticking. */
 export function ProvidersAccounts({ store, ...view }: ViewProps & { store: AccountsStore }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const hasCooldown = Object.values(snapshot.accounts.providers).some((pool) =>
-    pool.accounts.some((account) => account.status === "cooldown"),
+  const hasCooldown = Object.values(snapshot.accounts.providers).some(
+    (pool) =>
+      pool.policy.prioritizeEarliestWeeklyReset ||
+      pool.accounts.some((account) => account.status === "cooldown"),
   );
   const nowMs = useNow(hasCooldown);
+  const usage = useUsage();
   const unavailable = view.unavailableReason !== null;
 
   useEffect(() => {
@@ -37,6 +41,7 @@ export function ProvidersAccounts({ store, ...view }: ViewProps & { store: Accou
     <ProvidersAccountsPanel
       {...view}
       accountsState={unavailable ? NO_ACCOUNTS : snapshot.accounts}
+      usageAccounts={unavailable ? undefined : usage?.accounts}
       onboardingSessions={snapshot.onboardingSessions}
       removingAccountIds={snapshot.removingAccountIds}
       loading={!unavailable && !snapshot.hydrated}

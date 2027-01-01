@@ -947,6 +947,9 @@ export class AccountManager {
         ...(patch.waitOnAllExhaustedEnabled !== undefined
           ? { waitOnAllExhaustedEnabled: patch.waitOnAllExhaustedEnabled }
           : {}),
+        ...(patch.prioritizeEarliestWeeklyReset !== undefined
+          ? { prioritizeEarliestWeeklyReset: patch.prioritizeEarliestWeeklyReset }
+          : {}),
       });
       pool.policy = nextPolicy;
       return { changed: true, broadcast: true, value: structuredClone(nextPolicy) };
