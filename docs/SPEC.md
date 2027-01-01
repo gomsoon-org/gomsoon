@@ -181,7 +181,7 @@ A schedule is a saved prompt with its folder, provider, model, effort, and acces
 
 The Mac app notifies when an agent finishes, fails, or waits for permission, and when an agent sends its own message with the `notify_user` tool. Picking a notification opens its chat.
 
-- Settings has a Notifications page with one switch for all of them, one for each event, one for agent messages, one for plugin messages, and a test button. Finished starts off; the others start on. Turning an event off does not affect `notify_user`.
+- Settings has a Notifications page with one switch for all of them, one for each event, one for agent messages, one for plugin messages, a **Phones** section with each paired phone's **Only when away from Mac** switch, and a test button. Finished starts off; the others start on. Turning an event off does not affect `notify_user`, and turning Mac notifications off does not disable the paired phones' switches.
 - Nothing is said about a chat that is on screen: its window is visible and focused, and there was input in the last three minutes.
 - A chat another agent started is reported to that agent. The user hears about it only when a permission request is still open after a minute.
 - A permission request that arrives while its chat is on screen is reported later if it is still open once the chat has been left.

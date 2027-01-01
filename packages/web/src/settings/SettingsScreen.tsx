@@ -2031,7 +2031,11 @@ export function SettingsScreen({
                     : "Notifications are set up on the Mac itself."}
                 </p>
               ) : (
-                <NotificationSettings rowClass={rowClass} onConfigSynced={onConfigSynced} />
+                <NotificationSettings
+                  rowClass={rowClass}
+                  onConfigSynced={onConfigSynced}
+                  pairedDevices={livePairedDevices}
+                />
               ))}
 
             {/* ===================== REMOTE ACCESS ===================== */}
