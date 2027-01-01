@@ -1,6 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 /** The settings page for what this phone notifies about. A switch applies as soon as it is flipped. */
 import { useEffect, useState } from "react";
+import { ToggleSwitch } from "../settings/ToggleSwitch";
 import { NotificationRows, type NotificationRow } from "./NotificationRows";
 import type { PhoneNotifications } from "./phone";
 import { usePhoneNotifications } from "./this-phone";
@@ -41,6 +42,7 @@ export function PhoneNotificationSettings({
   const system = Capacitor.getPlatform() === "ios" ? "iOS" : "Android";
   const blocked = permission === "denied";
   const loading = available && !preferences && !error;
+  const effectiveEnabled = Boolean(preferences?.enabled && available && permission === "granted");
   return (
     <div className="gm-setting-stack">
       {!available ? (
@@ -74,11 +76,34 @@ export function PhoneNotificationSettings({
       ) : (
         <NotificationRows
           main={MAIN}
+          afterMain={
+            <div
+              className={rowClass("ctrl-notifications-only-when-away")}
+              data-control-id="ctrl-notifications-only-when-away"
+              tabIndex={-1}
+            >
+              <div>
+                <div className="gm-setting-label">Only when away from Mac</div>
+                <div className="gm-setting-desc">
+                  Skip alerts on this phone while you are using your Mac.
+                </div>
+              </div>
+              <ToggleSwitch
+                label="Only when away from Mac"
+                checked={preferences?.onlyWhenAway ?? true}
+                disabled={!preferences || busy || !effectiveEnabled}
+                onChange={(next) => {
+                  setTested(null);
+                  void phone.choose("onlyWhenAway", next);
+                }}
+              />
+            </div>
+          }
           // Nothing arrives while Android says no, whatever the Mac has.
           preferences={
             preferences && {
               ...preferences,
-              enabled: preferences.enabled && available && permission === "granted",
+              enabled: effectiveEnabled,
             }
           }
           disabled={busy}

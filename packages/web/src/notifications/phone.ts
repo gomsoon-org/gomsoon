@@ -4,10 +4,10 @@
  * with is made and kept by the native side.
  */
 import {
-  NotificationPreferencesSchema,
+  PhoneNotificationPreferencesSchema,
   type NotificationDelivery,
-  type NotificationPreferences,
   type NotificationTarget,
+  type PhoneNotificationPreferences,
   type PushPreferencesPatch,
 } from "@gomsoon/protocol";
 
@@ -49,7 +49,7 @@ export interface PhoneHost {
 
 export interface PhoneNotificationState extends PhoneStatus {
   /** What the Mac has for this phone; null until it has answered. */
-  preferences: NotificationPreferences | null;
+  preferences: PhoneNotificationPreferences | null;
   /** The Mac's name while the user is to be asked whether to turn notifications on. */
   offer: string | null;
   busy: boolean;
@@ -114,7 +114,7 @@ export function createPhoneNotifications(options: PhoneNotificationOptions) {
       activeIds?: string[];
     } | null;
     if (host !== to || start !== epoch) return;
-    const parsed = NotificationPreferencesSchema.safeParse(answer?.preferences);
+    const parsed = PhoneNotificationPreferencesSchema.safeParse(answer?.preferences);
     if (!parsed.success) throw new Error("not_found");
     set({ preferences: parsed.data });
     return answer?.activeIds;

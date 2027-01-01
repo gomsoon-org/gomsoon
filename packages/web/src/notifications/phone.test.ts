@@ -1,14 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import type { NotificationPreferences } from "@gomsoon/protocol";
+import type { PhoneNotificationPreferences } from "@gomsoon/protocol";
 import { createPhoneNotifications, type PhonePlugin } from "./phone";
 
-const OFF: NotificationPreferences = {
+const OFF: PhoneNotificationPreferences = {
   enabled: false,
   finished: false,
   failed: true,
   permission: true,
   agentMessages: true,
   pluginMessages: true,
+  onlyWhenAway: true,
 };
 const one = { deviceId: "dev-1", hostName: "Studio" };
 const two = { deviceId: "dev-2", hostName: "Laptop" };
@@ -20,7 +21,7 @@ function setup(
     permission?: "granted" | "prompt" | "denied";
     /** What Android answers when asked. */
     answer?: "granted" | "denied";
-    preferences?: Partial<NotificationPreferences>;
+    preferences?: Partial<PhoneNotificationPreferences>;
     offered?: string;
   } = {},
 ) {

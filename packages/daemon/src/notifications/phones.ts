@@ -7,9 +7,9 @@ import { createCipheriv, randomBytes, randomUUID } from "node:crypto";
 import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  NotificationPreferencesSchema,
+  PhoneNotificationPreferencesSchema,
   PushRegistrationSchema,
-  type NotificationPreferences,
+  type PhoneNotificationPreferences,
   type PushPayload,
   type PushPreferencesPatch,
   type PushRegistration,
@@ -57,7 +57,7 @@ interface Shown {
 
 interface Phone {
   deviceId: string;
-  preferences: NotificationPreferences;
+  preferences: PhoneNotificationPreferences;
   /** Absent once the push service no longer knows the phone. */
   registration?: PushRegistration;
   shown: Shown[];
@@ -81,7 +81,7 @@ function parsePhones(raw: unknown): Phone[] {
     }
     return {
       deviceId: phone.deviceId,
-      preferences: NotificationPreferencesSchema.parse(phone.preferences),
+      preferences: PhoneNotificationPreferencesSchema.parse(phone.preferences),
       ...(phone.registration
         ? { registration: PushRegistrationSchema.parse(phone.registration) }
         : {}),
@@ -251,14 +251,23 @@ export class Phones {
     return this.reachable().length > 0;
   }
 
-  wants(kind: NotificationKind): boolean {
-    return this.reachable().some((phone) => wantsKind(phone.preferences, kind));
+  private eligible(
+    kind: NotificationKind,
+    atMac = false,
+  ): Array<Phone & { registration: PushRegistration }> {
+    return this.reachable().filter(
+      (phone) => wantsKind(phone.preferences, kind) && !(atMac && phone.preferences.onlyWhenAway),
+    );
   }
 
-  preferences(deviceId: string): NotificationPreferences {
+  wants(kind: NotificationKind, options: { atMac?: boolean } = {}): boolean {
+    return this.eligible(kind, options.atMac).length > 0;
+  }
+
+  preferences(deviceId: string): PhoneNotificationPreferences {
     return (
       this.phones.get(deviceId)?.preferences ??
-      NotificationPreferencesSchema.parse({ enabled: false })
+      PhoneNotificationPreferencesSchema.parse({ enabled: false })
     );
   }
 
@@ -297,7 +306,7 @@ export class Phones {
   private async change(
     deviceId: string,
     update: (phone: Phone) => Phone,
-  ): Promise<NotificationPreferences> {
+  ): Promise<PhoneNotificationPreferences> {
     if (!this.options.isPaired(deviceId)) throw new Error("This device is not paired");
     const phone = update(
       this.phones.get(deviceId) ?? {
@@ -312,7 +321,7 @@ export class Phones {
   }
 
   /** Turns notifications on for a phone, or tells its new address. */
-  register(deviceId: string, registration: PushRegistration): Promise<NotificationPreferences> {
+  register(deviceId: string, registration: PushRegistration): Promise<PhoneNotificationPreferences> {
     return this.change(deviceId, (phone) => {
       // One phone has one address, so an older pairing of the same phone is replaced.
       for (const other of this.phones.values()) {
@@ -330,7 +339,7 @@ export class Phones {
     });
   }
 
-  unregister(deviceId: string): Promise<NotificationPreferences> {
+  unregister(deviceId: string): Promise<PhoneNotificationPreferences> {
     this.lastTap.delete(deviceId);
     return this.change(deviceId, (phone) => ({
       deviceId,
@@ -339,7 +348,7 @@ export class Phones {
     }));
   }
 
-  setPreferences(deviceId: string, patch: PushPreferencesPatch): Promise<NotificationPreferences> {
+  setPreferences(deviceId: string, patch: PushPreferencesPatch): Promise<PhoneNotificationPreferences> {
     return this.change(deviceId, (phone) => ({
       ...phone,
       preferences: { ...phone.preferences, ...patch, enabled: phone.preferences.enabled },
@@ -370,11 +379,9 @@ export class Phones {
    */
   async send(
     notification: Notification,
-    options: { awaited?: boolean } = {},
+    options: { awaited?: boolean; atMac?: boolean } = {},
   ): Promise<NotificationDelivery> {
-    const wanting = this.reachable().filter((phone) =>
-      wantsKind(phone.preferences, notification.kind),
-    );
+    const wanting = this.eligible(notification.kind, options.atMac);
     return this.show(wanting, notification, options.awaited ? AWAITED_RETRIES : undefined);
   }
 

@@ -568,9 +568,11 @@ describe("a paired phone", () => {
       mac?: "shows" | "refuses" | "none";
       preferences?: Partial<NotificationPreferences>;
       phoneWants?: string[];
+      onlyWhenAway?: boolean;
     } = {},
   ) {
     const state = { here: options.here ?? true };
+    const onlyWhenAway = options.onlyWhenAway ?? true;
     const chats = new Map<string, Chat>([
       ["chat-1", { title: "Fix the parser", pendingPermissions: [] }],
       ["chat-2", { title: "Write docs", pendingPermissions: [] }],
@@ -581,6 +583,8 @@ describe("a paired phone", () => {
     const awaited: boolean[] = [];
     const preferences = NotificationPreferencesSchema.parse(options.preferences ?? {});
     const wanted = options.phoneWants ?? ["failed", "permission", "agent_message"];
+    const wantsNow = (kind: string, atMac = false) =>
+      wanted.includes(kind) && !(atMac && onlyWhenAway);
     const center = new NotificationCenter({
       channels:
         options.mac === "none"
@@ -600,10 +604,13 @@ describe("a paired phone", () => {
             ],
       phones: {
         registered: () => true,
-        wants: (kind) => wanted.includes(kind),
-        send: async (notification, options) => {
+        wants: (kind, opts) => wantsNow(kind, opts?.atMac),
+        send: async (notification, opts) => {
+          if (!wantsNow(notification.kind, opts?.atMac)) {
+            return { sent: false, reason: "No phone is set up for notifications" };
+          }
           phone.push(notification);
-          awaited.push(options?.awaited ?? false);
+          awaited.push(opts?.awaited ?? false);
           return { sent: true };
         },
         settle: async (seen, on) => void settled.push(on ? [seen, on] : seen),
@@ -622,27 +629,15 @@ describe("a paired phone", () => {
   });
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
-  it("is told after a minute when the user is at the Mac and does not look", async () => {
+  it("is skipped while the user is at the Mac when onlyWhenAway is on", async () => {
     const { center, mac, phone } = withPhone();
     center.onChatEvent(finished("chat-1", "error"));
-    await pass(59_000);
+    await pass(600_000);
     expect(mac).toHaveLength(1);
     expect(phone).toEqual([]);
-    await pass(1_000);
-    expect(phone).toEqual([mac[0]!.notification]);
-    await pass(600_000);
-    expect(phone).toHaveLength(1);
   });
 
-  it("is told at once when the user is away from the Mac", async () => {
-    const { center, mac, phone } = withPhone({ here: false });
-    center.onChatEvent(finished("chat-1", "error"));
-    await pass(0);
-    expect(mac).toHaveLength(1);
-    expect(phone).toHaveLength(1);
-  });
-
-  it("is told at once of what the Mac did not show", async () => {
+  it("is skipped while at the Mac even when Mac notifications do not show", async () => {
     for (const options of [
       { mac: "refuses" as const },
       { mac: "none" as const },
@@ -651,38 +646,49 @@ describe("a paired phone", () => {
     ]) {
       const { center, phone } = withPhone(options);
       center.onChatEvent(finished("chat-1", "error"));
-      await pass(0);
-      expect(phone).toHaveLength(1);
+      await pass(120_000);
+      expect(phone).toEqual([]);
     }
   });
 
-  it("is not told of what the user opened on the Mac in time", async () => {
-    const clicked = withPhone();
-    clicked.center.onChatEvent(finished("chat-1", "error"));
-    await pass(30_000);
-    clicked.mac[0]!.open();
-    await pass(60_000);
-    expect(clicked.phone).toEqual([]);
-
-    const looked = withPhone();
-    looked.center.onChatEvent(finished("chat-1", "error"));
-    looked.center.onChatEvent(finished("chat-2", "error"));
-    await pass(30_000);
-    looked.center.setPresence({}, "chat-1");
-    await pass(60_000);
-    expect(looked.phone.map((n) => n.title)).toEqual(["Write docs"]);
+  it("is not replayed when the user later leaves the Mac or quits the app", async () => {
+    const { center, mac, phone } = withPhone();
+    center.onChatEvent(finished("chat-1", "error"));
+    center.onChatEvent(finished("chat-2", "error"));
+    await pass(1_000);
+    expect(mac).toHaveLength(2);
+    center.userLeft();
+    center.close();
+    await pass(120_000);
+    expect(phone).toEqual([]);
   });
 
-  it("is not told of a request that was answered in time", async () => {
-    const { center, chats, phone, settled } = withPhone();
-    chats.get("chat-1")!.pendingPermissions = [{ id: "perm-1" }];
-    center.onChatEvent(asked("chat-1"));
-    await pass(30_000);
-    chats.get("chat-1")!.pendingPermissions = [];
-    center.onChatEvent(resolved("chat-1", "perm-1"));
-    await pass(60_000);
-    expect(phone).toEqual([]);
-    expect(settled).toEqual([{ requestId: "perm-1" }]);
+  it("is told at once alongside the Mac when onlyWhenAway is off", async () => {
+    const { center, mac, phone } = withPhone({ onlyWhenAway: false });
+    center.onChatEvent(finished("chat-1", "error"));
+    await pass(0);
+    expect(mac).toHaveLength(1);
+    expect(phone).toEqual([mac[0]!.notification]);
+
+    for (const options of [
+      { mac: "refuses" as const, onlyWhenAway: false },
+      { mac: "none" as const, onlyWhenAway: false },
+      { preferences: { enabled: false }, onlyWhenAway: false },
+      { preferences: { failed: false }, onlyWhenAway: false },
+    ]) {
+      const h = withPhone(options);
+      h.center.onChatEvent(finished("chat-1", "error"));
+      await pass(0);
+      expect(h.phone).toHaveLength(1);
+    }
+  });
+
+  it("is told at once when the user is away from the Mac", async () => {
+    const { center, mac, phone } = withPhone({ here: false });
+    center.onChatEvent(finished("chat-1", "error"));
+    await pass(0);
+    expect(mac).toHaveLength(1);
+    expect(phone).toHaveLength(1);
   });
 
   it("takes back a request that ended with its turn", async () => {
@@ -720,7 +726,7 @@ describe("a paired phone", () => {
   });
 
   it("counts when an agent asks whether its message was sent", async () => {
-    const onlyPhone = withPhone({ mac: "none" });
+    const onlyPhone = withPhone({ mac: "none", here: false });
     expect(await onlyPhone.center.notifyFromAgent("chat-1", message)).toEqual({ status: "sent" });
     onlyPhone.center.onChatEvent(finished("chat-2", "error"));
     await pass(0);
@@ -734,31 +740,24 @@ describe("a paired phone", () => {
       status: "suppressed",
       reason: "turned_off",
     });
-    const macOff = withPhone({ preferences: { agentMessages: false } });
-    expect(await macOff.center.notifyFromAgent("chat-1", message)).toEqual({ status: "sent" });
-    expect(macOff.phone).toHaveLength(1);
-  });
-
-  it("is told at once of what is unopened when the user locks the Mac or it sleeps", async () => {
-    const { center, mac, phone } = withPhone();
-    center.onChatEvent(finished("chat-1", "error"));
-    await pass(1_000);
-    center.userLeft();
-    expect(phone).toEqual([mac[0]!.notification]);
-    await pass(120_000);
-    expect(phone).toHaveLength(1);
-  });
-
-  it("is told at once of what the Mac app leaves unopened when it quits", async () => {
-    const { center, mac, phone } = withPhone();
-    center.onChatEvent(finished("chat-1", "error"));
-    center.onChatEvent(finished("chat-2", "error"));
-    await pass(1_000);
-    mac[0]!.open();
-    center.close();
-    expect(phone).toEqual([mac[1]!.notification]);
-    await pass(120_000);
-    expect(phone).toHaveLength(1);
+    const suppressedAtMac = withPhone({ preferences: { agentMessages: false }, here: true });
+    expect(await suppressedAtMac.center.notifyFromAgent("chat-1", message)).toEqual({
+      status: "suppressed",
+      reason: "turned_off",
+    });
+    expect(suppressedAtMac.phone).toEqual([]);
+    const macOffAway = withPhone({ preferences: { agentMessages: false }, here: false });
+    expect(await macOffAway.center.notifyFromAgent("chat-1", message)).toEqual({ status: "sent" });
+    expect(macOffAway.phone).toHaveLength(1);
+    const macOffAlwaysPhone = withPhone({
+      preferences: { agentMessages: false },
+      here: true,
+      onlyWhenAway: false,
+    });
+    expect(await macOffAlwaysPhone.center.notifyFromAgent("chat-1", message)).toEqual({
+      status: "sent",
+    });
+    expect(macOffAlwaysPhone.phone).toHaveLength(1);
   });
 
   it("is told of a chat left open on a Mac that is locked, but not of one it shows itself", async () => {

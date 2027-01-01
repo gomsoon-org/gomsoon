@@ -194,9 +194,9 @@ The Mac app notifies when an agent finishes, fails, or waits for permission, and
 
 ### On a paired Android phone
 
-- The app asks once after pairing whether to turn notifications on. Each phone has its own Notifications page with the same switches as the Mac, which change nothing on the Mac or on other phones.
+- The app asks once after pairing whether to turn notifications on. Each phone has its own Notifications page with the same switches as the Mac plus **Only when away from Mac** (on by default), which change nothing on the Mac or on other phones.
 - They arrive while the app is closed and the phone is locked. Tapping one opens its chat.
-- While the user is at the Mac, the Mac shows a notification first, and the phone rings if it has not been opened there within a minute, or as soon as the user locks the Mac, lets it sleep or quits the app. When the Mac is locked, has had no input for three minutes, or did not show the notification, the phone rings at once.
+- With **Only when away from Mac** on, the phone stays silent while the user is actively using the Mac (input within the last three minutes and screen unlocked), even if Mac notifications are turned off or blocked, and alerts emitted during that time are not replayed later when the user locks the Mac, lets it sleep, or quits the app. When the Mac is locked or idle for three minutes — or when **Only when away from Mac** is off — the phone rings at once. **Test notification** always sends to the phone that requested it.
 - Opening a notification or its chat on the Mac, or answering the permission request, removes it from the phone.
 - A phone that was offline gets what it missed once it is back, each once and without what has been opened since. Google keeps messages for up to four weeks and drops them all when more than 100 are waiting; the phone then says that it missed many.
 - Unpairing a phone stops its notifications and removes the ones it shows.

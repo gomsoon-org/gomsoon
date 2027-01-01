@@ -641,11 +641,18 @@ export const PushRegistrationSchema = z.object({
 });
 export type PushRegistration = z.infer<typeof PushRegistrationSchema>;
 
+/** What a paired phone notifies about. */
+export const PhoneNotificationPreferencesSchema = NotificationPreferencesSchema.extend({
+  /** Skip alerts on this phone while the user is actively using the Mac. */
+  onlyWhenAway: z.boolean().default(true),
+});
+export type PhoneNotificationPreferences = z.infer<typeof PhoneNotificationPreferencesSchema>;
+
 /** A phone's own choices. `enabled` turns on with a registration and off without one. */
-export const PushPreferencesPatchSchema = NotificationPreferencesSchema.omit({ enabled: true })
+export const PushPreferencesPatchSchema = PhoneNotificationPreferencesSchema.omit({ enabled: true })
   .partial()
   .strict();
-export type PushPreferencesPatch = Partial<Omit<NotificationPreferences, "enabled">>;
+export type PushPreferencesPatch = Partial<Omit<PhoneNotificationPreferences, "enabled">>;
 
 /** What the Mac encrypts for a phone. */
 export type PushPayload =
