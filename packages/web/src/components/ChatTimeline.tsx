@@ -49,7 +49,7 @@ import {
   type FollowUpBehavior,
 } from "../lib/follow-ups";
 import { FollowUpQueue } from "./FollowUps";
-import { PluginCards, PluginControls } from "../plugins/app/surfaces";
+import { PluginCards, PluginControls, PluginOverlays } from "../plugins/app/surfaces";
 import { ComposerAttachments } from "./attachments/ComposerAttachments";
 import { readyToSend } from "./attachments/summary";
 import { frontKey } from "../older-messages";
@@ -120,6 +120,26 @@ export interface ChatTimelineProps {
   files?: React.ReactNode;
 }
 
+export function PluginPermissionNotes({
+  permissionId,
+  notes,
+}: {
+  permissionId: string;
+  notes?: PermissionRequest["pluginNotes"];
+}) {
+  if (!notes || notes.length === 0) return null;
+  return (
+    <div className="ws-perm-plugin-notes" aria-label="Plugin warnings">
+      {notes.map((entry, idx) => (
+        <div key={`${entry.pluginId}-${idx}`} className="ws-perm-plugin-note">
+          <strong>Plugin note ({entry.pluginName}):</strong>{" "}
+          <MaskedText text={entry.note} idPrefix={`perm-note-${permissionId}-${idx}`} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function PermissionCard({
   permission,
   busy,
@@ -152,6 +172,7 @@ function PermissionCard({
       <div className="ws-perm-summary">
         <MaskedText text={confirmation?.message ?? permission.summary} idPrefix={`perm-sum-${permission.id}`} />
       </div>
+      <PluginPermissionNotes permissionId={permission.id} notes={permission.pluginNotes} />
       {(confirmation || permission.command) && (
         <pre className="ws-perm-cmd gm-mono">
           <code>
@@ -984,6 +1005,14 @@ export function ChatTimeline({
         <p role="status">{heldText}</p>
         <p role="status">{turnLifecycleNotice}</p>
       </div>
+
+      {!session.archivedAt && !shared && (
+        <PluginOverlays
+          agentId={session.sessionId}
+          workspaceId={session.workspaceId}
+          forceCollapsed={session.pendingPermissions.length > 0}
+        />
+      )}
 
       {!session.archivedAt && <div className={`ws-composer-wrap${listOpen ? " att-open" : ""}${phone ? " phone" : ""}${writingFollowUp ? " composing" : ""}`}>
         {!loading && unanswered.size > 0 && (

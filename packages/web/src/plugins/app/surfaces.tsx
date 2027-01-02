@@ -1,6 +1,7 @@
 /** Where plugins appear in the app. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AttachmentChoice, AttachmentSource } from "@gomsoon/plugin-sdk/app";
+import type { AttachmentChoice, AttachmentSource, PluginToolCallView } from "@gomsoon/plugin-sdk/app";
+import type { ChatToolCall } from "@gomsoon/protocol";
 import { actOnPlugin } from "../../api.js";
 import { MenuIcon } from "../../sidebar/SidebarIcons.js";
 import { Dialog } from "../Dialog.js";
@@ -475,5 +476,290 @@ export function PluginSettingsScreen({ pluginId, onBack }: { pluginId: string; o
         />
       ))}
     </div>
+  );
+}
+
+export interface PluginWorkbenchTabRef {
+  key: string;
+  pluginId: string;
+  pluginName: string;
+  tabId: string;
+  title: string;
+}
+
+export function usePluginWorkbenchTabs(): PluginWorkbenchTabRef[] {
+  const { loaded } = usePlugins();
+  return loaded.flatMap((plugin) =>
+    plugin.workbenchTabs.map((tab) => ({
+      key: `plugin:${plugin.id}:${tab.id}`,
+      pluginId: plugin.id,
+      pluginName: plugin.name,
+      tabId: tab.id,
+      title: tab.title,
+    })),
+  );
+}
+
+/** Isolated right workbench dock tab contributed by a plugin. */
+export function PluginWorkbenchTabPane({
+  tab,
+  agentId,
+  workspaceId,
+  hideHeader = false,
+  onClose,
+}: {
+  tab: PluginWorkbenchTabRef;
+  agentId: string;
+  workspaceId: string;
+  hideHeader?: boolean;
+  onClose?: () => void;
+}) {
+  const { loaded, epoch } = usePlugins();
+  const plugin = loaded.find((entry) => entry.id === tab.pluginId);
+  const subscribeEvents = useCallback(
+    (listener: (name: string, payload: unknown) => void) => pluginRuntime.subscribePluginEvents(tab.pluginId, listener),
+    [tab.pluginId],
+  );
+  if (!plugin) return null;
+  return (
+    <aside className="pl-workbench-pane" aria-label={`${tab.title} (${tab.pluginName})`}>
+      {!hideHeader && (
+        <header className="pl-workbench-head">
+          <div className="pl-workbench-title">
+            <PluginIcon />
+            <strong>{tab.title}</strong>
+            <span className="pl-pill">{tab.pluginName}</span>
+          </div>
+          {onClose && (
+            <button type="button" className="ws-btn" aria-label={`Close ${tab.title}`} onClick={onClose}>
+              ✕
+            </button>
+          )}
+        </header>
+      )}
+      <div className="pl-workbench-body">
+        <IsolatedPluginFrame
+          key={`${plugin.id}/${plugin.hash}/${tab.tabId}/${agentId}/${workspaceId}`}
+          pluginId={plugin.id}
+          pluginName={plugin.name}
+          code={plugin.code}
+          surface={{ kind: "workbenchTab", id: tab.tabId, agentId, workspaceId }}
+          epoch={epoch}
+          request={(reqName, input) => pluginRuntime.request(plugin.id, reqName, input)}
+          onAction={(action) => pluginRuntime.handleAction(plugin.id, action)}
+          subscribeEvents={subscribeEvents}
+        />
+      </div>
+    </aside>
+  );
+}
+
+/** Collapsible floating overlay widgets anchored at the bottom-right of the chat pane. */
+export function PluginOverlays({
+  agentId,
+  workspaceId,
+  forceCollapsed = false,
+}: {
+  agentId: string;
+  workspaceId: string;
+  forceCollapsed?: boolean;
+}) {
+  const { loaded, epoch } = usePlugins();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const items = loaded.flatMap((plugin) =>
+    plugin.overlays.map((overlay) => ({
+      key: `${plugin.id}/${overlay.id}`,
+      plugin,
+      overlay,
+    })),
+  );
+  if (!items.length) return null;
+  return (
+    <div className="pl-overlays" aria-label="Plugin overlays">
+      {items.map(({ key, plugin, overlay }) => {
+        const isOpen = !forceCollapsed && (expanded[key] ?? overlay.defaultCollapsed === false);
+        const toggle = () => {
+          if (forceCollapsed) return;
+          setExpanded((prev) => ({ ...prev, [key]: !isOpen }));
+        };
+        return (
+          <div key={key} className={`pl-overlay-item${isOpen ? " is-open" : ""}`}>
+            {isOpen ? (
+              <section className="pl-overlay-card" aria-label={`${overlay.title} (${plugin.name})`}>
+                <header className="pl-overlay-head">
+                  <span className="pl-overlay-title" title={`${overlay.title} — ${plugin.name}`}>
+                    <span className="pl-overlay-dot" aria-hidden="true" />
+                    <strong className="pl-overlay-title-text">{overlay.title}</strong>
+                    <span className="pl-overlay-plugin-name">{plugin.name}</span>
+                  </span>
+                  <button type="button" className="pl-overlay-toggle" onClick={toggle} aria-expanded="true">
+                    Collapse ▾
+                  </button>
+                </header>
+                <div className="pl-overlay-body">
+                  <IsolatedPluginFrame
+                    key={`${plugin.id}/${plugin.hash}/${overlay.id}/${agentId}/${workspaceId}`}
+                    pluginId={plugin.id}
+                    pluginName={plugin.name}
+                    code={plugin.code}
+                    surface={{ kind: "overlay", id: overlay.id, agentId, workspaceId }}
+                    epoch={epoch}
+                    request={(reqName, input) => pluginRuntime.request(plugin.id, reqName, input)}
+                    onAction={(action) => pluginRuntime.handleAction(plugin.id, action)}
+                    subscribeEvents={(listener) => pluginRuntime.subscribePluginEvents(plugin.id, listener)}
+                  />
+                </div>
+              </section>
+            ) : (
+              <button
+                type="button"
+                className="pl-overlay-pill"
+                onClick={toggle}
+                aria-expanded="false"
+                title={`${overlay.title} (${plugin.name})`}
+              >
+                <span className="pl-overlay-dot" aria-hidden="true" />
+                <span className="pl-overlay-title-text">{overlay.title}</span>
+                <span className="pl-overlay-plugin-name">{plugin.name}</span>
+                <span aria-hidden="true">▲</span>
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Finds a matching custom tool card renderer for a tool call, if any loaded plugin registered one. */
+export function usePluginToolRenderer(call: Pick<ChatToolCall, "name" | "mcpTool" | "mcpServer">) {
+  const { loaded } = usePlugins();
+  const toolName = call.name;
+  const bare = call.mcpTool || toolName.replace(/^mcp__[^_]+__/, "").replace(/^MCP Tool\s+/i, "");
+  const qualified = call.mcpServer && call.mcpTool ? `mcp__${call.mcpServer}__${call.mcpTool}` : null;
+  for (const plugin of loaded) {
+    for (const renderer of plugin.toolRenderers) {
+      if (
+        renderer.toolNames.includes(toolName) ||
+        renderer.toolNames.includes(bare) ||
+        (qualified !== null && renderer.toolNames.includes(qualified)) ||
+        renderer.toolNames.includes("*") ||
+        renderer.toolNames.some((n) => toolName.endsWith(`__${n}`))
+      ) {
+        return { plugin, renderer };
+      }
+    }
+  }
+  return null;
+}
+
+/** Custom isolated tool card renderer with left accent bar and raw tool fallback toggle. */
+export function PluginToolCard({
+  agentId,
+  call,
+  fallback,
+  rawFallback,
+}: {
+  agentId: string;
+  call: ChatToolCall;
+  fallback: React.ReactNode;
+  rawFallback?: React.ReactNode;
+}) {
+  const { epoch } = usePlugins();
+  const match = usePluginToolRenderer(call);
+  const [showRaw, setShowRaw] = useState(false);
+  const [frameFailed, setFrameFailed] = useState(false);
+  const [frameReady, setFrameReady] = useState(false);
+  useEffect(() => {
+    setFrameFailed(false);
+    setFrameReady(false);
+  }, [match?.plugin.id, match?.plugin.hash, call.id]);
+
+  if (!match || frameFailed) {
+    return <>{fallback}</>;
+  }
+  if (showRaw) {
+    return (
+      <div className="pl-tool-card-wrap">
+        {rawFallback ?? fallback}
+        <button type="button" className="pl-tool-raw-toggle" onClick={() => setShowRaw(false)}>
+          Show plugin card ({match.plugin.name})
+        </button>
+      </div>
+    );
+  }
+  const { plugin, renderer } = match;
+  const toolView: PluginToolCallView = {
+    id: call.id,
+    name: call.mcpTool || call.name,
+    ...(call.kind ? { kind: call.kind } : {}),
+    status: call.status,
+    summary: call.pluginDisplay?.summary ?? call.summary,
+    ...(call.input !== undefined ? { input: call.input } : {}),
+    ...(call.output !== undefined ? { output: call.output } : {}),
+    ...(call.pluginDisplay?.title ? { title: call.pluginDisplay.title } : {}),
+    ...(call.pluginDisplay?.badge ? { badge: call.pluginDisplay.badge } : {}),
+  };
+  return (
+    <div className="pl-tool-card-accent">
+      {!frameReady && fallback}
+      <IsolatedPluginFrame
+        key={`${plugin.id}/${plugin.hash}/${renderer.id}/${call.id}`}
+        pluginId={plugin.id}
+        pluginName={plugin.name}
+        code={plugin.code}
+        surface={{ kind: "toolCard", id: renderer.id, agentId, toolCall: toolView }}
+        epoch={epoch}
+        request={(reqName, input) => pluginRuntime.request(plugin.id, reqName, input)}
+        onAction={(action) => pluginRuntime.handleAction(plugin.id, action)}
+        subscribeEvents={(listener) => pluginRuntime.subscribePluginEvents(plugin.id, listener)}
+        onReady={() => setFrameReady(true)}
+        fallback={() => {
+          setTimeout(() => setFrameFailed(true), 0);
+          return <>{fallback}</>;
+        }}
+      />
+      <div className="pl-tool-card-foot">
+        <span>Rendered by {plugin.name}</span>
+        <button type="button" className="pl-tool-raw-toggle" onClick={() => setShowRaw(true)}>
+          Show raw tool output
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Compact isolated status badges rendered on each workspace row in the sidebar. */
+export function PluginSidebarBadges({
+  workspaceId,
+  directory,
+  name,
+}: {
+  workspaceId: string;
+  directory: string;
+  name: string;
+}) {
+  const { loaded, epoch } = usePlugins();
+  const badges = loaded.flatMap((plugin) =>
+    plugin.sidebarBadges.map((badge) => ({ plugin, badge })),
+  );
+  if (!badges.length) return null;
+  return (
+    <span className="pl-sidebar-badges" onClick={(e) => e.stopPropagation()}>
+      {badges.map(({ plugin, badge }) => (
+        <IsolatedPluginFrame
+          key={`${plugin.id}/${plugin.hash}/${badge.id}/${workspaceId}`}
+          pluginId={plugin.id}
+          pluginName={plugin.name}
+          code={plugin.code}
+          surface={{ kind: "sidebarBadge", id: badge.id, workspaceId, directory, name }}
+          epoch={epoch}
+          request={(reqName, input) => pluginRuntime.request(plugin.id, reqName, input)}
+          onAction={(action) => pluginRuntime.handleAction(plugin.id, action)}
+          subscribeEvents={(listener) => pluginRuntime.subscribePluginEvents(plugin.id, listener)}
+          fallback={() => null}
+        />
+      ))}
+    </span>
   );
 }

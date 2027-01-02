@@ -88,6 +88,7 @@ exported there. Install trusted code only.
 | `tools.add` | A tool for agents. Add tools while the entry runs. |
 | `requests.handle`, `publish` | For the plugin's `app.tsx`, see below. |
 | `on` | `agent.turn.finished`, `agent.permission.requested`, `agent.permission.resolved`, `schedule.run.finished`. |
+| `hooks` | Timeout-guarded intercept hooks (`beforePromptSend`, `beforePermissionPrompt`, `beforeToolDisplay`), run in install order with a 2-second per-plugin timeout. `beforePromptSend` may modify or block a prompt (fails open on timeout/error); `beforePermissionPrompt` may deny or attach warning notes but never auto-approve (fails safe to asking the user); `beforeToolDisplay` adjusts tool display metadata (fails open). |
 | `storage` | Named JSON documents, deleted when the plugin is removed. |
 | `agents`, `workspaces`, `providers` | List them, add a workspace, start an agent. |
 | `agents.note` | Leaves one line in a chat, such as what was answered. The agent does not see it. A later note with the same `key` replaces it. Up to 500 characters, and 100 lines per plugin in a chat. |
@@ -149,6 +150,10 @@ export default ((app: App) => {
 | `screens.add` | A screen in the main area, with a sidebar row unless `sidebar: false`. |
 | `settings.add` | The plugin's settings screen, opened from its row under Settings → Plugins. |
 | `chat.addCard` | Shown at the end of every chat, with that chat's `agentId`. Render nothing when there is nothing to ask. It starts afresh when the chat is opened again, so keep what must last in `daemon.ts`. Give each question its own `ui.Card` with its id as `key`: a card takes no press for a moment when it is new, or where another button was just pressed, so a double click cannot answer the next one. |
+| `chat.addToolRenderer` | Custom isolated card renderer for matching tool calls (`toolNames` or `["*"]`), with a toggle back to the raw tool card and automatic fallback on error. |
+| `workbench.addTab` | Adds a tab to the right workbench dock (and phone view bar) inside an isolated frame. |
+| `overlays.add` | Adds a collapsible floating overlay widget anchored at the bottom-right of the chat pane. |
+| `sidebar.addStatusBadge` | Adds a compact isolated status badge rendered on each workspace row in the sidebar. |
 | `composer.addControl` | A small control in the message box. |
 | `composer.addAttachmentSource` | Something to pick from the attach button. The text picked is attached as a file, under the app's own attachment rules. |
 | `commands.add` | An entry in the command center, with an optional shortcut. With `screen`, only while that screen is open. |
@@ -249,6 +254,7 @@ In the app, open Settings → Plugins → Add plugin and give a folder or a GitH
 
 ```bash
 gomsoon plugin install /path/to/folder
+gomsoon plugin dev word-count
 gomsoon plugin reload word-count
 gomsoon plugin logs word-count
 ```
@@ -264,7 +270,7 @@ prints, so do not print secrets.
 
 ## Versions
 
-The SDK's version is the version of the contract in `src/index.ts` and `src/app.ts`; this is 0.3.0. A new method or
+The SDK's version is the version of the contract in `src/index.ts` and `src/app.ts`; this is 0.4.0 (backward compatible with 0.3.0 manifests and slots). A new method or
 event raises it, and so does a release that changes one. Set `requirements.gomsoon` to the first
 Gomsoon version that has what the plugin uses.
 

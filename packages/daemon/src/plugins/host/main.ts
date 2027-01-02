@@ -9,7 +9,14 @@
 import { Socket } from "node:net";
 import { pathToFileURL } from "node:url";
 import type { ProviderCallbacks, ProviderPrompt } from "../../providers/types.js";
-import type { ProviderSpec, CallingAgent, DaemonMessage, HostMessage, ToolSpec } from "./messages.js";
+import type {
+  CallingAgent,
+  DaemonMessage,
+  HostMessage,
+  InterceptHookName,
+  ProviderSpec,
+  ToolSpec,
+} from "./messages.js";
 
 /** Where the compiled plugin finds the daemon's zod; see compile.ts. */
 const HOST_ZOD = Symbol.for("gomsoon.host.zod");
@@ -21,6 +28,11 @@ const EVENTS = new Set([
   "agent.permission.resolved",
   "schedule.run.finished",
 ]);
+const HOOK_NAMES = new Set<InterceptHookName>([
+  "beforePromptSend",
+  "beforePermissionPrompt",
+  "beforeToolDisplay",
+]);
 const CLEANUP_MS = 2_000;
 /** Larger values are refused here, with a reason; the daemon stops a plugin that sends more. */
 const MAX_VALUE_CHARS = 4 * 1024 * 1024;
@@ -29,6 +41,7 @@ const MAX_TOOLS = 100;
 const MAX_DESCRIPTION_CHARS = 4_000;
 
 type Listener = (payload: unknown) => unknown;
+type HookHandler = (context: unknown, signal: AbortSignal) => unknown;
 type Cleanup = () => unknown;
 interface ZodLike {
   safeParseAsync(value: unknown): Promise<
@@ -47,6 +60,7 @@ const providers = new Map<string, Provider>();
 const tools = new Map<string, Tool>();
 const handlers = new Map<string, (input: unknown) => unknown>();
 const listeners = new Map<string, Set<Listener>>();
+const hookHandlers = new Map<InterceptHookName, Set<HookHandler>>();
 const running = new Map<number, AbortController>();
 const waiting = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
 let nextId = 1;
@@ -156,6 +170,86 @@ function on(event: unknown, listener: unknown): () => void {
   };
 }
 
+function registerHook(name: InterceptHookName, handler: unknown): () => void {
+  if (!HOOK_NAMES.has(name)) throw new Error(`Unknown hook: ${String(name)}`);
+  if (typeof handler !== "function") throw new Error("A hook handler must be a function");
+  let set = hookHandlers.get(name);
+  if (!set) {
+    set = new Set();
+    hookHandlers.set(name, set);
+    send({ type: "hooks", hooks: [...hookHandlers.keys()] });
+  }
+  set.add(handler as HookHandler);
+  return () => {
+    set.delete(handler as HookHandler);
+    if (set.size === 0 && hookHandlers.get(name) === set) {
+      hookHandlers.delete(name);
+      send({ type: "hooks", hooks: [...hookHandlers.keys()] });
+    }
+  };
+}
+
+async function runHook(name: InterceptHookName, context: unknown, signal: AbortSignal): Promise<unknown> {
+  const registered = [...(hookHandlers.get(name) ?? [])];
+  if (registered.length === 0) return null;
+  if (name === "beforePromptSend") {
+    const base = (context ?? {}) as Record<string, unknown>;
+    let currentPrompt = typeof base["prompt"] === "string" ? base["prompt"] : "";
+    for (const fn of registered) {
+      if (signal.aborted) break;
+      const res = (await fn({ ...base, prompt: currentPrompt }, signal)) as Record<string, unknown> | null | undefined;
+      if (res && typeof res === "object") {
+        if (typeof res["prompt"] === "string") currentPrompt = res["prompt"];
+        if (res["block"] === true) {
+          return {
+            prompt: currentPrompt,
+            block: true,
+            ...(typeof res["reason"] === "string" ? { reason: res["reason"] } : {}),
+          };
+        }
+      }
+    }
+    return { prompt: currentPrompt };
+  }
+  if (name === "beforePermissionPrompt") {
+    const notes: string[] = [];
+    for (const fn of registered) {
+      if (signal.aborted) break;
+      const res = (await fn(context, signal)) as Record<string, unknown> | null | undefined;
+      if (res && typeof res === "object") {
+        if (typeof res["note"] === "string" && res["note"].trim()) notes.push(res["note"].trim());
+        if (res["action"] === "deny") {
+          return {
+            action: "deny",
+            ...(typeof res["reason"] === "string" ? { reason: res["reason"] } : {}),
+            ...(notes.length ? { note: notes.join("\n") } : {}),
+          };
+        }
+      }
+    }
+    return notes.length ? { note: notes.join("\n") } : null;
+  }
+  if (name === "beforeToolDisplay") {
+    const base = (context ?? {}) as Record<string, unknown>;
+    const toolCall = { ...((base["toolCall"] ?? {}) as Record<string, unknown>) };
+    const merged: Record<string, unknown> = {};
+    for (const fn of registered) {
+      if (signal.aborted) break;
+      const res = (await fn({ ...base, toolCall }, signal)) as Record<string, unknown> | null | undefined;
+      if (res && typeof res === "object") {
+        for (const key of ["title", "summary", "badge", "collapsed", "hidden"] as const) {
+          if (res[key] !== undefined) {
+            merged[key] = res[key];
+            toolCall[key] = res[key];
+          }
+        }
+      }
+    }
+    return Object.keys(merged).length ? merged : null;
+  }
+  return null;
+}
+
 function gomsoonFor(plugin: { id: string; directory: string }, z: Parameters<typeof addTool>[1]) {
   return Object.freeze({
     plugin: Object.freeze({ ...plugin }),
@@ -176,6 +270,11 @@ function gomsoonFor(plugin: { id: string; directory: string }, z: Parameters<typ
       send({ type: "publish", name, payload: asJson(payload, "The payload") });
     },
     on,
+    hooks: Object.freeze({
+      beforePromptSend: (handler: unknown) => registerHook("beforePromptSend", handler),
+      beforePermissionPrompt: (handler: unknown) => registerHook("beforePermissionPrompt", handler),
+      beforeToolDisplay: (handler: unknown) => registerHook("beforeToolDisplay", handler),
+    }),
     storage: Object.freeze({
       get: (name: string) => call("storage.get", { name }),
       set: (name: string, value: unknown) => call("storage.set", { name, value }).then(() => undefined),
@@ -216,6 +315,7 @@ async function start(plugin: { id: string; directory: string }, bundle: string):
     providers: [...providers.values()].map(({ run, ...spec }) => spec),
     tools: [...tools.values()].map((tool) => tool.spec),
     requests: [...handlers.keys()],
+    hooks: [...hookHandlers.keys()],
   });
 }
 
@@ -323,6 +423,9 @@ function onMessage(data: DaemonMessage): void {
         if (!handler) throw new Error(`Unknown request: ${data.name}`);
         return handler(data.input);
       });
+      return;
+    case "hook":
+      void answer(data.id, (signal) => runHook(data.name, data.context, signal));
       return;
     case "cancel":
       running.get(data.id)?.abort();

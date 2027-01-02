@@ -36,6 +36,7 @@ export class AgentToolsService {
   constructor(private readonly options: AgentToolsOptions) {
     this.registry = new AgentToolRegistry({
       approve: async (context, tool, args, preview) => {
+        const denyInfo: { reason?: string } = {};
         const decision = await this.chat!.requestToolPermission(context.callerSessionId, {
           toolName: tool.name,
           summary: preview.summary ?? `Allow ${tool.name}`,
@@ -44,8 +45,12 @@ export class AgentToolsService {
           input: JSON.stringify(preview.details ?? args),
           // "Allow for this session" covers the same arguments on the same state only.
           rawInput: preview.seen === undefined ? args : { args, seen: preview.seen },
+          denyInfo,
         });
-        return decision !== "deny";
+        return {
+          allowed: decision !== "deny",
+          ...(denyInfo.reason ? { reason: denyInfo.reason } : {}),
+        };
       },
     });
   }

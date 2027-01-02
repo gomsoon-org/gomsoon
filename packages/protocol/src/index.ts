@@ -878,6 +878,17 @@ export const ChatToolCallSchema = z.object({
   summary: z.string().default(""),
   input: z.string().optional(),
   output: z.string().optional(),
+  mcpServer: z.string().optional(),
+  mcpTool: z.string().optional(),
+  pluginDisplay: z
+    .object({
+      title: z.string().optional(),
+      summary: z.string().optional(),
+      badge: z.string().optional(),
+      collapsed: z.boolean().optional(),
+      hidden: z.boolean().optional(),
+    })
+    .optional(),
 });
 export type ChatToolCall = z.infer<typeof ChatToolCallSchema>;
 
@@ -1017,6 +1028,15 @@ export const PermissionRequestSchema = z.object({
   createdAt: z.string().datetime(),
   status: z.enum(["pending", "resolved"]).default("pending"),
   decision: PermissionDecisionSchema.optional(),
+  pluginNotes: z
+    .array(
+      z.object({
+        pluginId: z.string().min(1),
+        pluginName: z.string().min(1),
+        note: z.string().min(1),
+      }),
+    )
+    .optional(),
 });
 export type PermissionRequest = z.infer<typeof PermissionRequestSchema>;
 

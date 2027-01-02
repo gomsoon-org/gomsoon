@@ -13,12 +13,14 @@ import type {
   Schedule,
   ScheduleSummary,
 } from "@gomsoon/protocol";
+import { runPluginDev } from "./plugin-dev.js";
 
 export interface CliIo {
   env: NodeJS.ProcessEnv;
   out: (line: string) => void;
   error: (line: string) => void;
   stdin?: () => Promise<string>;
+  signal?: AbortSignal;
 }
 
 const USAGE = [
@@ -34,6 +36,7 @@ const USAGE = [
   "  gomsoon plugin list",
   "  gomsoon plugin install <owner/repository | folder>",
   "  gomsoon plugin enable|disable|reload|remove|logs <id>",
+  "  gomsoon plugin dev <id>",
   "  gomsoon plugin update <id> [--apply <commit>]",
 ].join("\n");
 const STILL_WORKING = "Gomsoon is still working on this. Run `gomsoon plugin list` in a while.";
@@ -318,6 +321,12 @@ async function runPluginCli(argv: string[], io: CliIo): Promise<number> {
         io.out(pluginLine(plugin));
         return plugin.status === "failed" ? 1 : 0;
       }
+      case "dev":
+        return await runPluginDev({
+          id: target!,
+          io,
+          call: <T>(p: string, method?: string, body?: unknown) => call<T>(io, p, method, body),
+        });
       case "remove":
         await call(io, path(), "DELETE");
         io.out(`Removed ${oneLine(target!)}.`);

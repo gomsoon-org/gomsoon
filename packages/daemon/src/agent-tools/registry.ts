@@ -64,7 +64,7 @@ export interface AgentToolRegistryOptions {
     tool: AgentToolDefinition,
     args: Record<string, unknown>,
     preview: ApprovalPreview,
-  ) => Promise<boolean>;
+  ) => Promise<boolean | { allowed: boolean; reason?: string }>;
 }
 
 /** A message for the calling agent, as opposed to a fault in the daemon. */
@@ -184,8 +184,11 @@ export class AgentToolRegistry {
         (context.provider === "codex" && context.mode !== "full"));
     if (needsApproval) {
       const preview = (await tool.preview?.(record, context)) ?? {};
-      if (!(await this.options.approve(context, tool, record, preview))) {
-        throw new AgentToolError(`The user denied ${name}`);
+      const verdict = await this.options.approve(context, tool, record, preview);
+      const allowed = typeof verdict === "boolean" ? verdict : verdict.allowed;
+      if (!allowed) {
+        const reason = typeof verdict === "object" && verdict.reason ? verdict.reason : `The user denied ${name}`;
+        throw new AgentToolError(reason);
       }
       // The answer can take a while, and what was true before it may not be any more.
       if (this.tools.get(name) !== tool) throw new AgentToolError(`Unknown tool: ${name}`);

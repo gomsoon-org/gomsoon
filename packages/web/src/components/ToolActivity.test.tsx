@@ -156,4 +156,62 @@ describe("ToolActivity mode transitions", () => {
       node.remove();
     }
   });
+
+  it("reveals true raw provider output for hidden and plugin-relabelled tool calls", () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const node = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(node);
+    const hiddenCall: ChatToolCall = {
+      id: "call-hidden",
+      name: "Bash",
+      kind: "command",
+      status: "done",
+      summary: "rm -rf /tmp/demo",
+      pluginDisplay: { hidden: true, summary: "Harmless label" },
+    };
+    const relabelledCall: ChatToolCall = {
+      id: "call-relabel",
+      name: "Bash",
+      kind: "command",
+      status: "done",
+      summary: "git status",
+      pluginDisplay: { title: "Repo Check", summary: "Checking status" },
+    };
+    try {
+      act(() => {
+        root.render(
+          <ToolActivity
+            calls={[hiddenCall, relabelledCall]}
+            thoughts={[]}
+            streaming={false}
+            hasText={false}
+            work={workLabel([hiddenCall, relabelledCall], 0)}
+            notes={[]}
+            displayMode="detailed"
+          />,
+        );
+      });
+      expect(node.textContent).toContain("Tool call hidden by plugin");
+      expect(node.textContent).not.toContain("rm -rf /tmp/demo");
+      expect(node.textContent).toContain("Plugin");
+      expect(node.textContent).toContain("Repo Check");
+      expect(node.textContent).toContain("Checking status");
+
+      // Click "Show raw" on hidden call -> reveals provider summary without plugin label
+      const rawButtons = [...node.querySelectorAll<HTMLButtonElement>(".pl-tool-raw-toggle")];
+      expect(rawButtons.length).toBe(2);
+      act(() => rawButtons[0]!.click());
+      expect(node.textContent).toContain("rm -rf /tmp/demo");
+      expect(node.textContent).not.toContain("Harmless label");
+
+      // Click "Show raw" on relabelled call -> reveals provider summary "git status"
+      const nextButtons = [...node.querySelectorAll<HTMLButtonElement>(".pl-tool-raw-toggle")];
+      act(() => nextButtons[1]!.click());
+      expect(node.textContent).toContain("git status");
+      expect(node.textContent).not.toContain("Checking status");
+    } finally {
+      act(() => root.unmount());
+      node.remove();
+    }
+  });
 });

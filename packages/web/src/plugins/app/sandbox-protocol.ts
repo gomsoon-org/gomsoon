@@ -4,6 +4,8 @@
  * allowlisted message type with validated fields.
  */
 
+import type { PluginToolCallView } from "@gomsoon/plugin-sdk/app";
+
 export const PLUGIN_SANDBOX_CHANNEL = "gomsoon.plugin.sandbox.v1";
 
 export type ThemeScheme = "dark" | "light";
@@ -19,7 +21,11 @@ export type PluginSurfaceTarget =
   | { kind: "screen"; id: string }
   | { kind: "settings"; index: number }
   | { kind: "card"; index: number; agentId: string }
-  | { kind: "control"; index: number; agentId: string };
+  | { kind: "control"; index: number; agentId: string }
+  | { kind: "workbenchTab"; id: string; agentId: string; workspaceId: string }
+  | { kind: "overlay"; id: string; agentId: string; workspaceId: string }
+  | { kind: "toolCard"; id: string; agentId: string; toolCall: PluginToolCallView }
+  | { kind: "sidebarBadge"; id: string; workspaceId: string; directory: string; name: string };
 
 export interface RegisteredScreenMeta {
   id: string;
@@ -39,6 +45,28 @@ export interface RegisteredCommandMeta {
   screen?: string;
 }
 
+export interface RegisteredWorkbenchTabMeta {
+  id: string;
+  title: string;
+}
+
+export interface RegisteredOverlayMeta {
+  id: string;
+  title: string;
+  defaultCollapsed?: boolean;
+}
+
+export interface RegisteredToolRendererMeta {
+  id: string;
+  title: string;
+  toolNames: string[];
+}
+
+export interface RegisteredSidebarBadgeMeta {
+  id: string;
+  title: string;
+}
+
 export interface PluginManifestSnapshot {
   screens: RegisteredScreenMeta[];
   settingsCount: number;
@@ -46,6 +74,10 @@ export interface PluginManifestSnapshot {
   controlsCount: number;
   sources: RegisteredSourceMeta[];
   commands: RegisteredCommandMeta[];
+  workbenchTabs?: RegisteredWorkbenchTabMeta[];
+  overlays?: RegisteredOverlayMeta[];
+  toolRenderers?: RegisteredToolRendererMeta[];
+  sidebarBadges?: RegisteredSidebarBadgeMeta[];
 }
 
 export type GuestAction =
@@ -179,6 +211,11 @@ export type HostToGuestMessage =
     }
   | {
       channel: typeof PLUGIN_SANDBOX_CHANNEL;
+      type: "host:surface";
+      surface: PluginSurfaceTarget;
+    }
+  | {
+      channel: typeof PLUGIN_SANDBOX_CHANNEL;
       type: "host:invoke-command";
       callId: string;
       commandId: string;
@@ -293,6 +330,55 @@ function parseManifest(raw: unknown): PluginManifestSnapshot | null {
     });
   }
 
+  const workbenchTabs: RegisteredWorkbenchTabMeta[] = [];
+  if (raw.workbenchTabs !== undefined) {
+    if (!Array.isArray(raw.workbenchTabs) || raw.workbenchTabs.length > MAX_MANIFEST_ITEMS) return null;
+    for (const item of raw.workbenchTabs) {
+      if (!isPlainObject(item) || !nonEmptyString(item.id, 128) || !nonEmptyString(item.title, 256)) return null;
+      workbenchTabs.push({ id: item.id, title: item.title });
+    }
+  }
+
+  const overlays: RegisteredOverlayMeta[] = [];
+  if (raw.overlays !== undefined) {
+    if (!Array.isArray(raw.overlays) || raw.overlays.length > MAX_MANIFEST_ITEMS) return null;
+    for (const item of raw.overlays) {
+      if (!isPlainObject(item) || !nonEmptyString(item.id, 128) || !nonEmptyString(item.title, 256)) return null;
+      if (item.defaultCollapsed !== undefined && typeof item.defaultCollapsed !== "boolean") return null;
+      overlays.push({
+        id: item.id,
+        title: item.title,
+        ...(item.defaultCollapsed === undefined ? {} : { defaultCollapsed: item.defaultCollapsed }),
+      });
+    }
+  }
+
+  const toolRenderers: RegisteredToolRendererMeta[] = [];
+  if (raw.toolRenderers !== undefined) {
+    if (!Array.isArray(raw.toolRenderers) || raw.toolRenderers.length > MAX_MANIFEST_ITEMS) return null;
+    for (const item of raw.toolRenderers) {
+      if (!isPlainObject(item) || !nonEmptyString(item.id, 128) || !nonEmptyString(item.title, 256)) return null;
+      if (!Array.isArray(item.toolNames) || item.toolNames.length === 0 || item.toolNames.length > MAX_MANIFEST_ITEMS) {
+        return null;
+      }
+      const toolNames: string[] = [];
+      for (const name of item.toolNames) {
+        if (!nonEmptyString(name, 128)) return null;
+        toolNames.push(name);
+      }
+      toolRenderers.push({ id: item.id, title: item.title, toolNames });
+    }
+  }
+
+  const sidebarBadges: RegisteredSidebarBadgeMeta[] = [];
+  if (raw.sidebarBadges !== undefined) {
+    if (!Array.isArray(raw.sidebarBadges) || raw.sidebarBadges.length > MAX_MANIFEST_ITEMS) return null;
+    for (const item of raw.sidebarBadges) {
+      if (!isPlainObject(item) || !nonEmptyString(item.id, 128) || !nonEmptyString(item.title, 256)) return null;
+      sidebarBadges.push({ id: item.id, title: item.title });
+    }
+  }
+
   return {
     screens,
     settingsCount: raw.settingsCount,
@@ -300,6 +386,10 @@ function parseManifest(raw: unknown): PluginManifestSnapshot | null {
     controlsCount: raw.controlsCount,
     sources,
     commands,
+    workbenchTabs,
+    overlays,
+    toolRenderers,
+    sidebarBadges,
   };
 }
 

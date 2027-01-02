@@ -6,6 +6,7 @@ import { formatElapsed, inferToolKind } from "./conversation";
 import { MarkdownContent } from "./MarkdownContent";
 import { MaskedText } from "./MaskedText";
 import { SubagentOpenContext } from "./SubagentsPane";
+import { PluginToolCard } from "../plugins/app/surfaces";
 
 const KIND_BADGE: Record<ChatToolKind, string | null> = {
   command: "Command",
@@ -60,20 +61,52 @@ function ToolDetails({
   call,
   streaming,
   open,
+  raw = false,
   onToggleOpen,
 }: {
   call: ChatToolCall;
   streaming: boolean;
   open?: boolean;
+  raw?: boolean;
   onToggleOpen?: (id: string, isOpen: boolean) => void;
 }) {
   const onOpenSubagent = useContext(SubagentOpenContext);
+  const [revealedHidden, setRevealedHidden] = useState(false);
+  const [showRawDisplay, setShowRawDisplay] = useState(false);
+  const hasPluginDisplay = Boolean(call.pluginDisplay);
+  const display = raw || revealedHidden || showRawDisplay ? undefined : call.pluginDisplay;
+  if (display?.hidden) {
+    return (
+      <div className={`ws-tool-card ws-tool-card-static ${call.status}`}>
+        <span className="ws-tool-summary-left">
+          <span className={`ws-dot ${call.status}`} aria-hidden="true" />
+          <span className="gm-mono ws-tool-target">Tool call hidden by plugin</span>
+        </span>
+        <button
+          type="button"
+          className="pl-tool-raw-toggle"
+          onClick={() => setRevealedHidden(true)}
+        >
+          Show raw
+        </button>
+      </div>
+    );
+  }
   const subagentId = onOpenSubagent ? extractToolSubagentId(call) : null;
   const kind = inferToolKind(call);
-  const badge = KIND_BADGE[kind];
-  const target = call.summary || (badge ? call.name : "");
+  const badge = display?.badge || KIND_BADGE[kind];
+  const customTitle = display?.title;
+  const target = display?.summary || call.summary || (badge && !customTitle ? call.name : "");
   const active = streaming && (call.status === "running" || call.status === "pending");
   const hasBody = Boolean(call.input || call.output);
+  const effectiveOpen =
+    open !== undefined
+      ? open
+      : display?.collapsed === false
+        ? true
+        : display?.collapsed === true
+          ? false
+          : undefined;
   const header = (
     <>
       <span className="ws-tool-summary-left">
@@ -85,11 +118,29 @@ function ToolDetails({
         {badge ? (
           <span className={`ws-tool-badge kind-${kind}`}>{badge}</span>
         ) : (
-          <strong className="gm-mono">{call.name}</strong>
+          <strong className="gm-mono">{customTitle || call.name}</strong>
         )}
+        {badge && customTitle && <strong className="gm-mono">{customTitle}</strong>}
         {target && <span className="gm-mono ws-tool-target"><MaskedText text={target} idPrefix={`tool-sum-${call.id}`} /></span>}
       </span>
       <span className="gm-mono ws-tool-status">
+        {!raw && hasPluginDisplay && (
+          <>
+            {display && <span className="pl-tool-plugin-mark">Plugin</span>}
+            <button
+              type="button"
+              className="pl-tool-raw-toggle"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (revealedHidden) setRevealedHidden(false);
+                else setShowRawDisplay((v) => !v);
+              }}
+            >
+              {display ? "Show raw" : "Show plugin"}
+            </button>
+          </>
+        )}
         {call.status}
         {subagentId && onOpenSubagent && (
           <button
@@ -113,7 +164,7 @@ function ToolDetails({
   return (
     <details
       className={`ws-tool-card ${call.status}`}
-      open={open || undefined}
+      open={effectiveOpen || undefined}
       onToggle={(e) => {
         onToggleOpen?.(call.id, (e.currentTarget as HTMLDetailsElement).open);
       }}
@@ -284,6 +335,7 @@ export function DockedPlanBar({ plan, paused = false }: { plan: ChatPlan; paused
 }
 
 export function ToolActivity({
+  agentId,
   calls,
   thoughts = [],
   plan,
@@ -300,6 +352,7 @@ export function ToolActivity({
   interrupted = false,
   hostError = false,
 }: {
+  agentId?: string;
   calls: ChatToolCall[];
   thoughts?: ChatThought[];
   plan?: ChatPlan;
@@ -398,6 +451,7 @@ export function ToolActivity({
   const settledSummary = [settledStatus, workSummary || actionCount].filter(Boolean).join(" · ");
   const statusDotClass = paused ? "paused" : work.failed > 0 || hostError || interrupted ? "error" : "done";
 
+  const isDrawerOpen = (displayMode === "detailed" && isLive) || drawerOpen;
   const drawerBody = (
     <>
       {thoughts.length > 0 && (
@@ -412,15 +466,38 @@ export function ToolActivity({
       {notes.map((text, i) => (
         <MarkdownContent key={i} text={text} cwd={cwd} />
       ))}
-      {calls.map((c) => (
-        <ToolDetails
-          key={c.id}
-          call={c}
-          streaming={working}
-          open={openIds.has(c.id)}
-          onToggleOpen={toggleCardOpen}
-        />
-      ))}
+      {calls.map((c) => {
+        const cardOpen = openIds.has(c.id) ? true : undefined;
+        const defaultCard = (
+          <ToolDetails
+            key={c.id}
+            call={c}
+            streaming={working}
+            open={cardOpen}
+            onToggleOpen={toggleCardOpen}
+          />
+        );
+        if (!agentId || !isDrawerOpen || c.pluginDisplay?.hidden) return defaultCard;
+        const rawCard = (
+          <ToolDetails
+            key={`${c.id}-raw`}
+            call={c}
+            streaming={working}
+            open={cardOpen}
+            raw
+            onToggleOpen={toggleCardOpen}
+          />
+        );
+        return (
+          <PluginToolCard
+            key={c.id}
+            agentId={agentId}
+            call={c}
+            fallback={defaultCard}
+            rawFallback={rawCard}
+          />
+        );
+      })}
     </>
   );
 

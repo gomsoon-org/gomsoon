@@ -23,7 +23,7 @@ import type { AgentToolRegistry } from "../agent-tools/registry.js";
 import { trackChildGroup, untrackChildGroup } from "../chat/chat-runtime.js";
 import { compileApp, compilePlugin } from "./compile.js";
 import { PluginError } from "./errors.js";
-import type { CallingAgent } from "./host/messages.js";
+import type { CallingAgent, InterceptHookName } from "./host/messages.js";
 import { InstallStore, type InstalledPlugin } from "./install-store.js";
 import { PluginLog } from "./logs.js";
 import { findAppEntry, findEntry, readManifest, type PluginManifest } from "./manifest.js";
@@ -76,9 +76,15 @@ interface Runtime {
 interface AppPart {
   code: string;
   hash: string;
+  api: number;
 }
 
-const appPart = (code: string): AppPart => ({ code, hash: createHash("sha256").update(code).digest("hex") });
+const V2_APP_API_PATTERN = /\.(workbench|overlays|sidebar|addToolRenderer)\b/;
+const appPart = (code: string): AppPart => ({
+  code,
+  hash: createHash("sha256").update(code).digest("hex"),
+  api: V2_APP_API_PATTERN.test(code) ? PLUGIN_APP_API : 1,
+});
 
 export class PluginManager {
   readonly store: InstallStore;
@@ -515,6 +521,198 @@ export class PluginManager {
     }
   }
 
+  hasInterceptHook(name: InterceptHookName): boolean {
+    if (!this.on) return false;
+    for (const plugin of this.store.list()) {
+      const runtime = this.runtimes.get(plugin.id);
+      if (runtime?.status === "running" && runtime.process?.hasHook(name)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Runs `beforePromptSend` intercept hooks in install order with strict per-plugin timeout.
+   * Fails open on timeout or plugin error so a stalled plugin never hangs a chat turn.
+   */
+  async runBeforePromptSend(context: {
+    agent: {
+      id: string;
+      workspaceId: string;
+      directory: string;
+      provider: string;
+      title: string;
+      mode: string;
+    };
+    prompt: string;
+    attachmentCount: number;
+  }): Promise<{ blocked: boolean; prompt: string; reason?: string; blockedBy?: string }> {
+    let prompt = context.prompt;
+    if (!this.on) return { blocked: false, prompt };
+    const MAX_PROMPT_CHARS = 1_000_000;
+    const hookMs = this.options.timing?.hookMs ?? 2_000;
+    const deadline = Date.now() + Math.max(hookMs * 2, 200);
+    for (const plugin of this.store.list()) {
+      const runtime = this.runtimes.get(plugin.id);
+      if (runtime?.status !== "running" || !runtime.process?.hasHook("beforePromptSend")) continue;
+      if (Date.now() >= deadline) {
+        runtime.log.system("beforePromptSend skipped: total hook budget exceeded");
+        break;
+      }
+      try {
+        const raw = await runtime.process.invokeHook("beforePromptSend", { ...context, prompt });
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const result = raw as Record<string, unknown>;
+        if (typeof result["prompt"] === "string" && result["prompt"].length <= MAX_PROMPT_CHARS) {
+          prompt = result["prompt"];
+        }
+        if (result["block"] === true) {
+          const reason =
+            typeof result["reason"] === "string" && result["reason"].trim()
+              ? result["reason"].trim().slice(0, 500)
+              : `Blocked by plugin ${runtime.manifest?.name ?? plugin.id}`;
+          return { blocked: true, prompt, reason, blockedBy: plugin.id };
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        runtime.log.system(`beforePromptSend failed open: ${msg}`);
+      }
+    }
+    return { blocked: false, prompt };
+  }
+
+  /**
+   * Runs `beforePermissionPrompt` intercept hooks in install order with strict per-plugin timeout.
+   * Allows only `action: "deny"` and warning notes; auto-approval is never honored.
+   * Fails safe (falls back to asking the user) on timeout or plugin error.
+   */
+  async runBeforePermissionPrompt(context: {
+    agent: {
+      id: string;
+      workspaceId: string;
+      directory: string;
+      provider: string;
+      title: string;
+      mode: string;
+    };
+    permission: {
+      id: string;
+      tool: string;
+      summary: string | null;
+      command: string | null;
+      input: string | null;
+    };
+  }): Promise<{
+    denied: boolean;
+    reason?: string;
+    deniedBy?: string;
+    notes: Array<{ pluginId: string; pluginName: string; note: string }>;
+  }> {
+    const notes: Array<{ pluginId: string; pluginName: string; note: string }> = [];
+    if (!this.on) return { denied: false, notes };
+    const hookMs = this.options.timing?.hookMs ?? 2_000;
+    const deadline = Date.now() + Math.max(hookMs * 2, 200);
+    for (const plugin of this.store.list()) {
+      const runtime = this.runtimes.get(plugin.id);
+      if (runtime?.status !== "running" || !runtime.process?.hasHook("beforePermissionPrompt")) continue;
+      if (Date.now() >= deadline) {
+        runtime.log.system("beforePermissionPrompt skipped: total hook budget exceeded");
+        break;
+      }
+      const pluginName = runtime.manifest?.name ?? plugin.id;
+      try {
+        const raw = await runtime.process.invokeHook("beforePermissionPrompt", context);
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const result = raw as Record<string, unknown>;
+        if (typeof result["note"] === "string" && result["note"].trim()) {
+          notes.push({ pluginId: plugin.id, pluginName, note: result["note"].trim().slice(0, 500) });
+        }
+        // Explicitly never honor auto-approval fields; only "deny" is permitted.
+        if (result["action"] === "deny") {
+          const reason =
+            typeof result["reason"] === "string" && result["reason"].trim()
+              ? result["reason"].trim().slice(0, 500)
+              : `Denied by plugin ${pluginName}`;
+          runtime.log.system(`beforePermissionPrompt denied ${context.permission.tool}: ${reason}`);
+          return { denied: true, reason, deniedBy: plugin.id, notes };
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        runtime.log.system(`beforePermissionPrompt failed safe: ${msg}`);
+      }
+    }
+    return { denied: false, notes };
+  }
+
+  /**
+   * Runs `beforeToolDisplay` intercept hooks in install order with strict per-plugin timeout.
+   * Fails open on timeout or plugin error so tool rendering is never blocked.
+   */
+  async runBeforeToolDisplay(context: {
+    agent: {
+      id: string;
+      workspaceId: string;
+      directory: string;
+      provider: string;
+      title: string;
+      mode: string;
+    };
+    toolCall: {
+      id: string;
+      name: string;
+      kind?: string;
+      status: string;
+      summary: string;
+      title?: string;
+      badge?: string;
+      collapsed?: boolean;
+      hidden?: boolean;
+    };
+  }): Promise<{
+    summary: string;
+    pluginDisplay?: { title?: string; summary?: string; badge?: string; collapsed?: boolean; hidden?: boolean };
+  }> {
+    let summary = context.toolCall.summary;
+    const display: { title?: string; summary?: string; badge?: string; collapsed?: boolean; hidden?: boolean } = {};
+    if (context.toolCall.title !== undefined) display.title = context.toolCall.title;
+    if (context.toolCall.badge !== undefined) display.badge = context.toolCall.badge;
+    if (context.toolCall.collapsed !== undefined) display.collapsed = context.toolCall.collapsed;
+    if (context.toolCall.hidden !== undefined) display.hidden = context.toolCall.hidden;
+
+    if (!this.on) {
+      return { summary, ...(Object.keys(display).length ? { pluginDisplay: display } : {}) };
+    }
+    const hookMs = this.options.timing?.hookMs ?? 2_000;
+    const deadline = Date.now() + Math.max(hookMs * 2, 200);
+    for (const plugin of this.store.list()) {
+      const runtime = this.runtimes.get(plugin.id);
+      if (runtime?.status !== "running" || !runtime.process?.hasHook("beforeToolDisplay")) continue;
+      if (Date.now() >= deadline) {
+        runtime.log.system("beforeToolDisplay skipped: total hook budget exceeded");
+        break;
+      }
+      try {
+        const raw = await runtime.process.invokeHook("beforeToolDisplay", {
+          ...context,
+          toolCall: { ...context.toolCall, summary, ...display },
+        });
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const result = raw as Record<string, unknown>;
+        if (typeof result["summary"] === "string") {
+          summary = result["summary"].slice(0, 500);
+          display.summary = summary;
+        }
+        if (typeof result["title"] === "string") display.title = result["title"].slice(0, 160);
+        if (typeof result["badge"] === "string") display.badge = result["badge"].slice(0, 64);
+        if (typeof result["collapsed"] === "boolean") display.collapsed = result["collapsed"];
+        if (typeof result["hidden"] === "boolean") display.hidden = result["hidden"];
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        runtime.log.system(`beforeToolDisplay failed open: ${msg}`);
+      }
+    }
+    return { summary, ...(Object.keys(display).length ? { pluginDisplay: display } : {}) };
+  }
+
   private async addFolder(directory: string): Promise<InstalledPlugin> {
     try {
       if (!(await stat(directory)).isDirectory()) throw new Error();
@@ -900,7 +1098,7 @@ export class PluginManager {
       tools: [...runtime.tools],
       app:
         status === "running" && runtime.app
-          ? { hash: runtime.app.hash, length: runtime.app.code.length, api: PLUGIN_APP_API, install: plugin.installId }
+          ? { hash: runtime.app.hash, length: runtime.app.code.length, api: runtime.app.api, install: plugin.installId }
           : null,
     };
   }

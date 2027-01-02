@@ -334,6 +334,212 @@
   overflow-wrap: anywhere;
 }
 
+/* Right workbench dock tab pane */
+.pl-workbench-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--gm-panel);
+}
+
+.pl-workbench-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--gm-border);
+}
+
+.pl-workbench-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.pl-workbench-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+}
+
+/* Floating collapsible overlay widgets anchored in flow directly above the composer */
+.pl-overlays {
+  flex: none;
+  align-self: flex-end;
+  margin: 0 16px 6px auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(300px, calc(100% - 32px));
+  max-height: 45dvh;
+  overflow-y: auto;
+}
+
+.pl-overlay-item {
+  max-width: 100%;
+}
+
+.pl-overlay-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 6px 11px;
+  border: 1px solid rgba(16, 163, 127, 0.45);
+  border-radius: 999px;
+  background: var(--gm-surface);
+  color: var(--gm-ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+
+.pl-overlay-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 160px;
+}
+
+.pl-overlay-plugin-name {
+  font-size: 10.5px;
+  color: var(--gm-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 90px;
+}
+
+.pl-tool-plugin-mark {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 163, 127, 0.4);
+  color: var(--gm-muted);
+  margin-right: 4px;
+}
+
+.pl-overlay-card {
+  width: min(280px, calc(100vw - 32px));
+  border: 1px solid rgba(16, 163, 127, 0.45);
+  border-radius: 12px;
+  background: var(--gm-surface);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+}
+
+.pl-overlay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--gm-border);
+  font-size: 12px;
+}
+
+.pl-overlay-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pl-overlay-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gm-accent);
+  flex: none;
+}
+
+.pl-overlay-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--gm-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pl-overlay-body {
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+/* Custom isolated tool card renderer */
+.pl-tool-card-accent {
+  border: 1px solid var(--gm-border);
+  border-left: 3px solid var(--gm-accent);
+  border-radius: 8px;
+  background: var(--gm-surface);
+  padding: 8px 10px;
+  margin: 4px 0;
+}
+
+.pl-tool-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--gm-border);
+  font-size: 11px;
+  color: var(--gm-muted);
+}
+
+.pl-tool-raw-toggle {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--gm-muted);
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.pl-tool-card-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+/* Sidebar workspace-row status badges */
+.pl-sidebar-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Permission card plugin notes */
+.ws-perm-plugin-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.ws-perm-plugin-note {
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(224, 159, 62, 0.35);
+  background: var(--gm-amber-soft);
+  color: var(--gm-ink-soft);
+  font-size: 12px;
+}
+
 /* A button in a column is as wide as its words where there is room. */
 @media (min-width: 861px) {
   .pl-stack.column > .pl-btn {

@@ -7,9 +7,13 @@ import type {
   AttachmentSource,
   ChatProps,
   Command,
+  OverlayWidget,
   Result,
   Screen,
+  SidebarStatusBadge,
+  ToolCardRenderer,
   Ui,
+  WorkbenchTab,
 } from "@gomsoon/plugin-sdk/app";
 import type { ComponentType } from "react";
 import type { GuestAction, PluginManifestSnapshot } from "./sandbox-protocol.js";
@@ -24,6 +28,10 @@ export interface PluginRegistry {
   controls: ComponentType<ChatProps>[];
   sources: AttachmentSource[];
   commands: Command[];
+  workbenchTabs: WorkbenchTab[];
+  overlays: OverlayWidget[];
+  toolRenderers: ToolCardRenderer[];
+  sidebarBadges: SidebarStatusBadge[];
 }
 
 export interface RegistrarDeps {
@@ -45,6 +53,10 @@ export function createPluginRegistrar(deps: RegistrarDeps) {
     controls: [],
     sources: [],
     commands: [],
+    workbenchTabs: [],
+    overlays: [],
+    toolRenderers: [],
+    sidebarBadges: [],
   };
   const open = { value: true };
 
@@ -80,7 +92,50 @@ export function createPluginRegistrar(deps: RegistrarDeps) {
       },
     },
     settings: { add: (view: ComponentType) => collect(registry.settings, component(view)) },
-    chat: { addCard: (card: ComponentType<ChatProps>) => collect(registry.cards, component(card)) },
+    chat: {
+      addCard: (card: ComponentType<ChatProps>) => collect(registry.cards, component(card)),
+      addToolRenderer: (renderer: ToolCardRenderer) => {
+        const { id, title, toolNames, component: view } = renderer;
+        if (
+          !Array.isArray(toolNames) ||
+          toolNames.length === 0 ||
+          toolNames.length > 50 ||
+          !toolNames.every((n) => typeof n === "string" && n.trim() && n.trim().length <= 128)
+        ) {
+          throw new Error(`${id} needs 1 to 50 valid tool names`);
+        }
+        const copy: ToolCardRenderer = {
+          id,
+          title,
+          toolNames: toolNames.map((n) => n.trim()),
+          component: component(view),
+        };
+        collect(registry.toolRenderers, named(registry.toolRenderers, copy));
+      },
+    },
+    workbench: {
+      addTab: ({ id, title, component: view }: WorkbenchTab) => {
+        const copy: WorkbenchTab = { id, title, component: component(view) };
+        collect(registry.workbenchTabs, named(registry.workbenchTabs, copy));
+      },
+    },
+    overlays: {
+      add: ({ id, title, component: view, defaultCollapsed }: OverlayWidget) => {
+        const copy: OverlayWidget = {
+          id,
+          title,
+          component: component(view),
+          ...(defaultCollapsed === undefined ? {} : { defaultCollapsed: Boolean(defaultCollapsed) }),
+        };
+        collect(registry.overlays, named(registry.overlays, copy));
+      },
+    },
+    sidebar: {
+      addStatusBadge: ({ id, title, component: view }: SidebarStatusBadge) => {
+        const copy: SidebarStatusBadge = { id, title, component: component(view) };
+        collect(registry.sidebarBadges, named(registry.sidebarBadges, copy));
+      },
+    },
     composer: {
       addControl: (control: ComponentType<ChatProps>) => collect(registry.controls, component(control)),
       addAttachmentSource: (source: AttachmentSource) => {
@@ -144,6 +199,14 @@ export function createPluginRegistrar(deps: RegistrarDeps) {
       ...(shortcut === undefined ? {} : { shortcut }),
       ...(screen === undefined ? {} : { screen }),
     })),
+    workbenchTabs: registry.workbenchTabs.map(({ id, title }) => ({ id, title })),
+    overlays: registry.overlays.map(({ id, title, defaultCollapsed }) => ({
+      id,
+      title,
+      ...(defaultCollapsed === undefined ? {} : { defaultCollapsed }),
+    })),
+    toolRenderers: registry.toolRenderers.map(({ id, title, toolNames }) => ({ id, title, toolNames })),
+    sidebarBadges: registry.sidebarBadges.map(({ id, title }) => ({ id, title })),
   });
 
   return {
