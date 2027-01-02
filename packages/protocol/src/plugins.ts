@@ -29,7 +29,7 @@ export type PluginCommit = z.infer<typeof PluginCommitSchema>;
  * The version of what the app gives a plugin's app part. It rises when a plugin could ask for
  * something an older app does not have.
  */
-export const PLUGIN_APP_API = 1;
+export const PLUGIN_APP_API = 2;
 
 /** The most text the daemon sends of an app part at once. Paired devices get 1 MiB frames. */
 export const PLUGIN_APP_SLICE = 192 * 1024;

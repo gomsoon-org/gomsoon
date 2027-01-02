@@ -28,6 +28,7 @@ import {
 import { useBackHandler } from "../lib/back-stack";
 import { ChatDestinations, useChatDestinations, type MoveChat } from "./ChatDestinations";
 import { SortableDragHandle, SortableList, SortableRowButton } from "./SortableList";
+import { PluginSidebarBadges } from "../plugins/app/surfaces";
 import { moveAmongSiblings, nestByParent, type NestedRow } from "./nestChats";
 import {
   projectWorkspaceIds,
@@ -699,6 +700,11 @@ export const Sidebar = memo(function Sidebar({
             <ChevronIcon size={11} rotated={collapsed} />
           </button>
           <div className="sb-trailing">
+            <PluginSidebarBadges
+              workspaceId={home}
+              directory={groups[0]!.project.path ?? ""}
+              name={name}
+            />
             {renderAccountOrderButton(scopeKey, name)}
             {team ? teamPlus(team) : renderNewChatButton(home, name, true)}
             {renderMenu(menuKey, `Project actions for ${name}`, [
@@ -1082,6 +1088,11 @@ export const Sidebar = memo(function Sidebar({
                         </button>
 
                         <div className="sb-trailing">
+                          <PluginSidebarBadges
+                            workspaceId={project.id}
+                            directory={project.path ?? ""}
+                            name={project.name}
+                          />
                           {renderAccountOrderButton(scopeKey, project.name)}
                           {team ? teamPlus(team) : renderNewChatButton(project.id, project.name)}
                           {renderMenu(projMenuKey, `Project actions for ${project.name}`, [

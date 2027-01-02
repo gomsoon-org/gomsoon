@@ -22,6 +22,20 @@ export interface App {
   chat: {
     /** Shown at the end of every chat. Render nothing when there is nothing to show. */
     addCard(component: ComponentType<ChatProps>): void;
+    /** Custom isolated card renderer for matching tool calls in the chat timeline. */
+    addToolRenderer(renderer: ToolCardRenderer): void;
+  };
+  workbench: {
+    /** Adds a tab to the right workbench dock (and phone view bar) inside an isolated frame. */
+    addTab(tab: WorkbenchTab): void;
+  };
+  overlays: {
+    /** Adds a collapsible floating overlay widget anchored at the bottom-right of the chat pane. */
+    add(overlay: OverlayWidget): void;
+  };
+  sidebar: {
+    /** Adds a compact status badge rendered on each workspace row in the sidebar. */
+    addStatusBadge(badge: SidebarStatusBadge): void;
   };
   composer: {
     /** A small control in the message box, such as a choice. */
@@ -63,6 +77,71 @@ export interface Result<Output> {
 export interface ChatProps {
   /** The chat this copy is shown in. */
   agentId: string;
+}
+
+export interface WorkbenchTabProps {
+  agentId: string;
+  workspaceId: string;
+}
+
+export interface WorkbenchTab {
+  /** Letters, digits and hyphens, unique in the plugin. */
+  id: string;
+  title: string;
+  component: ComponentType<WorkbenchTabProps>;
+}
+
+export interface OverlayProps {
+  agentId: string;
+  workspaceId: string;
+}
+
+export interface OverlayWidget {
+  /** Letters, digits and hyphens, unique in the plugin. */
+  id: string;
+  title: string;
+  component: ComponentType<OverlayProps>;
+  /** Whether the widget starts collapsed as a compact pill. Defaults to true. */
+  defaultCollapsed?: boolean;
+}
+
+export interface PluginToolCallView {
+  id: string;
+  name: string;
+  kind?: string;
+  status: string;
+  summary: string;
+  input?: string;
+  output?: string;
+  title?: string;
+  badge?: string;
+}
+
+export interface ToolCardProps {
+  agentId: string;
+  toolCall: PluginToolCallView;
+}
+
+export interface ToolCardRenderer {
+  /** Letters, digits and hyphens, unique in the plugin. */
+  id: string;
+  title: string;
+  /** Tool names this renderer handles. Use `["*"]` to match all tools. */
+  toolNames: string[];
+  component: ComponentType<ToolCardProps>;
+}
+
+export interface SidebarBadgeProps {
+  workspaceId: string;
+  directory: string;
+  name: string;
+}
+
+export interface SidebarStatusBadge {
+  /** Letters, digits and hyphens, unique in the plugin. */
+  id: string;
+  title: string;
+  component: ComponentType<SidebarBadgeProps>;
 }
 
 export interface Screen {

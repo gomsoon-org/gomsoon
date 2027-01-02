@@ -5,7 +5,7 @@
 import type { z } from "zod";
 
 /** The version of this contract. A new method raises the minor version. */
-export type SdkVersion = "0.3.0";
+export type SdkVersion = "0.4.0";
 
 /**
  * `edits` changes files without asking, `review` leaves decisions to the provider's own reviewer,
@@ -48,6 +48,28 @@ export interface Gomsoon {
     event: Name,
     listener: (payload: PluginEvents[Name]) => void | Promise<void>,
   ): () => void;
+  /**
+   * Timeout-guarded intercept hooks executed in plugin install order.
+   * A stalled or failing hook never hangs a chat turn.
+   */
+  hooks: {
+    /**
+     * Runs before a user prompt is sent to the provider. May modify the prompt text or block
+     * sending with a reason. Fails open on timeout or error.
+     */
+    beforePromptSend(handler: BeforePromptSendHook): () => void;
+    /**
+     * Runs before a tool permission request is shown to the user. May deny the request or attach
+     * a warning note; auto-approval is not permitted. Fails safe (falls back to asking the user)
+     * on timeout or error.
+     */
+    beforePermissionPrompt(handler: BeforePermissionPromptHook): () => void;
+    /**
+     * Runs before a tool call is displayed in the chat timeline. May adjust display metadata
+     * (title, summary, badge, collapsed, hidden). Fails open on timeout or error.
+     */
+    beforeToolDisplay(handler: BeforeToolDisplayHook): () => void;
+  };
   /** Named JSON documents kept for this plugin until it is removed. */
   storage: {
     get<Value = unknown>(name: string): Promise<Value | undefined>;
@@ -222,3 +244,74 @@ export interface PluginEvents {
     error: string | null;
   };
 }
+
+export type InterceptAgent = Pick<Agent, "id" | "workspaceId" | "directory" | "provider" | "title" | "mode">;
+
+export interface BeforePromptSendContext {
+  agent: InterceptAgent;
+  prompt: string;
+  attachmentCount: number;
+}
+
+export interface BeforePromptSendResult {
+  /** Replaces the prompt text sent to the provider. */
+  prompt?: string;
+  /** Cancels sending the turn when true. */
+  block?: boolean;
+  /** Shown to the user when `block` is true. */
+  reason?: string;
+}
+
+export type BeforePromptSendHook = (
+  context: BeforePromptSendContext,
+  signal: AbortSignal,
+) => BeforePromptSendResult | void | Promise<BeforePromptSendResult | void>;
+
+export interface BeforePermissionPromptContext {
+  agent: InterceptAgent;
+  permission: PendingPermission;
+}
+
+export interface BeforePermissionPromptResult {
+  /** Automatically denies the permission request. Auto-approval is never allowed. */
+  action?: "deny";
+  /** Reason recorded when denying the request. */
+  reason?: string;
+  /** Warning or context note displayed on the permission prompt card (max 500 chars). */
+  note?: string;
+}
+
+export type BeforePermissionPromptHook = (
+  context: BeforePermissionPromptContext,
+  signal: AbortSignal,
+) => BeforePermissionPromptResult | void | Promise<BeforePermissionPromptResult | void>;
+
+export interface ToolDisplayInfo {
+  id: string;
+  name: string;
+  kind?: string;
+  status: string;
+  summary: string;
+  title?: string;
+  badge?: string;
+  collapsed?: boolean;
+  hidden?: boolean;
+}
+
+export interface BeforeToolDisplayContext {
+  agent: InterceptAgent;
+  toolCall: ToolDisplayInfo;
+}
+
+export interface BeforeToolDisplayResult {
+  title?: string;
+  summary?: string;
+  badge?: string;
+  collapsed?: boolean;
+  hidden?: boolean;
+}
+
+export type BeforeToolDisplayHook = (
+  context: BeforeToolDisplayContext,
+  signal: AbortSignal,
+) => BeforeToolDisplayResult | void | Promise<BeforeToolDisplayResult | void>;

@@ -45,6 +45,7 @@ export interface IsolatedPluginFrameProps {
   subscribeEvents?: (listener: (name: string, payload: unknown) => void) => () => void;
   onRegisterInvoker?: (invoker: SurfaceInvoker | null) => void;
   onResize?: (height: number) => void;
+  onReady?: () => void;
   fallback?: (error: string, reload: () => void) => ReactNode;
   initTimeoutMs?: number;
   heartbeatIntervalMs?: number;
@@ -76,6 +77,7 @@ export function IsolatedPluginFrame(props: IsolatedPluginFrameProps) {
     subscribeEvents,
     onRegisterInvoker,
     onResize,
+    onReady,
     fallback,
     initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS,
     heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -92,6 +94,7 @@ export function IsolatedPluginFrame(props: IsolatedPluginFrameProps) {
     request,
     onAction,
     onResize,
+    onReady,
     subscribeEvents,
     onRegisterInvoker,
     epoch,
@@ -104,6 +107,7 @@ export function IsolatedPluginFrame(props: IsolatedPluginFrameProps) {
     request,
     onAction,
     onResize,
+    onReady,
     subscribeEvents,
     onRegisterInvoker,
     epoch,
@@ -140,6 +144,12 @@ export function IsolatedPluginFrame(props: IsolatedPluginFrameProps) {
     if (fatalError !== null) return;
     postToGuest({ channel: PLUGIN_SANDBOX_CHANNEL, type: "host:epoch", epoch });
   }, [epoch, fatalError, postToGuest]);
+
+  const surfaceKey = JSON.stringify(surface);
+  useEffect(() => {
+    if (fatalError !== null) return;
+    postToGuest({ channel: PLUGIN_SANDBOX_CHANNEL, type: "host:surface", surface: latest.current.surface });
+  }, [surfaceKey, fatalError, postToGuest]);
 
   useEffect(() => {
     if (fatalError !== null) return;
@@ -264,6 +274,7 @@ export function IsolatedPluginFrame(props: IsolatedPluginFrameProps) {
         case "guest:resize": {
           setSize({ height: msg.height, ...(msg.width === undefined ? {} : { width: msg.width }) });
           latest.current.onResize?.(msg.height);
+          if (msg.height > 0) latest.current.onReady?.();
           break;
         }
         case "guest:key": {
@@ -367,22 +378,23 @@ export function IsolatedPluginFrame(props: IsolatedPluginFrameProps) {
     );
   }
 
-  const isScreen = surface.kind === "screen";
-  const isControl = surface.kind === "control";
-  const isCollapsed = !isScreen && size !== null && size.height === 0;
-  const frameStyle = isScreen
+  const isFullHeight = surface.kind === "screen" || surface.kind === "workbenchTab";
+  const isInline = surface.kind === "control" || surface.kind === "sidebarBadge";
+  const maxInlineWidth = surface.kind === "sidebarBadge" ? 160 : 240;
+  const isCollapsed = !isFullHeight && size !== null && size.height === 0;
+  const frameStyle = isFullHeight
     ? { width: "100%", height: "100%", flex: 1, border: 0 }
-    : isControl
+    : isInline
       ? {
-          width: isCollapsed ? "0px" : size?.width !== undefined ? `${Math.min(size.width, 240)}px` : "0px",
-          maxWidth: "240px",
+          width: isCollapsed ? "0px" : size?.width !== undefined ? `${Math.min(size.width, maxInlineWidth)}px` : "0px",
+          maxWidth: `${maxInlineWidth}px`,
           height: size !== null ? `${size.height}px` : "0px",
           border: 0,
         }
       : { width: "100%", height: size !== null ? `${size.height}px` : "0px", border: 0 };
 
   return (
-    <div className={`pl-frame-wrap${isScreen ? " screen" : ""}${isControl ? " control" : ""}${isCollapsed ? " collapsed" : ""}`}>
+    <div className={`pl-frame-wrap${isFullHeight ? " screen" : ""}${isInline ? " control" : ""}${isCollapsed ? " collapsed" : ""}`}>
       <iframe
         key={token}
         ref={iframeRef}

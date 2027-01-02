@@ -5,6 +5,7 @@ import { ArrowLeftIcon } from "../settings/icons";
 import { workLabel } from "./conversation";
 import { MarkdownContent } from "./MarkdownContent";
 import { MaskedText } from "./MaskedText";
+import { PluginPermissionNotes } from "./ChatTimeline";
 import { ToolActivity } from "./ToolActivity";
 import "./subagents-pane.css";
 
@@ -189,6 +190,7 @@ export function SubagentsPane({
                 <MaskedText text={perm.summary} idPrefix={`sub-perm-${perm.id}`} />
               </p>
             )}
+            <PluginPermissionNotes permissionId={perm.id} notes={perm.pluginNotes} />
             {onRespondPermission && (
               <div className="subagents-perm-actions">
                 <button

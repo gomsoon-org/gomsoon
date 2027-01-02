@@ -188,6 +188,7 @@ import {
   ChatRuntimeManager,
   ChatSessionNotFoundError,
   ChatAccessChangedError,
+  ChatPromptBlockedError,
   ChatDirectoryError,
   ChatSessionArchivedError,
   ChatSettingsHeldError,
@@ -1616,6 +1617,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       } catch (error) {
         if (error instanceof ChatSessionNotFoundError) return { status: 404, body: { error: "session_not_found" } };
         if (error instanceof ChatTurnConflictError) return { status: 409, body: { error: "queue_changed" } };
+        if (error instanceof ChatPromptBlockedError) {
+          return { status: 400, body: { error: "prompt_blocked", message: error.message } };
+        }
         return { status: 409, body: { error: "follow_up_failed", message: "Could not apply the change. Check the queue." } };
       }
     }
@@ -1677,6 +1681,9 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         }
         if (err instanceof ChatAccessChangedError) {
           return { status: 409, body: { error: "access_mode_changed", message: err.message } };
+        }
+        if (err instanceof ChatPromptBlockedError) {
+          return { status: 400, body: { error: "prompt_blocked", message: err.message } };
         }
         if (err instanceof ChatTurnConflictError) {
           return { status: 409, body: { error: "turn_already_running", message: err.message } };
@@ -2733,6 +2740,15 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     providerRegistry,
     onUsage: (provider, id, info) => usage.observe(provider, id, info),
     agentTools,
+    pluginHooks: {
+      beforePromptSend: (ctx) =>
+        plugins ? plugins.manager.runBeforePromptSend(ctx) : Promise.resolve({ blocked: false, prompt: ctx.prompt }),
+      beforePermissionPrompt: (ctx) =>
+        plugins ? plugins.manager.runBeforePermissionPrompt(ctx) : Promise.resolve({ denied: false, notes: [] }),
+      hasToolDisplayHooks: () => plugins?.manager.hasInterceptHook("beforeToolDisplay") ?? false,
+      beforeToolDisplay: (ctx) =>
+        plugins ? plugins.manager.runBeforeToolDisplay(ctx) : Promise.resolve({ summary: ctx.toolCall.summary }),
+    },
     isOnScreen: id => notifications.onScreen(id),
     homeDir,
     getConfig: () => config,

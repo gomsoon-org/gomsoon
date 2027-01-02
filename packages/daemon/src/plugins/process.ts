@@ -10,10 +10,23 @@ import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { trackChildGroup, untrackChildGroup } from "../chat/chat-runtime.js";
 import { PluginError } from "./errors.js";
-import type { CallingAgent, DaemonMessage, HostMessage, ProviderSpec, ToolSpec } from "./host/messages.js";
+import type {
+  CallingAgent,
+  DaemonMessage,
+  HostMessage,
+  InterceptHookName,
+  ProviderSpec,
+  ToolSpec,
+} from "./host/messages.js";
 import type { PluginLog } from "./logs.js";
 
 export const TOOL_CALL_CEILING_MS = 10 * 60_000;
+export const HOOK_CALL_DEFAULT_MS = 2_000;
+const INTERCEPT_HOOK_NAMES = new Set<InterceptHookName>([
+  "beforePromptSend",
+  "beforePermissionPrompt",
+  "beforeToolDisplay",
+]);
 const MAX_TOOLS = 100;
 /** The longest message a plugin may send, so that it cannot fill the daemon's memory. */
 const MAX_MESSAGE_CHARS = 8 * 1024 * 1024;
@@ -35,6 +48,8 @@ const NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 export interface PluginTiming {
   callMs: number;
+  /** Strict timeout for intercept hooks so a stalled plugin never hangs a turn. */
+  hookMs: number;
   /** How long the entry may take. */
   loadMs: number;
   pingMs: number;
@@ -46,6 +61,7 @@ export interface PluginTiming {
 
 export const DEFAULT_TIMING: PluginTiming = {
   callMs: TOOL_CALL_CEILING_MS,
+  hookMs: HOOK_CALL_DEFAULT_MS,
   loadMs: 30_000,
   pingMs: 5_000,
   silenceMs: 30_000,
@@ -94,6 +110,7 @@ export interface LoadedPlugin {
   providers?: z.infer<typeof providerSpecs>;
   tools: ToolSpec[];
   requests: string[];
+  hooks?: InterceptHookName[];
 }
 
 /** The host's file next to this one; tests run the TypeScript source. */
@@ -182,6 +199,7 @@ export class PluginProcess {
     { resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }
   >();
   private listened = new Set<string>();
+  private registeredHooks = new Set<InterceptHookName>();
   private nextId = 1;
   private heardAt = Date.now();
   private checkedAt = Date.now();
@@ -320,6 +338,18 @@ export class PluginProcess {
     return this.ask((id) => ({ type: "request", id, name, input }), `The request ${name} took longer than 10 minutes`);
   }
 
+  hasHook(name: InterceptHookName): boolean {
+    return !this.ended && this.registeredHooks.has(name);
+  }
+
+  invokeHook(name: InterceptHookName, context: unknown): Promise<unknown> {
+    return this.ask(
+      (id) => ({ type: "hook", id, name, context }),
+      `The hook ${name} timed out after ${this.timing.hookMs} ms`,
+      this.timing.hookMs,
+    );
+  }
+
   /** Passes an event on, if the plugin listens to it. */
   emit(name: string, payload: unknown): void {
     if (this.listened.has(name)) this.send({ type: "event", name, payload });
@@ -364,7 +394,7 @@ export class PluginProcess {
     return this.stopping;
   }
 
-  private ask(message: (id: number) => DaemonMessage, timeout: string): Promise<unknown> {
+  private ask(message: (id: number) => DaemonMessage, timeout: string, timeoutMs = this.timing.callMs): Promise<unknown> {
     if (this.ended) return Promise.reject(new Error("The plugin is not running"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -372,7 +402,7 @@ export class PluginProcess {
         this.calls.delete(id);
         this.send({ type: "cancel", id });
         reject(new Error(timeout));
-      }, this.timing.callMs);
+      }, timeoutMs);
       timer.unref();
       this.calls.set(id, { resolve, reject, timer });
       this.send(message(id));
@@ -488,7 +518,13 @@ export class PluginProcess {
           this.failedToLoad?.(new PluginError(problem));
           return;
         }
-        this.loaded?.({ tools: message.tools, requests: message.requests, providers: message.providers });
+        if (message.hooks) this.registeredHooks = new Set(message.hooks);
+        this.loaded?.({
+          tools: message.tools,
+          requests: message.requests,
+          providers: message.providers,
+          hooks: message.hooks,
+        });
         return;
       }
       case "failed":
@@ -521,6 +557,9 @@ export class PluginProcess {
         return;
       case "listen":
         this.listened = new Set(message.events);
+        return;
+      case "hooks":
+        this.registeredHooks = new Set(message.hooks);
         return;
       case "publish":
         if (!this.ended) this.options.onPublish(message.name, message.payload);
@@ -641,7 +680,22 @@ export function parseHostMessage(data: unknown): HostMessage | null {
       if (requests.length > 1_000 || !requests.every((name) => isText(name, 64) && NAME.test(name))) {
         return null;
       }
-      return { type: "ready", providers: specs.data, tools: parsed as ToolSpec[], requests: requests as string[] };
+      const hooks = data["hooks"];
+      if (
+        hooks !== undefined &&
+        (!Array.isArray(hooks) ||
+          hooks.length > 10 ||
+          !hooks.every((hook) => typeof hook === "string" && INTERCEPT_HOOK_NAMES.has(hook as InterceptHookName)))
+      ) {
+        return null;
+      }
+      return {
+        type: "ready",
+        providers: specs.data,
+        tools: parsed as ToolSpec[],
+        requests: requests as string[],
+        ...(hooks ? { hooks: hooks as InterceptHookName[] } : {}),
+      };
     }
     case "failed":
       return typeof data["error"] === "string"
@@ -663,6 +717,14 @@ export function parseHostMessage(data: unknown): HostMessage | null {
       const events = data["events"];
       return Array.isArray(events) && events.length <= 20 && events.every((event) => isText(event, 64))
         ? { type: "listen", events: events as string[] }
+        : null;
+    }
+    case "hooks": {
+      const hooks = data["hooks"];
+      return Array.isArray(hooks) &&
+        hooks.length <= 10 &&
+        hooks.every((hook) => typeof hook === "string" && INTERCEPT_HOOK_NAMES.has(hook as InterceptHookName))
+        ? { type: "hooks", hooks: hooks as InterceptHookName[] }
         : null;
     }
     case "publish":

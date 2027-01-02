@@ -29,6 +29,11 @@ export interface ProviderSpec {
   models?: { id: string; label: string }[];
 }
 
+export type InterceptHookName =
+  | "beforePromptSend"
+  | "beforePermissionPrompt"
+  | "beforeToolDisplay";
+
 export type DaemonMessage =
   | { type: "turn"; id: number; provider: string; prompt: ProviderPrompt }
   | {
@@ -39,6 +44,7 @@ export type DaemonMessage =
     }
   | { type: "call"; id: number; tool: string; input: unknown; agent: CallingAgent }
   | { type: "request"; id: number; name: string; input: unknown }
+  | { type: "hook"; id: number; name: InterceptHookName; context: unknown }
   | { type: "cancel"; id: number }
   | { type: "event"; name: string; payload: unknown }
   | { type: "reply"; id: number; ok: true; value: unknown }
@@ -49,12 +55,13 @@ export type DaemonMessage =
 export type HostMessage =
   | { type: "delta"; id: number; text: string }
   | { type: "permission"; id: number; turn: number; tool: string; input: Record<string, unknown> }
-  | { type: "ready"; providers?: ProviderSpec[]; tools: ToolSpec[]; requests: string[] }
+  | { type: "ready"; providers?: ProviderSpec[]; tools: ToolSpec[]; requests: string[]; hooks?: InterceptHookName[] }
   | { type: "failed"; error: string }
   | { type: "result"; id: number; ok: true; value: unknown }
   | { type: "result"; id: number; ok: false; error: string }
   | { type: "sdk"; id: number; method: string; args: unknown }
   | { type: "listen"; events: string[] }
+  | { type: "hooks"; hooks: InterceptHookName[] }
   | { type: "publish"; name: string; payload: unknown }
   | { type: "pong" }
   | { type: "stopped" };

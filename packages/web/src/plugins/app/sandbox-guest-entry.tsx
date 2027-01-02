@@ -503,6 +503,10 @@ function bootGuest(): void {
     controls: [],
     sources: [],
     commands: [],
+    workbenchTabs: [],
+    overlays: [],
+    toolRenderers: [],
+    sidebarBadges: [],
   };
 
   const epochListeners = new Set<() => void>();
@@ -678,40 +682,71 @@ function bootGuest(): void {
     };
   };
 
-  const mountSurface = (pluginName: string, surface: PluginSurfaceTarget) => {
-    if (surface.kind === "controller") return;
-    const container = document.getElementById("plugin-root");
-    if (!container) return;
-
-    if (surface.kind === "screen") {
-      document.body.classList.add("gm-surface-screen");
-    } else if (surface.kind === "card") {
-      document.body.classList.add("gm-surface-card");
-      stopCardGuard = attachCardPressGuard(container);
-    } else if (surface.kind === "control") {
-      document.body.classList.add("gm-surface-control");
-    }
-
-    let element: ReactNode = null;
+  let currentPluginName = "";
+  const buildSurfaceElement = (surface: PluginSurfaceTarget): ReactNode => {
     if (surface.kind === "screen") {
       const found = registry.screens.find((entry) => entry.id === surface.id);
       if (!found) throw new Error(`Screen "${surface.id}" is not registered`);
       const ScreenComp = found.component;
-      element = <ScreenComp />;
+      return <ScreenComp />;
     } else if (surface.kind === "settings") {
       const SettingsComp = registry.settings[surface.index];
       if (!SettingsComp) throw new Error(`Settings panel #${surface.index} is not registered`);
-      element = <SettingsComp />;
+      return <SettingsComp />;
     } else if (surface.kind === "card") {
       const CardComp = registry.cards[surface.index];
       if (!CardComp) throw new Error(`Card #${surface.index} is not registered`);
-      element = <CardComp agentId={surface.agentId} />;
+      return <CardComp agentId={surface.agentId} />;
     } else if (surface.kind === "control") {
       const ControlComp = registry.controls[surface.index];
       if (!ControlComp) throw new Error(`Control #${surface.index} is not registered`);
-      element = <ControlComp agentId={surface.agentId} />;
+      return <ControlComp agentId={surface.agentId} />;
+    } else if (surface.kind === "workbenchTab") {
+      const found = registry.workbenchTabs.find((entry) => entry.id === surface.id);
+      if (!found) throw new Error(`Workbench tab "${surface.id}" is not registered`);
+      const TabComp = found.component;
+      return <TabComp agentId={surface.agentId} workspaceId={surface.workspaceId} />;
+    } else if (surface.kind === "overlay") {
+      const found = registry.overlays.find((entry) => entry.id === surface.id);
+      if (!found) throw new Error(`Overlay "${surface.id}" is not registered`);
+      const OverlayComp = found.component;
+      return <OverlayComp agentId={surface.agentId} workspaceId={surface.workspaceId} />;
+    } else if (surface.kind === "toolCard") {
+      const found = registry.toolRenderers.find((entry) => entry.id === surface.id);
+      if (!found) throw new Error(`Tool card renderer "${surface.id}" is not registered`);
+      const ToolComp = found.component;
+      return <ToolComp agentId={surface.agentId} toolCall={surface.toolCall} />;
+    } else if (surface.kind === "sidebarBadge") {
+      const found = registry.sidebarBadges.find((entry) => entry.id === surface.id);
+      if (!found) throw new Error(`Sidebar badge "${surface.id}" is not registered`);
+      const BadgeComp = found.component;
+      return (
+        <BadgeComp
+          workspaceId={surface.workspaceId}
+          directory={surface.directory}
+          name={surface.name}
+        />
+      );
+    }
+    return null;
+  };
+
+  const mountSurface = (pluginName: string, surface: PluginSurfaceTarget) => {
+    if (surface.kind === "controller") return;
+    currentPluginName = pluginName;
+    const container = document.getElementById("plugin-root");
+    if (!container) return;
+
+    if (surface.kind === "screen" || surface.kind === "workbenchTab") {
+      document.body.classList.add("gm-surface-screen");
+    } else if (surface.kind === "card" || surface.kind === "toolCard" || surface.kind === "overlay") {
+      document.body.classList.add("gm-surface-card");
+      stopCardGuard = attachCardPressGuard(container);
+    } else if (surface.kind === "control" || surface.kind === "sidebarBadge") {
+      document.body.classList.add("gm-surface-control");
     }
 
+    const element = buildSurfaceElement(surface);
     reactRoot = createRoot(container);
     reactRoot.render(
       <GuestSurfaceShell
@@ -722,7 +757,7 @@ function bootGuest(): void {
       </GuestSurfaceShell>,
     );
 
-    if (surface.kind !== "screen" && typeof ResizeObserver !== "undefined") {
+    if (surface.kind !== "screen" && surface.kind !== "workbenchTab" && typeof ResizeObserver !== "undefined") {
       const emitSize = () => {
         const rect = container.getBoundingClientRect();
         const height = Math.ceil(Math.max(rect.height, container.scrollHeight));
@@ -832,6 +867,23 @@ function bootGuest(): void {
       case "host:epoch": {
         epoch = data.epoch;
         for (const listener of epochListeners) listener();
+        break;
+      }
+      case "host:surface": {
+        if (!reactRoot || data.surface.kind === "controller") break;
+        try {
+          const element = buildSurfaceElement(data.surface);
+          reactRoot.render(
+            <GuestSurfaceShell
+              pluginName={currentPluginName}
+              onFatalError={(msg) => sendError(msg, "render", true)}
+            >
+              {element}
+            </GuestSurfaceShell>,
+          );
+        } catch (error) {
+          sendError(errorText(error), "render", true);
+        }
         break;
       }
       case "host:invoke-command": {

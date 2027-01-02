@@ -504,8 +504,12 @@ export class AgentNotifications {
           if (this.port.isBusy(watcherId)) break;
           try {
             await this.port.deliver(watcherId, { prompt: note.prompt, clientRequestId: note.id });
-          } catch {
-            break;
+          } catch (error) {
+            if (error instanceof Error && error.name === "ChatPromptBlockedError") {
+              console.warn(`[gomsoon] agent notification blocked by plugin: ${error.message}`);
+            } else {
+              break;
+            }
           }
         }
         this.outbox = this.outbox.filter((entry) => entry !== note);

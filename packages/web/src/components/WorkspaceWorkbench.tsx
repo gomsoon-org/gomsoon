@@ -57,6 +57,7 @@ import { useBackHandler } from "../lib/back-stack";
 import { TerminalTabs } from "./worktrees/TerminalTabs";
 import { workspaceTerminal } from "./worktrees/setup-view";
 import { SetupCard } from "./worktrees/SetupCard";
+import { PluginWorkbenchTabPane, usePluginWorkbenchTabs } from "../plugins/app/surfaces";
 
 export interface WorkspaceWorkbenchProps {
   hostKey?: string | null;
@@ -192,6 +193,7 @@ export function WorkspaceWorkbench({
   }, []);
 
   const openSidePane = useCallback(() => {
+    setActivePluginTabKey(null);
     captureMainScroll();
     if (isMobileViewport) {
       setPhoneSideOpen(true);
@@ -210,6 +212,7 @@ export function WorkspaceWorkbench({
   }, [change, isMobileViewport, restoreMainScroll]);
 
   const openSubagentPane = useCallback((targetId?: string) => {
+    setActivePluginTabKey(null);
     captureMainScroll();
     if (targetId) setSelectedSubagentId(targetId);
     else if (!selectedSubagentId && subagents[0]) setSelectedSubagentId(subagents[0].sessionId);
@@ -230,6 +233,7 @@ export function WorkspaceWorkbench({
   }, [change, isMobileViewport, restoreMainScroll]);
 
   const openPlanPane = useCallback(() => {
+    setActivePluginTabKey(null);
     captureMainScroll();
     if (isMobileViewport) {
       setPhonePlanOpen(true);
@@ -299,6 +303,7 @@ export function WorkspaceWorkbench({
 
   const handleOpenSideChat = useCallback(async (passage: { quote: string; messageId?: string }) => {
     if (!onOpenSideChat) return;
+    setActivePluginTabKey(null);
     setSideOpeningError(null);
     captureMainScroll();
     try {
@@ -380,14 +385,17 @@ export function WorkspaceWorkbench({
   const canSplitDesktop = !isMobileViewport && allowSplit && tools.length + layout.files.length >= 2;
 
   const handleToggleSplit = useCallback((targetKey?: string) => {
+    setActivePluginTabKey(null);
     change((previous) => toggleSplit(previous, tools, targetKey));
   }, [change, tools]);
 
   const handleDropToSplit = useCallback((targetKey: string) => {
+    setActivePluginTabKey(null);
     change((previous) => openInSecondarySplit(previous, tools, targetKey));
   }, [change, tools]);
 
   const toggleTool = (tool: ToolKey, shown: boolean) => {
+    setActivePluginTabKey(null);
     if (isSideSplit) {
       if (view === tool) {
         change((prev) => closeSplitPane(prev, "primary", tools));
@@ -431,15 +439,18 @@ export function WorkspaceWorkbench({
   };
   const closePanel = () => {
     const hadSide = showSideDesktop || showSubagentsDesktop || showPlanDesktop;
+    setActivePluginTabKey(null);
     change({ diff: false, pr: false, terminal: false, side: false, subagents: false, plan: false, files: [], view: null, splitView: null });
     if (hadSide) restoreMainScroll();
   };
   const [tabChange, setTabChange] = useState(0);
   const openPanelFile = useCallback((file: OpenFile) => {
+    setActivePluginTabKey(null);
     change(previous => openFile(previous, file));
     setTabChange(count => count + 1);
   }, [change]);
   const openWeb = useCallback((url: string) => {
+    setActivePluginTabKey(null);
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     change(previous => openWebTab(previous, { id, url }));
     setTabChange(count => count + 1);
@@ -497,13 +508,18 @@ export function WorkspaceWorkbench({
   const here = terminals.filter(item => item.workspaceId === workspace.id &&
     (item.purpose === "setup" || item.sessionId === session.sessionId));
   const activeTerminal = workspaceTerminal(here, workspace.id, selectedTerminalId);
-  const showPlan = !isMobileViewport && showPlanDesktop;
-  const showSubagents = !isMobileViewport && showSubagentsDesktop;
-  const showSide = !isMobileViewport && showSideDesktop;
-  const showPr = isMobileViewport ? mobileTab === "pr" : showPrDesktop;
-  const showDiff = isMobileViewport ? mobileTab === "diff" : showDiffDesktop;
-  const showTerminal = isMobileViewport ? mobileTab === "terminal" : showTermDesktop;
-  const toolsOpen = showPlan || showSubagents || showSide || showPr || showDiff || showTerminal || showFile;
+  const pluginTabs = usePluginWorkbenchTabs();
+  const [activePluginTabKey, setActivePluginTabKey] = useState<string | null>(null);
+  const activePluginTab = pluginTabs.find((tab) => tab.key === activePluginTabKey) ?? null;
+  const showPluginTab = Boolean(activePluginTab);
+  useBackHandler(isMobileViewport && showPluginTab, () => setActivePluginTabKey(null));
+  const showPlan = !showPluginTab && !isMobileViewport && showPlanDesktop;
+  const showSubagents = !showPluginTab && !isMobileViewport && showSubagentsDesktop;
+  const showSide = !showPluginTab && !isMobileViewport && showSideDesktop;
+  const showPr = !showPluginTab && (isMobileViewport ? mobileTab === "pr" : showPrDesktop);
+  const showDiff = !showPluginTab && (isMobileViewport ? mobileTab === "diff" : showDiffDesktop);
+  const showTerminal = !showPluginTab && (isMobileViewport ? mobileTab === "terminal" : showTermDesktop);
+  const toolsOpen = showPlan || showSubagents || showSide || showPr || showDiff || showTerminal || showFile || showPluginTab;
 
   useEffect(() => {
     if (isMobileViewport) {
@@ -629,6 +645,7 @@ export function WorkspaceWorkbench({
     change({ selected: setup.terminalId });
     // The pane opens before the new terminal is listed; it must not add a shell.
     termAutoSpawnedWsRef.current = workspaceId;
+    setActivePluginTabKey(null);
     if (window.matchMedia("(max-width: 860px)").matches) setTab("terminal");
     else change({ terminal: true, view: "terminal" });
   };
@@ -724,9 +741,13 @@ export function WorkspaceWorkbench({
         title={session.title}
         forked={Boolean(session.forkedFrom)}
         place={place}
-        hiddenNames={mobileTab === "chat" ? hiddenNames : null}
+        hiddenNames={mobileTab === "chat" && !showPluginTab ? hiddenNames : null}
         view={mobileTab}
-        onView={setTab}
+        pluginTitle={showPluginTab ? activePluginTab?.title ?? null : null}
+        onView={(next) => {
+          setActivePluginTabKey(null);
+          setTab(next);
+        }}
         diffCount={privateFolder ? null : diffCount}
         showPr={canShowPr}
         prNumber={prNumber}
@@ -795,9 +816,9 @@ export function WorkspaceWorkbench({
           {hasSubagents && (
             <button
               type="button"
-              className={`ws-btn va-desktop-only${showSubagentsDesktop ? " active" : ""}`}
-              aria-pressed={showSubagentsDesktop}
-              onClick={() => toggleTool("subagents", showSubagentsDesktop)}
+              className={`ws-btn va-desktop-only${!showPluginTab && showSubagentsDesktop ? " active" : ""}`}
+              aria-pressed={!showPluginTab && showSubagentsDesktop}
+              onClick={() => toggleTool("subagents", !showPluginTab && showSubagentsDesktop)}
             >
               {subagentAlert && <span className={`subagents-dot is-${subagentAlert}`} aria-hidden="true" />}
               Subagents ({subagents.length})
@@ -806,9 +827,9 @@ export function WorkspaceWorkbench({
           {hasSideChat && (
             <button
               type="button"
-              className={`ws-btn va-desktop-only${showSideDesktop ? " active" : ""}`}
-              aria-pressed={showSideDesktop}
-              onClick={() => toggleTool("side", showSideDesktop)}
+              className={`ws-btn va-desktop-only${!showPluginTab && showSideDesktop ? " active" : ""}`}
+              aria-pressed={!showPluginTab && showSideDesktop}
+              onClick={() => toggleTool("side", !showPluginTab && showSideDesktop)}
             >
               Side chat
             </button>
@@ -818,9 +839,9 @@ export function WorkspaceWorkbench({
               {canShowPr && (
                 <button
                   type="button"
-                  className={`ws-btn va-desktop-only${showPrDesktop ? " active" : ""}`}
-                  aria-pressed={showPrDesktop}
-                  onClick={() => toggleTool("pr", showPrDesktop)}
+                  className={`ws-btn va-desktop-only${!showPluginTab && showPrDesktop ? " active" : ""}`}
+                  aria-pressed={!showPluginTab && showPrDesktop}
+                  onClick={() => toggleTool("pr", !showPluginTab && showPrDesktop)}
                 >
                   {prFailingCount > 0 && <span className="pr-header-dot" aria-hidden="true" />}
                   {prNumber ? `PR #${prNumber}` : "PR"}
@@ -828,18 +849,18 @@ export function WorkspaceWorkbench({
               )}
               <button
                 type="button"
-                className={`ws-btn va-desktop-only${showDiffDesktop ? " active" : ""}`}
-                aria-pressed={showDiffDesktop}
-                onClick={() => toggleTool("diff", showDiffDesktop)}
+                className={`ws-btn va-desktop-only${!showPluginTab && showDiffDesktop ? " active" : ""}`}
+                aria-pressed={!showPluginTab && showDiffDesktop}
+                onClick={() => toggleTool("diff", !showPluginTab && showDiffDesktop)}
               >
                 Diff ({diffCount})
               </button>
               <button
                 type="button"
-                className={`ws-btn va-desktop-only${showTermDesktop ? " active" : ""}`}
+                className={`ws-btn va-desktop-only${!showPluginTab && showTermDesktop ? " active" : ""}`}
                 disabled={!canUseTerminal}
-                aria-pressed={showTermDesktop}
-                onClick={() => toggleTool("terminal", showTermDesktop)}
+                aria-pressed={!showPluginTab && showTermDesktop}
+                onClick={() => toggleTool("terminal", !showPluginTab && showTermDesktop)}
               >
                 Terminal
               </button>
@@ -856,6 +877,20 @@ export function WorkspaceWorkbench({
               )}
             </>
           )}
+          {pluginTabs.map((tab) => {
+            const active = activePluginTab?.key === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                className={`ws-btn va-desktop-only${active ? " active" : ""}`}
+                aria-pressed={active}
+                onClick={() => setActivePluginTabKey(active ? null : tab.key)}
+              >
+                {tab.title}
+              </button>
+            );
+          })}
           {!isDraft && (isImported || session.projectId === null) && !session.archivedAt && onArchiveSession && (
             <button
               type="button"
@@ -875,6 +910,36 @@ export function WorkspaceWorkbench({
           </button>
         </div>
       )}
+      {phone && pluginTabs.length > 0 && (
+        <div className="phone-notice" style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          {pendingCount > 0 && showPluginTab && (
+            <button
+              type="button"
+              className="ws-btn amber"
+              onClick={() => {
+                setActivePluginTabKey(null);
+                setTab("chat");
+              }}
+            >
+              Needs approval ({pendingCount})
+            </button>
+          )}
+          {pluginTabs.map((tab) => {
+            const active = activePluginTab?.key === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                className={`ws-btn${active ? " active" : ""}`}
+                aria-pressed={active}
+                onClick={() => setActivePluginTabKey(active ? null : tab.key)}
+              >
+                {tab.title}
+              </button>
+            );
+          })}
+        </div>
+      )}
       {sideOpeningError && (
         <div className="phone-notice" role="alert">
           {sideOpeningError}
@@ -887,20 +952,20 @@ export function WorkspaceWorkbench({
           style={{ "--tool-width": layout.width + "%" } as React.CSSProperties}>
           <section
             ref={chatColRef}
-            className={`va-chat-col${mobileTab !== "chat" ? " va-desktop-only" : ""}`}
+            className={`va-chat-col${mobileTab !== "chat" || showPluginTab ? " va-desktop-only" : ""}`}
             aria-label="Streaming chat timeline"
           >
             <SessionGoalBar
               sessionGoal={session.sessionGoal}
               collapsed={goalCollapsed}
-              planOpen={isMobileViewport ? phonePlanOpen : showPlanDesktop}
+              planOpen={isMobileViewport ? phonePlanOpen : !showPluginTab && showPlanDesktop}
               clearing={goalClearing}
               onToggleCollapsed={() => setGoalCollapsed((v) => !v)}
               onTogglePlan={() => {
                 if (isMobileViewport) {
                   setPhonePlanOpen((v) => !v);
                 } else {
-                  toggleTool("plan", showPlanDesktop);
+                  toggleTool("plan", !showPluginTab && showPlanDesktop);
                 }
               }}
               onClear={() => void handleClearGoal()}
@@ -993,6 +1058,18 @@ export function WorkspaceWorkbench({
               collapse={closePanel} />
           )}
           {toolsOpen && (() => {
+            if (showPluginTab && activePluginTab) {
+              return (
+                <div ref={toolsRef} className="va-tools">
+                  <PluginWorkbenchTabPane
+                    tab={activePluginTab}
+                    agentId={session.sessionId}
+                    workspaceId={workspace.id}
+                    onClose={() => setActivePluginTabKey(null)}
+                  />
+                </div>
+              );
+            }
             const renderToolPane = (key: string, hideHeader: boolean) => {
               if (key === "plan" && session.sessionGoal) {
                 return (

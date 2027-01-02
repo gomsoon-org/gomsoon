@@ -3,6 +3,7 @@ import type { ChatMessage, PermissionDecision, PermissionRequest } from "@gomsoo
 import { useBackHandler } from "../lib/back-stack";
 import { MarkdownContent } from "./MarkdownContent";
 import { MaskedText } from "./MaskedText";
+import { PluginPermissionNotes } from "./ChatTimeline";
 import "./side-chat.css";
 
 export interface SideChatPaneProps {
@@ -173,6 +174,7 @@ export function SideChatPane({
                 <MaskedText text={perm.summary} idPrefix={`side-perm-${perm.id}`} />
               </p>
             )}
+            <PluginPermissionNotes permissionId={perm.id} notes={perm.pluginNotes} />
             <div className="side-perm-actions">
               <button
                 type="button"

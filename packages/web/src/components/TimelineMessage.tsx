@@ -75,6 +75,7 @@ export const TimelineMessage = memo(function TimelineMessage({
   const content = (<>
     {(hasActivity || isStreaming || isPaused) && (
       <ToolActivity
+        agentId={sessionId}
         calls={msg.toolCalls}
         thoughts={msg.thoughts}
         plan={msg.plan}

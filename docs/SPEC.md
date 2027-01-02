@@ -231,7 +231,8 @@ A plugin is a program the user adds to the daemon from a folder or a GitHub repo
 - A GitHub plugin stays at the commit that was installed. An update shows the new commit and installs that commit only.
 - Paired devices manage plugins like the Mac does. Agents manage them with the `gomsoon plugin` command.
 - A plugin that fails, hangs or exits does not stop the daemon; Settings shows its error.
-- A plugin can add screens with a sidebar row, a settings screen, cards in a chat, controls and attachment sources in the message box, and commands with shortcuts.
+- A plugin can add screens with a sidebar row, a settings screen, cards and custom tool card renderers in a chat, right workbench dock tabs, collapsible floating overlays, workspace-row sidebar status badges, controls and attachment sources in the message box, and commands with shortcuts.
+- A plugin can register timeout-guarded intercept hooks (`beforePromptSend`, `beforePermissionPrompt`, `beforeToolDisplay`); `beforePermissionPrompt` may deny or attach warning notes but never auto-approve, and stalled hooks fail open/safe so chat turns never hang. `gomsoon plugin dev <id>` watches an installed folder plugin and reloads backend and UI changes on save.
 - Its UI code runs only after the user allows it on that device, inside a sandboxed iframe communicating over an allowlisted RPC bridge.
 - Turning a plugin off, removing or updating it changes every connected device without a reload. An open screen says what happened.
 - A card is shown in the chat that asked. Of two answers, the first one counts.

@@ -25,6 +25,8 @@ export interface PhoneHeaderProps {
   hiddenNames: string | null;
   view: PhoneView;
   onView: (view: PhoneView) => void;
+  /** Non-null when a plugin workbench tab is active on phone. */
+  pluginTitle?: string | null;
   /** Null when the chat has no folder to compare. */
   diffCount: number | null;
   showPr?: boolean;
@@ -42,7 +44,7 @@ export interface PhoneHeaderProps {
 }
 
 export function PhoneHeader({
-  nav, title, forked, place,hiddenNames, view, onView, diffCount, showPr = false, prNumber = null, prFailingCount = 0, canUseTerminal, pendingCount, account, menuAlert, subagentCount = 0, subagentAlert = null, onOpenSubagents, children,
+  nav, title, forked, place,hiddenNames, view, onView, pluginTitle = null, diffCount, showPr = false, prNumber = null, prFailingCount = 0, canUseTerminal, pendingCount, account, menuAlert, subagentCount = 0, subagentAlert = null, onOpenSubagents, children,
 }: PhoneHeaderProps) {
   const menu = useRef<HTMLDivElement>(null);
   const menuId = `phone-menu-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
@@ -54,14 +56,16 @@ export function PhoneHeader({
     action();
   };
   const files = `${diffCount} ${diffCount === 1 ? "file" : "files"}`;
-  const inChat = view === "chat";
-  const heading = inChat
-    ? title
-    : view === "diff"
-      ? `Diff (${diffCount ?? 0})`
-      : view === "pr"
-        ? prNumber ? `PR #${prNumber}` : "Pull Request"
-        : "Terminal";
+  const inChat = !pluginTitle && view === "chat";
+  const heading = pluginTitle
+    ? pluginTitle
+    : inChat
+      ? title
+      : view === "diff"
+        ? `Diff (${diffCount ?? 0})`
+        : view === "pr"
+          ? prNumber ? `PR #${prNumber}` : "Pull Request"
+          : "Terminal";
   const waiting = !inChat && pendingCount > 0;
   const about = inChat ? [hiddenNames, place] : [title];
   const detail = (!nav.connected && nav.connectionLabel ? [nav.connectionLabel, ...about]

@@ -10,7 +10,14 @@ import type {
   PluginControllerRunner,
   SurfaceInvoker,
 } from "./sandbox-host.js";
-import type { GuestAction, RegisteredScreenMeta } from "./sandbox-protocol.js";
+import type {
+  GuestAction,
+  RegisteredOverlayMeta,
+  RegisteredScreenMeta,
+  RegisteredSidebarBadgeMeta,
+  RegisteredToolRendererMeta,
+  RegisteredWorkbenchTabMeta,
+} from "./sandbox-protocol.js";
 
 export interface LoadedPlugin {
   id: string;
@@ -23,6 +30,10 @@ export interface LoadedPlugin {
   controlsCount: number;
   sources: AttachmentSource[];
   commands: Command[];
+  workbenchTabs: RegisteredWorkbenchTabMeta[];
+  overlays: RegisteredOverlayMeta[];
+  toolRenderers: RegisteredToolRendererMeta[];
+  sidebarBadges: RegisteredSidebarBadgeMeta[];
 }
 
 export type Blocked = "refused" | "froze";
@@ -414,6 +425,10 @@ export function createPluginRuntime(deps: RuntimeDeps) {
               return controller.invokeCommand(cmd.id);
             },
           })),
+          workbenchTabs: manifest.workbenchTabs ?? [],
+          overlays: manifest.overlays ?? [],
+          toolRenderers: manifest.toolRenderers ?? [],
+          sidebarBadges: manifest.sidebarBadges ?? [],
         };
 
         running.set(id, { plugin: loadedPlugin, live: true, controller });

@@ -445,6 +445,13 @@ export class ChatDirectoryError extends Error {
   }
 }
 
+export class ChatPromptBlockedError extends Error {
+  constructor(message: string, readonly pluginId?: string) {
+    super(message);
+    this.name = "ChatPromptBlockedError";
+  }
+}
+
 export interface ChatRuntimeOptions {
   isOnScreen?: (id: string) => boolean;
   documentsDir?: string;
@@ -481,6 +488,68 @@ export interface ChatRuntimeOptions {
   agentTools?: {
     isAwaiting?(id: string): boolean;
     open(context: ToolCaller): AgentToolsConnection | null;
+  };
+  /** Optional timeout-guarded plugin intercept hooks. */
+  pluginHooks?: {
+    beforePromptSend(context: {
+      agent: {
+        id: string;
+        workspaceId: string;
+        directory: string;
+        provider: string;
+        title: string;
+        mode: string;
+      };
+      prompt: string;
+      attachmentCount: number;
+    }): Promise<{ blocked: boolean; prompt: string; reason?: string; blockedBy?: string }>;
+    beforePermissionPrompt(context: {
+      agent: {
+        id: string;
+        workspaceId: string;
+        directory: string;
+        provider: string;
+        title: string;
+        mode: string;
+      };
+      permission: {
+        id: string;
+        tool: string;
+        summary: string | null;
+        command: string | null;
+        input: string | null;
+      };
+    }): Promise<{
+      denied: boolean;
+      reason?: string;
+      deniedBy?: string;
+      notes: Array<{ pluginId: string; pluginName: string; note: string }>;
+    }>;
+    hasToolDisplayHooks(): boolean;
+    beforeToolDisplay(context: {
+      agent: {
+        id: string;
+        workspaceId: string;
+        directory: string;
+        provider: string;
+        title: string;
+        mode: string;
+      };
+      toolCall: {
+        id: string;
+        name: string;
+        kind?: string;
+        status: string;
+        summary: string;
+        title?: string;
+        badge?: string;
+        collapsed?: boolean;
+        hidden?: boolean;
+      };
+    }): Promise<{
+      summary: string;
+      pluginDisplay?: { title?: string; badge?: string; collapsed?: boolean; hidden?: boolean };
+    }>;
   };
 }
 
@@ -1517,6 +1586,7 @@ export class ChatRuntimeManager {
   private readonly savedNotes = new WeakMap<object, string>();
   private readonly sessionWriteQueues = new Map<string, Promise<void>>();
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
+  private readonly permissionEpoch = new Map<string, number>();
   private readonly allowedGrantsBySession = new Map<string, Set<string>>();
   private readonly naming = new AbortController();
   private migration?: Promise<void>;
@@ -1793,7 +1863,7 @@ export class ChatRuntimeManager {
     try {
       const { turnId } = await this.sendTurn(state.sessionId, {
         prompt: RECOVERY_PROMPT,
-      }, { noWiderAccess: true, recovery: true });
+      }, { noWiderAccess: true, recovery: true, hookApplied: true });
       const run = this.activeTurns.get(state.sessionId);
       if (run?.turnId !== turnId) return;
       // Slow providers should not hold up the rest of startup indefinitely.
@@ -2023,6 +2093,7 @@ export class ChatRuntimeManager {
   }
 
   private clearSessionPendingPermissions(sessionId: string, state: ChatSessionState): void {
+    this.permissionEpoch.set(sessionId, (this.permissionEpoch.get(sessionId) ?? 0) + 1);
     let cleared = false;
     for (const [permId, entry] of this.pendingPermissions.entries()) {
       if (entry.request.sessionId === sessionId) {
@@ -2714,6 +2785,7 @@ export class ChatRuntimeManager {
       cwd?: string;
       input: string;
       rawInput: unknown;
+      denyInfo?: { reason?: string };
     },
   ): Promise<PermissionDecision> {
     const state = this.sessions.get(sessionId);
@@ -3191,7 +3263,7 @@ export class ChatRuntimeManager {
   }
 
   sendTurn(sessionId: string, request: SendTurnRequest,
-    options: { localOwner?: boolean; noWiderAccess?: boolean; recovery?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void> } = {},
+    options: { localOwner?: boolean; noWiderAccess?: boolean; recovery?: boolean; hookApplied?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void> } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     const state = this.sessions.get(sessionId);
     if (!state || options.recovery || (!request.behavior && !(options.noWiderAccess && state.queue?.length))) {
@@ -3239,7 +3311,7 @@ export class ChatRuntimeManager {
       }
       await hold?.commit().catch(() => undefined);
       if (willDispatch) {
-        await this.dispatchQueue(state, true);
+        await this.dispatchQueue(state, true, id);
         if (this.sessions.get(sessionId) === state && state.queue?.some(item => item.id === id)) {
           await this.publishQueue(state);
         }
@@ -3248,7 +3320,7 @@ export class ChatRuntimeManager {
     });
   }
 
-  private async dispatchQueue(state: ChatSessionState, immediate: boolean): Promise<void> {
+  private async dispatchQueue(state: ChatSessionState, immediate: boolean, submittedId?: string): Promise<void> {
     const id = state.sessionId;
     const queue = state.queue;
     if (!queue?.length || this.disposed || this.sessions.get(id) !== state ||
@@ -3279,6 +3351,13 @@ export class ChatRuntimeManager {
       state.followUpReceipts = previousReceipts;
       state.queuePaused = true;
     };
+    const restoreAfterBlock = () => {
+      state.followUpReceipts = previousReceipts;
+      state.queue = submittedId ? queue.filter(item => item.id !== submittedId) : queue;
+      state.queuePaused = state.queue.length > 0;
+    };
+    let effectivePrompt = prompt;
+    let promptHookRan = false;
     try {
       this.requireProvider(first.provider ?? state.provider, resolveSettings(state, first).mode, state);
       const same = key(first) === key({ id: "", prompt: "" });
@@ -3290,7 +3369,33 @@ export class ChatRuntimeManager {
         this.refuseShared(state.cwd);
         const attached = files.size ? await this.attachments.resolve(id, [...files]) : [];
         if (stops !== this.stopRequests.get(id) || run.cancelled) return;
-        const text = withAttachedFiles(prompt, attached.map(file => file.path));
+        if (this.options.pluginHooks) {
+          const { mode: resolvedMode } = resolveSettings(state, first);
+          const intercepted = await this.options.pluginHooks.beforePromptSend({
+            agent: {
+              id: state.sessionId,
+              workspaceId: state.workspaceId,
+              directory: state.cwd,
+              provider: first.provider ?? state.provider,
+              title: state.title,
+              mode: resolvedMode,
+            },
+            prompt,
+            attachmentCount: attached.length,
+          });
+          if (this.disposed || this.sessions.get(id) !== state || stops !== this.stopRequests.get(id) || run.cancelled || state.queue !== queue) return;
+          if (intercepted.blocked) {
+            restoreAfterBlock();
+            await this.publishQueue(state).catch(() => undefined);
+            throw new ChatPromptBlockedError(
+              intercepted.reason || "Prompt blocked by plugin",
+              intercepted.blockedBy,
+            );
+          }
+          effectivePrompt = intercepted.prompt;
+          promptHookRan = true;
+        }
+        const text = withAttachedFiles(effectivePrompt, attached.map(file => file.path));
         if (state.pendingPermissions.length) this.clearSessionPendingPermissions(id, state);
         const waiting = run.waitingForQuota && same;
         const steer = same && !files.size && run.steer;
@@ -3298,7 +3403,7 @@ export class ChatRuntimeManager {
           // Persist the claim before writing to a live process. A crash or lost reply
           // must never let automatic draining inject the same instruction twice.
           take();
-          const message: ChatMessage = { id: `msg-${first.id}`, role: "user", text: prompt,
+          const message: ChatMessage = { id: `msg-${first.id}`, role: "user", text: effectivePrompt,
             timestamp: new Date().toISOString(), streaming: false, toolCalls: [],
             ...(attached.length ? { attachments: attached.map(toChatAttachment) } : {}) };
           const assistant = state.messages.findLastIndex(m => m.streaming && m.role === "assistant");
@@ -3371,12 +3476,16 @@ export class ChatRuntimeManager {
       take();
       // A steer can arrive before the CLI has returned a resumable session ID.
       // Rebuild context from the transcript in that case, just as on crash recovery.
-      await this.startTurn(id, { ...first, prompt, attachmentIds: [...files] }, {
-        noWiderAccess: true, claimed: true, recovery: !!run && !state.nativeId,
+      await this.startTurn(id, { ...first, prompt: effectivePrompt, attachmentIds: [...files] }, {
+        noWiderAccess: true, claimed: true, recovery: !!run && !state.nativeId, hookApplied: promptHookRan,
       });
     } catch (error) {
-      if (!state.messages.some(m => m.id === `msg-${first.id}`)) restore();
-      state.queuePaused = true;
+      if (error instanceof ChatPromptBlockedError) {
+        restoreAfterBlock();
+      } else {
+        if (!state.messages.some(m => m.id === `msg-${first.id}`)) restore();
+        state.queuePaused = true;
+      }
       if (this.sessions.get(id) === state) await this.publishQueue(state);
       throw error;
     }
@@ -3386,7 +3495,7 @@ export class ChatRuntimeManager {
     sessionId: string,
     request: SendTurnRequest,
     /** Set for a message that must not widen the chat's access; only a settings change does that. */
-    options: { localOwner?: boolean; noWiderAccess?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void>; recovery?: boolean; claimed?: boolean; compact?: boolean } = {},
+    options: { localOwner?: boolean; noWiderAccess?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void>; recovery?: boolean; hookApplied?: boolean; claimed?: boolean; compact?: boolean } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -3487,6 +3596,50 @@ export class ChatRuntimeManager {
       if (this.deleting.has(sessionId) || this.moving.has(sessionId) || this.sessions.get(sessionId) !== state) throw new ChatTurnConflictError(sessionId);
       // The mode may have changed while this message waited.
       refuseWiderAccess();
+      // Run beforePromptSend before allocating a worktree or private folder so a blocked prompt leaves nothing behind.
+      if (this.options.pluginHooks && !options.hookApplied && !options.compact) {
+        const { mode: resolvedMode } = resolveSettings(state, request);
+        const intercepted = await this.options.pluginHooks.beforePromptSend({
+          agent: {
+            id: state.sessionId,
+            workspaceId: state.workspaceId,
+            directory: state.cwd,
+            provider: request.provider ?? state.provider,
+            title: state.title,
+            mode: resolvedMode,
+          },
+          prompt: request.prompt,
+          attachmentCount: files.length,
+        });
+        if (intercepted.blocked) {
+          throw new ChatPromptBlockedError(
+            intercepted.reason || "Prompt blocked by plugin",
+            intercepted.blockedBy,
+          );
+        }
+        if (intercepted.prompt !== request.prompt) {
+          request = { ...request, prompt: intercepted.prompt };
+        }
+        // Re-verify all turn guards after yielding to plugin hook execution.
+        if (this.disposed) throw new Error("Chat runtime is shutting down");
+        if ((this.stopRequests.get(sessionId) ?? 0) !== stopsBefore) {
+          throw new ChatTurnStoppedError(sessionId);
+        }
+        if (this.deleting.has(sessionId) || this.moving.has(sessionId) || this.sessions.get(sessionId) !== state) {
+          throw new ChatTurnConflictError(sessionId);
+        }
+        if (this.blocksTurns(sessionId)) throw new ChatSessionArchivedError(sessionId);
+        while (copySaving()) await copySaving();
+        const sentDuringHook = options.claimed ? null : this.findSentTurn(state, request.clientRequestId);
+        if (sentDuringHook) {
+          hold?.release();
+          return sentDuringHook;
+        }
+        if (this.activeTurns.has(sessionId)) {
+          throw new ChatTurnConflictError(sessionId);
+        }
+        refuseWiderAccess();
+      }
       const folderChoice = request.firstFolder;
       if (folderChoice && (!state.newWorktreeOnSend || folderChoice.workspaceId !== state.workspaceId)) {
         throw new ChatDirectoryError(null, "The chat folder changed. Check the folder before sending again.");
@@ -4000,7 +4153,7 @@ export class ChatRuntimeManager {
     await Promise.allSettled([...this.sessionWriteQueues.values()]);
   }
 
-  private requestPermissionFromUser(
+  private async requestPermissionFromUser(
     state: ChatSessionState,
     turnId: string,
     mode: PermissionMode,
@@ -4013,12 +4166,13 @@ export class ChatRuntimeManager {
       input?: string;
       rawInput?: unknown;
       confirmation?: PermissionRequest["confirmation"];
+      denyInfo?: { reason?: string };
     },
     /** Aborts when the agent takes its request back. */
     withdrawn?: AbortSignal,
   ): Promise<PermissionDecision> {
     if (!info.confirmation && (mode === "auto" || mode === "full")) {
-      return Promise.resolve("allow_once");
+      return "allow_once";
     }
     const effectiveCwd = info.cwd || state.cwd;
     const scopeKey = buildPermissionScopeKey({
@@ -4031,11 +4185,65 @@ export class ChatRuntimeManager {
     });
     const allowed = this.allowedGrantsBySession.get(state.sessionId);
     if (!info.confirmation && allowed?.has(scopeKey)) {
-      return Promise.resolve("allow_once");
+      return "allow_once";
+    }
+
+    const reqId = `perm-${randomUUID()}`;
+    const epochBefore = this.permissionEpoch.get(state.sessionId) ?? 0;
+    let pluginNotes: Array<{ pluginId: string; pluginName: string; note: string }> | undefined;
+    if (this.options.pluginHooks) {
+      const intercepted = await this.options.pluginHooks.beforePermissionPrompt({
+        agent: {
+          id: state.sessionId,
+          workspaceId: state.workspaceId,
+          directory: effectiveCwd,
+          provider: state.provider,
+          title: state.title,
+          mode,
+        },
+        permission: {
+          id: reqId,
+          tool: info.toolName,
+          summary: info.summary || `Approve ${info.toolName}`,
+          command: info.command ?? null,
+          input: info.input ?? null,
+        },
+      });
+      if (
+        withdrawn?.aborted ||
+        this.disposed ||
+        this.sessions.get(state.sessionId) !== state ||
+        (this.permissionEpoch.get(state.sessionId) ?? 0) !== epochBefore
+      ) {
+        return "deny";
+      }
+      const activeRun = this.activeTurns.get(state.sessionId);
+      if (!activeRun || activeRun.turnId !== turnId || activeRun.cancelled) return "deny";
+      if (!info.confirmation && this.allowedGrantsBySession.get(state.sessionId)?.has(scopeKey)) {
+        return "allow_once";
+      }
+      if (intercepted.denied) {
+        const by = intercepted.deniedBy ? `plugin "${intercepted.deniedBy}"` : "plugin";
+        const msg = intercepted.reason ? `Denied by ${by}: ${intercepted.reason}` : `Denied by ${by}`;
+        if (info.denyInfo) info.denyInfo.reason = msg;
+        const streamingReply = state.messages.findLast((m) => m.role === "assistant" && m.streaming);
+        if (streamingReply) {
+          this.upsertToolCall(state, streamingReply, turnId, {
+            id: `perm-denied-${reqId}`,
+            name: info.toolName,
+            status: "error",
+            summary: msg,
+          });
+        }
+        return "deny";
+      }
+      if (intercepted.notes.length > 0) {
+        pluginNotes = intercepted.notes;
+      }
     }
 
     const req: PermissionRequest = {
-      id: `perm-${randomUUID()}`,
+      id: reqId,
       sessionId: state.sessionId,
       turnId,
       confirmation: info.confirmation,
@@ -4046,6 +4254,7 @@ export class ChatRuntimeManager {
       cwd: effectiveCwd,
       createdAt: new Date().toISOString(),
       status: "pending",
+      ...(pluginNotes ? { pluginNotes } : {}),
     };
 
     state.status = "waiting_permission";
@@ -4117,6 +4326,8 @@ export class ChatRuntimeManager {
         summary: toolCall.summary ?? "",
         input: toolCall.input,
         output: toolCall.output,
+        ...(toolCall.mcpServer ? { mcpServer: toolCall.mcpServer } : {}),
+        ...(toolCall.mcpTool ? { mcpTool: toolCall.mcpTool } : {}),
       });
     } else {
       const existing = assistantMessage.toolCalls[idx]!;
@@ -4129,23 +4340,78 @@ export class ChatRuntimeManager {
         ...(toolCall.summary !== undefined ? { summary: toolCall.summary } : {}),
         ...(toolCall.input !== undefined ? { input: toolCall.input } : {}),
         ...(toolCall.output !== undefined ? { output: toolCall.output } : {}),
+        ...(toolCall.mcpServer !== undefined ? { mcpServer: toolCall.mcpServer } : {}),
+        ...(toolCall.mcpTool !== undefined ? { mcpTool: toolCall.mcpTool } : {}),
       };
     }
     const run = this.activeTurns.get(state.sessionId);
     if (run?.turnId === turnId) {
       run.activity.observe(assistantMessage.toolCalls[idx === -1 ? assistantMessage.toolCalls.length - 1 : idx]!);
     }
+    const current = assistantMessage.toolCalls[idx === -1 ? assistantMessage.toolCalls.length - 1 : idx]!;
     const rev = this.bumpRevision(state);
     this.emit({
       type: "chat_tool_call",
       sessionId: state.sessionId,
       turnId,
       messageId: assistantMessage.id,
-      toolCall: {
-        ...assistantMessage.toolCalls[idx === -1 ? assistantMessage.toolCalls.length - 1 : idx]!,
-      },
+      toolCall: { ...current },
       revision: rev,
     });
+    if (this.options.pluginHooks?.hasToolDisplayHooks()) {
+      const snapshot = { ...current };
+      const statusAtCall = snapshot.status;
+      void this.options.pluginHooks
+        .beforeToolDisplay({
+          agent: {
+            id: state.sessionId,
+            workspaceId: state.workspaceId,
+            directory: state.cwd,
+            provider: state.provider,
+            title: state.title,
+            mode: state.mode,
+          },
+          toolCall: {
+            id: snapshot.id,
+            name: snapshot.name,
+            kind: snapshot.kind,
+            status: snapshot.status,
+            summary: snapshot.summary,
+          },
+        })
+        .then((transformed) => {
+          if (this.disposed || this.sessions.get(state.sessionId) !== state) return;
+          const active = this.activeTurns.get(state.sessionId);
+          if (!active || active.turnId !== turnId) return;
+          const targetIdx = assistantMessage.toolCalls.findIndex((t) => t.id === snapshot.id);
+          if (targetIdx === -1) return;
+          const live = assistantMessage.toolCalls[targetIdx]!;
+          // Avoid overwriting a newer tool call update with a stale hook result.
+          if (
+            live.status !== statusAtCall ||
+            live.summary !== snapshot.summary ||
+            live.output !== snapshot.output
+          ) {
+            return;
+          }
+          const nextDisplay = transformed.pluginDisplay;
+          if (JSON.stringify(nextDisplay ?? null) === JSON.stringify(live.pluginDisplay ?? null)) return;
+          const { pluginDisplay: _staleDisplay, ...restLive } = live;
+          assistantMessage.toolCalls[targetIdx] = nextDisplay
+            ? { ...restLive, pluginDisplay: nextDisplay }
+            : restLive;
+          const nextRev = this.bumpRevision(state);
+          this.emit({
+            type: "chat_tool_call",
+            sessionId: state.sessionId,
+            turnId,
+            messageId: assistantMessage.id,
+            toolCall: { ...assistantMessage.toolCalls[targetIdx]! },
+            revision: nextRev,
+          });
+        })
+        .catch(() => undefined);
+    }
   }
 
   private upsertThought(
@@ -5675,6 +5941,7 @@ export class ChatRuntimeManager {
               const toolName =
                 typeof req["tool_name"] === "string" ? req["tool_name"] : "Tool";
               const info = summarizeInput(req["input"], { allowProse: false });
+              const denyInfo: { reason?: string } = {};
               void this.requestPermissionFromUser(state, run.turnId, input.mode, {
                 toolName,
                 summary: info.summary || `Run ${toolName}`,
@@ -5683,6 +5950,7 @@ export class ChatRuntimeManager {
                 cwd: info.cwd,
                 input: info.formatted,
                 rawInput: info.rawInput,
+                denyInfo,
               }).then((decision) => {
                 const allow = decision === "allow_once" || decision === "allow_session";
                 writeNdjson(child, {
@@ -5697,7 +5965,7 @@ export class ChatRuntimeManager {
                         }
                       : {
                           behavior: "deny",
-                          message: "Denied by user",
+                          message: denyInfo.reason || "Denied by user",
                         },
                   },
                 });
@@ -6347,6 +6615,8 @@ export class ChatRuntimeManager {
           this.upsertToolCall(state, assistantMessage, run.turnId, {
             id,
             name: item["type"],
+            ...(typeof item["server"] === "string" && item["server"] ? { mcpServer: item["server"] } : {}),
+            ...(typeof item["tool"] === "string" && item["tool"] ? { mcpTool: item["tool"] } : {}),
             status: method === "item/completed" ? (failed ? "error" : "done") : "running",
             summary: info.summary,
             input: info.formatted,
@@ -6825,6 +7095,8 @@ export class ChatRuntimeManager {
               this.upsertToolCall(state, assistantMessage, run.turnId, {
                 id,
                 name: itemType,
+                ...(typeof item["server"] === "string" && item["server"] ? { mcpServer: item["server"] } : {}),
+                ...(typeof item["tool"] === "string" && item["tool"] ? { mcpTool: item["tool"] } : {}),
                 status: msg["type"] === "item.completed" ? (failed ? "error" : "done") : "running",
                 summary: info.summary,
                 input: info.formatted,
@@ -7579,9 +7851,22 @@ export class ChatRuntimeManager {
                   : undefined;
 
             const rawKind = typeof update["kind"] === "string" ? update["kind"] : undefined;
+            const rawInputRec = isRecord(display["rawInput"]) ? display["rawInput"] : null;
+            const acpMcpServer =
+              rawInputRec && typeof rawInputRec["ServerName"] === "string" && rawInputRec["ServerName"]
+                ? rawInputRec["ServerName"]
+                : undefined;
+            const acpMcpTool =
+              rawInputRec && typeof rawInputRec["ToolName"] === "string" && rawInputRec["ToolName"]
+                ? rawInputRec["ToolName"]
+                : rawName && /^MCP Tool\s+(.+)$/i.test(rawName)
+                  ? rawName.replace(/^MCP Tool\s+/i, "").trim()
+                  : undefined;
             this.upsertToolCall(state, assistantMessage, run.turnId, {
               id: clean(id) === id ? id : createHash("sha256").update(id).digest("hex"),
               ...(rawName !== undefined ? { name: clean(rawName) } : isUpdate ? {} : { name: "Tool" }),
+              ...(acpMcpServer ? { mcpServer: clean(acpMcpServer) } : {}),
+              ...(acpMcpTool ? { mcpTool: clean(acpMcpTool) } : {}),
               ...(rawName !== undefined || rawKind !== undefined
                 ? { kind: classifyToolKind(rawName ?? "Tool", rawKind) }
                 : {}),
