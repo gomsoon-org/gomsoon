@@ -203,9 +203,9 @@ The phone can preview self-contained HTML, PDF, common images, text and source f
 Hover over your message and choose **Rewind to here**. On a phone, the arrow appears below the message. The dialog shows what will change. The selected prompt returns to the composer with its attachments.
 
 - Codex app-server rewinds the conversation only. Choose **Undo rewind** before sending another message to return to the previous conversation.
-- Claude Code also restores files covered by its checkpoint. This can overwrite manual edits and cannot be undone in Gomsoon.
+- Claude Code restores files covered by its checkpoint when one was recorded (which can overwrite manual edits and cannot be undone). For interrupted, failed, or recovered turns without a file checkpoint, Claude Code rewinds the conversation only and offers **Undo rewind** until you send another message.
 
-The arrow appears only when the chat is idle and Gomsoon recorded a supported restore point. Older messages without one cannot be rewound.
+The arrow appears when the chat is idle (or after a failed Codex or Claude Code turn) and Gomsoon has or recovers a supported restore point.
 
 ## Requirements
 

@@ -18,6 +18,6 @@ Check the provider and save any manual edits you want to keep. Rewinding a Claud
 
 **Codex app-server** rewinds only the conversation. Files remain as they were. Choose **Undo rewind** before sending the next message if you want the old conversation back.
 
-**Claude Code** can also restore files covered by its checkpoint. Check the [diff](/docs/terminal/) afterward.
+**Claude Code** restores files covered by its checkpoint when one was recorded — check the [diff](/docs/terminal/) afterward. For interrupted, failed, or recovered turns without a file checkpoint, Claude Code rewinds only the conversation and offers **Undo rewind** until you send another message.
 
-If the control is missing, the message may predate checkpoint support or lack a recorded restore point. Starting a [handoff](/docs/handoff/) keeps the current files.
+If the control is missing, the message lacks a proven restore point (for example across an unmatched gap). Starting a [handoff](/docs/handoff/) keeps the current files.
