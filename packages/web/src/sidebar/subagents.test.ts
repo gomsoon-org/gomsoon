@@ -51,25 +51,35 @@ describe("subagents helpers", () => {
     ]);
   });
 
-  it("escalates child needs_input above running/failed, failed above running/idle, and running above idle", () => {
+  it("escalates child needs_input above all, running work above child failures, and child failures above idle/done", () => {
     const runningParent = makeUnified("p1", { status: "running" });
     const idleParent = makeUnified("p3", { status: "idle", sidebarOutcome: "done" });
     const quotaParent = makeUnified("p4", { status: "waiting_for_quota" });
+    const awaitingParent = makeUnified("p5", { status: "idle", sidebarOutcome: "waiting" });
+    const failedParent = makeUnified("p6", { status: "error" });
     const waitingChild = makeUnified("c1", { parentId: "p1", status: "waiting_permission", pendingPermissionCount: 1 });
     const failedChild = makeUnified("c2", { parentId: "p1", status: "error" });
+    const restartFailedChild = makeUnified("c2b", { parentId: "p5", status: "idle", sidebarOutcome: "failed" });
     const doneChild = makeUnified("c3", { parentId: "p1", status: "idle", sidebarOutcome: "done" });
     const runningChild = makeUnified("c4", { parentId: "p3", status: "running" });
     const awaitingChild = makeUnified("c5", { parentId: "p3", status: "idle", sidebarOutcome: "waiting" });
 
     expect(escalateSidebarStatus(runningParent, [waitingChild, failedChild])).toBe("needs_input");
-    expect(escalateSidebarStatus(runningParent, [failedChild, doneChild])).toBe("failed");
+    expect(escalateSidebarStatus(runningParent, [failedChild, doneChild])).toBe("active");
     expect(escalateSidebarStatus(runningParent, [doneChild])).toBe("active");
+    expect(escalateSidebarStatus(awaitingParent, [restartFailedChild, runningChild, doneChild])).toBe("active");
+    expect(escalateSidebarStatus(awaitingParent, [restartFailedChild, doneChild])).toBe("failed");
+    expect(escalateSidebarStatus(awaitingParent, [awaitingChild, restartFailedChild])).toBe("failed");
+    expect(escalateSidebarStatus(idleParent, [failedChild, runningChild])).toBe("active");
     expect(escalateSidebarStatus(idleParent, [runningChild, doneChild])).toBe("active");
     expect(escalateSidebarStatus(idleParent, [awaitingChild])).toBe("active");
+    expect(escalateSidebarStatus(idleParent, [failedChild, doneChild])).toBe("failed");
     expect(escalateSidebarStatus(idleParent, [doneChild])).toBe("done");
     expect(escalateSidebarStatus(quotaParent, [runningChild])).toBe("waiting");
+    expect(escalateSidebarStatus(quotaParent, [failedChild, runningChild])).toBe("waiting");
     expect(escalateSidebarStatus(quotaParent, [failedChild])).toBe("failed");
     expect(escalateSidebarStatus(quotaParent, [waitingChild])).toBe("needs_input");
+    expect(escalateSidebarStatus(failedParent, [runningChild])).toBe("failed");
     expect(
       escalateSidebarStatus(makeUnified("p2", { status: "waiting_permission", pendingPermissionCount: 1 }), [failedChild]),
     ).toBe("needs_input");
