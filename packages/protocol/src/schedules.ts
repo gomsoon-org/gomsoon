@@ -6,7 +6,10 @@ export const MAX_SCHEDULE_PROMPT_CHARS = 100_000;
 /** How much of each prompt a list carries, so that a long list fits one relay frame. */
 export const SCHEDULE_LIST_PROMPT_CHARS = 300;
 
-export const ScheduleStatusSchema = z.enum(["active", "paused", "completed"]);
+export const ScheduleKindSchema = z.enum(["cron", "once"]);
+export type ScheduleKind = z.infer<typeof ScheduleKindSchema>;
+
+export const ScheduleStatusSchema = z.enum(["active", "paused", "completed", "canceled"]);
 export type ScheduleStatus = z.infer<typeof ScheduleStatusSchema>;
 
 export const ScheduleRunStatusSchema = z.enum(["running", "succeeded", "failed"]);
@@ -34,7 +37,7 @@ const calendarDate = z
     return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
   }, "That date does not exist");
 
-const scheduleFields = {
+const commonScheduleFields = {
   name: z.string().trim().max(120).nullable(),
   prompt: z.string().trim().min(1, "A schedule needs a prompt").max(MAX_SCHEDULE_PROMPT_CHARS),
   /** Folder the chats work in. */
@@ -44,8 +47,7 @@ const scheduleFields = {
   reasoningEffort: z.string().trim().min(1).nullable(),
   /** A provider that lacks the mode gets the closest one that allows no more. */
   mode: z.enum(["full", "auto", "review", "edits", "ask", "plan"]),
-  cron: z.string().trim().min(1).max(200),
-  /** IANA time zone the cron expression and the end date are read in. */
+  /** IANA time zone the cron expression, local `at` time, and end date are read in. */
   timeZone: z.string().trim().min(1).max(64),
   maxRuns: z.number().int().positive().nullable(),
   /** Last local date a scheduled run may fall on. */
@@ -53,39 +55,113 @@ const scheduleFields = {
   archiveOnFinish: z.boolean(),
 };
 
+const timingRequestFields = {
+  cron: z.string().trim().min(1).max(200).optional(),
+  /** One-shot target timestamp (ISO 8601 with offset, or local ISO time in `timeZone`). */
+  at: z.string().trim().min(1).max(64).optional(),
+  /** One-shot relative duration such as `30m`, `2h`, or `1h30m`. */
+  after: z.string().trim().min(1).max(64).optional(),
+};
+
+function countTimingSpecs(value: { cron?: string; at?: string; after?: string }): number {
+  return Number(value.cron !== undefined) + Number(value.at !== undefined) + Number(value.after !== undefined);
+}
+
 export const CreateScheduleRequestSchema = z
   .object({
-    ...scheduleFields,
-    name: scheduleFields.name.default(null),
-    model: scheduleFields.model.default(null),
-    reasoningEffort: scheduleFields.reasoningEffort.default(null),
+    ...commonScheduleFields,
+    ...timingRequestFields,
+    name: commonScheduleFields.name.default(null),
+    model: commonScheduleFields.model.default(null),
+    reasoningEffort: commonScheduleFields.reasoningEffort.default(null),
     /** Left out takes the one that suits a run nobody watches. */
-    mode: scheduleFields.mode.optional(),
-    maxRuns: scheduleFields.maxRuns.default(null),
-    endDate: scheduleFields.endDate.default(null),
-    archiveOnFinish: scheduleFields.archiveOnFinish.default(true),
+    mode: commonScheduleFields.mode.optional(),
+    maxRuns: commonScheduleFields.maxRuns.default(null),
+    endDate: commonScheduleFields.endDate.default(null),
+    archiveOnFinish: commonScheduleFields.archiveOnFinish.default(true),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    const count = countTimingSpecs(value);
+    if (count !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Specify exactly one of cron, at, or after",
+      });
+      return;
+    }
+    if (value.at !== undefined || value.after !== undefined) {
+      if (value.maxRuns !== null && value.maxRuns !== 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["maxRuns"],
+          message: "One-shot schedules always run once",
+        });
+      }
+      if (value.endDate !== null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["endDate"],
+          message: "One-shot schedules do not take an end date",
+        });
+      }
+    }
+  });
 export type CreateScheduleRequest = z.input<typeof CreateScheduleRequestSchema>;
 
-export const UpdateScheduleRequestSchema = z.object(scheduleFields).partial().strict();
+export const UpdateScheduleRequestSchema = z
+  .object({
+    ...commonScheduleFields,
+    ...timingRequestFields,
+  })
+  .partial()
+  .strict()
+  .superRefine((value, ctx) => {
+    if (countTimingSpecs(value) > 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Specify at most one of cron, at, or after",
+      });
+    }
+  });
 export type UpdateScheduleRequest = z.infer<typeof UpdateScheduleRequestSchema>;
 
-export const ScheduleSchema = z.object({
-  providerSource: z.string().length(64).optional(),
-  id: z.string().regex(/^sch-[a-f0-9]{8,32}$/),
-  ...scheduleFields,
-  status: ScheduleStatusSchema,
-  nextRunAt: z.string().nullable(),
-  /** `nextRunAt` has passed, and its run starts when the one going now ends. */
-  runPending: z.boolean().default(false),
-  /** Runs started so far, which the run limit counts. */
-  runCount: z.number().int().nonnegative(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  /** Oldest first. Only the latest ones are kept. */
-  runs: z.array(ScheduleRunSchema),
-});
+export const ScheduleSchema = z
+  .object({
+    providerSource: z.string().length(64).optional(),
+    id: z.string().regex(/^sch-[a-f0-9]{8,32}$/),
+    kind: ScheduleKindSchema.default("cron"),
+    ...commonScheduleFields,
+    cron: z.string().trim().min(1).max(200).nullable().default(null),
+    /** Resolved ISO target time for one-shot schedules; null for recurring cron schedules. */
+    runAt: z.string().nullable().default(null),
+    status: ScheduleStatusSchema,
+    nextRunAt: z.string().nullable(),
+    /** `nextRunAt` has passed, and its run starts when the one going now ends. */
+    runPending: z.boolean().default(false),
+    /** Runs started so far, which the run limit counts. */
+    runCount: z.number().int().nonnegative(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+    /** Oldest first. Only the latest ones are kept. */
+    runs: z.array(ScheduleRunSchema),
+  })
+  .superRefine((value, ctx) => {
+    if (value.kind === "cron" && !value.cron) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["cron"],
+        message: "A recurring schedule needs a cron expression",
+      });
+    }
+    if (value.kind === "once" && !value.runAt) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["runAt"],
+        message: "A one-shot schedule needs a target time",
+      });
+    }
+  });
 export type Schedule = z.infer<typeof ScheduleSchema>;
 
 export type ScheduleSummary = Omit<Schedule, "runs"> & {

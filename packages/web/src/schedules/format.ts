@@ -3,7 +3,10 @@ import {
   localDate,
   nextRunAfter,
   parseCron,
+  parseDurationMs,
+  resolveOneShotAt,
   type CronExpression,
+  type Schedule,
   type ScheduleSummary,
   validateTimeZone,
   type ChatSessionState,
@@ -165,14 +168,74 @@ export function previewRuns(
   }
 }
 
-export function scheduleName(schedule: { name: string | null; prompt: string }): string {
-  return schedule.name ?? schedule.prompt.split("\n", 1)[0]!.slice(0, 80);
+export function scheduleName(schedule: { name: string | null; prompt?: string | null }): string {
+  const fallback = (schedule.prompt ?? "").split("\n", 1)[0]?.slice(0, 80).trim();
+  return schedule.name || fallback || "Scheduled task";
 }
 
-export type ScheduleBadge = "Running" | "Active" | "Paused" | "Ended";
+export function describeScheduleTiming(
+  schedule: Pick<Schedule, "kind" | "cron" | "runAt" | "timeZone">,
+  now: Date,
+): string {
+  if (schedule.kind === "once") {
+    return schedule.runAt ? `Once · ${formatWhen(schedule.runAt, schedule.timeZone, now)}` : "Once";
+  }
+  return schedule.cron ? describeCron(schedule.cron) : "Recurring";
+}
+
+export function formatHeroTime(
+  iso: string | null,
+  timeZone: string,
+  now: Date,
+): { clock: string; day: string; timeZone: string } {
+  if (!iso) return { clock: "—", day: "No run", timeZone };
+  const instant = new Date(iso);
+  if (Number.isNaN(instant.getTime())) return { clock: "—", day: iso, timeZone };
+  const date = localDate(instant, timeZone);
+  const today = localDate(now, timeZone);
+  const apart = Math.round((Date.parse(date) - Date.parse(today)) / DAY_MS);
+  const time = clock(instant, timeZone);
+  const day =
+    apart === 0
+      ? "Today"
+      : apart === 1
+        ? "Tomorrow"
+        : apart === -1
+          ? "Yesterday"
+          : formatDate(date, today);
+  return { clock: time, day, timeZone };
+}
+
+export type OneShotPreview = { error: string } | { runAt: string };
+
+export function previewOneShot(
+  input: { mode: "after" | "at"; after: string; at: string; timeZone: string },
+  now: Date,
+): OneShotPreview {
+  try {
+    validateTimeZone(input.timeZone);
+    const target =
+      input.mode === "after"
+        ? new Date(now.getTime() + parseDurationMs(input.after))
+        : resolveOneShotAt(input.at, input.timeZone);
+    if (target.getTime() <= now.getTime()) {
+      return { error: "One-shot schedule time must be in the future." };
+    }
+    return { runAt: target.toISOString() };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export type ScheduleBadge = "Running" | "Active" | "Paused" | "Canceled" | "Ended";
+
+export function isEndedStatus(status: Schedule["status"]): boolean {
+  return status === "completed" || status === "canceled";
+}
 
 export function scheduleBadge(schedule: Pick<ScheduleSummary, "status" | "running">): ScheduleBadge {
   if (schedule.running) return "Running";
+  if (schedule.status === "canceled") return "Canceled";
   if (schedule.status === "completed") return "Ended";
   return schedule.status === "paused" ? "Paused" : "Active";
 }
@@ -212,6 +275,7 @@ export function nextRunText(
   now: Date,
   viewerZone = Intl.DateTimeFormat().resolvedOptions().timeZone,
 ): string {
+  if (schedule.status === "canceled") return "none, canceled";
   if (schedule.status === "completed") return "none, ended";
   if (schedule.status === "paused") return "none while paused";
   if (schedule.runPending) return "after this run";

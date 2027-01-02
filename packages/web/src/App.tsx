@@ -175,6 +175,7 @@ import { fitsBefore, prependOlderMessages, recoverPrompts } from "./older-messag
 import { UnreadableChatError } from "./remote-messages";
 import { mergeRecords, replaceOpen, SessionChanges, SessionListLoader } from "./session-list";
 import { SchedulesScreen } from "./schedules/SchedulesScreen";
+import { InlineScheduleProvider } from "./schedules/InlineScheduleCard";
 import { pluginRuntime, switchPluginHost, syncPlugins } from "./plugins/app/instance";
 import { APP_SHORTCUTS, offered, pluginCommands, runCommand, shortcuts, type PluginCommand } from "./shortcuts/app";
 import type { Shortcut } from "./shortcuts/shortcuts";
@@ -2210,6 +2211,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
 
   return (
     <UsageProvider host={activeRemoteHost?.deviceId ?? "local"} connected={wsConnected}>
+      <InlineScheduleProvider revision={schedulesRevision} hostKey={hostKey}>
       {!resumeLater && recoverable.length > 0 && (
         <RestartRecovery sessions={recoverable} workspaces={workspaces} close={() => setResumeLater(true)} />
       )}
@@ -2918,6 +2920,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       <PluginConsent />
       {archives.dialogs}
       <PluginToasts />
+      </InlineScheduleProvider>
     </UsageProvider>
   );
 }

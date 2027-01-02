@@ -166,3 +166,99 @@ export function nextRunAfter(cron: CronExpression, timeZone: string, after: Date
   }
   return null;
 }
+
+const MAX_DURATION_MS = 365 * DAY_MS;
+const UNIT_MS: Record<string, number> = {
+  d: DAY_MS,
+  h: 3_600_000,
+  m: MINUTE_MS,
+  s: 1_000,
+};
+
+/** Parses relative durations such as `30m`, `2h`, `1h30m`, or `2d` into milliseconds. */
+export function parseDurationMs(input: string): number {
+  const trimmed = input.trim();
+  if (!trimmed) throw new Error("Use a duration like 30m, 2h, or 1h30m");
+  const seen = new Set<string>();
+  let total = 0;
+  let index = 0;
+  const part = /(\d+)\s*([dhms])/gi;
+  while (index < trimmed.length) {
+    while (index < trimmed.length && /\s/.test(trimmed[index]!)) index += 1;
+    if (index >= trimmed.length) break;
+    part.lastIndex = index;
+    const match = part.exec(trimmed);
+    if (!match || match.index !== index) {
+      throw new Error("Use a duration like 30m, 2h, or 1h30m");
+    }
+    const amount = Number(match[1]);
+    const unit = match[2]!.toLowerCase();
+    if (seen.has(unit)) {
+      throw new Error(`Duplicate duration unit "${unit}". Use a duration like 1h30m`);
+    }
+    seen.add(unit);
+    total += amount * UNIT_MS[unit]!;
+    index = part.lastIndex;
+  }
+  if (total <= 0) throw new Error("Duration must be greater than zero");
+  if (total > MAX_DURATION_MS) throw new Error("Duration must be 365 days or less");
+  return total;
+}
+
+const ISO_DATE_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?$/i;
+
+function assertValidCalendarDate(year: number, month: number, day: number): void {
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    throw new Error(
+      `That date does not exist: ${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`,
+    );
+  }
+}
+
+/**
+ * Resolves a one-shot `at` timestamp to an instant.
+ * Accepts ISO timestamps with an explicit offset (`Z` or `±HH:MM`) or a local wall-clock
+ * timestamp (`YYYY-MM-DDTHH:mm[:ss]`) read in `timeZone`.
+ */
+export function resolveOneShotAt(at: string, timeZone: string): Date {
+  validateTimeZone(timeZone);
+  const trimmed = at.trim();
+  const match = ISO_DATE_TIME.exec(trimmed);
+  if (!match) {
+    throw new Error("Use an ISO timestamp like 2027-01-05T15:30:00+11:00 or 2027-01-05T15:30");
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6] ?? "0");
+  const ms = Number((match[7] ?? "0").padEnd(3, "0"));
+  const zone = match[8];
+  assertValidCalendarDate(year, month, day);
+  if (hour > 23 || minute > 59 || second > 59) {
+    throw new Error("Time must be between 00:00:00 and 23:59:59");
+  }
+  if (zone) {
+    const normalized = trimmed.replace(" ", "T");
+    const parsed = Date.parse(normalized);
+    if (Number.isNaN(parsed)) throw new Error("Invalid timestamp");
+    return new Date(parsed);
+  }
+  const wall = Date.UTC(year, month - 1, day, hour, minute, second);
+  const midnight = Date.UTC(year, month - 1, day);
+  const before = offsetAt(midnight - DAY_MS, timeZone);
+  const after = offsetAt(midnight + 2 * DAY_MS, timeZone);
+  if (before === after) return new Date(wall - before + ms);
+  const candidates = [wall - before, wall - after]
+    .filter((instant) => wallTime(instant, timeZone) === wall)
+    .sort((a, b) => a - b);
+  const resolved = candidates[0] ?? changeBetween(wall - after, wall - before, timeZone);
+  return new Date(resolved + ms);
+}

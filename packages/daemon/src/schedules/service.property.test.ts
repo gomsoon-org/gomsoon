@@ -156,3 +156,116 @@ it("keeps its rules through random histories", { timeout: 300_000 }, async () =>
   expect(totals.crashed).toBeGreaterThan(300);
   expect(totals.diskSeeds).toBe(35);
 });
+
+const DURATIONS = ["15m", "30m", "2h", "1h30m"];
+
+it("keeps one-shot and cancel invariants through random histories", { timeout: 120_000 }, async () => {
+  const totals = { scheduled: 0, manual: 0, canceled: 0, crashed: 0, diskSeeds: 0 };
+  for (let seed = 1; seed <= 200; seed += 1) {
+    const next = random(seed * 1_597_334_677);
+    const pick = <T>(items: T[]): T => items[Math.floor(next() * items.length)]!;
+    const useDisk = seed % 20 === 0;
+    if (useDisk) totals.diskSeeds += 1;
+    const harness = await createHarness(
+      pick(["2026-10-03T12:00:00Z", "2027-01-02T06:00:00Z", "2027-03-14T03:00:00Z"]),
+      { memory: !useDisk },
+    );
+    const trail: string[] = [];
+    try {
+      const { id } = await harness.service.create({
+        prompt: "One-shot check",
+        cwd: "/Users/dev/project",
+        provider: "claude",
+        timeZone: pick(ZONES),
+        after: pick(DURATIONS),
+      });
+      for (let step = 0; step < 30; step += 1) {
+        const before = harness.service.get(id);
+        const action = pick([
+          "tick",
+          "tick",
+          "due",
+          "due",
+          "jumpBack",
+          "pause",
+          "resume",
+          "runOnce",
+          "cancel",
+          "retime",
+          "finish",
+          "crash",
+        ]);
+        trail.push(action);
+        const ignore = (error: Error) => {
+          if (!/completed|canceled|already|never run|future/.test(error.message)) throw error;
+        };
+        if (action === "tick") {
+          harness.setNow(
+            new Date(harness.now().getTime() + Math.floor(next() ** 2 * 3 * 3_600_000)).toISOString(),
+          );
+          await harness.service.tick();
+        } else if (action === "due") {
+          if (before.nextRunAt) harness.setNow(before.nextRunAt);
+          await harness.service.tick();
+        } else if (action === "jumpBack") {
+          harness.setNow(new Date(harness.now().getTime() - next() * 3_600_000).toISOString());
+          await harness.service.tick();
+        } else if (action === "pause") await harness.service.pause(id).catch(ignore);
+        else if (action === "resume") await harness.service.resume(id).catch(ignore);
+        else if (action === "runOnce") await harness.service.runOnce(id).catch(ignore);
+        else if (action === "cancel") {
+          const ok = await harness.service.cancel(id).then(
+            () => true,
+            (err) => {
+              ignore(err as Error);
+              return false;
+            },
+          );
+          if (ok) totals.canceled += 1;
+        } else if (action === "retime") {
+          await harness.service.update(id, { after: pick(DURATIONS) }).catch(ignore);
+        } else if (action === "finish") {
+          const open = harness.runner.prompts.at(-1);
+          const running = before.runs.find((run) => run.status === "running");
+          if (open && running?.sessionId === open.sessionId && harness.runner.isOpen(open.sessionId)) {
+            harness.runner.finish(open.sessionId);
+          }
+        } else {
+          totals.crashed += 1;
+          await harness.restart();
+        }
+        if (useDisk) {
+          for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+        } else {
+          for (let i = 0; i < 8; i += 1) await Promise.resolve();
+        }
+        const after = harness.service.get(id);
+        const note = `one-shot seed ${seed}: ${trail.slice(-8).join(" ")}`;
+        expect(after.kind, note).toBe("once");
+        expect(after.runCount, note).toBeLessThanOrEqual(1);
+        expect(after.runs.length, note).toBe(after.runCount);
+        if (before.status === "canceled") {
+          expect(after.status, note).toBe("canceled");
+          expect(after.runs.length, note).toBe(before.runs.length);
+        }
+        const added = after.runs.filter((run) => !before.runs.some((old) => old.id === run.id));
+        for (const run of added) {
+          if (run.trigger === "manual") totals.manual += 1;
+          else {
+            totals.scheduled += 1;
+            expect(before.status, note).toBe("active");
+            expect(Date.parse(run.scheduledFor), note).toBeLessThanOrEqual(harness.now().getTime());
+          }
+        }
+        if (after.status !== "active") expect(after.nextRunAt, note).toBeNull();
+      }
+    } finally {
+      await harness.dispose();
+    }
+  }
+  expect(totals.scheduled).toBeGreaterThan(20);
+  expect(totals.manual).toBeGreaterThan(10);
+  expect(totals.canceled).toBeGreaterThan(20);
+  expect(totals.crashed).toBeGreaterThan(50);
+  expect(totals.diskSeeds).toBe(10);
+});

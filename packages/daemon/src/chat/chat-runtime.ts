@@ -6240,7 +6240,13 @@ export class ChatRuntimeManager {
             output:
               typeof item["aggregatedOutput"] === "string"
                 ? truncateText(item["aggregatedOutput"])
-                : undefined,
+                : item["result"] !== undefined
+                  ? truncateText(
+                      typeof item["result"] === "string"
+                        ? item["result"]
+                        : JSON.stringify(item["result"]),
+                    )
+                  : undefined,
           });
           return;
         }
@@ -6712,7 +6718,13 @@ export class ChatRuntimeManager {
                 output:
                   typeof item["aggregated_output"] === "string"
                     ? truncateText(item["aggregated_output"])
-                    : undefined,
+                    : item["result"] !== undefined
+                      ? truncateText(
+                          typeof item["result"] === "string"
+                            ? item["result"]
+                            : JSON.stringify(item["result"]),
+                        )
+                      : undefined,
               });
             }
           }

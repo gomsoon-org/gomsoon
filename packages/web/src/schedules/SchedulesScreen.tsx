@@ -9,7 +9,14 @@ import type {
 } from "@gomsoon/protocol";
 import { actOnSchedule, deleteSchedule, fetchSchedule, fetchSchedules } from "../api";
 import { MenuIcon } from "../sidebar/SidebarIcons";
-import { describeCron, lastRunNote, nextRunText, scheduleBadge, scheduleName } from "./format";
+import {
+  describeScheduleTiming,
+  isEndedStatus,
+  lastRunNote,
+  nextRunText,
+  scheduleBadge,
+  scheduleName,
+} from "./format";
 import { Badge, ScheduleDetail, type ScheduleAction } from "./ScheduleDetail";
 import { ScheduleFormDialog } from "./ScheduleFormDialog";
 import { useBackHandler } from "../lib/back-stack";
@@ -23,7 +30,7 @@ export function filterSchedules(
   schedules: readonly ScheduleSummary[],
   filter: ScheduleFilter,
 ): ScheduleSummary[] {
-  return schedules.filter((s) => (s.status === "completed") === (filter === "ended"));
+  return schedules.filter((s) => isEndedStatus(s.status) === (filter === "ended"));
 }
 
 export function ScheduleList(props: {
@@ -50,7 +57,7 @@ export function ScheduleList(props: {
                 <b>{scheduleName(schedule)}</b>
                 <Badge kind={scheduleBadge(schedule)} />
               </span>
-              <span className="sch-muted">{describeCron(schedule.cron)}</span>
+              <span className="sch-muted">{describeScheduleTiming(schedule, props.now)}</span>
               <span className="sch-muted">Next: {nextRunText(schedule, props.now)}</span>
               {note && <span className={`sch-row-note ${note.kind}`}>{note.text}</span>}
             </button>

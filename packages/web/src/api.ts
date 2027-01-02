@@ -1179,7 +1179,7 @@ export async function updateSchedule(id: string, input: UpdateScheduleRequest): 
 
 export async function actOnSchedule(
   id: string,
-  action: "pause" | "resume" | "run",
+  action: "pause" | "resume" | "run" | "cancel",
 ): Promise<Schedule> {
   const path = `${schedulePath(id)}/${action}`;
   return (await requestJson<{ schedule: Schedule }>(path, { method: "POST" })).schedule;

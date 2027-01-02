@@ -58,11 +58,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       const { schedules } = await call<{ schedules: ScheduleSummary[] }>(io, "/api/schedules");
       if (!schedules.length) io.out("No schedules.");
       for (const schedule of schedules) {
-        const { id, status, cron, timeZone, lastRun } = schedule;
+        const { id, status, cron, runAt, timeZone, lastRun } = schedule;
+        const timing = cron ?? (runAt ? `once:${runAt}` : "once");
         const last = lastRun
           ? `  (last run ${lastRun.status}${lastRun.error ? `: ${oneLine(lastRun.error)}` : ""})`
           : "";
-        const fields = [id, status, cron, timeZone, title(schedule)].map(oneLine);
+        const fields = [id, status, timing, timeZone, title(schedule)].map(oneLine);
         io.out(fields.join("  ") + last);
       }
       return 0;

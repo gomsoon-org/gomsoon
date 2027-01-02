@@ -11,10 +11,11 @@ import { modeText } from "../lib/chat-options";
 import { providerName } from "../lib/provider-labels";
 import { modelOptions } from "../lib/providers";
 import {
-  describeCron,
+  describeScheduleTiming,
   formatDuration,
   formatEndDate,
   formatWhen,
+  isEndedStatus,
   nextRunText,
   scheduleBadge,
   scheduleName,
@@ -26,7 +27,7 @@ import { useBackHandler } from "../lib/back-stack";
 /** A longer prompt is folded, so that the run history stays within reach. */
 const FOLDED_PROMPT_CHARS = 240;
 
-export type ScheduleAction = "run" | "pause" | "resume";
+export type ScheduleAction = "run" | "pause" | "resume" | "cancel";
 
 export function Badge({ kind }: { kind: ScheduleBadge | "Succeeded" | "Failed" }) {
   return <span className={`sch-badge ${kind.toLowerCase()}`}>{kind}</span>;
@@ -165,7 +166,7 @@ export function ScheduleDetail(props: ScheduleDetailProps) {
   const { schedule, now, busy } = props;
   const [confirming, setConfirming] = useState(false);
   const running = schedule.runs.some((run) => run.status === "running");
-  const ended = schedule.status === "completed";
+  const ended = isEndedStatus(schedule.status);
   const name = scheduleName(schedule);
   const badge = scheduleBadge({ status: schedule.status, running });
   return (
@@ -175,12 +176,14 @@ export function ScheduleDetail(props: ScheduleDetailProps) {
         <Badge kind={badge} />
       </div>
       <p className="sch-muted">
-        {describeCron(schedule.cron)} ·{" "}
+        {describeScheduleTiming(schedule, now)} ·{" "}
         {schedule.status === "active"
           ? `next ${nextRunText(schedule, now)}`
           : schedule.status === "paused"
             ? "paused"
-            : "ended"}
+            : schedule.status === "canceled"
+              ? "canceled"
+              : "ended"}
       </p>
 
       <div className="sch-actions">
