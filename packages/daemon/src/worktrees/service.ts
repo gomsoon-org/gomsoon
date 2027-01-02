@@ -311,10 +311,12 @@ export class WorktreeService {
           // Before the workspace is listed, so that no member sees a copy that is not settled.
           await include();
         }
+        const sourceWorkspace = this.deps.workspaces.listWorkspaces().find((w) => w.cwd === source && !w.archivedAt);
         workspace = await this.deps.workspaces.addWorktreeWorkspace({
           id,
           name: made.branch,
           ...(request.branch.kind === "new" && !request.branch.name ? { pendingBranch: made.branch } : {}),
+          ...(sourceWorkspace?.sandboxMode ? { sandboxMode: sourceWorkspace.sandboxMode } : {}),
           cwd: made.path,
           worktree: setup ? { ...worktree, pendingSetup: setup } : worktree,
         });

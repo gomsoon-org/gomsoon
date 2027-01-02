@@ -79,6 +79,7 @@ export class ChatScheduleRunner implements ScheduleRunner {
       title: (schedule.name ?? firstLine).trim().slice(0, MAX_TITLE_CHARS) || undefined,
       model: schedule.model ?? undefined,
       mode: schedule.mode,
+      sandboxMode: schedule.sandboxMode ?? undefined,
     });
     return sessionId;
   }
@@ -89,6 +90,7 @@ export class ChatScheduleRunner implements ScheduleRunner {
       await this.options.chat.sendTurn(sessionId, {
         prompt: schedule.prompt,
         mode: schedule.mode,
+        sandboxMode: schedule.sandboxMode ?? undefined,
         model: schedule.model ?? undefined,
         reasoningEffort: schedule.reasoningEffort ?? undefined,
         clientRequestId: `schedule-${runId}`,

@@ -6,6 +6,7 @@ import {
   PermissionModeSchema,
   UpdateSessionGoalRequestSchema,
   accessModesFor,
+  resolveSandboxMode,
   ChatSessionProviderSchema,
   supportedMode,
   type ChatSessionProvider,
@@ -352,6 +353,15 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
           throw new AgentToolError(`${provider} is turned off in Gomsoon`);
         }
         refuseShared(chosenWorkspace(args, context).cwd);
+        const caller = chat?.peekSession?.(context.callerSessionId);
+        const callerWs = caller ? workspaces?.getWorkspace?.(caller.workspaceId) : undefined;
+        if (
+          caller
+          && resolveSandboxMode(caller.sandboxMode, callerWs?.sandboxMode) === "workspace-write"
+          && chosenWorkspace(args, context).id !== caller.workspaceId
+        ) {
+          throw new AgentToolError("Sandboxed agents can only start child agents in their own workspace.");
+        }
       },
       preview: (args, context) => ({
         summary: `Start a ${String(args["provider"])} agent in ${newAgentMode(args, context)} mode`,
@@ -360,6 +370,11 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       }),
       handler: async (args, context) => {
         const notify = args["notify"] !== false;
+        const caller = chat.peekSession(context.callerSessionId);
+        if (!caller) throw new AgentToolError("Caller session not found");
+        const callerWs = workspaces.getWorkspace(caller.workspaceId);
+        const callerSandbox = caller.sandboxMode
+          ?? (callerWs ? resolveSandboxMode(caller.sandboxMode, callerWs.sandboxMode) : "off");
         const state = await chat.createSession(
           {
             workspaceId: chosenWorkspace(args, context).id,
@@ -367,6 +382,7 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
             title: (args["title"] as string | undefined)?.trim().slice(0, 160) || undefined,
             model: (args["model"] as string | undefined)?.trim() || undefined,
             mode: newAgentMode(args, context),
+            ...(callerSandbox === "workspace-write" ? { sandboxMode: "workspace-write" } : {}),
           },
           { parentSessionId: context.callerSessionId },
         );
@@ -491,6 +507,16 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         const state = otherAgent(args["agentId"], context);
         if (chat.isArchived(state.sessionId)) throw new AgentToolError("That agent is archived");
         checkCeiling(state.mode, context);
+        const caller = chat?.peekSession?.(context.callerSessionId);
+        const callerWs = caller ? workspaces?.getWorkspace?.(caller.workspaceId) : undefined;
+        const callerSandbox = caller ? resolveSandboxMode(caller.sandboxMode, callerWs?.sandboxMode) : "off";
+        if (callerSandbox === "workspace-write") {
+          const targetWs = workspaces?.getWorkspace?.(state.workspaceId);
+          const targetSandbox = resolveSandboxMode(state.sandboxMode, targetWs?.sandboxMode);
+          if (targetSandbox !== "workspace-write") {
+            throw new AgentToolError("Sandboxed agents cannot message unsandboxed agents.");
+          }
+        }
         if (!String(args["prompt"]).trim()) throw new AgentToolError("'prompt' is empty");
       },
       preview: (args) => {
@@ -612,7 +638,16 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
             "You did not start this agent, so only the user can answer its requests",
           );
         }
-        if (!agent(args["agentId"]).pendingPermissions.some((p) => !p.confirmation && p.id === args["requestId"])) {
+        const target = agent(args["agentId"]);
+        const caller = chat?.peekSession?.(context.callerSessionId);
+        const callerWs = caller ? workspaces?.getWorkspace?.(caller.workspaceId) : undefined;
+        if (caller && resolveSandboxMode(caller.sandboxMode, callerWs?.sandboxMode) === "workspace-write") {
+          const targetWs = workspaces?.getWorkspace?.(target.workspaceId);
+          if (resolveSandboxMode(target.sandboxMode, targetWs?.sandboxMode) !== "workspace-write") {
+            throw new AgentToolError("Sandboxed agents cannot approve permissions for unsandboxed agents.");
+          }
+        }
+        if (!target.pendingPermissions.some((p) => !p.confirmation && p.id === args["requestId"])) {
           throw new AgentToolError("That request is no longer waiting for an answer");
         }
       },
@@ -684,7 +719,12 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         ),
         existingBranch: text("With worktree: check out this branch instead of creating one"),
       }),
-      check: (args) => {
+      check: (args, context) => {
+        const caller = chat?.peekSession?.(context.callerSessionId);
+        const callerWs = caller ? workspaces?.getWorkspace?.(caller.workspaceId) : undefined;
+        if (caller && resolveSandboxMode(caller.sandboxMode, callerWs?.sandboxMode) === "workspace-write") {
+          throw new AgentToolError("Sandboxed agents cannot create workspaces or git worktrees.");
+        }
         const path = args["path"];
         if (path !== undefined && !isAbsolute(String(path))) {
           throw new AgentToolError("'path' must be absolute");
@@ -857,6 +897,15 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
         const { id, cwd, worktree } = workspace(args["workspaceId"]);
         refuseShared(cwd);
         const caller = agent(context.callerSessionId);
+        const callerState = chat?.peekSession?.(context.callerSessionId);
+        const callerWs = callerState ? workspaces?.getWorkspace?.(callerState.workspaceId) : undefined;
+        if (
+          worktree
+          && callerState
+          && resolveSandboxMode(callerState.sandboxMode, callerWs?.sandboxMode) === "workspace-write"
+        ) {
+          throw new AgentToolError("Sandboxed agents cannot archive git worktrees.");
+        }
         // By folder too: the caller's workspace may have been taken off the list.
         const inside = worktree && (caller.cwd === cwd || caller.cwd?.startsWith(`${cwd}/`));
         if (inside || worktrees.affected(id).some((w) => w.id === caller.workspaceId)) {
@@ -964,7 +1013,14 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       name: "create_terminal",
       description: "Open a shell in a workspace. The user sees it too.",
       inputSchema: object({ workspaceId: text("Workspace to open it in. Defaults to yours") }),
-      check: (args, context) => refuseShared(chosenWorkspace(args, context).cwd),
+      check: (args, context) => {
+        refuseShared(chosenWorkspace(args, context).cwd);
+        const caller = chat?.peekSession?.(context.callerSessionId);
+        const callerWs = caller ? workspaces?.getWorkspace?.(caller.workspaceId) : undefined;
+        if (caller && resolveSandboxMode(caller.sandboxMode, callerWs?.sandboxMode) === "workspace-write") {
+          throw new AgentToolError("Sandboxed agents cannot open unsandboxed host terminals.");
+        }
+      },
       preview: (args, context) => ({
         summary: "Open a terminal",
         cwd: chosenWorkspace(args, context).cwd,
@@ -1014,6 +1070,11 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       ),
       check: (args, context) => {
         refuseShared(terminal(args["terminalId"], context).cwd);
+        const caller = chat?.peekSession?.(context.callerSessionId);
+        const callerWs = caller ? workspaces?.getWorkspace?.(caller.workspaceId) : undefined;
+        if (caller && resolveSandboxMode(caller.sandboxMode, callerWs?.sandboxMode) === "workspace-write") {
+          throw new AgentToolError("Sandboxed agents cannot send input to unsandboxed host terminals.");
+        }
         if (!args["text"] && !(args["keys"] as string[] | undefined)?.length) {
           throw new AgentToolError("Give 'text', 'keys', or both");
         }

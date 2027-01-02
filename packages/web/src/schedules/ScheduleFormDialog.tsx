@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "re
 import {
   MAX_SCHEDULE_PROMPT_CHARS,
   type ProviderCatalogSnapshot,
+  type SandboxMode,
   type Schedule,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
@@ -407,6 +408,30 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
               </small>
             </span>
           </label>
+
+          <div className="sch-two">
+            <label className="sch-field">
+              <span>OS write sandbox (macOS)</span>
+              <select
+                className="gm-input"
+                value={form.sandboxMode}
+                onChange={(e) => change({ sandboxMode: e.target.value as "" | SandboxMode })}
+              >
+                <option value="">
+                  Inherit workspace (
+                  {workspaces.find((w) => w.cwd === form.cwd)?.sandboxMode === "workspace-write"
+                    ? "Workspace-Write"
+                    : "Off"}
+                  )
+                </option>
+                <option value="off">Off</option>
+                <option value="workspace-write">Workspace-Write</option>
+              </select>
+              <small>
+                Restricts writes to the active worktree and temp dirs. Aborts if sandbox startup fails.
+              </small>
+            </label>
+          </div>
 
           {levels.length > 0 && (
             <div className="sch-two">

@@ -49,6 +49,15 @@ it("marks a forked chat by its name", () => {
   expect(host.querySelector("h1 .gm-fork-icon")).toBeNull();
 });
 
+it("shows the active sandbox badge in the chat header when sandboxActive is true", () => {
+  render();
+  expect(host.querySelector(".phone-sandbox-badge")).toBeNull();
+  render({ sandboxActive: true });
+  expect(host.querySelector(".phone-sandbox-badge")?.textContent).toContain("Sandbox");
+  render({ sandboxActive: true, view: "diff" });
+  expect(host.querySelector(".phone-sandbox-badge")).toBeNull();
+});
+
 it("names the model instead of showing the diff button while a follow-up is written", () => {
   render({ hiddenNames: "Opus Medium" });
   expect(detail()).toBe("Live, Opus Medium · demo · main");

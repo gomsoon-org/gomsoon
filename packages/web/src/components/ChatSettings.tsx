@@ -2,11 +2,13 @@ import { useUsage, UsagePercent } from "../usage/Usage";
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   isBuiltinProvider,
+  resolveSandboxMode,
   type ProviderId,
   type ChatSessionProvider,
   type ModelDescriptor,
   type PermissionMode,
   type ProviderCatalogSnapshot,
+  type SandboxMode,
   type UpdateChatSettingsRequest,
 } from "@gomsoon/protocol";
 import {
@@ -35,8 +37,13 @@ export interface ChatSettingsProps {
   /** Room for the notice that a switch puts above the composer, which the panel must not cover. */
   leavesRoom: boolean;
   modeDisabled: boolean;
+  /** Explicit per-chat OS write sandbox override; null/undefined inherits workspace default. */
+  sandboxMode?: SandboxMode | null;
+  /** Workspace default OS write sandbox mode (defaults to "off"). */
+  workspaceSandboxMode?: SandboxMode;
   onPick: (provider: ChatSessionProvider, change: UpdateChatSettingsRequest) => void;
   onPickMode: (mode: PermissionMode) => void;
+  onPickSandbox?: (mode: SandboxMode | null) => void;
 }
 
 /** The providers a chat can use now. A daemon that does not report its modes cannot move a chat. */
@@ -64,8 +71,11 @@ export function ChatSettings({
   choice,
   leavesRoom,
   modeDisabled,
+  sandboxMode,
+  workspaceSandboxMode,
   onPick,
   onPickMode,
+  onPickSandbox,
 }: ChatSettingsProps) {
   const [open, setOpen] = useState<"model" | "mode" | null>(null);
   const personalUsage = useUsage();
@@ -77,6 +87,11 @@ export function ChatSettings({
   const modes = modeChoices(provider, snapshot(provider), choice.mode, picked.model);
   const mode = usedMode(modes, choice.mode);
   const unrestricted = isUnrestricted(provider, mode);
+  const effectiveSandbox = !shared
+    ? resolveSandboxMode(sandboxMode, workspaceSandboxMode)
+    : "off";
+  const sandboxActive = effectiveSandbox === "workspace-write";
+  const inheritedLabel = workspaceSandboxMode === "workspace-write" ? "Workspace-Write" : "Off";
   const effort = picked.effort && effortLabel(picked.effort, picked.model);
 
   const speeds = !shared ? picked.model?.speeds : undefined;
@@ -119,14 +134,15 @@ export function ChatSettings({
       </button>
       <button
         type="button"
-        className={`ws-select-pill ws-pick ws-pick-mode${unrestricted ? " full" : ""}`}
+        className={`ws-select-pill ws-pick ws-pick-mode${unrestricted ? " full" : ""}${sandboxActive ? " sandbox-on" : ""}`}
         aria-haspopup="dialog"
-        aria-label={`Permissions: ${modeText(provider, mode).label}`}
+        aria-label={`Permissions: ${modeText(provider, mode).label}${sandboxActive ? ", OS write sandbox active" : ""}`}
         disabled={modeDisabled}
         onClick={() => setOpen("mode")}
       >
         {unrestricted ? <Warning /> : <Shield />}
         <span className="ws-pick-text">{modeText(provider, mode).label}</span>
+        {sandboxActive && <span className="ws-pick-sandbox">· Sandbox</span>}
         <span className="ws-pick-caret" aria-hidden="true">▾</span>
       </button>
 
@@ -260,6 +276,35 @@ export function ChatSettings({
             </button>
           ))}
         </div>
+        {!shared && onPickSandbox && (
+          <div className="ws-sandbox-section">
+            <h3>OS write sandbox (macOS)</h3>
+            <div className="ws-panel-segments ws-sandbox-segments" role="group" aria-label="OS write sandbox">
+              {(
+                [
+                  { value: null, label: `Inherit (${inheritedLabel})` },
+                  { value: "off", label: "Off" },
+                  { value: "workspace-write", label: "Workspace-Write" },
+                ] as const
+              ).map(({ value, label }) => {
+                const selected = (sandboxMode ?? null) === value;
+                return (
+                  <button
+                    key={value ?? "inherit"}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => onPickSandbox(value)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="ws-sandbox-hint">
+              Restricts disk writes to the active workspace, git metadata, and temp/cache dirs — not outbound internet access (including for Codex). Applies on next turn.
+            </p>
+          </div>
+        )}
       </Panel>
     </>
   );

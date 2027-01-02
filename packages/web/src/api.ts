@@ -33,6 +33,7 @@ import type {
   PluginSummary,
   PluginUpdateCheck,
   PairingOfferResponse,
+  SandboxMode,
   PermissionDecision,
   PermissionMode,
   UpdateChatSettingsRequest,
@@ -273,6 +274,16 @@ export async function createWorkspace(input: {
 }
 
 const workspacePath = (id: string) => `/api/workspaces/${encodeURIComponent(id)}`;
+
+export function updateWorkspaceSandbox(
+  workspaceId: string,
+  sandboxMode: SandboxMode,
+): Promise<{ workspace: WorkspaceRecord }> {
+  return requestJson<{ workspace: WorkspaceRecord }>(
+    `${workspacePath(workspaceId)}/sandbox`,
+    { method: "PATCH", body: JSON.stringify({ sandboxMode }) },
+  );
+}
 
 export function fetchWorktreeOptions(workspaceId: string): Promise<WorktreeOptions> {
   return requestJson<WorktreeOptions>(`${workspacePath(workspaceId)}/worktrees`);

@@ -1,3 +1,17 @@
+import {
+  SandboxModeSchema,
+  UpdateWorkspaceSandboxRequestSchema,
+  resolveSandboxMode,
+  type SandboxMode,
+  type UpdateWorkspaceSandboxRequest,
+} from "./sandbox.js";
+export {
+  SandboxModeSchema,
+  UpdateWorkspaceSandboxRequestSchema,
+  resolveSandboxMode,
+  type SandboxMode,
+  type UpdateWorkspaceSandboxRequest,
+};
 import { z } from "zod";
 import {
   AttachmentIdSchema,
@@ -462,6 +476,8 @@ export const WorkspaceRecordSchema = z.object({
   releaseAfter: z.object({ chatId: z.string(), at: z.number() }).optional(),
   /** The original app-generated branch, until the first message claims it. */
   pendingBranch: PlaceholderBranchSchema.optional(),
+  /** Opt-in OS write sandbox default inherited by chats and schedules in this workspace. */
+  sandboxMode: SandboxModeSchema.optional(),
   git: WorkspaceGitSchema.optional(),
 });
 export type WorkspaceRecord = z.infer<typeof WorkspaceRecordSchema>;
@@ -736,6 +752,8 @@ export const CreateChatSessionRequestSchema = z.object({
   reasoningEffort: z.string().trim().min(1).optional(),
   /** Left out starts in the mode the provider's CLI starts in. */
   mode: PermissionModeSchema.optional(),
+  /** Explicit per-chat OS write sandbox override; null/omitted inherits the workspace default. */
+  sandboxMode: SandboxModeSchema.nullable().optional(),
 });
 export type CreateChatSessionRequest = z.infer<typeof CreateChatSessionRequestSchema>;
 
@@ -797,6 +815,8 @@ const sendTurnFields = z.object({
    */
   seen: z.object({ provider: ChatSessionProviderSchema, mode: PermissionModeSchema }).optional(),
   mode: PermissionModeSchema.optional(),
+  /** Explicit per-chat OS write sandbox override; null inherits the workspace default. */
+  sandboxMode: SandboxModeSchema.nullable().optional(),
   /** Left out keeps the chat's model; null goes back to the CLI default. */
   model: z.string().trim().min(1).nullable().optional(),
   speed: SpeedId.nullable().optional(),
@@ -832,7 +852,7 @@ export type ContextUsage = z.infer<typeof ContextUsageSchema>;
 
 /** Changes a chat's settings without sending a message. The next turn uses them. */
 export const UpdateChatSettingsRequestSchema = sendTurnFields
-  .pick({ mode: true, model: true, reasoningEffort: true, speed: true })
+  .pick({ mode: true, model: true, reasoningEffort: true, speed: true, sandboxMode: true })
   .extend({
     contextChange: z.object({
       id: z.string().min(1),
@@ -1222,6 +1242,8 @@ export const ChatSessionStateSchema = z.object({
   cwd: z.string(),
   model: z.string().min(1).optional(),
   mode: PermissionModeSchema.default("auto"),
+  /** Explicit per-chat OS write sandbox override; null/omitted inherits workspace default. */
+  sandboxMode: SandboxModeSchema.nullable().optional(),
   speed: SpeedId.optional(),
   speedNotice: z.string().optional(),
   /** Effort of the latest turn, reused for turns that another agent starts. */

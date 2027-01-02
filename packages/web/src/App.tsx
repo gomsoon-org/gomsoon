@@ -102,6 +102,7 @@ import {
   sendChatTurn,
   sendFollowUpAction,
   updateChatSettings,
+  updateWorkspaceSandbox,
   subscribeRemoteHost,
   type DaemonWsClient,
   type RemoteConnectionPhase,
@@ -2157,6 +2158,18 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     onRestoreWorkspace: handleRestoreSession,
     onOpenWorkspaceAccountOrder:
       activeRemoteHost === null && !nativeMobile ? handleOpenWorkspaceAccountOrder : undefined,
+    onToggleWorkspaceSandbox: async (workspaceId: string, next: "off" | "workspace-write") => {
+      const host = hostGenerationRef.current;
+      try {
+        const { workspace: updated } = await updateWorkspaceSandbox(workspaceId, next);
+        if (host === hostGenerationRef.current) {
+          setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Failed to update workspace sandbox";
+        if (host === hostGenerationRef.current) setBanner({ kind: "error", text: message });
+      }
+    },
     onOpenActivity: () => {
       team.leaveRoom?.();
       setMobileOpen(false);
@@ -2202,6 +2215,9 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       onToggleWorkspaceAutoReview={
         activeRemoteHost === null && !nativeMobile ? handleToggleWorkspaceAutoReview : undefined
       }
+      sandboxWorkspaceIds={new Set(
+        workspaces.filter((ws) => ws.sandboxMode === "workspace-write").map((ws) => ws.id),
+      )}
       searchButton={searchButton}
       activityActive={activeView === "activity"}
       schedulesActive={activeView === "schedules"}

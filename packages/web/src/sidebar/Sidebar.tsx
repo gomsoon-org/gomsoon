@@ -102,6 +102,8 @@ export const Sidebar = memo(function Sidebar({
   customOrderScopes,
   autoReviewWorkspaces,
   onToggleWorkspaceAutoReview,
+  onToggleWorkspaceSandbox,
+  sandboxWorkspaceIds,
   onOpenActivity, activityActive,
   onOpenSchedules,
   searchButton,
@@ -145,6 +147,10 @@ export const Sidebar = memo(function Sidebar({
   /** Workspace paths (cwd) currently opted into host permission auto-review. */
   autoReviewWorkspaces?: ReadonlySet<string>;
   onToggleWorkspaceAutoReview?: (cwd: string) => void;
+  /** Toggles opt-in OS write sandbox default for a workspace. */
+  onToggleWorkspaceSandbox?: (workspaceId: string, next: "off" | "workspace-write") => void;
+  /** Workspace IDs currently defaulting to Workspace-Write OS sandboxing. */
+  sandboxWorkspaceIds?: ReadonlySet<string>;
   searchButton?: React.ReactNode;
   activityActive?: boolean;
   onOpenActivity?: () => void;
@@ -551,6 +557,20 @@ export const Sidebar = memo(function Sidebar({
     };
   };
 
+  const sandboxMenuItem = (workspaceIds: readonly string[]) => {
+    if (!onToggleWorkspaceSandbox || workspaceIds.length === 0) return false as const;
+    const enabled = workspaceIds.some((id) => sandboxWorkspaceIds?.has(id));
+    return {
+      label: enabled ? "Disable OS sandbox (Workspace-Write)" : "Enable OS sandbox (Workspace-Write)",
+      onSelect: () => {
+        for (const id of workspaceIds) {
+          onToggleWorkspaceSandbox(id, enabled ? "off" : "workspace-write");
+        }
+        onCloseMobile?.();
+      },
+    };
+  };
+
   const renderAccountOrderButton = (scopeKey: string, name: string) => {
     if (!onOpenWorkspaceAccountOrder) return null;
     const hasCustom = customOrderScopes?.has(scopeKey) ?? false;
@@ -750,6 +770,7 @@ export const Sidebar = memo(function Sidebar({
               team ? { label: "Team", onSelect: team.manage } : shareItem(home),
               accountOrderMenuItem(scopeKey, name),
               autoReviewMenuItem(groups[0]!.project.path),
+              !team && sandboxMenuItem(groups.map((g) => g.project.id)),
               Boolean(onNewWorktree) && {
                 label: "New worktree",
                 onSelect: () => {
@@ -1142,6 +1163,7 @@ export const Sidebar = memo(function Sidebar({
                             team ? { label: "Team", onSelect: team.manage } : shareItem(project.id),
                             accountOrderMenuItem(scopeKey, project.name),
                             autoReviewMenuItem(project.path),
+                            !team && sandboxMenuItem([project.id]),
                             {
                               label: "Move project up",
                               disabled: pIndex === 0,

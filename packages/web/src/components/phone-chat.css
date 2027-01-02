@@ -25,7 +25,30 @@
 }
 .phone-names { flex: 1; min-width: 0; padding: 0 4px; }
 .phone-names :is(h1, p) { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.phone-names h1 { color: var(--gm-ink); font-size: 14.5px; font-weight: 650; line-height: 19px; }
+.phone-names h1 {
+  color: var(--gm-ink);
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 19px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.phone-heading-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.phone-sandbox-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(96, 165, 250, 0.5);
+  background: rgba(96, 165, 250, 0.14);
+  color: #bfdbfe;
+}
 .phone-names p { color: var(--gm-muted); font-size: 11.5px; line-height: 15px; }
 .phone-dot {
   display: inline-block;

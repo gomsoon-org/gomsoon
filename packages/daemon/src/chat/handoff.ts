@@ -141,7 +141,13 @@ export function handoffs(chat: Port, catalog: () => Promise<ProviderCatalogSnaps
           if (!brief || source.cwd !== initial.cwd || source.workspaceId !== initial.workspaceId) return warn(id);
           const title = nextChatTitle(source.title);
           const mode = handoffMode(source, target.provider, supportsAutoMode);
-          const next = await chat.createSession({ workspaceId: source.workspaceId, mode, title, ...target });
+          const next = await chat.createSession({
+            workspaceId: source.workspaceId,
+            mode,
+            sandboxMode: source.sandboxMode,
+            title,
+            ...target,
+          });
           check(id, revision);
           if (next.cwd !== source.cwd || next.parentSessionId || next.provider !== target.provider) return warn(id);
           const receiver = next.sessionId;

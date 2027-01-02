@@ -360,4 +360,57 @@ describe("built-in tools", () => {
     expect(JSON.stringify(result)).toContain("Codex did not answer in time");
     expect(timeout).toBe(1234);
   });
+
+  it("blocks sandboxed agents from escaping via worktrees, host terminals, or unsandboxed agents", async () => {
+    const tools = registry({
+      workspaces: {
+        getWorkspace: (id: string) =>
+          id === "w-wt"
+            ? { id: "w-wt", name: "wt", cwd: "/work/wt", worktree: true, sandboxMode: "off" }
+            : { id: "w-sb", name: "sb", cwd: "/work/sb", worktree: false, sandboxMode: "workspace-write" },
+      },
+      chat: {
+        peekSession: (sessionId: string) =>
+          sessionId === "caller"
+            ? { sessionId: "caller", title: "caller", mode: "auto", status: "running", workspaceId: "w-sb" }
+            : { sessionId: "unsandboxed", title: "other", mode: "auto", status: "idle", workspaceId: "w-wt" },
+        listSessions: () => [
+          { sessionId: "caller", title: "caller", mode: "auto", status: "running", workspaceId: "w-sb", cwd: "/work/sb" },
+          { sessionId: "unsandboxed", title: "other", mode: "auto", status: "idle", workspaceId: "w-wt", cwd: "/work/wt" },
+        ],
+        isArchived: () => false,
+        isBusy: () => false,
+      },
+      terminals: {
+        get: () => ({ id: "t1", workspaceId: "w-sb", cwd: "/work/sb", status: "running" }),
+      },
+      worktrees: {
+        affected: () => [],
+      },
+    });
+
+    await expect(
+      tools.call("create_workspace", { path: "/work/sb", worktree: true }, context),
+    ).rejects.toThrow(/Sandboxed agents cannot create workspaces/);
+
+    await expect(
+      tools.call("create_workspace", { path: "/work/other" }, context),
+    ).rejects.toThrow(/Sandboxed agents cannot create workspaces/);
+
+    await expect(
+      tools.call("archive_workspace", { workspaceId: "w-wt" }, context),
+    ).rejects.toThrow(/Sandboxed agents cannot archive git worktrees/);
+
+    await expect(
+      tools.call("create_terminal", {}, context),
+    ).rejects.toThrow(/Sandboxed agents cannot open unsandboxed host terminals/);
+
+    await expect(
+      tools.call("send_terminal_keys", { terminalId: "t1", text: "ls\n" }, context),
+    ).rejects.toThrow(/Sandboxed agents cannot send input to unsandboxed host terminals/);
+
+    await expect(
+      tools.call("send_agent_message", { agentId: "unsandboxed", prompt: "run" }, context),
+    ).rejects.toThrow(/Sandboxed agents cannot message unsandboxed agents/);
+  });
 });

@@ -15,6 +15,7 @@ import {
   type NativeSessionProvider,
   type NativeSessionProviderError,
   type NativeSessionsListResponse,
+  type SandboxMode,
   type SessionTranscript,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
@@ -242,7 +243,7 @@ export class SessionImportService {
 
   /** Records a worktree just made, under the id written into its ownership note. */
   addWorktreeWorkspace(
-    input: Pick<WorkspaceRecord, "id" | "name" | "cwd" | "worktree" | "pendingBranch">,
+    input: Pick<WorkspaceRecord, "id" | "name" | "cwd" | "worktree" | "pendingBranch" | "sandboxMode">,
   ): Promise<WorkspaceRecord> {
     return this.enqueueMutation(async () => {
       const nowIso = new Date().toISOString();
@@ -331,7 +332,7 @@ export class SessionImportService {
 
   private async updateWorkspace(
     workspaceId: string,
-    patch: Partial<Pick<WorkspaceRecord, "name" | "archivedAt" | "archiveGroup" | "worktree" | "pendingBranch" | "restoreBranch" | "releaseAfter">>,
+    patch: Partial<Pick<WorkspaceRecord, "name" | "archivedAt" | "archiveGroup" | "worktree" | "pendingBranch" | "restoreBranch" | "releaseAfter" | "sandboxMode">>,
   ): Promise<WorkspaceRecord | null> {
     const idx = this.workspaces.findIndex((w) => w.id === workspaceId);
     if (idx === -1) return null;
@@ -350,6 +351,16 @@ export class SessionImportService {
         if (!current || current.archivedAt || current.name !== expectedName) return null;
       }
       return this.updateWorkspace(workspaceId, { name });
+    });
+  }
+
+  setWorkspaceSandboxMode(workspaceId: string, sandboxMode: SandboxMode): Promise<WorkspaceRecord | null> {
+    return this.enqueueMutation(async () => {
+      const current = this.getWorkspace(workspaceId);
+      if (!current || current.archivedAt) return null;
+      return this.updateWorkspace(workspaceId, {
+        sandboxMode: sandboxMode === "off" ? undefined : sandboxMode,
+      });
     });
   }
 
