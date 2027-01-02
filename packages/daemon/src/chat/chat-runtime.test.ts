@@ -1598,4 +1598,106 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(session.pendingPermissions).toEqual([]);
     expect(session.messages.at(-1)?.text).toContain("accepts=1");
   }, 25000);
+
+  it.skipIf(process.platform !== "darwin")(
+    "relays Antigravity confirmation over the turn socket under workspace-write sandbox while blocking sibling sockets",
+    async () => {
+      const net = await import("node:net");
+      const dir = await makeTempDir("gomsoon-chat-agy-sandbox-confirm-");
+      const homeDir = join(dir, "home");
+      const wsDir = join(dir, "ws");
+      await mkdir(wsDir, { recursive: true });
+      const siblingSock = join(dir, "sibling.sock");
+      const siblingServer = net.createServer((s) => s.end("NO"));
+      await new Promise<void>((resolve) => siblingServer.listen(siblingSock, resolve));
+
+      const fakeAgy = await writeFakeCli(
+        dir,
+        "fake-agy-sandbox-confirm.mjs",
+        `
+import net from "node:net";
+import readline from "node:readline";
+const out = (m) => console.log(JSON.stringify({ jsonrpc: "2.0", ...m }));
+const ask = () => new Promise((resolve) => {
+  const s = net.connect(process.env.GOMSOON_CONFIRM_SOCKET);
+  let buf = "";
+  s.once("connect", () => s.write(JSON.stringify({
+    sessionId: process.env.GOMSOON_SESSION_ID,
+    token: process.env.GOMSOON_CONFIRM_TOKEN,
+    toolName: "MCP google_helper",
+    message: "Sandboxed Google confirmation",
+    question: "Allow sandboxed write once?",
+  }) + "\\n"));
+  s.on("data", (c) => { buf += c; });
+  s.once("error", (err) => resolve(JSON.stringify({ error: err.code || err.message })));
+  s.once("close", () => resolve(buf.trim() || "closed"));
+});
+const probeSibling = () => new Promise((resolve) => {
+  const s = net.connect(${JSON.stringify(siblingSock)});
+  s.once("connect", () => { s.destroy(); resolve(false); });
+  s.once("error", (err) => resolve(err.code === "EPERM" || err.code === "EACCES"));
+});
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return out({ id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === "session/new") return out({ id: msg.id, result: { sessionId: "agy-sb-1" } });
+  if (msg.method === "session/prompt") {
+    const [confirmRaw, siblingBlocked] = await Promise.all([ask(), probeSibling()]);
+    out({
+      method: "session/update",
+      params: {
+        sessionId: "agy-sb-1",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: JSON.stringify({ confirm: JSON.parse(confirmRaw), siblingBlocked }) },
+        },
+      },
+    });
+    return out({ id: msg.id, result: {} });
+  }
+});
+`,
+      );
+
+      try {
+        const runtime = await ChatRuntimeManager.create({
+          homeDir,
+          getConfig: () =>
+            DaemonConfigSchema.parse({
+              providers: { antigravity: { command: fakeAgy } },
+            }),
+          resolveWorkspace: (id) =>
+            id === "ws-sb"
+              ? { id: "ws-sb", name: "sb-repo", cwd: wsDir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+              : null,
+        });
+        runtimes.push(runtime);
+
+        const { sessionId } = await runtime.createSession({
+          workspaceId: "ws-sb",
+          provider: "antigravity",
+          sandboxMode: "workspace-write",
+        });
+        await runtime.sendTurn(sessionId, { prompt: "confirm in sandbox" });
+        await vi.waitFor(() => {
+          expect(runtime.peekSession(sessionId)?.pendingPermissions.length).toBe(1);
+        }, { timeout: 5000 });
+        const perm = runtime.peekSession(sessionId)!.pendingPermissions[0]!;
+        expect(perm.confirmation?.message).toBe("Sandboxed Google confirmation");
+        await runtime.respondPermission(sessionId, perm.id, "allow_once", true);
+        await runtime.waitForIdle(sessionId);
+
+        const session = runtime.peekSession(sessionId)!;
+        expect(session.pendingPermissions).toEqual([]);
+        expect(JSON.parse(session.messages.at(-1)!.text)).toEqual({
+          confirm: { answer: "allow" },
+          siblingBlocked: true,
+        });
+      } finally {
+        siblingServer.close();
+      }
+    },
+    15000,
+  );
 });
