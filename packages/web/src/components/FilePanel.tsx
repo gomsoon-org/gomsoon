@@ -13,10 +13,11 @@ function tabName(tab: OpenTab) {
 
 interface FileTabsProps {
   files: readonly OpenTab[];
-  /** The tools this chat has: "diff", "terminal", "side", "subagents". */
+  /** The tools this chat has: "diff", "pr", "terminal", "side", "subagents". */
   tools: readonly string[];
   view: string;
   diffCount: number;
+  prNumber?: number | null;
   subagentCount?: number;
   /** Only for a page, which can be searched. */
   find: PageFind | null;
@@ -26,7 +27,7 @@ interface FileTabsProps {
 }
 
 /** The tabs of the side panel while files are open. */
-export function FileTabs({ files, tools, view, diffCount, subagentCount, find, onView, onClose, onClosePanel }: FileTabsProps) {
+export function FileTabs({ files, tools, view, diffCount, prNumber, subagentCount, find, onView, onClose, onClosePanel }: FileTabsProps) {
   const tab = (key: string, label: string, title?: string) => (
     <button type="button" className="ws-btn" aria-pressed={view === key} title={title}
       ref={view === key ? node => { node?.scrollIntoView({ block: "nearest", inline: "nearest" }); } : undefined}
@@ -39,6 +40,7 @@ export function FileTabs({ files, tools, view, diffCount, subagentCount, find, o
         {tools.includes("subagents") && <span>{tab("subagents", `Subagents (${subagentCount ?? 0})`)}</span>}
         {tools.includes("side") && <span>{tab("side", "Side chat")}</span>}
         {tools.includes("diff") && <span>{tab("diff", `Diff (${diffCount})`)}</span>}
+        {tools.includes("pr") && <span>{tab("pr", prNumber ? `PR #${prNumber}` : "PR")}</span>}
         {tools.includes("terminal") && <span>{tab("terminal", "Terminal")}</span>}
         {files.map(file => {
           const key = fileKey(file);

@@ -56,6 +56,7 @@ import type {
   UpdateScheduleRequest,
   CreateWorktreeRequest,
   WorkspaceDiffResponse,
+  WorkspacePullRequestResponse,
   WorkspaceRecord,
   TeardownDecision,
   WorkspaceRemoval,
@@ -324,6 +325,14 @@ export function fetchWorkspaceDiff(
 ): Promise<WorkspaceDiffResponse> {
   return requestJson<WorkspaceDiffResponse>(
     `/api/workspaces/${encodeURIComponent(workspaceId)}/diff?scope=${encodeURIComponent(scope)}`,
+  );
+}
+
+export function fetchWorkspacePullRequest(
+  workspaceId: string,
+): Promise<WorkspacePullRequestResponse> {
+  return requestJson<WorkspacePullRequestResponse>(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/pr`,
   );
 }
 

@@ -161,6 +161,7 @@ import {
   type UpdateProviderAccountPatch,
   type UpdateProviderAccountPolicyPatch,
   type WorkspaceDiffResponse,
+  type WorkspacePullRequestResponse,
   type WorkspaceRecord,
   type WorkspaceSummary,
 } from "@gomsoon/protocol";
@@ -197,6 +198,7 @@ import {
   PermissionNotFoundError,
 } from "./chat/chat-runtime.js";
 import { computeWorkspaceGitDiff, GitDiffError } from "./git/diff-service.js";
+import { fetchWorkspacePullRequest } from "./git/pr-service.js";
 import {
   ProviderRegistry,
   type BuildProviderLaunchOptions,
@@ -252,6 +254,7 @@ import {
 export * from "./accounts/index.js";
 export * from "./chat/chat-runtime.js";
 export * from "./git/diff-service.js";
+export * from "./git/pr-service.js";
 export * from "./providers/index.js";
 export * from "./relay/index.js";
 export * from "./sessions/index.js";
@@ -418,6 +421,7 @@ export interface RunningDaemon {
   revokePairedDevice(deviceId: string): Promise<boolean>;
   listChatSessions(): ChatSessionState[];
   getWorkspaceDiff(workspaceId: string, scope?: "uncommitted" | "branch"): Promise<WorkspaceDiffResponse | null>;
+  getWorkspacePullRequest(workspaceId: string): Promise<WorkspacePullRequestResponse | null>;
   listTerminals(workspaceId?: string): TerminalSessionSummary[];
   /** What sharing a project would take in. Records nothing. */
   previewShare(project: string): Promise<SharePreview>;
@@ -1282,6 +1286,20 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         }
         throw err;
       }
+    }
+
+    const wsPrMatch = /^\/api\/workspaces\/([^/]+)\/pr$/.exec(pathname);
+    if (method === "GET" && wsPrMatch) {
+      const workspaceId = safeDecodePathParam(wsPrMatch[1]!);
+      const workspace = sessionImportService.getWorkspace(workspaceId);
+      if (!workspace) {
+        return { status: 404, body: { error: "workspace_not_found" } };
+      }
+      const pr = await fetchWorkspacePullRequest({
+        workspaceId: workspace.id,
+        cwd: workspace.cwd,
+      });
+      return { status: 200, body: pr };
     }
 
     const wsDiffMatch = /^\/api\/workspaces\/([^/]+)\/diff$/.exec(pathname);
@@ -4377,6 +4395,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       const ws = sessionImportService.getWorkspace(workspaceId);
       if (!ws) return null;
       return computeWorkspaceGitDiff({ workspaceId: ws.id, cwd: ws.cwd, scope });
+    },
+    getWorkspacePullRequest: async (workspaceId) => {
+      const ws = sessionImportService.getWorkspace(workspaceId);
+      if (!ws) return null;
+      return fetchWorkspacePullRequest({ workspaceId: ws.id, cwd: ws.cwd });
     },
     listTerminals: (workspaceId) => ptyManager.list(workspaceId),
     previewShare: (project) => sharing.preview(project),

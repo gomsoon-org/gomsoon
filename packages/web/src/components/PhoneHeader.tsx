@@ -4,7 +4,7 @@ import { ArrowLeftIcon, SearchIcon } from "../settings/icons";
 import { ForkIcon, MenuIcon, MoreIcon } from "../sidebar/SidebarIcons";
 import "./phone-chat.css";
 
-export type PhoneView = "chat" | "diff" | "terminal";
+export type PhoneView = "chat" | "diff" | "terminal" | "pr";
 
 /** What the app itself offers from the one header row of a phone. */
 export interface PhoneNav {
@@ -27,6 +27,9 @@ export interface PhoneHeaderProps {
   onView: (view: PhoneView) => void;
   /** Null when the chat has no folder to compare. */
   diffCount: number | null;
+  showPr?: boolean;
+  prNumber?: number | null;
+  prFailingCount?: number;
   canUseTerminal: boolean;
   pendingCount: number;
   account: ReactNode;
@@ -39,7 +42,7 @@ export interface PhoneHeaderProps {
 }
 
 export function PhoneHeader({
-  nav, title, forked, place,hiddenNames, view, onView, diffCount, canUseTerminal, pendingCount, account, menuAlert, subagentCount = 0, subagentAlert = null, onOpenSubagents, children,
+  nav, title, forked, place,hiddenNames, view, onView, diffCount, showPr = false, prNumber = null, prFailingCount = 0, canUseTerminal, pendingCount, account, menuAlert, subagentCount = 0, subagentAlert = null, onOpenSubagents, children,
 }: PhoneHeaderProps) {
   const menu = useRef<HTMLDivElement>(null);
   const menuId = `phone-menu-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
@@ -52,7 +55,13 @@ export function PhoneHeader({
   };
   const files = `${diffCount} ${diffCount === 1 ? "file" : "files"}`;
   const inChat = view === "chat";
-  const heading = inChat ? title : view === "diff" ? `Diff (${diffCount ?? 0})` : "Terminal";
+  const heading = inChat
+    ? title
+    : view === "diff"
+      ? `Diff (${diffCount ?? 0})`
+      : view === "pr"
+        ? prNumber ? `PR #${prNumber}` : "Pull Request"
+        : "Terminal";
   const waiting = !inChat && pendingCount > 0;
   const about = inChat ? [hiddenNames, place] : [title];
   const detail = (!nav.connected && nav.connectionLabel ? [nav.connectionLabel, ...about]
@@ -95,6 +104,19 @@ export function PhoneHeader({
             <SubagentsIcon /><span>Subagents</span><small>{subagentCount}</small>
           </button>
         )}
+        {showPr && (
+          <button type="button" aria-current={view === "pr" || undefined} onClick={run(() => onView("pr"))}>
+            <PrIcon />
+            <span>Pull Request</span>
+            <small>
+              {prNumber
+                ? prFailingCount > 0
+                  ? `#${prNumber} · ${prFailingCount} failed`
+                  : `#${prNumber}`
+                : "No PR"}
+            </small>
+          </button>
+        )}
         {diffCount !== null && <>
           <button type="button" aria-current={view === "diff" || undefined} onClick={run(() => onView("diff"))}>
             <DiffIcon /><span>Diff</span><small>{files}</small>
@@ -119,4 +141,5 @@ const stroke = {
 const DiffIcon = () => <svg {...stroke}><path d="M8 3v6M5 6h6M5 12.5h6" /></svg>;
 const AccountIcon = () => <svg {...stroke}><circle cx="8" cy="5.3" r="2.8" /><path d="M2.8 13.5c.6-2.6 2.6-4 5.2-4s4.6 1.4 5.2 4" /></svg>;
 const TerminalIcon = () => <svg {...stroke}><path d="M2.5 4.5 6 8l-3.5 3.5M8 11.5h5.5" /></svg>;
+const PrIcon = () => <svg {...stroke}><circle cx="4.5" cy="4" r="1.7" /><circle cx="4.5" cy="12" r="1.7" /><circle cx="11.5" cy="12" r="1.7" /><path d="M4.5 5.7v4.6M11.5 10.3V6.5a2 2 0 0 0-2-2H7.5" /></svg>;
 const SubagentsIcon = () => <svg {...stroke}><circle cx="5.5" cy="5.5" r="2.2" /><circle cx="11.5" cy="10.5" r="2.2" /><path d="M7.3 6.8 9.7 9.2" /></svg>;

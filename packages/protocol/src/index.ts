@@ -12,6 +12,7 @@ export * from "./inline.js";
 export * from "./team.js";
 export * from "./updates.js";
 export * from "./worktrees.js";
+export * from "./pr.js";
 
 /** Providers with managed accounts. */
 export const ProviderIdSchema = z.enum(["claude", "codex", "antigravity", "gemini"]);

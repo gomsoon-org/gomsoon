@@ -635,13 +635,30 @@ export function DraftReplies({
       {replies.map(({ id, quote, text, anchor, source }, index) => {
         const canJump = Boolean(anchor && (!resolvedIds || resolvedIds.has(id)));
         const isSide = source === "side";
+        const isPr = source === "pr";
+        const optionalNote = isSide || isPr;
+        const badgeLabel = isPr ? "PR review" : isSide ? "Side answer" : null;
         return (
           <li key={id} data-reply-id={id} className={focusedId === id ? "passage-draft-flash" : undefined}>
             <button
               type="button"
               className="passage-num"
-              aria-label={isSide ? `Quoted side answer ${index + 1}` : `Jump to passage ${index + 1}`}
-              title={isSide ? "Quoted from side chat" : canJump ? `Jump to passage ${index + 1}` : "Passage not currently visible"}
+              aria-label={
+                isPr
+                  ? `Quoted PR item ${index + 1}`
+                  : isSide
+                    ? `Quoted side answer ${index + 1}`
+                    : `Jump to passage ${index + 1}`
+              }
+              title={
+                isPr
+                  ? "Quoted from PR review"
+                  : isSide
+                    ? "Quoted from side chat"
+                    : canJump
+                      ? `Jump to passage ${index + 1}`
+                      : "Passage not currently visible"
+              }
               disabled={!canJump}
               onClick={() => onJump?.(id)}
             >
@@ -649,16 +666,16 @@ export function DraftReplies({
             </button>
             {editing === id ? (
               <div className="passage-fields">
-                {isSide && <span className="passage-side-badge">Side answer</span>}
+                {badgeLabel && <span className="passage-side-badge">{badgeLabel}</span>}
                 <blockquote>{quote}</blockquote>
-                <textarea ref={focusAtEnd} aria-label={isSide ? "Optional note" : "Reply"} placeholder={isSide ? "Optional note…" : undefined} rows={2} value={text} readOnly={disabled}
+                <textarea ref={focusAtEnd} aria-label={optionalNote ? "Optional note" : "Reply"} placeholder={optionalNote ? "Optional note…" : undefined} rows={2} value={text} readOnly={disabled}
                   onChange={(event) => onChange(id, { text: event.target.value })} />
               </div>
             ) : (
               <div>
-                {isSide && <span className="passage-side-badge">Side answer</span>}
+                {badgeLabel && <span className="passage-side-badge">{badgeLabel}</span>}
                 <blockquote>{quote}</blockquote>
-                {text ? <p>{text}</p> : isSide ? <p className="passage-side-hint">Ready to send (optional note)</p> : null}
+                {text ? <p>{text}</p> : optionalNote ? <p className="passage-side-hint">Ready to send (optional note)</p> : null}
               </div>
             )}
             {isIncomplete({ id, quote, text, source }) && (

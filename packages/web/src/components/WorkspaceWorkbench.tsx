@@ -13,6 +13,7 @@ import {
   type ProviderId,
   type TerminalSessionSummary,
   type WorkspaceDiffResponse,
+  type WorkspacePullRequestResponse,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import {
@@ -20,6 +21,7 @@ import {
   decideWorkspaceSetup,
   deleteTerminal,
   fetchWorkspaceDiff,
+  fetchWorkspacePullRequest,
   fetchWorktreeOptions,
   retryQuotaWait,
   updateSessionGoal,
@@ -44,6 +46,7 @@ import { SessionGoalBar } from "./SessionGoalBar";
 import { SubagentOpenContext, SubagentsPane } from "./SubagentsPane";
 import { ChatTimeline, type ChatTimelineProps } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
+import { PrReviewPanel } from "./PrReviewPanel";
 import { FilePanes, FileTabs } from "./FilePanel";
 import { FilePanelContext, WebPanelContext } from "./ReplyFiles";
 import { isWebAddress, webTabs } from "../lib/web-links";
@@ -162,7 +165,7 @@ export function WorkspaceWorkbench({
   onRespondSubagentPermission,
 }: WorkspaceWorkbenchProps) {
   const { layout, change } = useChatPanels(hostKey, session.sessionId);
-  const { diff: diffOpen, terminal: termOpen, side: sideOpen, subagents: subagentsOpen, plan: planOpen, selected: selectedTerminalId } = layout;
+  const { diff: diffOpen, pr: prOpen, terminal: termOpen, side: sideOpen, subagents: subagentsOpen, plan: planOpen, selected: selectedTerminalId } = layout;
   const [phoneSideOpen, setPhoneSideOpen] = useState(false);
   const [phoneSubagentOpen, setPhoneSubagentOpen] = useState(false);
   const [phonePlanOpen, setPhonePlanOpen] = useState(false);
@@ -332,6 +335,7 @@ export function WorkspaceWorkbench({
   // Interactive terminals attach to a persisted daemon chat sessionId.
   const canUseTerminal = !privateFolder && !session.archivedAt && !isDraft;
   const hasGoal = Boolean(session.sessionGoal);
+  const canShowPr = !privateFolder && Boolean(workspace.git);
   const hasSideChat = Boolean(sideSession?.sideChat);
   const hasSubagents = subagents.length > 0;
   const subagentAlert: "needs_input" | "failed" | null = subagents.some(
@@ -345,6 +349,7 @@ export function WorkspaceWorkbench({
     ...(hasGoal ? ["plan"] : []),
     ...(hasSubagents ? ["subagents"] : []),
     ...(hasSideChat ? ["side"] : []),
+    ...(canShowPr ? ["pr"] : []),
     ...(privateFolder ? [] : ["diff"]),
     ...(canUseTerminal ? ["terminal"] : []),
   ];
@@ -353,10 +358,11 @@ export function WorkspaceWorkbench({
   const showPlanDesktop = hasGoal && (view ? view === "plan" : planOpen);
   const showSubagentsDesktop = hasSubagents && (view ? view === "subagents" : subagentsOpen);
   const showSideDesktop = hasSideChat && (view ? view === "side" : sideOpen);
+  const showPrDesktop = canShowPr && (view ? view === "pr" : prOpen);
   const showDiffDesktop = view ? view === "diff" : !privateFolder && diffOpen;
   const showTermDesktop = view ? view === "terminal" : canUseTerminal && termOpen;
   const showFile = view !== null && !tools.includes(view);
-  const toggleTool = (tool: "diff" | "terminal" | "side" | "subagents" | "plan", shown: boolean) => {
+  const toggleTool = (tool: "diff" | "pr" | "terminal" | "side" | "subagents" | "plan", shown: boolean) => {
     if (tool === "plan") {
       if (shown) closePlanPane();
       else openPlanPane();
@@ -372,11 +378,23 @@ export function WorkspaceWorkbench({
       else openSubagentPane();
       return;
     }
-    change(view ? { view: shown ? null : tool } : { [tool]: !shown });
+    if (view) {
+      change({ view: shown ? null : tool });
+      return;
+    }
+    if (tool === "pr") {
+      change(shown ? { pr: false } : { pr: true, diff: false, side: false, subagents: false, plan: false });
+      return;
+    }
+    if (tool === "diff") {
+      change(shown ? { diff: false } : { diff: true, pr: false });
+      return;
+    }
+    change({ [tool]: !shown });
   };
   const closePanel = () => {
     const hadSide = showSideDesktop || showSubagentsDesktop || showPlanDesktop;
-    change({ diff: false, terminal: false, side: false, subagents: false, plan: false, files: [], view: null });
+    change({ diff: false, pr: false, terminal: false, side: false, subagents: false, plan: false, files: [], view: null });
     if (hadSide) restoreMainScroll();
   };
   const toolsRef = useRef<HTMLDivElement>(null);
@@ -408,7 +426,10 @@ export function WorkspaceWorkbench({
   // Files kept from before are read once the paired Mac can answer.
   const [filesReady, setFilesReady] = useState(connectionReady);
   if (connectionReady && !filesReady) setFilesReady(true);
-  const mobileTab = privateFolder || (!canUseTerminal && tab === "terminal") ? "chat" : tab;
+  const mobileTab =
+    privateFolder || (!canUseTerminal && tab === "terminal") || (!canShowPr && tab === "pr")
+      ? "chat"
+      : tab;
   // On a wide screen the tabs are not shown, so there is nothing to go back from.
   useBackHandler(isMobileViewport && mobileTab !== "chat", () => setTab("chat"));
 
@@ -417,6 +438,10 @@ export function WorkspaceWorkbench({
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
   const diffSeqRef = useRef(0);
+
+  const [prData, setPrData] = useState<WorkspacePullRequestResponse | null>(null);
+  const [prLoading, setPrLoading] = useState(false);
+  const prSeqRef = useRef(0);
 
   const [termCreating, setTermCreating] = useState(false);
   const [termError, setTermError] = useState<string | null>(null);
@@ -436,9 +461,10 @@ export function WorkspaceWorkbench({
   const showPlan = !isMobileViewport && showPlanDesktop;
   const showSubagents = !isMobileViewport && showSubagentsDesktop;
   const showSide = !isMobileViewport && showSideDesktop;
+  const showPr = isMobileViewport ? mobileTab === "pr" : showPrDesktop;
   const showDiff = isMobileViewport ? mobileTab === "diff" : showDiffDesktop;
   const showTerminal = isMobileViewport ? mobileTab === "terminal" : showTermDesktop;
-  const toolsOpen = showPlan || showSubagents || showSide || showDiff || showTerminal || showFile;
+  const toolsOpen = showPlan || showSubagents || showSide || showPr || showDiff || showTerminal || showFile;
 
   // Clear previous diff immediately on workspace or scope change so stale data never flashes.
   useEffect(() => {
@@ -468,9 +494,65 @@ export function WorkspaceWorkbench({
     }
   }, [workspace.id, diffScope]);
 
+  // Clear previous PR state immediately on workspace change so stale data never flashes.
+  useEffect(() => {
+    setPrData(null);
+  }, [workspace.id]);
+
+  const refreshPr = useCallback(async () => {
+    const seq = ++prSeqRef.current;
+    const reqWorkspaceId = workspace.id;
+    setPrLoading(true);
+    try {
+      const next = await fetchWorkspacePullRequest(reqWorkspaceId);
+      if (seq !== prSeqRef.current) return;
+      if (next.workspaceId !== reqWorkspaceId) return;
+      setPrData(next);
+    } catch {
+      if (seq !== prSeqRef.current) return;
+      setPrData({
+        workspaceId: reqWorkspaceId,
+        branch: workspace.git?.branch ?? null,
+        status: "unavailable",
+        fetchedAt: new Date().toISOString(),
+        pr: null,
+      });
+    } finally {
+      if (seq === prSeqRef.current) {
+        setPrLoading(false);
+      }
+    }
+  }, [workspace.id, workspace.git?.branch]);
+
+  const lastMessageId = session.messages.at(-1)?.id;
+  const readPrRef = useRef<typeof refreshPr | null>(null);
+  useEffect(() => {
+    if (!connectionReady || !canShowPr) return;
+    if (session.status !== "idle" && readPrRef.current === refreshPr) return;
+    const timer = window.setTimeout(() => {
+      readPrRef.current = refreshPr;
+      void refreshPr();
+    });
+    return () => window.clearTimeout(timer);
+  }, [connectionReady, canShowPr, session.status, lastMessageId, refreshPr]);
+
+  const handleQuotePrItem = useCallback(
+    (quote: string) => {
+      onDraftChange(addReply(draft, {
+        id: newRequestId(),
+        quote,
+        text: "",
+        source: "pr",
+      }));
+      if (isMobileViewport) {
+        setTab("chat");
+      }
+    },
+    [draft, onDraftChange, isMobileViewport],
+  );
+
   // Reads the diff when its workspace or scope changes, and whenever a live turn finishes.
   const readDiffRef = useRef<typeof refreshDiff | null>(null);
-  const lastMessageId = session.messages.at(-1)?.id;
   useEffect(() => {
     if (!connectionReady || privateFolder) return;
     if (session.status !== "idle" && readDiffRef.current === refreshDiff) return;
@@ -563,6 +645,9 @@ export function WorkspaceWorkbench({
 
   const pendingCount = session.pendingPermissions.length;
   const diffCount = diff?.files.length ?? 0;
+  const activePr = prData?.status === "open" ? prData.pr : null;
+  const prNumber = activePr?.number ?? null;
+  const prFailingCount = activePr ? activePr.checks.filter((c) => c.state === "fail").length : 0;
   const phone = isMobileViewport ? phoneNav : undefined;
   const branch = session.newWorktreeOnSend ? null : diff?.branch ?? workspace.git?.branch;
   const place = [workspace.git?.repository ?? workspace.name, branch].filter(Boolean).join(" · ");
@@ -587,6 +672,9 @@ export function WorkspaceWorkbench({
         view={mobileTab}
         onView={setTab}
         diffCount={privateFolder ? null : diffCount}
+        showPr={canShowPr}
+        prNumber={prNumber}
+        prFailingCount={prFailingCount}
         canUseTerminal={canUseTerminal}
         pendingCount={pendingCount}
         account={account}
@@ -671,6 +759,17 @@ export function WorkspaceWorkbench({
           )}
           {!privateFolder && (
             <>
+              {canShowPr && (
+                <button
+                  type="button"
+                  className={`ws-btn va-desktop-only${showPrDesktop ? " active" : ""}`}
+                  aria-pressed={showPrDesktop}
+                  onClick={() => toggleTool("pr", showPrDesktop)}
+                >
+                  {prFailingCount > 0 && <span className="pr-header-dot" aria-hidden="true" />}
+                  {prNumber ? `PR #${prNumber}` : "PR"}
+                </button>
+              )}
               <button
                 type="button"
                 className={`ws-btn va-desktop-only${showDiffDesktop ? " active" : ""}`}
@@ -820,10 +919,11 @@ export function WorkspaceWorkbench({
               collapse={closePanel} />
           )}
           {toolsOpen && (
-            <div ref={toolsRef} className={`va-tools${view ? " tabbed" : showDiff && showTerminal ? " split" : ""}`}
+            <div ref={toolsRef} className={`va-tools${view ? " tabbed" : (showDiff || showPr) && showTerminal ? " split" : ""}`}
               style={{ "--diff-height": layout.split + "%" } as React.CSSProperties}>
               {view && (
                 <FileTabs files={layout.files} tools={tools} view={view} diffCount={diffCount}
+                  prNumber={prNumber}
                   subagentCount={subagents.length}
                   find={isPage ? find : null} onView={next => change({ view: next })}
                   onClose={closePanelFile} onClosePanel={closePanel} />
@@ -882,6 +982,18 @@ export function WorkspaceWorkbench({
                   onClose={closeSidePane}
                 />
               )}
+              {showPr && (
+                <aside className="va-diff-col" aria-label="Pull request review">
+                  <PrReviewPanel
+                    data={prData}
+                    branchFallback={branch}
+                    loading={prLoading}
+                    mobile={isMobileViewport}
+                    onRefresh={() => void refreshPr()}
+                    onQuote={handleQuotePrItem}
+                  />
+                </aside>
+              )}
               {showDiff && (
                 <aside
                   className="va-diff-col"
@@ -899,7 +1011,7 @@ export function WorkspaceWorkbench({
                 </aside>
               )}
 
-              {showDiff && showTerminal && (
+              {(showDiff || showPr) && showTerminal && (
                 <Divider value={layout.split} resize={split => change({ split })} />
               )}
               {showTerminal && (
