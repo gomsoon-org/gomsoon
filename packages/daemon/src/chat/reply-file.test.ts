@@ -124,7 +124,7 @@ it("converts linked office files to cached HTML and propagates structured errors
     await writeFile(docxPath, docx);
     await writeFile(txtPath, "hello");
     const messages = [{ id: "m", role: "assistant", text: `[brief](<${docxPath}>) [plain](<${txtPath}>)` }];
-    const hasRealSandbox = process.platform === "darwin" || existsSync("/usr/bin/bwrap");
+    const hasRealSandbox = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
     const officeCache = new OfficePreviewCache({
       cacheDir,
       ...(hasRealSandbox ? {} : { converter: convertOfficeBuffer }),

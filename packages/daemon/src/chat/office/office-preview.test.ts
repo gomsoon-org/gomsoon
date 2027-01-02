@@ -12,7 +12,7 @@ import { convertOfficeBuffer } from "./render.js";
 import { OfficePreviewCache } from "./cache.js";
 import { buildMacSeatbeltProfile, extractAsarArchivePath, runIsolatedOfficeWorker } from "./sandbox.js";
 
-const hasRealSandbox = process.platform === "darwin" || existsSync("/usr/bin/bwrap");
+const hasRealSandbox = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
 
 function makeMinimalDocx(bodyXml: string, extraEntries: Record<string, Uint8Array> = {}): Buffer {
   const entries: Record<string, Uint8Array> = {
