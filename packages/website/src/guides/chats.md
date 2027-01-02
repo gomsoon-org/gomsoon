@@ -58,9 +58,9 @@ In a private chat, look below the effort setting for **Speed**. New chats start 
 
 ## Rewind carefully
 
-1. When the chat is idle, hover over your message and choose Rewind to here if a restore point exists. Review the confirmation before continuing.
-2. For Codex app-server, only the conversation rewinds. Use Undo rewind before sending the next message to reverse it.
+1. When the chat is idle (or after a failed Codex or Claude Code turn), hover over your message and choose Rewind to here if a restore point exists. Review the confirmation before continuing.
+2. For Codex app-server, and for interrupted, failed, or recovered Claude Code turns without a file checkpoint, only the conversation rewinds. Use Undo rewind before sending the next message to reverse it.
 
-> Claude Code can also restore checkpointed files, overwriting manual edits. Gomsoon cannot undo that file restore.
+> When Claude Code recorded a file checkpoint for a turn, rewinding restores those files and can overwrite manual edits. Gomsoon cannot undo that file restore.
 
 See [Steer and Queue](/docs/follow-ups/), [handoffs](/docs/handoff/) and [rewind behavior](/docs/rewind/) for the cases where the choice changes what happens to work in progress.

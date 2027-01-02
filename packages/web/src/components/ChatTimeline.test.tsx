@@ -534,7 +534,7 @@ describe("rewind controls", () => {
   it("offers only full, supported user prompts in idle chats", () => {
     expect(render({ messages })).toContain("Rewind to here");
     expect(render({ messages, provider: "codex", status: "error" })).toContain("Rewind to here");
-    expect(render({ messages, provider: "claude", status: "error" })).not.toContain("Rewind to here");
+    expect(render({ messages, provider: "claude", status: "error" })).toContain("Rewind to here");
     expect(render({ messages: [{ ...user, rewind: "both" }] })).toContain("Rewind to here");
     expect(render({ messages: [user] })).not.toContain("Rewind to here");
     expect(render({ messages, status: "running" })).not.toContain("Rewind to here");
@@ -548,6 +548,7 @@ describe("rewind controls", () => {
       <RewindDialog message={{ ...user, rewind }} stale={stale} onCancel={vi.fn()} onConfirm={vi.fn()} />,
     );
     expect(dialog("conversation", false)).toContain("leave your files unchanged");
+    expect(dialog("conversation", false)).not.toContain("Codex");
     expect(dialog("both", false)).toContain("overwrite manual edits");
     expect(dialog("both", false)).toContain("cannot undo");
     expect(dialog("both", true)).toMatch(/disabled="">Rewind chat and files/);

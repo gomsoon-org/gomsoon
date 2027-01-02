@@ -7,7 +7,7 @@ import { TurnActivity } from "./activity.js";
 import { acpEffort } from "../providers/gemini.js";
 import { acpUsage, claudeUsage, codexUsage, ContextDefaultSchema, supportsAgyWindow, type ContextDefault } from "./context.js";
 import { legacyHandoff, nextChatTitle, transferPrefix } from "./handoff.js";
-import { applyRewind, journal, prepareRewind, recoverCodexAnchors, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
+import { applyRewind, journal, prepareRewind, recoverClaudeAnchors, recoverCodexAnchors, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
 import { asksForReply } from "./reply-status.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -2331,7 +2331,7 @@ export class ChatRuntimeManager {
     if (!state || !this.sessionFilePath(sessionId)) throw new ChatSessionNotFoundError(sessionId);
     if (this.blocksTurns(sessionId)) throw new ChatSessionArchivedError(sessionId);
     if (this.disposed || this.isBusy(sessionId) ||
-        (state.status !== "idle" && !(state.provider === "codex" && state.status === "error")) ||
+        (state.status !== "idle" && !((state.provider === "codex" || state.provider === "claude") && state.status === "error")) ||
         state.activeTurnId || state.restartRecovery ||
         state.queue?.length || state.deliveryUnknown || state.pendingSteers?.length ||
         state.pendingDirectoryChange || state.pendingProviderHandoff || state.pendingPermissions.length ||
@@ -2635,7 +2635,7 @@ export class ChatRuntimeManager {
 
   private async recoverRewindPoints(state: ChatSessionState): Promise<void> {
     const { sessionId, nativeId, revision } = state;
-    if (this.disposed || state.provider !== "codex" || !isValidNativeSessionId(nativeId) ||
+    if (this.disposed || (state.provider !== "codex" && state.provider !== "claude") || !isValidNativeSessionId(nativeId) ||
         state.archivedAt || this.isBusy(sessionId) || state.activeTurnId || state.pendingProviderHandoff ||
         state.pendingDirectoryChange || this.options.sharing?.blocks(state.cwd) ||
         this.checkedHistory.get(state) === nativeId || this.checkingHistory.has(state)) return;
@@ -2648,7 +2648,9 @@ export class ChatRuntimeManager {
       if (state.revision !== revision || this.disposed) return;
       const current = () => !this.disposed && state.revision === revision &&
         this.sessions.get(sessionId) === state && !this.isBusy(sessionId);
-      const changed = await recoverCodexAnchors(launch, state, current);
+      const changed = state.provider === "codex"
+        ? await recoverCodexAnchors(launch, state, current)
+        : await recoverClaudeAnchors(launch.env["CLAUDE_CONFIG_DIR"]?.trim() || join(homedir(), ".claude"), state, current);
       if (!current()) return;
       this.checkedHistory.set(state, nativeId);
       if (changed) {
@@ -3656,8 +3658,25 @@ export class ChatRuntimeManager {
       }
       if (state!.queue?.length && (state!.status === "error" ||
           (run.cancelled && run.cancelReason !== "daemon_restart"))) state!.queuePaused = true;
-      if (run.anchor && (state!.provider === "codex" || (!run.cancelled && state!.status === "idle"))) recordAnchor(state!, run.anchor);
-      else refreshControls(state!);
+      if (state!.provider === "codex") {
+        if (run.anchor) recordAnchor(state!, run.anchor);
+        else refreshControls(state!);
+      } else if (state!.provider === "claude") {
+        if (run.anchor && !run.cancelled && state!.status === "idle") {
+          recordAnchor(state!, { ...run.anchor, mode: "both" });
+        } else if (run.cancelled || state!.status === "error") {
+          recordAnchor(state!, {
+            messageId: "msg-" + run.turnId.slice(5),
+            start: run.anchor?.start,
+            end: run.anchor?.end,
+            mode: "conversation",
+          });
+        } else {
+          refreshControls(state!);
+        }
+      } else {
+        refreshControls(state!);
+      }
       state!.activeTurnId = null;
       state!.updatedAt = new Date().toISOString();
       this.bumpRevision(state!);

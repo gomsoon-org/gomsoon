@@ -27,13 +27,13 @@ export interface ScanClaudeOptions {
   concurrency?: number;
 }
 
-const IGNORED_CLAUDE_USER_PREFIXES = [
+export const IGNORED_CLAUDE_USER_PREFIXES = [
   "<local-command-",
   "<task-notification>",
   "<system-reminder>",
 ];
 
-function formatClaudeCommandTag(trimmed: string): string | null {
+export function formatClaudeCommandTag(trimmed: string): string | null {
   if (!trimmed.includes("<command-name>") && !trimmed.includes("<command-message>")) {
     return null;
   }

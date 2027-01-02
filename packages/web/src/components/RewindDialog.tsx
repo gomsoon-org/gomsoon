@@ -28,7 +28,7 @@ export function RewindDialog({ message, stale, onCancel, onConfirm }: {
       <p className="ws-rewind-scope">
         {files
           ? "Claude Code will restore files saved in this checkpoint. This may overwrite manual edits. You cannot undo this rewind."
-          : "Codex will leave your files unchanged."}
+          : "This will leave your files unchanged."}
       </p>
       {stale && <p role="alert">The chat changed. Cancel and select the message again.</p>}
       <div>
