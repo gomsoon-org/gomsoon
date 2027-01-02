@@ -14,6 +14,7 @@ describe("settings search engine", () => {
       "providers",
       "profiles",
       "tools",
+      "safety",
       "plugins",
       "daemon",
       "notifications",

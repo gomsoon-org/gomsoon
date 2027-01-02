@@ -393,6 +393,21 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
             </label>
           </div>
 
+          <label className={`sch-autoreview-box${form.autoReview ? " checked" : ""}`}>
+            <input
+              type="checkbox"
+              checked={form.autoReview}
+              onChange={(e) => change({ autoReview: e.target.checked })}
+            />
+            <span className="sch-autoreview-copy">
+              <strong>Auto-review permission requests</strong>
+              <small>
+                Evaluates request intent only (tool output stripped). Uncertain or failed checks
+                fall back to manual approval.
+              </small>
+            </span>
+          </label>
+
           {levels.length > 0 && (
             <div className="sch-two">
               <label className="sch-field">

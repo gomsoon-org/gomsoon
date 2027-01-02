@@ -707,6 +707,7 @@ export const DaemonConfigSchema = z.object({
   catalogRefreshTimeoutMs: z.number().int().positive().default(15_000),
   agentTools: AgentToolsConfigSchema.default({}),
   notifications: NotificationPreferencesSchema.default({}),
+  safety: HostSafetyConfigSchema.default({}),
 });
 export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;
 
@@ -1235,6 +1236,7 @@ export const ChatSessionStateSchema = z.object({
   revision: z.number().int().nonnegative().default(0),
   activeTurnId: z.string().min(1).nullable().optional(),
   pendingPermissions: z.array(PermissionRequestSchema).default([]),
+  loopPause: LoopPauseStateSchema.nullable().optional(),
   quotaWait: ChatQuotaWaitStateSchema.nullable().optional(),
   accountSwitches: z.array(AccountSwitchedNoticeSchema).optional(),
   messages: z.array(ChatMessageSchema).default([]),
@@ -1407,6 +1409,7 @@ export const RedactedDaemonConfigSchema = z.object({
   catalogRefreshTimeoutMs: z.number().int().positive(),
   agentTools: AgentToolsConfigSchema.default({}),
   notifications: NotificationPreferencesSchema.default({}),
+  safety: HostSafetyConfigSchema.default({}),
 });
 export type RedactedDaemonConfig = z.infer<typeof RedactedDaemonConfigSchema>;
 
@@ -1423,6 +1426,7 @@ export const DaemonConfigPatchSchema = z.object({
   port: z.number().int().min(0).max(65535).optional(),
   agentTools: z.object({ enabled: z.boolean() }).optional(),
   notifications: NotificationPreferencesSchema.partial().optional(),
+  safety: HostSafetyConfigPatchSchema.optional(),
   host: z.string().trim().min(1).optional(),
   appendSystemPrompt: z.string().optional(),
   relayUrl: RelayUrlSchema.nullable().optional(),
@@ -2073,6 +2077,12 @@ export {
 } from "./sidebar.js";
 
 export * from "./cron.js";
+import {
+  HostSafetyConfigPatchSchema,
+  HostSafetyConfigSchema,
+  LoopPauseStateSchema,
+} from "./safety.js";
+export * from "./safety.js";
 export * from "./schedules.js";
 export * from "./plugins.js";
 

@@ -545,3 +545,42 @@ dialog.gm-dialog.sch-dialog {
   border-color: var(--gm-accent);
   color: var(--gm-accent-ink);
 }
+
+.sch-autoreview-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--gm-border-strong);
+  background: var(--gm-surface-deep);
+  cursor: pointer;
+}
+
+.sch-autoreview-box.checked {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.sch-autoreview-box input[type="checkbox"] {
+  margin-top: 2px;
+  flex: none;
+}
+
+.sch-autoreview-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sch-autoreview-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--gm-ink);
+}
+
+.sch-autoreview-copy small {
+  font-size: 12px;
+  color: var(--gm-muted);
+  line-height: 1.4;
+}

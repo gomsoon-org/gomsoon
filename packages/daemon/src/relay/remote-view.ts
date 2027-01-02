@@ -270,6 +270,8 @@ export function toRemoteChatEvent(event: ChatRuntimeEvent): ChatRuntimeEvent | n
     case "chat_plan":
     case "chat_permission_requested":
     case "chat_permission_resolved":
+    case "chat_loop_paused":
+    case "chat_loop_resolved":
     case "chat_turn_finished":
       return event;
     case "chat_thought":

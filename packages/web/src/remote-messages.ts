@@ -5,6 +5,7 @@ import {
   ChatToolCallSchema,
   ContextUsageSchema,
   ImportedSessionRecordSchema,
+  LoopPauseStateSchema,
   PermissionDecisionSchema,
   PermissionRequestSchema,
   RemoteSessionCursorSchema,
@@ -48,6 +49,12 @@ const MESSAGES: Record<string, z.ZodTypeAny> = {
   chat_permission_requested: z.object({ permission: PermissionRequestSchema, revision }).passthrough(),
   chat_permission_resolved: z
     .object({ sessionId: id, permissionId: id, decision: PermissionDecisionSchema, revision })
+    .passthrough(),
+  chat_loop_paused: z
+    .object({ sessionId: id, pause: LoopPauseStateSchema, revision })
+    .passthrough(),
+  chat_loop_resolved: z
+    .object({ sessionId: id, pauseId: id, action: z.enum(["resumed", "dismissed"]), revision })
     .passthrough(),
   chat_turn_finished: z
     .object({

@@ -864,6 +864,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       catalogRefreshTimeoutMs: source.catalogRefreshTimeoutMs,
       agentTools: source.agentTools,
       notifications: source.notifications,
+      safety: source.safety,
     });
   };
 
@@ -1594,6 +1595,30 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (method === "POST" && resumeMatch) {
       const accepted = chatRuntime.resumeInterrupted(safeDecodePathParam(resumeMatch[1]!));
       return { status: accepted ? 200 : 409, body: { accepted } };
+    }
+
+    const resumeLoopMatch = /^\/api\/chat\/sessions\/([^/]+)\/resume-loop$/.exec(pathname);
+    if (method === "POST" && resumeLoopMatch) {
+      const sessionId = safeDecodePathParam(resumeLoopMatch[1]!);
+      if (!chatRuntime.peekSession(sessionId)) {
+        return { status: 404, body: { error: "chat_session_not_found" } };
+      }
+      refuseSharedChat(sessionId);
+      const result = await chatRuntime.resumeLoopPause(sessionId);
+      if (!result) return { status: 409, body: { error: "loop_not_paused" } };
+      return { status: 200, body: { session: viewSession(result.session), turnId: result.turnId } };
+    }
+
+    const dismissLoopMatch = /^\/api\/chat\/sessions\/([^/]+)\/dismiss-loop$/.exec(pathname);
+    if (method === "POST" && dismissLoopMatch) {
+      const sessionId = safeDecodePathParam(dismissLoopMatch[1]!);
+      if (!chatRuntime.peekSession(sessionId)) {
+        return { status: 404, body: { error: "chat_session_not_found" } };
+      }
+      refuseSharedChat(sessionId);
+      const session = await chatRuntime.dismissLoopPause(sessionId);
+      if (!session) return { status: 409, body: { error: "loop_not_paused" } };
+      return { status: 200, body: { session: viewSession(session) } };
     }
 
     if (pathname === "/api/chat/follow-up-settings") {
@@ -2959,6 +2984,19 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (patch.agentTools !== undefined) nextDiskConfig["agentTools"] = patch.agentTools;
       if (patch.notifications !== undefined) {
         nextDiskConfig["notifications"] = { ...baseConfig.notifications, ...patch.notifications };
+      }
+      if (patch.safety !== undefined) {
+        nextDiskConfig["safety"] = {
+          permissionRules: patch.safety.permissionRules ?? baseConfig.safety.permissionRules,
+          autoReview: {
+            ...baseConfig.safety.autoReview,
+            ...(patch.safety.autoReview ?? {}),
+          },
+          loopGuard: {
+            ...baseConfig.safety.loopGuard,
+            ...(patch.safety.loopGuard ?? {}),
+          },
+        };
       }
       if (patch.relayUrl === null) {
         delete nextDiskConfig["relayUrl"];

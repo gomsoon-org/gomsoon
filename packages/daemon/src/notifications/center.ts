@@ -40,6 +40,7 @@ interface NotifiedChat {
   title: string;
   parentSessionId?: string;
   pendingPermissions: ReadonlyArray<{ id: string; summary?: string; command?: string }>;
+  loopPause?: { id: string } | null;
   messages?: ReadonlyArray<{ role: string; text: string }>;
 }
 
@@ -136,10 +137,16 @@ export class NotificationCenter {
 
   onChatEvent(event: ChatRuntimeEvent): void {
     if (event.type === "chat_turn_finished") {
-      // A turn that is over asks for nothing any more.
-      const open = this.options.chat(event.sessionId)?.pendingPermissions ?? [];
+      // A turn that is over asks for nothing any more, except an active loop-guard pause.
+      const chatState = this.options.chat(event.sessionId);
+      const open = chatState?.pendingPermissions ?? [];
+      const activeLoopPauseId = chatState?.loopPause?.id;
       for (const [requestId, chatId] of this.reported) {
-        if (chatId === event.sessionId && !open.some((request) => request.id === requestId)) {
+        if (
+          chatId === event.sessionId &&
+          requestId !== activeLoopPauseId &&
+          !open.some((request) => request.id === requestId)
+        ) {
           this.answered(requestId);
         }
       }
@@ -174,6 +181,22 @@ export class NotificationCenter {
       if (!chat || !next) return;
       if (chat.parentSessionId) this.watchChildRequest(event.sessionId, next.id);
       else this.aboutRequest(event.sessionId, chat);
+    } else if (event.type === "chat_loop_paused") {
+      const chat = this.options.chat(event.sessionId);
+      if (!chat) return;
+      if (this.reported.has(event.pause.id)) return;
+      this.reported.set(event.pause.id, event.sessionId);
+      const header = `Paused after ${event.pause.consecutiveFailures} identical failures (${event.pause.toolName})`;
+      const detail = event.pause.errorSnippet ?? event.pause.command ?? event.pause.summary;
+      this.aboutChat(
+        event.sessionId,
+        chat,
+        "permission",
+        withDetail(header, detail),
+        event.pause.id,
+      );
+    } else if (event.type === "chat_loop_resolved") {
+      if (this.reported.has(event.pauseId)) this.answered(event.pauseId);
     }
   }
 

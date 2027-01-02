@@ -95,6 +95,8 @@ export interface WorkspaceWorkbenchProps {
   onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision, confirmedForm?: boolean) => Promise<void>;
+  onResumeLoop?: () => Promise<void>;
+  onDismissLoop?: () => Promise<void>;
   accountsStore: AccountsStore;
   isRemoteHost: boolean;
   onOpenAccountSettings: (provider: ProviderId, workspaceKey?: string | null) => void;
@@ -147,6 +149,8 @@ export function WorkspaceWorkbench({
   onChangeSettings,
   onCancelTurn,
   onRespondPermission,
+  onResumeLoop,
+  onDismissLoop,
   accountsStore,
   isRemoteHost,
   onOpenAccountSettings,
@@ -1022,6 +1026,8 @@ export function WorkspaceWorkbench({
                   onChangeSettings={onChangeSettings}
                   onCancelTurn={onCancelTurn}
                   onRespondPermission={onRespondPermission}
+                  onResumeLoop={onResumeLoop}
+                  onDismissLoop={onDismissLoop}
                   onRetryAccount={(provider, id) =>
                     provider === "antigravity" && !accountsStore.getSnapshot().accounts.providers.antigravity.accounts.some((account) => account.id === id)
                       ? retryQuotaWait(session.sessionId).then(

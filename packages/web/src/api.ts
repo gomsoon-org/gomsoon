@@ -638,6 +638,26 @@ export async function respondToPermission(
   return res.permission;
 }
 
+export async function resumeLoopPause(
+  sessionId: string,
+): Promise<{ session: ChatSessionState; turnId: string }> {
+  const res = await requestJson<{ session: ChatSessionState; turnId: string }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/resume-loop`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+  return {
+    session: sharedRemoteClient.isRemoteMode() ? readChat(res.session) : res.session,
+    turnId: res.turnId,
+  };
+}
+
+export async function dismissLoopPause(sessionId: string): Promise<ChatSessionState> {
+  return requestChat(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/dismiss-loop`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+}
+
 export async function fetchTerminals(workspaceId?: string): Promise<TerminalSessionSummary[]> {
   const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
   const res = await requestJson<{ terminals: TerminalSessionSummary[] }>(`/api/terminals${qs}`);
@@ -1070,6 +1090,8 @@ export function connectDaemonWs(callbacks: DaemonWsCallbacks): DaemonWsClient {
       type === "chat_plan" ||
       type === "chat_permission_requested" ||
       type === "chat_permission_resolved" ||
+      type === "chat_loop_paused" ||
+      type === "chat_loop_resolved" ||
       type === "chat_turn_finished"
     ) {
       callbacks.onChatEvent?.(msg as unknown as ChatWsEvent);

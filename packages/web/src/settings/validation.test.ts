@@ -101,6 +101,19 @@ describe("settings validation & diff helpers", () => {
           agentMessages: true,
           pluginMessages: true,
         },
+        safety: {
+          permissionRules: [],
+          autoReview: {
+            provider: null,
+            model: null,
+            timeoutMs: 15000,
+            enabledWorkspaces: [],
+          },
+          loopGuard: {
+            enabled: true,
+            maxConsecutiveFailures: 3,
+          },
+        },
         catalogRefreshTimeoutMs: 15000,
         relayUrl: "https://relay.gomsoon.dev",
         providers: {

@@ -7,6 +7,7 @@ export type SettingsSectionId =
   | "providers"
   | "profiles"
   | "tools"
+  | "safety"
   | "plugins"
   | "daemon"
   | "notifications"
@@ -63,6 +64,25 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "Instructions & tools",
     description: "What every agent on this daemon is told, and whether it can run other agents.",
     keywords: ["tools", "agent tools", "instructions", "system prompt", "mcp", "orchestration"],
+  },
+  {
+    id: "safety",
+    group: "Host & Agents",
+    label: "Safety & Rules",
+    description: "Host permission rules, opt-in auto-review, and runaway loop protection.",
+    keywords: [
+      "safety",
+      "rules",
+      "permission",
+      "deny",
+      "ask",
+      "allow",
+      "auto-review",
+      "reviewer",
+      "loop",
+      "guard",
+      "guardrails",
+    ],
   },
   {
     id: "plugins",
@@ -408,6 +428,32 @@ export const SETTINGS_CATALOG: readonly SettingsCatalogEntry[] = [
     description: "Let agents start other agents, answer their requests, and use terminals.",
     controlId: "ctrl-tools-agent",
     keywords: ["agent tools", "mcp", "subagent", "orchestration", "terminal", "enable", "disable"],
+  },
+
+  // Safety & Rules
+  {
+    id: "safety.permissionRules",
+    section: "safety",
+    title: "Host permission rules",
+    description: "Declarative deny, ask, and allow rules evaluated on every host permission request.",
+    controlId: "ctrl-safety-rules",
+    keywords: ["safety", "permission", "rules", "deny", "ask", "allow", "command", "path", "scope"],
+  },
+  {
+    id: "safety.autoReview",
+    section: "safety",
+    title: "Permission auto-review",
+    description: "Opt-in AI reviewer provider, model override, and enabled workspaces.",
+    controlId: "ctrl-safety-auto-review",
+    keywords: ["auto-review", "reviewer", "permission", "workspace", "opt-in", "safety"],
+  },
+  {
+    id: "safety.loopGuard",
+    section: "safety",
+    title: "Runaway loop guard",
+    description: "Pause turns automatically after repeated identical tool failures.",
+    controlId: "ctrl-safety-loop-guard",
+    keywords: ["loop", "guard", "breaker", "pause", "failures", "threshold", "resume"],
   },
 
   // Daemon config

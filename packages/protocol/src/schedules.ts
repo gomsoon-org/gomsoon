@@ -53,6 +53,7 @@ const commonScheduleFields = {
   /** Last local date a scheduled run may fall on. */
   endDate: calendarDate.nullable(),
   archiveOnFinish: z.boolean(),
+  autoReview: z.boolean().default(false),
 };
 
 const timingRequestFields = {
@@ -79,6 +80,7 @@ export const CreateScheduleRequestSchema = z
     maxRuns: commonScheduleFields.maxRuns.default(null),
     endDate: commonScheduleFields.endDate.default(null),
     archiveOnFinish: commonScheduleFields.archiveOnFinish.default(true),
+    autoReview: commonScheduleFields.autoReview.default(false),
   })
   .strict()
   .superRefine((value, ctx) => {
