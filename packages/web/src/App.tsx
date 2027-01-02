@@ -273,6 +273,8 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   const [openScheduleId, setOpenScheduleId] = useState<string | null>(null);
   // A chat opened from a run history, which may be archived and so in no list.
   const [openedRunChatId, setOpenedRunChatId] = useState<string | null>(null);
+  const [requestedSubagent, setRequestedSubagent] = useState<{ parentId: string; subagentId: string; nonce: number } | null>(null);
+  const subagentNonceRef = useRef(0);
   const [settingsJumpTarget, setSettingsJumpTarget] = useState<SettingsJumpTarget | null>(null);
   const [find,setFind]=useState<FindInChatProps["request"]>(null);
   const [resumeSearch,setResumeSearch]=useState(false);
@@ -745,11 +747,15 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     approval,
   );
 
-  const handleSelectWorkspace = useCallback(() => {
+  const selectWorkspaceView = useCallback((keepRequestedSubagentFor?: string) => {
     setPendingDraft(null);
     setSendError(null);
+    setRequestedSubagent((cur) =>
+      keepRequestedSubagentFor && cur?.parentId === keepRequestedSubagentFor ? cur : null,
+    );
     selectPersonal(team.leaveRoom, setActiveView);
   }, [team.leaveRoom]);
+  const handleSelectWorkspace = useCallback(() => selectWorkspaceView(), [selectWorkspaceView]);
 
   const [loadLists] = useState(() => latestLoad(
     async () => {
@@ -1818,7 +1824,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       setArchiveOpen(false);
       setMobileOpen(false);
       sidebarController.selectWorkspace(id);
-      handleSelectWorkspace();
+      selectWorkspaceView(id);
       setBanner(null);
     } catch (err) {
       if (host !== hostGenerationRef.current) return;
@@ -1839,22 +1845,34 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     setActiveView("schedules");
   }, []);
 
-  const [requestedSubagent, setRequestedSubagent] = useState<{ parentId: string; subagentId: string; nonce: number } | null>(null);
+  const handleConsumeRequestedSubagent = useCallback((nonce: number) => {
+    setRequestedSubagent((cur) => (cur?.nonce === nonce ? null : cur));
+  }, []);
   const handleOpenRunChat = useCallback(
     (sessionId: string) => {
       const parent = rootParentId(chatSessionsMap, sessionId);
-      if (parent) {
+      const targetSession = chatSessionsMap[sessionId];
+      const parentSession = parent ? chatSessionsMap[parent] : undefined;
+      const parentArchived = Boolean(
+        parent &&
+          (parentSession?.archivedAt ||
+            hiddenChats.has(parent) ||
+            recordLeftOut(parentSession ?? null) ||
+            importedSessions.some((s) => s.id === parent && s.archivedAt)),
+      );
+      if (parent && !(parentArchived && !targetSession?.archivedAt)) {
         setOpenedRunChatId(parent);
         sidebarController.selectWorkspace(parent);
         handleSelectWorkspace();
-        setRequestedSubagent({ parentId: parent, subagentId: sessionId, nonce: Date.now() });
+        setRequestedSubagent({ parentId: parent, subagentId: sessionId, nonce: ++subagentNonceRef.current });
         return;
       }
+      setRequestedSubagent(null);
       setOpenedRunChatId(sessionId);
       sidebarController.selectWorkspace(sessionId);
       handleSelectWorkspace();
     },
-    [chatSessionsMap, sidebarController, handleSelectWorkspace],
+    [chatSessionsMap, hiddenChats, importedSessions, recordLeftOut, sidebarController, handleSelectWorkspace],
   );
 
   const shared = useShareReview();
@@ -2591,11 +2609,12 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                 onCancelSideTurn={async (id) => {
                   await cancelChatTurn(id);
                 }}
-                onRespondSidePermission={async (id, permissionId, decision) => {
-                  await respondToPermission(id, permissionId, decision);
+                onRespondSidePermission={async (id, permissionId, decision, confirmedForm) => {
+                  await respondToPermission(id, permissionId, decision, confirmedForm);
                 }}
                 subagents={collectSubagentTree(Object.values(chatSessionsMap), selectedLiveSession.sessionId)}
                 requestedSubagent={requestedSubagent}
+                onConsumeRequestedSubagent={handleConsumeRequestedSubagent}
                 onEnsureSubagentLoaded={async (id) => {
                   const full = await fetchChatSession(id);
                   setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, full));
@@ -2603,8 +2622,8 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                 onCancelSubagent={async (id) => {
                   await cancelChatTurn(id);
                 }}
-                onRespondSubagentPermission={async (id, permissionId, decision) => {
-                  await respondToPermission(id, permissionId, decision);
+                onRespondSubagentPermission={async (id, permissionId, decision, confirmedForm) => {
+                  await respondToPermission(id, permissionId, decision, confirmedForm);
                 }}
               />
             ) : selectedSessionId && unreadableChats.has(selectedSessionId) ? (

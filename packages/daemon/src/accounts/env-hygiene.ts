@@ -181,6 +181,8 @@ const CHILD_SESSION_ENV_KEYS = [
   "GOMSOON_SESSION_ID",
   "GOMSOON_WORKSPACE_ID",
   "GOMSOON_MCP_TOKEN",
+  "GOMSOON_CONFIRM_SOCKET",
+  "GOMSOON_CONFIRM_TOKEN",
 ] as const;
 
 /** Marks a turn on an additional account that runs in the user's own HOME. */

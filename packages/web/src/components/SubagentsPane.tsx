@@ -1,4 +1,4 @@
-import { createContext, useEffect, useRef } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import type { ChatSessionState, PermissionDecision } from "@gomsoon/protocol";
 import { useBackHandler } from "../lib/back-stack";
 import { ArrowLeftIcon } from "../settings/icons";
@@ -27,6 +27,7 @@ export interface SubagentsPaneProps {
     sessionId: string,
     permissionId: string,
     decision: PermissionDecision,
+    confirmedForm?: boolean,
   ) => Promise<void>;
 }
 
@@ -44,6 +45,8 @@ function statusLabel(kind: ReturnType<typeof statusKind>): string {
   return "Done";
 }
 
+const CARD_SWAP_GUARD_MS = 500;
+
 export function SubagentsPane({
   subagents,
   selectedId,
@@ -57,10 +60,51 @@ export function SubagentsPane({
   onRespondPermission,
 }: SubagentsPaneProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [busyPermIds, setBusyPermIds] = useState<Record<string, boolean>>({});
+  const [permErrors, setPermErrors] = useState<Record<string, string>>({});
   const onEnsureLoadedRef = useRef(onEnsureLoaded);
   onEnsureLoadedRef.current = onEnsureLoaded;
   const fetchedEmptyRef = useRef<Set<string>>(new Set());
   const active = subagents.find((s) => s.sessionId === selectedId) ?? subagents[0] ?? null;
+  const currentPerm = active?.pendingPermissions[0] ?? null;
+  const currentPermId = currentPerm?.id ?? null;
+  const queuedPermCount = active ? Math.max(0, active.pendingPermissions.length - 1) : 0;
+  const currentConfirmId = currentPerm?.confirmation ? currentPerm.id : null;
+  const [cardSwap, setCardSwap] = useState<{
+    id: string | null;
+    dismissed: { id: string; at: number } | null;
+    guardId: string | null;
+  }>(() => ({ id: currentPermId, dismissed: null, guardId: null }));
+
+  if (cardSwap.id !== currentPermId) {
+    const now = Date.now();
+    let guardId: string | null = null;
+    if (currentPermId) {
+      if (cardSwap.id) {
+        guardId = currentPermId;
+      } else if (
+        cardSwap.dismissed &&
+        cardSwap.dismissed.id !== currentPermId &&
+        now - cardSwap.dismissed.at < CARD_SWAP_GUARD_MS
+      ) {
+        guardId = currentPermId;
+      }
+    }
+    setCardSwap({
+      id: currentPermId,
+      dismissed: cardSwap.id && !currentPermId ? { id: cardSwap.id, at: now } : null,
+      guardId,
+    });
+  }
+
+  useEffect(() => {
+    if (!cardSwap.guardId) return;
+    const guardedId = cardSwap.guardId;
+    const timer = window.setTimeout(() => {
+      setCardSwap((cur) => (cur.guardId === guardedId ? { ...cur, guardId: null } : cur));
+    }, CARD_SWAP_GUARD_MS);
+    return () => window.clearTimeout(timer);
+  }, [cardSwap.guardId]);
 
   useBackHandler(phone, onClose);
 
@@ -89,8 +133,19 @@ export function SubagentsPane({
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [active?.sessionId, active?.messages.length, active?.pendingPermissions.length]);
+    if (!el || currentConfirmId) return;
+    el.scrollTop = el.scrollHeight;
+  }, [active?.sessionId, active?.messages.length, currentPerm?.id, currentConfirmId]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !currentConfirmId) return;
+    const card = el.querySelector<HTMLElement>(`[data-confirmation-id="${currentConfirmId}"]`);
+    if (card) {
+      el.scrollTop = Math.max(0, card.offsetTop - el.offsetTop);
+      card.scrollIntoView?.({ block: "start" });
+    }
+  }, [active?.sessionId, currentConfirmId]);
 
   if (!active) return null;
 
@@ -179,38 +234,99 @@ export function SubagentsPane({
           );
         })}
 
-        {active.pendingPermissions.map((perm) => (
-          <div key={perm.id} className="subagents-perm-card" role="region" aria-label="Permission request">
-            <div className="subagents-perm-title">
-              <strong>Permission needed</strong>
-              <span className="gm-mono">{perm.toolName}</span>
-            </div>
-            {perm.summary && (
-              <p className="subagents-perm-desc">
-                <MaskedText text={perm.summary} idPrefix={`sub-perm-${perm.id}`} />
-              </p>
-            )}
-            <PluginPermissionNotes permissionId={perm.id} notes={perm.pluginNotes} />
-            {onRespondPermission && (
-              <div className="subagents-perm-actions">
-                <button
-                  type="button"
-                  className="ws-btn subagents-allow-btn"
-                  onClick={() => void onRespondPermission(active.sessionId, perm.id, "allow_once")}
-                >
-                  Allow
-                </button>
-                <button
-                  type="button"
-                  className="ws-btn"
-                  onClick={() => void onRespondPermission(active.sessionId, perm.id, "deny")}
-                >
-                  Deny
-                </button>
+        {currentPerm && (() => {
+          const perm = currentPerm;
+          const { confirmation } = perm;
+          const busy = Boolean(busyPermIds[perm.id]);
+          const swapGuarded = cardSwap.guardId === perm.id;
+          const actionsDisabled = busy || swapGuarded;
+          const permError = permErrors[perm.id];
+          const respond = async (decision: PermissionDecision) => {
+            if (!onRespondPermission || actionsDisabled) return;
+            setBusyPermIds((cur) => ({ ...cur, [perm.id]: true }));
+            setPermErrors((cur) => {
+              if (!(perm.id in cur)) return cur;
+              const next = { ...cur };
+              delete next[perm.id];
+              return next;
+            });
+            try {
+              if (confirmation) {
+                await onRespondPermission(active.sessionId, perm.id, decision, true);
+              } else {
+                await onRespondPermission(active.sessionId, perm.id, decision);
+              }
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              setPermErrors((cur) => ({ ...cur, [perm.id]: message }));
+            } finally {
+              setBusyPermIds((cur) => {
+                if (!(perm.id in cur)) return cur;
+                const next = { ...cur };
+                delete next[perm.id];
+                return next;
+              });
+            }
+          };
+          return (
+            <div
+              key={perm.id}
+              className="subagents-perm-card"
+              data-confirmation={confirmation ? true : undefined}
+              data-confirmation-id={confirmation ? perm.id : undefined}
+              role="region"
+              aria-label="Permission request"
+            >
+              <div className="subagents-perm-title">
+                <strong>
+                  Permission needed{queuedPermCount > 0 ? ` (+${queuedPermCount} more)` : ""}
+                </strong>
+                <span className="gm-mono">{perm.toolName}</span>
               </div>
-            )}
-          </div>
-        ))}
+              {(confirmation?.message ?? perm.summary) && (
+                <p className="subagents-perm-desc">
+                  <MaskedText
+                    text={confirmation?.message ?? perm.summary}
+                    idPrefix={`sub-perm-${perm.id}`}
+                  />
+                </p>
+              )}
+              <PluginPermissionNotes permissionId={perm.id} notes={perm.pluginNotes} />
+              {confirmation && (
+                <pre className="ws-perm-cmd subagents-perm-question gm-mono">
+                  <code>
+                    <MaskedText text={confirmation.question} idPrefix={`sub-perm-q-${perm.id}`} />
+                  </code>
+                </pre>
+              )}
+              {permError && (
+                <div className="subagents-error" role="alert">
+                  {permError}
+                </div>
+              )}
+              {onRespondPermission && (
+                <div className="subagents-perm-actions">
+                  <button
+                    type="button"
+                    className="ws-btn subagents-allow-btn"
+                    disabled={actionsDisabled}
+                    onClick={() => void respond("allow_once")}
+                  >
+                    {confirmation ? "Allow once" : "Allow"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ws-btn"
+                    disabled={actionsDisabled}
+                    onClick={() => void respond("deny")}
+                  >
+                    Deny
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {active.error && (
           <div className="subagents-error" role="alert">

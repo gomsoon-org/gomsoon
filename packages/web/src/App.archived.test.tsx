@@ -232,3 +232,224 @@ it("confirms only the chosen archived chat and keeps files and sibling chats", a
   expect(archive()).toContain("Title opened");
   expect(node.querySelector('.sb-task > [aria-label="Delete Title opened"]')).toBeTruthy();
 });
+
+it("opens an active subagent directly when its parent chat is archived so its confirmation card stays actionable on desktop and phone", async () => {
+  const archivedParent = ChatSessionStateSchema.parse({
+    sessionId: "archived-parent",
+    workspaceId: "w1",
+    provider: "claude",
+    title: "Archived parent",
+    cwd: "/repo",
+    updatedAt: at,
+    archivedAt: at,
+    messages: [],
+  });
+  const activeChild = ChatSessionStateSchema.parse({
+    sessionId: "active-child",
+    workspaceId: "w1",
+    parentSessionId: "archived-parent",
+    provider: "claude",
+    title: "Calendar Helper",
+    cwd: "/repo",
+    status: "waiting_permission",
+    updatedAt: at,
+    messages: [],
+    pendingPermissions: [
+      {
+        id: "perm-child",
+        sessionId: "active-child",
+        turnId: "turn-1",
+        toolName: "MCP google_helper",
+        summary: "Fallback",
+        confirmation: {
+          message: "Google confirmation for main: create_event",
+          question: "Allow this exact request once?",
+        },
+        status: "pending",
+        createdAt: at,
+      },
+    ],
+  });
+
+  for (const mobile of [false, true]) {
+    const responded: Array<{ path: string; body: unknown }> = [];
+    const baseFetch = fetch;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: mobile && query.includes("max-width"),
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input instanceof Request ? input.url : input).replace(/^https?:\/\/[^/]+/, "");
+      if (path === "/api/chat/sessions/active-child") return Response.json({ session: activeChild });
+      if (path === "/api/chat/sessions/archived-parent") return Response.json({ session: archivedParent });
+      if (path === "/api/chat/sessions/active-child/permissions/perm-child" && init?.method === "POST") {
+        responded.push({ path, body: JSON.parse(String(init.body)) });
+        return Response.json({ ok: true });
+      }
+      return baseFetch(input, init);
+    });
+
+    // Re-mount App for the target viewport width so isMobileViewport matches.
+    await act(async () => root.unmount());
+    node.remove();
+    node = document.body.appendChild(document.createElement("div"));
+    root = createRoot(node);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => root.render(<App />));
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+    } finally {
+      vi.useRealTimers();
+    }
+    await send({
+      type: "hello",
+      daemonBootId: "boot",
+      protocolVersion: 1,
+      sidebarState: SidebarStateSchema.parse({}),
+      catalog: { projects: [], workspaces: [] },
+      workspaces,
+      archivedLeftOut: true,
+      importedSessions: [record("open", null)],
+      chatSessions: [opened, archivedParent, activeChild],
+      terminals: [],
+      pairedDevices: [],
+    });
+
+    window.location.hash = "#chat=active-child";
+    await act(async () => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await settle();
+
+    expect(node.textContent).toContain("Google confirmation for main: create_event");
+    expect(node.textContent).toContain("Allow this exact request once?");
+    expect(node.textContent).not.toContain("Archived · Archived parent");
+
+    const allowBtn = [...node.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Allow once")!;
+    expect(allowBtn).toBeTruthy();
+    await click(allowBtn);
+    expect(responded).toEqual([
+      {
+        path: "/api/chat/sessions/active-child/permissions/perm-child",
+        body: { decision: "allow_once", confirmedForm: true },
+      },
+    ]);
+  }
+});
+
+it("preserves a pending subagent request when restoring its parent across HTTP and WebSocket update orderings", async () => {
+  const baseFetch = fetch;
+  for (const wsBeforeRestoreResolve of [false, true]) {
+    const parentRestored = ChatSessionStateSchema.parse({
+      sessionId: "restore-parent",
+      workspaceId: "w1",
+      provider: "claude",
+      title: "Restore parent",
+      cwd: "/repo",
+      updatedAt: at,
+      messages: [],
+    });
+    const parentArchived = ChatSessionStateSchema.parse({
+      ...parentRestored,
+      archivedAt: at,
+    });
+    const childA = ChatSessionStateSchema.parse({
+      sessionId: "restore-child-a",
+      workspaceId: "w1",
+      parentSessionId: "restore-parent",
+      provider: "claude",
+      title: "Child A",
+      cwd: "/repo",
+      updatedAt: at,
+      messages: [{ id: "ca1", role: "assistant", text: "Output from Child A", timestamp: at, toolCalls: [], streaming: false }],
+    });
+    const childB = ChatSessionStateSchema.parse({
+      sessionId: "restore-child-b",
+      workspaceId: "w1",
+      parentSessionId: "restore-parent",
+      provider: "claude",
+      title: "Child B",
+      cwd: "/repo",
+      status: "waiting_permission",
+      updatedAt: at,
+      messages: [{ id: "cb1", role: "assistant", text: "Output from Child B", timestamp: at, toolCalls: [], streaming: false }],
+      pendingPermissions: [
+        {
+          id: "perm-restore-b",
+          sessionId: "restore-child-b",
+          turnId: "turn-1",
+          toolName: "MCP google_helper",
+          summary: "Fallback",
+          confirmation: {
+            message: "Confirm Child B action",
+            question: "Allow Child B once?",
+          },
+          status: "pending",
+          createdAt: at,
+        },
+      ],
+    });
+
+    let parentState = parentArchived;
+    let resolveRestore!: () => void;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input instanceof Request ? input.url : input).replace(/^https?:\/\/[^/]+/, "");
+      if (path.startsWith("/api/chat/sessions?")) {
+        return Response.json({ sessions: [opened, parentState, childA, childB] });
+      }
+      if (path === "/api/chat/sessions/restore-parent") return Response.json({ session: parentState });
+      if (path === "/api/chat/sessions/restore-child-a") return Response.json({ session: childA });
+      if (path === "/api/chat/sessions/restore-child-b") return Response.json({ session: childB });
+      if (path === "/api/archive/restore" && init?.method === "POST") {
+        if (wsBeforeRestoreResolve) {
+          await new Promise<void>((resolve) => { resolveRestore = resolve; });
+        }
+        parentState = parentRestored;
+        return Response.json({ ok: true });
+      }
+      return baseFetch(input, init);
+    });
+
+    const archivedChildB = { ...childB, archivedAt: at };
+    await send({
+      type: "hello",
+      daemonBootId: "boot",
+      protocolVersion: 1,
+      sidebarState: SidebarStateSchema.parse({}),
+      catalog: { projects: [], workspaces: [] },
+      workspaces,
+      archivedLeftOut: true,
+      importedSessions: [record("open", null)],
+      chatSessions: [opened, parentArchived, childA, archivedChildB],
+      terminals: [],
+      pairedDevices: [],
+    });
+
+    window.location.hash = "#chat=restore-child-b";
+    await act(async () => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await settle();
+    expect(node.textContent).toContain("Archived · Restore parent");
+
+    const restoreBtn = button("Restore");
+    expect(restoreBtn).toBeTruthy();
+    if (wsBeforeRestoreResolve) {
+      act(() => restoreBtn.click());
+      await settle();
+      // WS session update arrives before the restore HTTP request resolves.
+      parentState = parentRestored;
+      await send({ type: "chat_session_updated", session: parentRestored });
+      await act(async () => { resolveRestore(); });
+      await settle();
+    } else {
+      await click(restoreBtn);
+      await send({ type: "chat_session_updated", session: parentRestored });
+    }
+
+    // Restoring restore-parent must preserve requestedSubagent and open Child B (not fall back to Child A or closed pane).
+    expect(node.textContent).toContain("Confirm Child B action");
+    expect(node.textContent).toContain("Allow Child B once?");
+  }
+});

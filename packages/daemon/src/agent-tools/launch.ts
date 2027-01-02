@@ -8,6 +8,8 @@ export const AGENT_TOOLS_SERVER = "gomsoon";
 const TOKEN_ENV = "GOMSOON_MCP_TOKEN";
 export const SESSION_ID_ENV = "GOMSOON_SESSION_ID";
 export const WORKSPACE_ID_ENV = "GOMSOON_WORKSPACE_ID";
+export const CONFIRM_SOCKET_ENV = "GOMSOON_CONFIRM_SOCKET";
+export const CONFIRM_TOKEN_ENV = "GOMSOON_CONFIRM_TOKEN";
 
 export interface AgentToolsConnection {
   url: string;
@@ -43,6 +45,21 @@ export function withSessionEnv(
   if (identity) {
     next[SESSION_ID_ENV] = identity.sessionId;
     next[WORKSPACE_ID_ENV] = identity.workspaceId;
+  }
+  return next;
+}
+
+/** Exposes the turn's local confirmation socket and token, or strips inherited ones. */
+export function withConfirmEnv(
+  env: Record<string, string>,
+  confirm: { socketPath: string; token: string } | null | undefined,
+): Record<string, string> {
+  const next = { ...env };
+  delete next[CONFIRM_SOCKET_ENV];
+  delete next[CONFIRM_TOKEN_ENV];
+  if (confirm) {
+    next[CONFIRM_SOCKET_ENV] = confirm.socketPath;
+    next[CONFIRM_TOKEN_ENV] = confirm.token;
   }
   return next;
 }

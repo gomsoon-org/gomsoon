@@ -1271,4 +1271,433 @@ rl.on("line", (line) => {
     expect(session?.status).toBe("error");
     expect(session?.error).toBe("Claude returned an error result");
   });
+
+  it("allows Antigravity local confirmations in shared folders only for permitted local-owner turns", async () => {
+    const dir = await makeTempDir("gomsoon-chat-agy-shared-");
+    const homeDir = join(dir, "home");
+    const fakeAgy = await writeFakeCli(
+      dir,
+      "fake-agy-confirm.mjs",
+      `
+import { connect } from "node:net";
+import readline from "node:readline";
+const out = (m) => console.log(JSON.stringify({ jsonrpc: "2.0", ...m }));
+const ask = () => new Promise((resolve) => {
+  const s = connect(process.env.GOMSOON_CONFIRM_SOCKET);
+  let buf = "";
+  s.setEncoding("utf8");
+  s.once("connect", () => s.write(JSON.stringify({
+    sessionId: process.env.GOMSOON_SESSION_ID,
+    token: process.env.GOMSOON_CONFIRM_TOKEN,
+    toolName: "MCP google_helper",
+    message: "Confirm shared workspace write",
+    question: "Allow once?",
+  }) + "\\n"));
+  s.on("data", (c) => { buf += c; });
+  s.once("error", () => resolve("error"));
+  s.once("close", () => resolve(buf.trim() || "closed"));
+});
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return out({ id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === "session/new") return out({ id: msg.id, result: { sessionId: "agy-shared-1" } });
+  if (msg.method === "session/prompt") {
+    const text = await ask();
+    out({ method: "session/update", params: { sessionId: "agy-shared-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+    return out({ id: msg.id, result: {} });
+  }
+});
+`,
+    );
+
+    let ownerAllowed = true;
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: { antigravity: { command: fakeAgy } },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-shared"
+          ? { id: "ws-shared", name: "shared-repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+      sharing: {
+        shared: () => true,
+        blocks: () => false,
+        allowsOwnerChat: () => ownerAllowed,
+      },
+    });
+    runtimes.push(runtime);
+
+    const { sessionId } = await runtime.createSession(
+      { workspaceId: "ws-shared", provider: "antigravity" },
+      { localOwner: true },
+    );
+
+    // Case 1: localOwner + allowsOwnerChat=true -> card appears and Allow succeeds
+    await runtime.sendTurn(sessionId, { prompt: "go" }, { localOwner: true });
+    await vi.waitFor(() => {
+      const pending = runtime.peekSession(sessionId)?.pendingPermissions ?? [];
+      expect(pending.length).toBe(1);
+    }, { timeout: 5000 });
+    const perm = runtime.peekSession(sessionId)!.pendingPermissions[0]!;
+    await runtime.respondPermission(sessionId, perm.id, "allow_once", true, true);
+    await runtime.waitForIdle(sessionId);
+    expect(JSON.parse(runtime.peekSession(sessionId)!.messages.at(-1)!.text)).toEqual({ answer: "allow" });
+
+    // Case 2: allowsOwnerChat=false -> denied immediately with no card
+    ownerAllowed = false;
+    await runtime.sendTurn(sessionId, { prompt: "go again" }, { localOwner: true });
+    await runtime.waitForIdle(sessionId);
+    expect(runtime.peekSession(sessionId)!.pendingPermissions).toEqual([]);
+    expect(JSON.parse(runtime.peekSession(sessionId)!.messages.at(-1)!.text)).toEqual({ answer: "deny" });
+  }, 15000);
+
+  it("withdraws pending Claude confirmation immediately on result even while waiting for context usage", async () => {
+    const dir = await makeTempDir("gomsoon-chat-claude-ctx-abort-");
+    const homeDir = join(dir, "home");
+    const fakeClaude = await writeFakeCli(
+      dir,
+      "fake-claude-ctx.mjs",
+      `
+import readline from "node:readline";
+const out = (m) => console.log(JSON.stringify(m));
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user" && msg.message.content === "run") {
+    out({ type: "system", subtype: "init", session_id: "claude-ctx-1", claude_code_version: "2.1.358", slash_commands: ["context"] });
+    out({
+      type: "control_request",
+      request_id: "elicit-ctx",
+      request: {
+        subtype: "elicitation",
+        mcp_server_name: "google_helper",
+        mode: "form",
+        message: "Update sheet",
+        requested_schema: {
+          type: "object",
+          required: ["approval_choice"],
+          properties: {
+            approval_choice: {
+              type: "string",
+              title: "Allow once?",
+              enum: ["ALLOW_ONCE", "DENY_ONCE"],
+              enumNames: ["Allow once", "Deny"],
+            },
+          },
+        },
+      },
+    });
+    setTimeout(() => {
+      out({ type: "result", subtype: "success", is_error: false });
+    }, 120);
+  }
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: { claude: { command: fakeClaude } },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude" });
+    await runtime.sendTurn(sessionId, { prompt: "run" });
+    await vi.waitFor(() => {
+      expect(runtime.peekSession(sessionId)?.pendingPermissions.length).toBe(1);
+    }, { timeout: 5000 });
+    const clearedStart = Date.now();
+    await vi.waitFor(() => {
+      expect(runtime.peekSession(sessionId)?.pendingPermissions.length).toBe(0);
+    }, { timeout: 1000 });
+    // Must clear immediately on result, well before the 2000ms context usage timeout.
+    expect(Date.now() - clearedStart).toBeLessThan(1000);
+    await runtime.waitForIdle(sessionId);
+  }, 15000);
+
+  it("reuses allow_session grants across repeated Antigravity tool calls with distinct toolCallIds", async () => {
+    const dir = await makeTempDir("gomsoon-chat-agy-session-grant-");
+    const homeDir = join(dir, "home");
+    const fakeAgy = await writeFakeCli(
+      dir,
+      "fake-agy-grant.mjs",
+      `
+import readline from "node:readline";
+const out = (m) => console.log(JSON.stringify({ jsonrpc: "2.0", ...m }));
+let promptReqId = null;
+const askPerm = (rpcId, callId) => out({
+  id: rpcId,
+  method: "session/request_permission",
+  params: {
+    sessionId: "agy-grant-1",
+    toolCall: { toolCallId: callId, title: "Run echo hi", kind: "execute", rawInput: { command: "echo hi" } },
+    options: [
+      { optionId: "allow-once", kind: "allow_once", name: "Allow once" },
+      { optionId: "reject-once", kind: "reject_once", name: "Deny" },
+    ],
+  },
+});
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return out({ id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === "session/new") return out({ id: msg.id, result: { sessionId: "agy-grant-1" } });
+  if (msg.method === "session/prompt") {
+    promptReqId = msg.id;
+    askPerm(101, "call-1");
+    return;
+  }
+  if (msg.id === 101) {
+    askPerm(102, "call-2");
+    return;
+  }
+  if (msg.id === 102) {
+    out({ method: "session/update", params: { sessionId: "agy-grant-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "both-allowed" } } } });
+    out({ id: promptReqId, result: {} });
+  }
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: { antigravity: { command: fakeAgy } },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "antigravity", mode: "ask" });
+    await runtime.sendTurn(sessionId, { prompt: "run twice" });
+    await vi.waitFor(() => {
+      expect(runtime.peekSession(sessionId)?.pendingPermissions.length).toBe(1);
+    }, { timeout: 5000 });
+    const perm = runtime.peekSession(sessionId)!.pendingPermissions[0]!;
+    await runtime.respondPermission(sessionId, perm.id, "allow_session");
+    await runtime.waitForIdle(sessionId);
+
+    const session = runtime.peekSession(sessionId)!;
+    expect(session.pendingPermissions).toEqual([]);
+    expect(session.messages.at(-1)?.text).toBe("both-allowed");
+  }, 15000);
+
+  it("keeps a pending Claude confirmation alive across a result with an unread follow-up and delivers accept once", async () => {
+    const dir = await makeTempDir("gomsoon-chat-claude-unread-elicit-");
+    const homeDir = join(dir, "home");
+    const fakeClaude = await writeFakeCli(
+      dir,
+      "fake-claude-unread-elicit.mjs",
+      `
+import readline from "node:readline";
+const out = (m) => console.log(JSON.stringify(m));
+let first = null;
+let steered = null;
+let acceptCount = 0;
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user" && !first) {
+    first = msg;
+    out({ type: "system", subtype: "init", session_id: "claude-unread-1", claude_code_version: "2.1.358", slash_commands: ["context"] });
+    out({ type: "user", isReplay: true, message: msg.message });
+    out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Working." } } });
+    return;
+  }
+  if (msg.type === "user" && !steered) {
+    steered = msg;
+    out({
+      type: "control_request",
+      request_id: "elicit-unread",
+      request: {
+        subtype: "elicitation",
+        mcp_server_name: "google_helper",
+        mode: "form",
+        message: "Send calendar update",
+        requested_schema: {
+          type: "object",
+          required: ["approval_choice"],
+          properties: {
+            approval_choice: {
+              type: "string",
+              title: "Allow once?",
+              enum: ["ALLOW_ONCE", "DENY_ONCE"],
+              enumNames: ["Allow once", "Deny"],
+            },
+          },
+        },
+      },
+    });
+    // Emit result before the steered follow-up uuid is acknowledged in user_message_uuids.
+    out({ type: "result", subtype: "success", is_error: false, user_message_uuids: [] });
+    return;
+  }
+  if (msg.type === "control_response" && msg.response?.request_id === "elicit-unread") {
+    if (msg.response.response?.action === "accept") acceptCount += 1;
+    out({ type: "user", uuid: steered.uuid, isReplay: true, message: steered.message });
+    out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "accepts=" + acceptCount } } });
+    out({ type: "result", subtype: "success", is_error: false, user_message_uuids: [steered.uuid] });
+    return;
+  }
+  if (msg.request?.subtype === "get_context_usage") {
+    out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
+  }
+});
+`,
+    );
+
+    const runtime = await ChatRuntimeManager.create({
+      homeDir,
+      getConfig: () =>
+        DaemonConfigSchema.parse({
+          providers: { claude: { command: fakeClaude } },
+        }),
+      resolveWorkspace: (id) =>
+        id === "ws-1"
+          ? { id: "ws-1", name: "repo", cwd: dir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+          : null,
+    });
+    runtimes.push(runtime);
+
+    const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude", mode: "full" });
+    await runtime.sendTurn(sessionId, { prompt: "run" });
+    await vi.waitFor(() => {
+      expect(runtime.peekSession(sessionId)?.messages.at(-1)?.text).toContain("Working.");
+    }, { timeout: 5000 });
+
+    const turns = (runtime as unknown as { activeTurns: Map<string, { steer?: (prompt: string) => Promise<string> }> }).activeTurns;
+    const steerPromise = turns.get(sessionId)!.steer!("follow up");
+
+    await vi.waitFor(() => {
+      expect(runtime.peekSession(sessionId)?.pendingPermissions.length).toBe(1);
+    }, { timeout: 5000 });
+    // Wait past the 10s CLAUDE_STEER_PICKUP_MS timer; the active confirmation card must remain pending.
+    await new Promise((resolve) => setTimeout(resolve, 10_500));
+    const perm = runtime.peekSession(sessionId)?.pendingPermissions[0];
+    expect(perm).toBeDefined();
+
+    await runtime.respondPermission(sessionId, perm!.id, "allow_once", true);
+    await expect(steerPromise).resolves.toBe("accepted");
+    await runtime.waitForIdle(sessionId);
+
+    const session = runtime.peekSession(sessionId)!;
+    expect(session.pendingPermissions).toEqual([]);
+    expect(session.messages.at(-1)?.text).toContain("accepts=1");
+  }, 25000);
+
+  it.skipIf(process.platform !== "darwin")(
+    "relays Antigravity confirmation over the turn socket under workspace-write sandbox while blocking sibling sockets",
+    async () => {
+      const net = await import("node:net");
+      const dir = await makeTempDir("gomsoon-chat-agy-sandbox-confirm-");
+      const homeDir = join(dir, "home");
+      const wsDir = join(dir, "ws");
+      await mkdir(wsDir, { recursive: true });
+      const siblingSock = join(dir, "sibling.sock");
+      const siblingServer = net.createServer((s) => s.end("NO"));
+      await new Promise<void>((resolve) => siblingServer.listen(siblingSock, resolve));
+
+      const fakeAgy = await writeFakeCli(
+        dir,
+        "fake-agy-sandbox-confirm.mjs",
+        `
+import net from "node:net";
+import readline from "node:readline";
+const out = (m) => console.log(JSON.stringify({ jsonrpc: "2.0", ...m }));
+const ask = () => new Promise((resolve) => {
+  const s = net.connect(process.env.GOMSOON_CONFIRM_SOCKET);
+  let buf = "";
+  s.once("connect", () => s.write(JSON.stringify({
+    sessionId: process.env.GOMSOON_SESSION_ID,
+    token: process.env.GOMSOON_CONFIRM_TOKEN,
+    toolName: "MCP google_helper",
+    message: "Sandboxed Google confirmation",
+    question: "Allow sandboxed write once?",
+  }) + "\\n"));
+  s.on("data", (c) => { buf += c; });
+  s.once("error", (err) => resolve(JSON.stringify({ error: err.code || err.message })));
+  s.once("close", () => resolve(buf.trim() || "closed"));
+});
+const probeSibling = () => new Promise((resolve) => {
+  const s = net.connect(${JSON.stringify(siblingSock)});
+  s.once("connect", () => { s.destroy(); resolve(false); });
+  s.once("error", (err) => resolve(err.code === "EPERM" || err.code === "EACCES"));
+});
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return out({ id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === "session/new") return out({ id: msg.id, result: { sessionId: "agy-sb-1" } });
+  if (msg.method === "session/prompt") {
+    const [confirmRaw, siblingBlocked] = await Promise.all([ask(), probeSibling()]);
+    out({
+      method: "session/update",
+      params: {
+        sessionId: "agy-sb-1",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: JSON.stringify({ confirm: JSON.parse(confirmRaw), siblingBlocked }) },
+        },
+      },
+    });
+    return out({ id: msg.id, result: {} });
+  }
+});
+`,
+      );
+
+      try {
+        const runtime = await ChatRuntimeManager.create({
+          homeDir,
+          getConfig: () =>
+            DaemonConfigSchema.parse({
+              providers: { antigravity: { command: fakeAgy } },
+            }),
+          resolveWorkspace: (id) =>
+            id === "ws-sb"
+              ? { id: "ws-sb", name: "sb-repo", cwd: wsDir, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+              : null,
+        });
+        runtimes.push(runtime);
+
+        const { sessionId } = await runtime.createSession({
+          workspaceId: "ws-sb",
+          provider: "antigravity",
+          sandboxMode: "workspace-write",
+        });
+        await runtime.sendTurn(sessionId, { prompt: "confirm in sandbox" });
+        await vi.waitFor(() => {
+          expect(runtime.peekSession(sessionId)?.pendingPermissions.length).toBe(1);
+        }, { timeout: 5000 });
+        const perm = runtime.peekSession(sessionId)!.pendingPermissions[0]!;
+        expect(perm.confirmation?.message).toBe("Sandboxed Google confirmation");
+        await runtime.respondPermission(sessionId, perm.id, "allow_once", true);
+        await runtime.waitForIdle(sessionId);
+
+        const session = runtime.peekSession(sessionId)!;
+        expect(session.pendingPermissions).toEqual([]);
+        expect(JSON.parse(session.messages.at(-1)!.text)).toEqual({
+          confirm: { answer: "allow" },
+          siblingBlocked: true,
+        });
+      } finally {
+        siblingServer.close();
+      }
+    },
+    15000,
+  );
 });

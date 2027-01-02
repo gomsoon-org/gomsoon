@@ -18,12 +18,14 @@ export interface SideChatPaneProps {
   hideHeader?: boolean;
   onSend: (prompt: string) => Promise<void>;
   onCancel: () => Promise<void>;
-  onRespondPermission?: (permissionId: string, decision: PermissionDecision) => Promise<void>;
+  onRespondPermission?: (permissionId: string, decision: PermissionDecision, confirmedForm?: boolean) => Promise<void>;
   onQuoteAnswer: (text: string) => void;
   onClose: () => void;
   /** Extra permission or status node for shared team side chats. */
   extraNotice?: React.ReactNode;
 }
+
+const CARD_SWAP_GUARD_MS = 500;
 
 export function SideChatPane({
   quote,
@@ -43,10 +45,51 @@ export function SideChatPane({
 }: SideChatPaneProps) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [busyPermIds, setBusyPermIds] = useState<Record<string, boolean>>({});
+  const [permErrors, setPermErrors] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState<string | null>(null);
   const [quotedId, setQuotedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const currentPerm = pendingPermissions[0] ?? null;
+  const currentPermId = currentPerm?.id ?? null;
+  const queuedPermCount = Math.max(0, pendingPermissions.length - 1);
+  const currentConfirmId = currentPerm?.confirmation ? currentPerm.id : null;
+  const [cardSwap, setCardSwap] = useState<{
+    id: string | null;
+    dismissed: { id: string; at: number } | null;
+    guardId: string | null;
+  }>(() => ({ id: currentPermId, dismissed: null, guardId: null }));
+
+  if (cardSwap.id !== currentPermId) {
+    const now = Date.now();
+    let guardId: string | null = null;
+    if (currentPermId) {
+      if (cardSwap.id) {
+        guardId = currentPermId;
+      } else if (
+        cardSwap.dismissed &&
+        cardSwap.dismissed.id !== currentPermId &&
+        now - cardSwap.dismissed.at < CARD_SWAP_GUARD_MS
+      ) {
+        guardId = currentPermId;
+      }
+    }
+    setCardSwap({
+      id: currentPermId,
+      dismissed: cardSwap.id && !currentPermId ? { id: cardSwap.id, at: now } : null,
+      guardId,
+    });
+  }
+
+  useEffect(() => {
+    if (!cardSwap.guardId) return;
+    const guardedId = cardSwap.guardId;
+    const timer = window.setTimeout(() => {
+      setCardSwap((cur) => (cur.guardId === guardedId ? { ...cur, guardId: null } : cur));
+    }, CARD_SWAP_GUARD_MS);
+    return () => window.clearTimeout(timer);
+  }, [cardSwap.guardId]);
 
   useBackHandler(phone, onClose);
 
@@ -56,8 +99,19 @@ export function SideChatPane({
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length, pendingPermissions.length]);
+    if (!el || currentConfirmId) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, currentPerm?.id, currentConfirmId]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !currentConfirmId) return;
+    const card = el.querySelector<HTMLElement>(`[data-confirmation-id="${currentConfirmId}"]`);
+    if (card) {
+      el.scrollTop = Math.max(0, card.offsetTop - el.offsetTop);
+      card.scrollIntoView?.({ block: "start" });
+    }
+  }, [currentConfirmId]);
 
   useEffect(() => {
     if (!phone) return;
@@ -166,33 +220,95 @@ export function SideChatPane({
           );
         })}
 
-        {pendingPermissions.map((perm) => (
-          <div key={perm.id} className="side-perm-card" role="group" aria-label="Approval required">
-            <div className="side-perm-title">Approval required: {perm.toolName}</div>
-            {perm.summary && (
-              <p className="side-perm-summary">
-                <MaskedText text={perm.summary} idPrefix={`side-perm-${perm.id}`} />
-              </p>
-            )}
-            <PluginPermissionNotes permissionId={perm.id} notes={perm.pluginNotes} />
-            <div className="side-perm-actions">
-              <button
-                type="button"
-                className="ws-btn primary"
-                onClick={() => void onRespondPermission?.(perm.id, "allow_once")}
-              >
-                Allow once
-              </button>
-              <button
-                type="button"
-                className="ws-btn"
-                onClick={() => void onRespondPermission?.(perm.id, "deny")}
-              >
-                Deny
-              </button>
+        {currentPerm && (() => {
+          const perm = currentPerm;
+          const { confirmation } = perm;
+          const busy = Boolean(busyPermIds[perm.id]);
+          const swapGuarded = cardSwap.guardId === perm.id;
+          const actionsDisabled = busy || swapGuarded;
+          const permError = permErrors[perm.id];
+          const respond = async (decision: PermissionDecision) => {
+            if (!onRespondPermission || actionsDisabled) return;
+            setBusyPermIds((cur) => ({ ...cur, [perm.id]: true }));
+            setPermErrors((cur) => {
+              if (!(perm.id in cur)) return cur;
+              const next = { ...cur };
+              delete next[perm.id];
+              return next;
+            });
+            try {
+              if (confirmation) {
+                await onRespondPermission(perm.id, decision, true);
+              } else {
+                await onRespondPermission(perm.id, decision);
+              }
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              setPermErrors((cur) => ({ ...cur, [perm.id]: message }));
+            } finally {
+              setBusyPermIds((cur) => {
+                if (!(perm.id in cur)) return cur;
+                const next = { ...cur };
+                delete next[perm.id];
+                return next;
+              });
+            }
+          };
+          return (
+            <div
+              key={perm.id}
+              className="side-perm-card"
+              data-confirmation={confirmation ? true : undefined}
+              data-confirmation-id={confirmation ? perm.id : undefined}
+              role="group"
+              aria-label="Approval required"
+            >
+              <div className="side-perm-title">
+                Approval required: {perm.toolName}
+                {queuedPermCount > 0 ? ` (+${queuedPermCount} more)` : ""}
+              </div>
+              {(confirmation?.message ?? perm.summary) && (
+                <p className="side-perm-summary">
+                  <MaskedText
+                    text={confirmation?.message ?? perm.summary}
+                    idPrefix={`side-perm-${perm.id}`}
+                  />
+                </p>
+              )}
+              <PluginPermissionNotes permissionId={perm.id} notes={perm.pluginNotes} />
+              {confirmation && (
+                <pre className="ws-perm-cmd side-perm-question gm-mono">
+                  <code>
+                    <MaskedText text={confirmation.question} idPrefix={`side-perm-q-${perm.id}`} />
+                  </code>
+                </pre>
+              )}
+              {permError && (
+                <div className="side-pane-error" role="alert">
+                  {permError}
+                </div>
+              )}
+              <div className="side-perm-actions">
+                <button
+                  type="button"
+                  className="ws-btn primary"
+                  disabled={actionsDisabled}
+                  onClick={() => void respond("allow_once")}
+                >
+                  Allow once
+                </button>
+                <button
+                  type="button"
+                  className="ws-btn"
+                  disabled={actionsDisabled}
+                  onClick={() => void respond("deny")}
+                >
+                  Deny
+                </button>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })()}
 
         {extraNotice}
         {(error || localError) && (

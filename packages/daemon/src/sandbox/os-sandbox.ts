@@ -46,6 +46,8 @@ export interface SeatbeltProfileOptions {
   extraCreateRegexDenies?: readonly string[];
   extraUnlinkRegexDenies?: readonly string[];
   blockedLocalPorts?: readonly number[];
+  /** Exact local Unix domain socket paths allowed for outbound connect (e.g., turn confirmation socket). */
+  allowedUnixSocketPaths?: readonly string[];
   /** When true, omit workspace and git directories from writable roots (e.g. Plan / read-only exec). */
   readOnly?: boolean;
 }
@@ -64,6 +66,8 @@ export interface PrepareSandboxedSpawnInput {
   homeDir?: string;
   /** Localhost TCP ports blocked for outbound connections (e.g., daemon main HTTP/WS API). */
   blockedLocalPorts?: readonly number[];
+  /** Exact local Unix domain socket paths allowed for outbound connect (e.g., turn confirmation socket). */
+  allowedUnixSocketPaths?: readonly string[];
   /** When true, keep the workspace read-only while still allowing per-run temp/cache and provider state. */
   readOnly?: boolean;
 }
@@ -487,12 +491,22 @@ export function buildWorkspaceWriteSeatbeltProfile(options: SeatbeltProfileOptio
   const blockedPorts = (options.blockedLocalPorts ?? []).filter(
     (p) => Number.isInteger(p) && p > 0 && p <= 65535,
   );
+  const allowedUnixSockets = new Set<string>();
+  for (const raw of options.allowedUnixSocketPaths ?? []) {
+    if (!raw || !isAbsolute(raw) || /[\0\r\n]/.test(raw)) continue;
+    allowedUnixSockets.add(resolve(raw));
+    allowedUnixSockets.add(canonicalPath(raw));
+  }
   const networkDenyBlock = [
     '(deny network-outbound (remote unix-socket))',
     '(allow network-outbound (remote unix-socket (path-literal "/private/var/run/syslog")))',
     '(allow network-outbound (remote unix-socket (path-literal "/var/run/syslog")))',
     '(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
     '(allow network-outbound (remote unix-socket (path-literal "/var/run/mDNSResponder")))',
+    ...[...allowedUnixSockets].map(
+      (sockPath) =>
+        `(allow network-outbound (remote unix-socket (path-literal "${escapeSeatbeltString(sockPath)}")))`,
+    ),
     ...(blockedPorts.length > 0
       ? [`(deny network-outbound\n  ${blockedPorts.map((p) => `(remote ip "localhost:${p}")`).join("\n  ")})`]
       : []),
@@ -670,6 +684,7 @@ export function prepareSandboxedSpawn(input: PrepareSandboxedSpawnInput): Prepar
       extraCreateRegexDenies: providerScope.createRegexDenies,
       extraUnlinkRegexDenies: providerScope.unlinkRegexDenies,
       blockedLocalPorts: input.blockedLocalPorts,
+      allowedUnixSocketPaths: input.allowedUnixSocketPaths,
       readOnly: input.readOnly,
     });
 

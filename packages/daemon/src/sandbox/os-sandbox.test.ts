@@ -590,4 +590,72 @@ describe.skipIf(process.platform !== "darwin")("macOS Seatbelt OS enforcement", 
       prepared.cleanup();
     }
   });
+
+  it("allows outbound connect only to explicitly allowed Unix socket paths while keeping sibling sockets denied", async () => {
+    const net = await import("node:net");
+    const ws = makeTempDir("gomsoon-sb-sock-ws-");
+    const sockDir = makeTempDir("gomsoon-sb-sock-dir-");
+    const allowedSock = join(sockDir, "confirm.sock");
+    const siblingSock = join(sockDir, "other.sock");
+
+    const allowedServer = net.createServer((socket) => {
+      socket.end("OK");
+    });
+    const siblingServer = net.createServer((socket) => {
+      socket.end("NO");
+    });
+    await new Promise<void>((r) => allowedServer.listen(allowedSock, r));
+    await new Promise<void>((r) => siblingServer.listen(siblingSock, r));
+
+    const prepared = prepareSandboxedSpawn({
+      sandboxMode: "workspace-write",
+      workspaceDir: ws,
+      allowedUnixSocketPaths: [allowedSock, "relative.sock", "/tmp/bad\nsock"],
+      command: process.execPath,
+      args: [
+        "-e",
+        `
+        const net = require("node:net");
+        const connect = (p) => new Promise((resolve, reject) => {
+          const s = net.connect(p);
+          let out = "";
+          s.on("data", (d) => { out += String(d); });
+          s.on("end", () => resolve(out));
+          s.on("error", reject);
+        });
+        (async () => {
+          const ok = await connect(process.argv[1]);
+          if (ok !== "OK") { console.error("ALLOWED_SOCK_BAD_REPLY", ok); process.exit(1); }
+          let siblingBlocked = false;
+          try { await connect(process.argv[2]); }
+          catch (err) { siblingBlocked = err && (err.code === "EPERM" || err.code === "EACCES"); }
+          if (!siblingBlocked) { console.error("SIBLING_SOCK_NOT_DENIED"); process.exit(1); }
+        })();
+        `,
+        allowedSock,
+        siblingSock,
+      ],
+      env: process.env,
+    });
+
+    try {
+      const { spawn } = await import("node:child_process");
+      const res = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
+        const child = spawn(prepared.command, prepared.args, {
+          cwd: ws,
+          env: prepared.env,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stderr = "";
+        child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+        child.on("error", reject);
+        child.on("close", (status) => resolve({ status, stderr }));
+      });
+      expect(res.status, res.stderr).toBe(0);
+    } finally {
+      prepared.cleanup();
+      allowedServer.close();
+      siblingServer.close();
+    }
+  });
 });

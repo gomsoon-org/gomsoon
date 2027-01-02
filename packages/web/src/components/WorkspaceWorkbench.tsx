@@ -109,12 +109,13 @@ export interface WorkspaceWorkbenchProps {
   onEnsureSideSessionLoaded?: (sessionId: string) => Promise<void>;
   onSendSideTurn?: (sessionId: string, prompt: string) => Promise<void>;
   onCancelSideTurn?: (sessionId: string) => Promise<void>;
-  onRespondSidePermission?: (sessionId: string, permissionId: string, decision: PermissionDecision) => Promise<void>;
+  onRespondSidePermission?: (sessionId: string, permissionId: string, decision: PermissionDecision, confirmedForm?: boolean) => Promise<void>;
   subagents?: readonly ChatSessionState[];
   requestedSubagent?: { parentId: string; subagentId: string; nonce: number } | null;
+  onConsumeRequestedSubagent?: (nonce: number) => void;
   onEnsureSubagentLoaded?: (sessionId: string) => Promise<void>;
   onCancelSubagent?: (sessionId: string) => Promise<void>;
-  onRespondSubagentPermission?: (sessionId: string, permissionId: string, decision: PermissionDecision) => Promise<void>;
+  onRespondSubagentPermission?: (sessionId: string, permissionId: string, decision: PermissionDecision, confirmedForm?: boolean) => Promise<void>;
 }
 
 export function WorkspaceWorkbench({
@@ -166,6 +167,7 @@ export function WorkspaceWorkbench({
   onRespondSidePermission,
   subagents = [],
   requestedSubagent = null,
+  onConsumeRequestedSubagent,
   onEnsureSubagentLoaded,
   onCancelSubagent,
   onRespondSubagentPermission,
@@ -301,10 +303,19 @@ export function WorkspaceWorkbench({
     });
   }, [isDraft, isSessionBusy, onSendTurn, session.archivedAt, session.mode, session.provider, session.sessionId]);
 
+  const handledSubagentNonceRef = useRef<number | null>(null);
+  const openSubagentPaneRef = useRef(openSubagentPane);
+  openSubagentPaneRef.current = openSubagentPane;
+  const onConsumeRequestedSubagentRef = useRef(onConsumeRequestedSubagent);
+  onConsumeRequestedSubagentRef.current = onConsumeRequestedSubagent;
+
   useEffect(() => {
     if (!requestedSubagent || requestedSubagent.parentId !== session.sessionId) return;
-    openSubagentPane(requestedSubagent.subagentId);
-  }, [requestedSubagent, session.sessionId, openSubagentPane]);
+    if (handledSubagentNonceRef.current === requestedSubagent.nonce) return;
+    handledSubagentNonceRef.current = requestedSubagent.nonce;
+    openSubagentPaneRef.current(requestedSubagent.subagentId);
+    onConsumeRequestedSubagentRef.current?.(requestedSubagent.nonce);
+  }, [requestedSubagent, session.sessionId]);
 
   const handleOpenSideChat = useCallback(async (passage: { quote: string; messageId?: string }) => {
     if (!onOpenSideChat) return;
@@ -1138,7 +1149,7 @@ export function WorkspaceWorkbench({
                     onSend={(prompt) => onSendSideTurn ? onSendSideTurn(sideSession.sessionId, prompt) : Promise.resolve()}
                     onCancel={() => onCancelSideTurn ? onCancelSideTurn(sideSession.sessionId) : Promise.resolve()}
                     onRespondPermission={onRespondSidePermission
-                      ? (permId, decision) => onRespondSidePermission(sideSession.sessionId, permId, decision)
+                      ? (permId, decision, confirmedForm) => onRespondSidePermission(sideSession.sessionId, permId, decision, confirmedForm)
                       : undefined}
                     onQuoteAnswer={(answerText) => {
                       onDraftChange(addReply(draft, {
@@ -1351,7 +1362,7 @@ export function WorkspaceWorkbench({
           onSend={(prompt) => onSendSideTurn ? onSendSideTurn(sideSession.sessionId, prompt) : Promise.resolve()}
           onCancel={() => onCancelSideTurn ? onCancelSideTurn(sideSession.sessionId) : Promise.resolve()}
           onRespondPermission={onRespondSidePermission
-            ? (permId, decision) => onRespondSidePermission(sideSession.sessionId, permId, decision)
+            ? (permId, decision, confirmedForm) => onRespondSidePermission(sideSession.sessionId, permId, decision, confirmedForm)
             : undefined}
           onQuoteAnswer={(answerText) => {
             onDraftChange(addReply(draft, {

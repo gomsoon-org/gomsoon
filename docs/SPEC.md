@@ -131,7 +131,7 @@ Two buttons under the message box choose what a chat runs on. One opens the AI, 
 Agents with Gomsoon MCP integration get an MCP server with tools for agents, workspaces, providers, permission requests, and terminals. It is added next to the MCP servers the user has configured. An agent can start an agent on another provider, and gets a message in its own chat when that agent finishes, fails, or needs input.
 
 - A new agent runs in its caller's access mode or a stricter one, and full access is the least strict. In plan mode the tools can only read.
-- Google Helper confirmation forms in Codex always ask the user, even in full access and scheduled runs. Only Allow once and Deny are available. A tool grant never answers a form.
+- Google Helper confirmation forms in Codex, Claude Code, and Antigravity always ask the user, even in auto mode, full access, and scheduled runs. Only Allow once and Deny are available. A tool grant never answers a form. Local confirmation sockets trust processes running as the same OS user.
 - An agent answers ordinary permission requests of every agent below it, whoever started the turn, but not its own and not those of other agents.
 - An agent may archive any chat.
 - There is no limit on the number of turns agents start on each other. A message from Gomsoon never creates a new wait, so reports alone cannot go back and forth: a new exchange needs an agent to send a message. A failure in a turn that such a message started is not reported again while the task stays open.
