@@ -181,6 +181,8 @@ import {
 import { attachmentErrorResult, handleAttachmentApi } from "./attachments/routes.js";
 import { generateNames } from "./chat/branch-name.js";
 import { readReplyFile } from "./chat/reply-file.js";
+import { OfficePreviewCache } from "./chat/office/cache.js";
+import { OfficePreviewError } from "./chat/office/errors.js";
 import { AttachmentError } from "./attachments/store.js";
 import {
   ChatRuntimeManager,
@@ -803,6 +805,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 }
 
 async function runDaemon(options: DaemonOptions, homeDir: string): Promise<RunningDaemon> {
+  const officePreviewCache = new OfficePreviewCache({
+    cacheDir: join(homeDir, "cache", "office-preview"),
+  });
   await mkdir(homeDir, { recursive: true });
 
   const configPath = join(homeDir, "config.json");
@@ -1620,8 +1625,15 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (options.localOwner === false) return { status: 403, body: { error: "forbidden" } };
       const session = await chatRuntime.getSession(safeDecodePathParam(fileMatch[1]!));
       if (session && !sharing.blocks(session.cwd)) {
-        const chunk = await readReplyFile(session, await readBody());
-        if (chunk && !sharing.blocks(session.cwd)) return { status: 200, body: chunk };
+        try {
+          const chunk = await readReplyFile(session, await readBody(), { officeCache: officePreviewCache });
+          if (chunk && !sharing.blocks(session.cwd)) return { status: 200, body: chunk };
+        } catch (err) {
+          if (err instanceof OfficePreviewError) {
+            return { status: err.status, body: { error: err.code, message: err.message } };
+          }
+          throw err;
+        }
       }
       return { status: 404, body: { error: "file_unavailable", message: "File unavailable" } };
     }

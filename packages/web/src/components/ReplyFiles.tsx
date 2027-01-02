@@ -7,7 +7,7 @@ import { RichTextPreview } from "./RichTextPreview";
 import type { OpenFile } from "./ChatPanels";
 import { copyText, ICONS, LinkMenu, OUTSIDE_HINT, type Point } from "./LinkMenu";
 import type { PromptDraft } from "./prompt-choices";
-import { detectPreviewKind, isHtmlFilePath, isPreviewableFilePath } from "../lib/file-preview";
+import { detectPreviewKind, isHtmlFilePath, isOfficeFilePath, isPreviewableFilePath, officeExtensionLabel } from "../lib/file-preview";
 import { usePageFind, type FindRequest } from "../lib/page-find";
 import { parseReport, parseSheet, type Sheet, type Values } from "../lib/sheet";
 import { changeSheet, sheetValues } from "../lib/sheet-draft";
@@ -38,6 +38,7 @@ export function useReplySource() {
 }
 
 type Loaded = { file: Blob; url: string; sheet: Sheet | null };
+type FileError = { code?: string; message?: string };
 
 const onHost = (source: Source) => source.remote === getActiveRemoteHost()?.deviceId;
 const originOf = (source: Source, path: string, file?: Blob) =>
@@ -46,6 +47,7 @@ const originOf = (source: Source, path: string, file?: Blob) =>
 function useFile(source: Source, path: string, active: boolean) {
   const [loaded, setLoaded] = useState<Loaded>();
   const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<FileError | null>(null);
   const [attempt, setAttempt] = useState(0);
   const { remote, sessionId, messageId } = source;
   useEffect(() => {
@@ -53,19 +55,27 @@ function useFile(source: Source, path: string, active: boolean) {
     const controller = new AbortController();
     let url: string | undefined;
     setFailed(false);
+    setError(null);
     void fetchReplyFile(sessionId, messageId, path, controller.signal).then(async file => {
-      const sheet = file.type === "text/html" ? parseSheet(await file.text()) : null;
+      const sheet = file.type === "text/html" && !isOfficeFilePath(path) ? parseSheet(await file.text()) : null;
       if (controller.signal.aborted) return;
       url = URL.createObjectURL(file);
       setLoaded({ file, url, sheet });
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    }).catch((err: unknown) => {
+      if (controller.signal.aborted) return;
+      setFailed(true);
+      if (err && typeof err === "object") {
+        const e = err as { code?: string; message?: string };
+        setError({ code: e.code, message: e.message });
+      }
+    });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
       setLoaded(undefined);
     };
   }, [active, remote, sessionId, messageId, path, attempt]);
-  return { loaded, failed, fail: () => setFailed(true), retry: () => setAttempt(n => n + 1) };
+  return { loaded, failed, error, fail: () => setFailed(true), retry: () => setAttempt(n => n + 1) };
 }
 
 function ReportStatus({ report, values, onBack }: { report: Sheet; values: Values; onBack: () => void }) {
@@ -149,13 +159,56 @@ function DocumentBody({ file, url, name, ...rest }: BodyProps) {
   return <div className="reply-full-image"><img src={url} onError={() => setBroken(true)} alt={name} /></div>;
 }
 
+function OfficePreviewErrorCard({
+  path,
+  error,
+  remote,
+  onRetry,
+}: {
+  path: string;
+  error: FileError | null;
+  remote?: string;
+  onRetry: () => void;
+}) {
+  const badge = officeExtensionLabel(path) ?? "OFFICE";
+  const heading =
+    error?.code === "office_runtime_unavailable"
+      ? "Office preview unavailable"
+      : error?.code === "office_file_encrypted"
+        ? "Password-protected document"
+        : "Unable to preview this Office document";
+  const detail =
+    error?.message ||
+    "The isolated Office preview converter could not render this file. Other file previews are unaffected.";
+  return (
+    <div className="office-status-wrap">
+      <div className="office-status-card" role="status">
+        <span className="office-status-badge">{badge}</span>
+        <h3>{heading}</h3>
+        <p>{detail}</p>
+        <div className="office-status-actions">
+          <button type="button" className="ws-btn primary" onClick={onRetry}>Try again</button>
+          {!remote && localLinks() && (
+            <button type="button" className="ws-btn" data-local-path={path}>Open externally</button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** A file from a reply in the side panel. */
 export function ReplyPane({ source, path, find }: { source: Source; path: string; find: FindRequest | null }) {
-  const { loaded, failed, retry } = useFile(source, path, true);
-  if (failed) return <p role="alert">Unable to open this file.{" "}
-    <button type="button" className="ws-btn" onClick={retry}>Try again</button>
-    {!source.remote && localLinks() && <>{" "}<button type="button" className="ws-btn" data-local-path={path}>Open externally</button></>}</p>;
-  if (!loaded) return <p role="status">Loading…</p>;
+  const { loaded, failed, error, retry } = useFile(source, path, true);
+  if (failed) {
+    if (isOfficeFilePath(path) || error?.code?.startsWith("office_")) {
+      return <OfficePreviewErrorCard path={path} error={error} remote={source.remote} onRetry={retry} />;
+    }
+    return <p role="alert">Unable to open this file.{" "}
+      <button type="button" className="ws-btn" onClick={retry}>Try again</button>
+      {!source.remote && localLinks() && <>{" "}<button type="button" className="ws-btn" data-local-path={path}>Open externally</button></>}</p>;
+  }
+  if (!loaded) return <p role="status">{isOfficeFilePath(path) ? "Converting document…" : "Loading…"}</p>;
   return <DocumentBody source={source} path={path} name={fileName(path)} file={loaded.file} url={loaded.url} find={find}/>;
 }
 
@@ -229,7 +282,7 @@ export function ReplyFile({ source, path, label, image }: {
     observer.observe(button.current);
     return () => observer.disconnect();
   }, [photo]);
-  const { loaded, failed, fail, retry } = useFile(source, path, open || visible);
+  const { loaded, failed, error, fail, retry } = useFile(source, path, open || visible);
   const sheet = loaded?.sheet;
   // An answer sheet opens in the chat, so an HTML file is read before it goes to the panel.
   const toPanel = open && panel && loaded && !sheet;
@@ -282,9 +335,16 @@ export function ReplyFile({ source, path, label, image }: {
       onCancel={event => { event.preventDefault(); setOpen(false); }}>
       <header><button type="button" aria-label="Back to chat" onClick={() => setOpen(false)}>←</button>
         <strong>{name}</strong></header>
-      {failed ? <p role="alert">Unable to open this file.</p> : loaded ?
+      {failed ? (
+        isOfficeFilePath(path) || error?.code?.startsWith("office_") ? (
+          <OfficePreviewErrorCard path={path} error={error} remote={source.remote} onRetry={retry} />
+        ) : (
+          <p role="alert">Unable to open this file.</p>
+        )
+      ) : loaded ?
         <DocumentBody source={source} path={path} name={name} file={loaded.file} url={loaded.url}
-          find={find.request} onBack={() => setOpen(false)}/> : <p role="status">Loading…</p>}
+          find={find.request} onBack={() => setOpen(false)}/> :
+        <p role="status">{isOfficeFilePath(path) ? "Converting document…" : "Loading…"}</p>}
     </dialog>, document.body)}
   </>;
 }

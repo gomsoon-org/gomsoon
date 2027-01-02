@@ -5,7 +5,8 @@ export type RichPreviewKind = "markdown" | "csv" | "tsv";
 export const PREVIEW_MAX_BYTES = 512 * 1024;
 
 const HTML_EXT_RE = /\.html?$/i;
-const PREVIEWABLE_FILE_RE = /\.(html?|md|markdown|csv|tsv)$/i;
+const OFFICE_EXT_RE = /\.(docx|xlsx|pptx)$/i;
+const PREVIEWABLE_FILE_RE = /\.(html?|md|markdown|csv|tsv|docx|xlsx|pptx)$/i;
 const MARKDOWN_EXT_RE = /\.(md|markdown)$/i;
 const CSV_EXT_RE = /\.csv$/i;
 const TSV_EXT_RE = /\.tsv$/i;
@@ -16,6 +17,15 @@ function stripLineSuffix(path: string): string {
 
 export function isHtmlFilePath(path: string): boolean {
   return HTML_EXT_RE.test(stripLineSuffix(path));
+}
+
+export function isOfficeFilePath(path: string): boolean {
+  return OFFICE_EXT_RE.test(stripLineSuffix(path));
+}
+
+export function officeExtensionLabel(path: string): string | null {
+  const match = OFFICE_EXT_RE.exec(stripLineSuffix(path));
+  return match ? match[1]!.toUpperCase() : null;
 }
 
 export function isPreviewableFilePath(path: string): boolean {
