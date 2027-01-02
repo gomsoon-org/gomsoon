@@ -1,7 +1,76 @@
 import type { PluginList, PluginSummary } from "@gomsoon/protocol";
 import { describe, expect, it } from "vitest";
 import type { App } from "@gomsoon/plugin-sdk/app";
+import { createPluginRegistrar } from "./registration.js";
 import { choicesFrom, createAnswerGuard, createPluginRuntime, type RuntimeDeps } from "./runtime.js";
+import type { ControllerHostCallbacks, ControllerInstance } from "./sandbox-host.js";
+
+/** Test-only in-process controller harness using the shared plugin registrar for Node lifecycle tests. */
+async function createTestController(callbacks: ControllerHostCallbacks): Promise<ControllerInstance> {
+  const listeners = new Map<string, Set<(payload: unknown) => void>>();
+  let live = true;
+  let cleanup: (() => void) | null = null;
+
+  const registrar = createPluginRegistrar({
+    pluginId: callbacks.pluginId,
+    pluginName: callbacks.pluginName,
+    ui: {} as App["ui"],
+    isLive: () => live,
+    request: callbacks.request,
+    subscribe: (name: string, listener: (payload: unknown) => void) => {
+      const set = listeners.get(name) ?? new Set<(payload: unknown) => void>();
+      listeners.set(name, set.add(listener));
+      return () => void set.delete(listener);
+    },
+    useRequest: (() => ({ data: undefined, error: null, loading: false, reload: () => {} })) as App["useRequest"],
+    onAction: callbacks.onAction,
+  });
+
+  try {
+    const mod = { exports: {} as { default?: unknown } };
+    new Function("require", "module", "exports", callbacks.code)(
+      (name: string) => {
+        throw new Error(`Gomsoon does not give plugins the module ${name}`);
+      },
+      mod,
+      mod.exports,
+    );
+    const entry = mod.exports.default;
+    if (typeof entry !== "function") throw new Error("app.tsx must export a function by default");
+    const maybeCleanup: unknown = entry(registrar.app);
+    cleanup = typeof maybeCleanup === "function" ? (maybeCleanup as () => void) : null;
+  } finally {
+    registrar.close();
+  }
+
+  return {
+    manifest: registrar.manifest(),
+    invokeCommand: async (commandId: string) => {
+      const cmd = registrar.registry.commands.find((entry) => entry.id === commandId);
+      if (!cmd) throw new Error(`Unknown command ${commandId}`);
+      await cmd.run();
+    },
+    invokeSource: async (sourceId: string, action: "search" | "read", arg: string) => {
+      const src = registrar.registry.sources.find((entry) => entry.id === sourceId);
+      if (!src) throw new Error(`Unknown source ${sourceId}`);
+      return action === "search" ? src.search(arg) : src.read(arg);
+    },
+    publish: (name: string, payload: unknown) => {
+      for (const listener of listeners.get(name) ?? []) {
+        try {
+          listener(payload);
+        } catch (error) {
+          console.error(`[gomsoon] a listener of the plugin ${callbacks.pluginId} failed:`, error);
+        }
+      }
+    },
+    setEpoch: () => {},
+    dispose: () => {
+      live = false;
+      cleanup?.();
+    },
+  };
+}
 
 const memory = () => {
   const values = new Map<string, string>();
@@ -42,6 +111,7 @@ function setup(extra: Partial<RuntimeDeps> = {}, storage = memory()) {
     host: () => "local",
     readSlice: async (_id, hash, offset) => hash.slice(offset, offset + 16),
     request: async () => null,
+    createController: createTestController,
     settleMs: 0,
     ...extra,
   });

@@ -185,8 +185,7 @@ details under Settings → Plugins show the answer and change it. Blocking, remo
 switching to another Mac runs the function the entry returned; only reloading the app stops what the
 code did not clean up there.
 
-This code runs in the app's own page. It can do what the app can do on that device, so it is as
-trusted as `daemon.ts`.
+This UI code runs inside a sandboxed iframe (`sandbox="allow-scripts"`, opaque origin, `default-src 'none'` CSP) with its own isolated DOM and CSS, communicating with Gomsoon only over an explicit allowlisted RPC bridge. Each mounted surface runs in its own frame (module-level state is not shared across separate surfaces, entry-level `app.request` calls should be safe to repeat, and host actions such as `toast`/`openChat`/`openScreen` should be triggered from components or commands rather than entry-level async code or listeners; entry cleanup runs on the plugin controller when disabled or removed, while unmount cleanup on individual surfaces is best-effort). Because of the opaque-origin sandbox and CSP, plugin UI cannot access `localStorage`, `fetch`, remote images, or the host document; use `app.request` / `app.subscribe` with `daemon.ts` for storage and network calls. On single-thread WebViews where the engine shares the host thread with opaque iframes, a synchronous infinite loop may still stall the view, while out-of-process frames and render/runtime errors are contained with a Reload button. The plugin's `daemon.ts` process still runs locally with your account's access.
 
 A plugin's failure stays in its own place when it is:
 

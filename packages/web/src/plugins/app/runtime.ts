@@ -1,35 +1,26 @@
 /**
- * Runs the app parts of plugins and keeps what they add. It holds no React: the surfaces read
- * `snapshot()` and draw it.
- *
- * A plugin's code runs in the app's own page. What is kept to itself: code that does not load or
- * throws while it starts, and a render that throws (see `Surface`). What is not: a loop that never
- * ends stops the whole app, and the code can reach everything the app can. So each device is asked
- * before it runs a plugin, and a plugin that froze the app while starting is not run again there.
+ * Coordinates the app parts of plugins and keeps their metadata. It holds no React and never
+ * evaluates plugin code in the main document: every plugin bundle executes inside an isolated
+ * sandboxed iframe (controller + per-surface frames) connected over an allowlisted RPC bridge.
  */
-import * as React from "react";
-import * as jsxRuntime from "react/jsx-runtime";
 import { PLUGIN_APP_API, type PluginList, type PluginSummary } from "@gomsoon/protocol";
+import type { AttachmentChoice, AttachmentSource, Command } from "@gomsoon/plugin-sdk/app";
 import type {
-  App,
-  AttachmentChoice,
-  AttachmentSource,
-  ChatProps,
-  Command,
-  Result,
-  Screen,
-  Ui,
-} from "@gomsoon/plugin-sdk/app";
-import type { ComponentType } from "react";
+  ControllerInstance,
+  PluginControllerRunner,
+  SurfaceInvoker,
+} from "./sandbox-host.js";
+import type { GuestAction, RegisteredScreenMeta } from "./sandbox-protocol.js";
 
 export interface LoadedPlugin {
   id: string;
   name: string;
   hash: string;
-  screens: Screen[];
-  settings: ComponentType[];
-  cards: ComponentType<ChatProps>[];
-  controls: ComponentType<ChatProps>[];
+  code: string;
+  screens: RegisteredScreenMeta[];
+  settingsCount: number;
+  cardsCount: number;
+  controlsCount: number;
   sources: AttachmentSource[];
   commands: Command[];
 }
@@ -59,14 +50,8 @@ export interface RuntimeDeps {
   host: () => string;
   readSlice: (pluginId: string, hash: string, offset: number) => Promise<string>;
   request: (pluginId: string, name: string, input: unknown) => Promise<unknown>;
-  ui?: Ui;
-  useRequest?: (
-    pluginId: string,
-    name: string,
-    input: unknown,
-    refreshOn: string[],
-    subscribe: (name: string, listener: () => void) => () => void,
-  ) => Result<unknown>;
+  /** Isolated runner that executes plugin bundles off the main document. */
+  createController: PluginControllerRunner;
   openUrl?: (url: string) => void;
   /** How long a plugin has to leave the app responsive after it starts. */
   settleMs?: number;
@@ -84,28 +69,15 @@ const TOAST_MS = 5000;
 const TOAST_CHAR_MS = 30;
 /** One early end can be the system ending the app; this many in a row are blamed on the plugin. */
 const STRIKES = 2;
-const ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 
 type Decision = "allowed" | Blocked;
-type Listener = (payload: unknown) => void;
+type EventSubscriber = (name: string, payload: unknown) => void;
 
 interface Running {
   plugin: LoadedPlugin;
   /** False once the plugin is gone, after which what its code still holds does nothing. */
   live: boolean;
-  listeners: Map<string, Set<Listener>>;
-  cleanup: (() => void) | null;
-}
-
-const hostModules: Record<string, unknown> = {
-  react: React,
-  "react/jsx-runtime": jsxRuntime,
-  "react/jsx-dev-runtime": jsxRuntime,
-};
-
-function hostRequire(name: string): unknown {
-  if (Object.hasOwn(hostModules, name)) return hostModules[name];
-  throw new Error(`Gomsoon does not give plugins the module ${name}`);
+  controller: ControllerInstance;
 }
 
 /** What went wrong, in words, whatever was thrown. */
@@ -163,6 +135,8 @@ export function createPluginRuntime(deps: RuntimeDeps) {
   const failed = new Map<string, { version: string; ran: boolean }>();
   const ran = new Set<string>();
   const listeners = new Set<() => void>();
+  const surfaceEventSubscribers = new Map<string, Set<EventSubscriber>>();
+  const screenInvokers = new Map<string, SurfaceInvoker>();
   let catalog: PluginSummary[] = [];
   let pluginsOn = false;
   let errors: Record<string, string> = {};
@@ -276,7 +250,9 @@ export function createPluginRuntime(deps: RuntimeDeps) {
       else if (decision) blocked[plugin.id] = decision;
     }
     for (const plugin of wanted()) {
-      if (!decisionOf(plugin) && plugin.app!.api <= PLUGIN_APP_API) asking.push({ id: plugin.id, name: plugin.name, install: plugin.app!.install });
+      if (!decisionOf(plugin) && plugin.app!.api <= PLUGIN_APP_API) {
+        asking.push({ id: plugin.id, name: plugin.name, install: plugin.app!.install });
+      }
     }
     current = {
       loaded: catalog.flatMap((plugin) => running.get(plugin.id)?.plugin ?? []),
@@ -314,6 +290,34 @@ export function createPluginRuntime(deps: RuntimeDeps) {
     );
   };
 
+  const handleAction = (pluginId: string, action: GuestAction) => {
+    const entry = running.get(pluginId);
+    if (!entry?.live) return;
+    switch (action.action) {
+      case "openScreen":
+        navigator?.openScreen(pluginId, action.screenId);
+        break;
+      case "openChat":
+        navigator?.openChat(action.agentId);
+        break;
+      case "openUrl":
+        if (/^https?:\/\//i.test(action.url)) deps.openUrl?.(action.url);
+        break;
+      case "toast":
+        toast(action.text);
+        break;
+    }
+  };
+
+  const requestFor = (pluginId: string, name: string, input?: unknown): Promise<unknown> => {
+    const entry = running.get(pluginId);
+    if (!entry?.live) {
+      const summary = catalog.find((p) => p.id === pluginId);
+      return Promise.reject(new Error(`${summary?.name ?? pluginId} was turned off`));
+    }
+    return deps.request(pluginId, name, input);
+  };
+
   const unload = (id: string) => {
     loading.delete(id);
     const plugin = running.get(id);
@@ -321,94 +325,11 @@ export function createPluginRuntime(deps: RuntimeDeps) {
     running.delete(id);
     plugin.live = false;
     try {
-      plugin.cleanup?.();
+      plugin.controller.dispose();
     } catch (error) {
       console.error(`[gomsoon] plugin ${id} failed to clean up:`, error);
     }
   };
-
-  function appFor(summary: PluginSummary, into: Running, open: { value: boolean }): App {
-    const id = summary.id;
-    const collect = <Item,>(list: Item[], item: Item) => {
-      if (!open.value) throw new Error("A plugin adds things while its entry runs, not later");
-      list.push(item);
-    };
-    const component = <Value,>(value: Value): Value => {
-      if (typeof value !== "function" && (typeof value !== "object" || value === null)) {
-        throw new Error("A component is missing");
-      }
-      return value;
-    };
-    const named = <Item extends { id: string; title: string }>(list: Item[], item: Item): Item => {
-      if (!ID.test(item.id)) throw new Error(`"${item.id}" is not a valid id: use letters, digits and hyphens`);
-      if (list.some((other) => other.id === item.id)) throw new Error(`The id ${item.id} is used twice`);
-      if (typeof item.title !== "string" || !item.title.trim()) throw new Error(`${item.id} needs a title`);
-      return item;
-    };
-    const { plugin } = into;
-    const subscribe = (name: string, listener: Listener) => {
-      const set = into.listeners.get(name) ?? new Set<Listener>();
-      into.listeners.set(name, set.add(listener));
-      return () => void set.delete(listener);
-    };
-    return Object.freeze({
-      plugin: Object.freeze({ id, name: summary.name }),
-      ui: deps.ui as Ui,
-      // Copies are kept, so that changing what was added cannot put something undrawable on screen.
-      screens: {
-        add: ({ id, title, component: view, sidebar }: Screen) => {
-          const screen = { id, title, component: component(view), ...(sidebar === undefined ? {} : { sidebar }) };
-          collect(plugin.screens, named(plugin.screens, screen));
-        },
-      },
-      settings: { add: (view: ComponentType) => collect(plugin.settings, component(view)) },
-      chat: { addCard: (card: ComponentType<ChatProps>) => collect(plugin.cards, component(card)) },
-      composer: {
-        addControl: (control: ComponentType<ChatProps>) => collect(plugin.controls, component(control)),
-        addAttachmentSource: (source: AttachmentSource) => {
-          const { id, title } = source;
-          const copy = { id, title, search: (query: string) => source.search(query), read: (item: string) => source.read(item) };
-          collect(plugin.sources, named(plugin.sources, copy));
-        },
-      },
-      commands: {
-        add: (command: Command) => {
-          const { id, title, shortcut, screen } = command;
-          if (shortcut !== undefined && typeof shortcut !== "string") {
-            throw new Error(`The shortcut of ${id} must be written as text`);
-          }
-          const copy = {
-            id,
-            title,
-            ...(shortcut === undefined ? {} : { shortcut }),
-            ...(screen === undefined ? {} : { screen }),
-            run: () => command.run(),
-          };
-          collect(plugin.commands, named(plugin.commands, copy));
-        },
-      },
-      request: <Output,>(name: string, input?: unknown) =>
-        (into.live
-          ? deps.request(id, name, input)
-          : Promise.reject(new Error(`${summary.name} was turned off`))) as Promise<Output>,
-      subscribe,
-      useRequest: <Output,>(name: string, input?: unknown, options?: { refreshOn?: string[] }) =>
-        deps.useRequest!(id, name, input, options?.refreshOn ?? [], subscribe) as Result<Output>,
-      openScreen: (screenId: string) => {
-        if (into.live) navigator?.openScreen(id, screenId);
-      },
-      openChat: (agentId: string) => {
-        if (into.live) navigator?.openChat(agentId);
-      },
-      openUrl: (url: string) => {
-        if (!/^https?:\/\//i.test(url)) throw new Error("Only http and https addresses can be opened");
-        if (into.live) deps.openUrl?.(url);
-      },
-      toast: (text: string) => {
-        if (into.live) toast(String(text));
-      },
-    } satisfies App);
-  }
 
   async function load(summary: PluginSummary): Promise<void> {
     const { id } = summary;
@@ -417,12 +338,6 @@ export function createPluginRuntime(deps: RuntimeDeps) {
     loading.set(id, pending);
     pending.done = (async () => {
       const host = deps.host();
-      const into: Running = {
-        plugin: { id, name: summary.name, hash, screens: [], settings: [], cards: [], controls: [], sources: [], commands: [] },
-        live: true,
-        listeners: new Map(),
-        cleanup: null,
-      };
       const version = `${summary.app!.install}/${hash}`;
       let started = false;
       try {
@@ -433,7 +348,6 @@ export function createPluginRuntime(deps: RuntimeDeps) {
           if (!slice) throw new Error("The daemon sent less code than it said it would");
           code += slice;
         }
-        const open = { value: true };
         const { install } = summary.app!;
         const start = mark(host, id, install);
         const settle = () => {
@@ -443,21 +357,68 @@ export function createPluginRuntime(deps: RuntimeDeps) {
         };
         started = true;
         ran.add(id);
+
+        let controller: ControllerInstance;
         try {
-          const module = { exports: {} as { default?: unknown } };
-          new Function("require", "module", "exports", code)(hostRequire, module, module.exports);
-          const entry = module.exports.default;
-          if (typeof entry !== "function") throw new Error("app.tsx must export a function by default");
-          const cleanup: unknown = entry(appFor(summary, into, open));
-          into.cleanup = typeof cleanup === "function" ? (cleanup as () => void) : null;
+          controller = await deps.createController({
+            pluginId: id,
+            pluginName: summary.name,
+            code,
+            epoch,
+            request: (name, input) => {
+              const entry = running.get(id);
+              const stillStarting = loading.get(id) === pending;
+              if ((!entry && !stillStarting) || (entry && !entry.live)) {
+                return Promise.reject(new Error(`${summary.name} was turned off`));
+              }
+              return deps.request(id, name, input);
+            },
+            onAction: (action) => handleAction(id, action),
+          });
         } finally {
-          open.value = false;
           settle();
         }
-        running.set(id, into);
+
+        if (loading.get(id) !== pending) {
+          controller.dispose();
+          return;
+        }
+
+        const { manifest } = controller;
+        const loadedPlugin: LoadedPlugin = {
+          id,
+          name: summary.name,
+          hash,
+          code,
+          screens: manifest.screens,
+          settingsCount: manifest.settingsCount,
+          cardsCount: manifest.cardsCount,
+          controlsCount: manifest.controlsCount,
+          sources: manifest.sources.map((src) => ({
+            id: src.id,
+            title: src.title,
+            search: (query: string) => controller.invokeSource(src.id, "search", query) as Promise<AttachmentChoice[]>,
+            read: (item: string) =>
+              controller.invokeSource(src.id, "read", item) as Promise<{ name: string; text: string }>,
+          })),
+          commands: manifest.commands.map((cmd) => ({
+            id: cmd.id,
+            title: cmd.title,
+            ...(cmd.shortcut === undefined ? {} : { shortcut: cmd.shortcut }),
+            ...(cmd.screen === undefined ? {} : { screen: cmd.screen }),
+            run: () => {
+              if (cmd.screen) {
+                const screenInvoker = screenInvokers.get(`${id}/${cmd.screen}`);
+                if (screenInvoker) return screenInvoker.invokeCommand(cmd.id);
+              }
+              return controller.invokeCommand(cmd.id);
+            },
+          })),
+        };
+
+        running.set(id, { plugin: loadedPlugin, live: true, controller });
         clearError(id);
       } catch (error) {
-        into.live = false;
         if (loading.get(id) !== pending) return;
         failed.set(id, { version, ran: started });
         fail(id, `${summary.name} could not start in the app: ${message(error)}`);
@@ -493,6 +454,7 @@ export function createPluginRuntime(deps: RuntimeDeps) {
         }
       }
     }
+    for (const entry of running.values()) entry.controller.setEpoch(epoch);
     publishState();
     await Promise.all(loads);
   }
@@ -545,14 +507,32 @@ export function createPluginRuntime(deps: RuntimeDeps) {
       publishState();
     },
     publish(pluginId: string, name: string, payload: unknown): void {
-      for (const listener of running.get(pluginId)?.listeners.get(name) ?? []) {
+      const entry = running.get(pluginId);
+      if (entry?.live) entry.controller.publish(name, payload);
+      for (const sub of surfaceEventSubscribers.get(pluginId) ?? []) {
         try {
-          listener(payload);
+          sub(name, payload);
         } catch (error) {
-          console.error(`[gomsoon] a listener of the plugin ${pluginId} failed:`, error);
+          console.error(`[gomsoon] a surface listener of the plugin ${pluginId} failed:`, error);
         }
       }
     },
+    subscribePluginEvents(pluginId: string, listener: EventSubscriber): () => void {
+      const set = surfaceEventSubscribers.get(pluginId) ?? new Set<EventSubscriber>();
+      set.add(listener);
+      surfaceEventSubscribers.set(pluginId, set);
+      return () => {
+        set.delete(listener);
+        if (set.size === 0) surfaceEventSubscribers.delete(pluginId);
+      };
+    },
+    registerScreenInvoker(pluginId: string, screenId: string, invoker: SurfaceInvoker | null): void {
+      const key = `${pluginId}/${screenId}`;
+      if (invoker) screenInvokers.set(key, invoker);
+      else screenInvokers.delete(key);
+    },
+    request: requestFor,
+    handleAction,
     setNavigator(next: Navigator | null) {
       navigator = next;
     },

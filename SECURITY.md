@@ -28,4 +28,4 @@ Only a settings change from the Mac or a paired device can give a chat more acce
 
 ### Plugins
 
-Plugins are trusted local code. They run with your full access to files, programs, and the network, and their UI runs inside the app once you allow the plugin on that device. Gomsoon does not sandbox plugins, so arbitrary code execution by a plugin you installed and enabled is expected behavior. Bugs that run a plugin without user approval or bypass plugin enablement checks are in scope.
+Plugins' daemon processes are trusted local code that run with your full access to files, programs, and the network, so arbitrary local execution by a daemon plugin you installed and enabled is expected behavior. Client-side plugin UI (`app.tsx`) executes inside a sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`) to isolate DOM/CSS and route host actions through an allowlisted `postMessage` RPC bridge once you allow the plugin on that device. Bugs that run a plugin without user approval, bypass plugin enablement checks, or bypass the web UI RPC allowlist are in scope (native mobile WebView bridge filtering is tracked separately).
