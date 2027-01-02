@@ -67,6 +67,55 @@ describe("markdown parser and sanitizer", () => {
       expect(code.code).toBe("const ok = true;");
     }
   });
+
+  it("parses GFM task lists, h5/h6 headings, horizontal rules, and table column alignments", () => {
+    const md = [
+      "##### Subheading 5",
+      "###### Subheading 6",
+      "",
+      "- [x] Done item",
+      "- [ ] Open item",
+      "",
+      "---",
+      "",
+      "| Name | Count | Ratio |",
+      "| :--- | ---: | :---: |",
+      "| A | 10 | 50% |",
+    ].join("\n");
+
+    const blocks = parseMarkdownBlocks(md);
+    expect(blocks).toEqual([
+      { kind: "heading", level: 5, text: "Subheading 5" },
+      { kind: "heading", level: 6, text: "Subheading 6" },
+      {
+        kind: "task-list",
+        items: [
+          { text: "Done item", checked: true },
+          { text: "Open item", checked: false },
+        ],
+      },
+      { kind: "hr" },
+      {
+        kind: "table",
+        headers: ["Name", "Count", "Ratio"],
+        alignments: ["left", "right", "center"],
+        rows: [["A", "10", "50%"]],
+      },
+    ]);
+
+    // Escaped pipes, single-column table, and rejecting mixed hr markers
+    const edgeMd = [
+      "-*_",
+      "",
+      "| Single |",
+      "| --- |",
+      "| a \\| b |",
+    ].join("\n");
+    expect(parseMarkdownBlocks(edgeMd)).toEqual([
+      { kind: "paragraph", text: "-*_" },
+      { kind: "table", headers: ["Single"], alignments: ["left"], rows: [["a | b"]] },
+    ]);
+  });
 });
 
 it("keeps absolute Mac paths separate from web links and in-app routes", () => {

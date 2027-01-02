@@ -76,3 +76,23 @@ it("withholds unsupported and hidden files even when linked beside a readable do
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+it("returns structured text MIME types for markdown, csv, and tsv files", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "reply-"));
+  try {
+    const cases = [
+      ["notes.md", "text/markdown"],
+      ["guide.markdown", "text/markdown"],
+      ["metrics.csv", "text/csv"],
+      ["metrics.tsv", "text/tab-separated-values"],
+    ] as const;
+    for (const [name, expectedMime] of cases) {
+      const file = join(cwd, name);
+      await writeFile(file, "sample");
+      const messages = [{ id: "m", role: "assistant", text: `[open](<${file}>)` }];
+      expect((await readReplyFile({ cwd, messages }, { messageId: "m", path: file, offset: 0 }))?.mime).toBe(expectedMime);
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

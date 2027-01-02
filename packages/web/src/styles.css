@@ -1224,6 +1224,43 @@ dialog.gm-dialog[open] {
   font-size: 14.5px;
 }
 
+.ws-md-h5,
+.ws-md-h6 {
+  font-size: 13.5px;
+  color: var(--gm-ink-soft);
+}
+
+.ws-md-hr {
+  border: 0;
+  border-top: 1px solid var(--gm-border);
+  margin: 4px 0;
+}
+
+.ws-md-task-list {
+  list-style: none;
+  margin: 0;
+  padding-left: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ws-md-task-list li label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.ws-md-task-list input[type="checkbox"] {
+  margin: 4px 0 0;
+  accent-color: var(--gm-accent);
+  flex-shrink: 0;
+}
+
+.ws-md-task-list li.checked span {
+  color: var(--gm-muted);
+}
+
 .ws-md-list {
   margin: 0;
   padding-left: 20px;
@@ -4147,6 +4184,224 @@ dialog.gm-dialog[open] {
 .reply-status span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reply-status b { color: var(--gm-accent-ink); }
 .reply-status .ws-btn { flex: none; min-height: 44px; }
+
+.file-preview-root {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--gm-panel);
+  color: var(--gm-ink);
+}
+
+.file-preview-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--gm-surface);
+  border-bottom: 1px solid var(--gm-border);
+  font-size: 12px;
+  color: var(--gm-muted);
+  flex-wrap: wrap;
+}
+
+.file-preview-meta {
+  font-weight: 500;
+  color: var(--gm-ink-soft);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.file-preview-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--gm-surface-deep);
+  border: 1px solid var(--gm-border-strong);
+  gap: 2px;
+}
+
+.file-preview-toggle button {
+  border: 0;
+  border-radius: 5px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  background: transparent;
+  color: var(--gm-muted);
+  min-height: 28px;
+}
+
+.file-preview-toggle button[aria-pressed="true"] {
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.file-preview-copy {
+  font-size: 12px;
+  padding: 4px 9px;
+  min-height: 30px;
+}
+
+.file-preview-notice {
+  flex: none;
+  margin: 12px 14px 4px;
+  padding: 11px 13px;
+  border-radius: 9px;
+  border: 1px solid rgba(224, 159, 62, 0.4);
+  background: var(--gm-amber-soft);
+  color: var(--gm-ink);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.file-preview-notice strong {
+  display: block;
+  color: var(--gm-amber);
+  margin-bottom: 2px;
+}
+
+.file-preview-raw {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 14px 16px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--gm-ink-soft);
+}
+
+.file-preview-md-scroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px;
+  background: var(--gm-surface-deep);
+}
+
+.file-preview-sheet {
+  max-width: 74ch;
+  margin: 0 auto;
+  padding: 20px 22px;
+  background: var(--gm-surface);
+  border: 1px solid var(--gm-border);
+  border-radius: 10px;
+}
+
+.file-preview-sheet .ws-md-h1 {
+  font-size: 19px;
+  margin-top: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--gm-border);
+}
+
+.file-preview-table-wrap {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  background: var(--gm-panel);
+}
+
+.file-preview-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.file-preview-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--gm-surface);
+  color: var(--gm-ink);
+  border-bottom: 1px solid var(--gm-border-strong);
+  border-right: 1px solid var(--gm-border);
+  padding: 8px 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.file-preview-table thead th[data-align="right"],
+.file-preview-table tbody td[data-align="right"] {
+  text-align: right;
+}
+
+.file-preview-table tbody td,
+.file-preview-table tbody th.file-preview-gutter {
+  border-bottom: 1px solid var(--gm-border);
+  border-right: 1px solid var(--gm-border);
+  padding: 7px 12px;
+  color: var(--gm-ink-soft);
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.file-preview-table tbody td.multiline {
+  white-space: pre-line;
+}
+
+.file-preview-table .file-preview-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--gm-surface);
+  color: var(--gm-muted);
+  text-align: right;
+  font-size: 11.5px;
+  font-weight: 500;
+  min-width: 36px;
+  padding: 7px 10px;
+}
+
+.file-preview-table thead th.file-preview-gutter {
+  z-index: 3;
+}
+
+.file-preview-empty {
+  margin: 0;
+  padding: 20px 16px;
+  color: var(--gm-muted);
+  font-size: 13.5px;
+}
+
+@media (max-width: 480px) {
+  .file-preview-md-scroll {
+    padding: 10px;
+  }
+  .file-preview-sheet {
+    padding: 14px 15px;
+  }
+}
 
 /* Keep WebKit from zooming and clipping the form when the keyboard opens. */
 @supports (-webkit-touch-callout: none) {
