@@ -37,7 +37,7 @@ import { useUsage } from "../usage/Usage";
 import { BranchIcon, ForkIcon } from "../sidebar/SidebarIcons";
 import { ChatAccountStatus } from "../accounts/ChatAccountStatus";
 import { ChatError, ChatErrorBoundary, type ReloadChat } from "./ChatError";
-import { activeView, closeFile, Divider, fileKey, isWebTab, openFile, openWebTab, updateWebTab, useChatPanels, type OpenFile, type WebTab } from "./ChatPanels";
+import { activeView, canFitSplitWorkbench, closeFile, closeSplitPane, Divider, fileKey, isWebTab, openFile, openInSecondarySplit, openWebTab, setPrimaryView, setSecondaryView, splitViews, toggleSplit, updateWebTab, useChatPanels, type OpenFile, type OpenTab, type ToolKey, type WebTab } from "./ChatPanels";
 import { newRequestId } from "../failed-sends";
 import { addReply } from "./passage-replies";
 import { SideChatPane } from "./SideChatPane";
@@ -47,7 +47,7 @@ import { SubagentOpenContext, SubagentsPane } from "./SubagentsPane";
 import { ChatTimeline, type ChatTimelineProps } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
 import { PrReviewPanel } from "./PrReviewPanel";
-import { FilePanes, FileTabs } from "./FilePanel";
+import { FilePanes, FileTabs, SplitPaneIcon, WORKBENCH_TAB_DRAG_MIME } from "./FilePanel";
 import { FilePanelContext, WebPanelContext } from "./ReplyFiles";
 import { isWebAddress, webTabs } from "../lib/web-links";
 import { usePageFind } from "../lib/page-find";
@@ -196,7 +196,7 @@ export function WorkspaceWorkbench({
     if (isMobileViewport) {
       setPhoneSideOpen(true);
     } else {
-      change(prev => (prev.files.length ? { side: true, view: "side" } : { side: true }));
+      change(prev => (prev.files.length || prev.splitView ? { side: true, view: "side" } : { side: true }));
     }
   }, [captureMainScroll, change, isMobileViewport]);
 
@@ -216,7 +216,7 @@ export function WorkspaceWorkbench({
     if (isMobileViewport) {
       setPhoneSubagentOpen(true);
     } else {
-      change(prev => (prev.files.length ? { subagents: true, view: "subagents" } : { subagents: true }));
+      change(prev => (prev.files.length || prev.splitView ? { subagents: true, view: "subagents" } : { subagents: true }));
     }
   }, [captureMainScroll, change, isMobileViewport, selectedSubagentId, subagents]);
 
@@ -234,7 +234,7 @@ export function WorkspaceWorkbench({
     if (isMobileViewport) {
       setPhonePlanOpen(true);
     } else {
-      change(prev => (prev.files.length ? { plan: true, view: "plan" } : { plan: true }));
+      change(prev => (prev.files.length || prev.splitView ? { plan: true, view: "plan" } : { plan: true }));
     }
   }, [captureMainScroll, change, isMobileViewport]);
 
@@ -304,7 +304,7 @@ export function WorkspaceWorkbench({
     try {
       await onOpenSideChat(passage);
       if (isMobileViewport) setPhoneSideOpen(true);
-      else change(prev => (prev.files.length ? { side: true, view: "side" } : { side: true }));
+      else change(prev => (prev.files.length || prev.splitView ? { side: true, view: "side" } : { side: true }));
     } catch (err) {
       setSideOpeningError(err instanceof Error ? err.message : String(err));
     }
@@ -312,11 +312,13 @@ export function WorkspaceWorkbench({
 
   useEffect(() => {
     if (!sideSession) return;
-    const visible = isMobileViewport ? phoneSideOpen : (layout.view ? layout.view === "side" : layout.side);
+    const visible = isMobileViewport
+      ? phoneSideOpen
+      : (layout.view || layout.splitView ? (layout.view === "side" || layout.splitView === "side") : layout.side);
     if (visible && (sideSession as ChatSessionState & { messagesStale?: boolean }).messagesStale) {
       void onEnsureSideSessionLoaded?.(sideSession.sessionId);
     }
-  }, [sideSession, isMobileViewport, phoneSideOpen, layout.view, layout.side, onEnsureSideSessionLoaded]);
+  }, [sideSession, isMobileViewport, phoneSideOpen, layout.view, layout.splitView, layout.side, onEnsureSideSessionLoaded]);
   const usage = useUsage();
   const [tab, setTab] = useState<PhoneView>("chat");
   const [hiddenNames, setHiddenNames] = useState<string | null>(null);
@@ -353,16 +355,51 @@ export function WorkspaceWorkbench({
     ...(privateFolder ? [] : ["diff"]),
     ...(canUseTerminal ? ["terminal"] : []),
   ];
-  // With a file open the panel has tabs and shows one thing. Without, it holds the tools alone.
-  const view = isMobileViewport ? null : activeView(layout, tools);
-  const showPlanDesktop = hasGoal && (view ? view === "plan" : planOpen);
-  const showSubagentsDesktop = hasSubagents && (view ? view === "subagents" : subagentsOpen);
-  const showSideDesktop = hasSideChat && (view ? view === "side" : sideOpen);
-  const showPrDesktop = canShowPr && (view ? view === "pr" : prOpen);
-  const showDiffDesktop = view ? view === "diff" : !privateFolder && diffOpen;
-  const showTermDesktop = view ? view === "terminal" : canUseTerminal && termOpen;
-  const showFile = view !== null && !tools.includes(view);
-  const toggleTool = (tool: "diff" | "pr" | "terminal" | "side" | "subagents" | "plan", shown: boolean) => {
+  const upperRef = useRef<HTMLDivElement>(null);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const [upperWidth, setUpperWidth] = useState<number | null>(null);
+  const [fileSlot, setFileSlot] = useState<HTMLElement | null>(null);
+  const [splitFileSlot, setSplitFileSlot] = useState<HTMLElement | null>(null);
+  const [splitDropHover, setSplitDropHover] = useState(false);
+
+  const allowSplit = !isMobileViewport && canFitSplitWorkbench(upperWidth, layout.width);
+  const { primary: splitPrimary, secondary: splitSecondary } = splitViews(layout, tools, allowSplit);
+  const isSideSplit = Boolean(splitPrimary && splitSecondary);
+  // With a file open or side-by-side split active, the panel has tabs. Without, it holds the tools alone.
+  const view = isMobileViewport ? null : (isSideSplit ? splitPrimary : activeView(layout, tools));
+  const secondaryView = isSideSplit ? splitSecondary : null;
+  const isToolVisible = (key: ToolKey, open: boolean) =>
+    isSideSplit ? (view === key || secondaryView === key) : (view ? view === key : open);
+  const showPlanDesktop = hasGoal && isToolVisible("plan", planOpen);
+  const showSubagentsDesktop = hasSubagents && isToolVisible("subagents", subagentsOpen);
+  const showSideDesktop = hasSideChat && isToolVisible("side", sideOpen);
+  const showPrDesktop = canShowPr && isToolVisible("pr", prOpen);
+  const showDiffDesktop = !privateFolder && isToolVisible("diff", diffOpen);
+  const showTermDesktop = canUseTerminal && isToolVisible("terminal", termOpen);
+  const showFile = (view !== null && !tools.includes(view)) || (secondaryView !== null && !tools.includes(secondaryView));
+  const canSplitDesktop = !isMobileViewport && allowSplit && tools.length + layout.files.length >= 2;
+
+  const handleToggleSplit = useCallback((targetKey?: string) => {
+    change((previous) => toggleSplit(previous, tools, targetKey));
+  }, [change, tools]);
+
+  const handleDropToSplit = useCallback((targetKey: string) => {
+    change((previous) => openInSecondarySplit(previous, tools, targetKey));
+  }, [change, tools]);
+
+  const toggleTool = (tool: ToolKey, shown: boolean) => {
+    if (isSideSplit) {
+      if (view === tool) {
+        change((prev) => closeSplitPane(prev, "primary", tools));
+        return;
+      }
+      if (secondaryView === tool) {
+        change((prev) => closeSplitPane(prev, "secondary", tools));
+        return;
+      }
+      change((prev) => setPrimaryView(prev, tools, tool));
+      return;
+    }
     if (tool === "plan") {
       if (shown) closePlanPane();
       else openPlanPane();
@@ -394,10 +431,9 @@ export function WorkspaceWorkbench({
   };
   const closePanel = () => {
     const hadSide = showSideDesktop || showSubagentsDesktop || showPlanDesktop;
-    change({ diff: false, pr: false, terminal: false, side: false, subagents: false, plan: false, files: [], view: null });
+    change({ diff: false, pr: false, terminal: false, side: false, subagents: false, plan: false, files: [], view: null, splitView: null });
     if (hadSide) restoreMainScroll();
   };
-  const toolsRef = useRef<HTMLDivElement>(null);
   const [tabChange, setTabChange] = useState(0);
   const openPanelFile = useCallback((file: OpenFile) => {
     change(previous => openFile(previous, file));
@@ -420,9 +456,12 @@ export function WorkspaceWorkbench({
   useEffect(() => {
     if (tabChange) toolsRef.current?.querySelector<HTMLElement>('.reply-tabs [aria-pressed="true"]')?.focus();
   }, [tabChange]);
-  const [fileSlot, setFileSlot] = useState<HTMLElement | null>(null);
-  const isPage = showFile && layout.files.some(file => !isWebTab(file) && /\.html?$/i.test(file.path) && view === fileKey(file));
-  const find = usePageFind(isPage ? view : null);
+  const isHtmlFile = (file: OpenTab) => !isWebTab(file) && /\.html?$/i.test(file.path);
+  const primaryHtmlFile = showFile && view ? layout.files.find((file) => isHtmlFile(file) && fileKey(file) === view) : undefined;
+  const secondaryHtmlFile = showFile && secondaryView ? layout.files.find((file) => isHtmlFile(file) && fileKey(file) === secondaryView) : undefined;
+  const activeHtmlKey = primaryHtmlFile ? fileKey(primaryHtmlFile) : (secondaryHtmlFile ? fileKey(secondaryHtmlFile) : null);
+  const isPage = activeHtmlKey !== null;
+  const find = usePageFind(activeHtmlKey);
   // Files kept from before are read once the paired Mac can answer.
   const [filesReady, setFilesReady] = useState(connectionReady);
   if (connectionReady && !filesReady) setFilesReady(true);
@@ -465,6 +504,23 @@ export function WorkspaceWorkbench({
   const showDiff = isMobileViewport ? mobileTab === "diff" : showDiffDesktop;
   const showTerminal = isMobileViewport ? mobileTab === "terminal" : showTermDesktop;
   const toolsOpen = showPlan || showSubagents || showSide || showPr || showDiff || showTerminal || showFile;
+
+  useEffect(() => {
+    if (isMobileViewport) {
+      setUpperWidth(null);
+      return;
+    }
+    const node = upperRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const next = Math.round(node.getBoundingClientRect().width);
+      if (next > 0) setUpperWidth(next);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [isMobileViewport]);
 
   // Clear previous diff immediately on workspace or scope change so stale data never flashes.
   useEffect(() => {
@@ -787,6 +843,17 @@ export function WorkspaceWorkbench({
               >
                 Terminal
               </button>
+              {toolsOpen && !view && canSplitDesktop && (
+                <button
+                  type="button"
+                  className="ws-btn va-desktop-only"
+                  aria-label="Split pane"
+                  title="Split pane"
+                  onClick={() => handleToggleSplit()}
+                >
+                  <SplitPaneIcon />
+                </button>
+              )}
             </>
           )}
           {!isDraft && (isImported || session.projectId === null) && !session.archivedAt && onArchiveSession && (
@@ -816,7 +883,7 @@ export function WorkspaceWorkbench({
       {archiveNotice}
 
       <div className="va-body">
-        <div className={`va-upper${toolsOpen ? " with-tools" : ""}`}
+        <div ref={upperRef} className={`va-upper${toolsOpen ? " with-tools" : ""}${toolsOpen && isSideSplit ? " with-split-tools" : ""}`}
           style={{ "--tool-width": layout.width + "%" } as React.CSSProperties}>
           <section
             ref={chatColRef}
@@ -904,8 +971,15 @@ export function WorkspaceWorkbench({
                   onOpenChat={onOpenChat}
                   onLoadOlder={onLoadOlder}
                   files={view && fileSlot && filesReady && createPortal(
-                    <FilePanes sessionId={session.sessionId} files={layout.files} view={view} find={find}
-                      onWebTab={changeWebTab} />, fileSlot)}
+                    <FilePanes
+                      sessionId={session.sessionId}
+                      files={layout.files}
+                      view={view}
+                      secondaryView={secondaryView}
+                      secondarySlot={splitFileSlot}
+                      find={find}
+                      onWebTab={changeWebTab}
+                    />, fileSlot)}
                 />
                 </SubagentOpenContext.Provider>
                 </WebPanelContext.Provider>
@@ -918,130 +992,240 @@ export function WorkspaceWorkbench({
             <Divider vertical value={layout.width} resize={width => change({ width })}
               collapse={closePanel} />
           )}
-          {toolsOpen && (
-            <div ref={toolsRef} className={`va-tools${view ? " tabbed" : (showDiff || showPr) && showTerminal ? " split" : ""}`}
-              style={{ "--diff-height": layout.split + "%" } as React.CSSProperties}>
-              {view && (
-                <FileTabs files={layout.files} tools={tools} view={view} diffCount={diffCount}
-                  prNumber={prNumber}
-                  subagentCount={subagents.length}
-                  find={isPage ? find : null} onView={next => change({ view: next })}
-                  onClose={closePanelFile} onClosePanel={closePanel} />
-              )}
-              {view && <div className="reply-panes" ref={setFileSlot} />}
-              {showPlan && session.sessionGoal && (
-                <PlanReviewPane
-                  sessionGoal={session.sessionGoal}
-                  phone={false}
-                  hideHeader={Boolean(view)}
-                  busy={isSessionBusy}
-                  disabled={isDraft || Boolean(session.archivedAt)}
-                  onApprove={handleApprovePlan}
-                  onRequestChanges={handleRequestPlanChanges}
-                  onClear={handleClearGoal}
-                  onClose={closePlanPane}
-                />
-              )}
-              {showSubagents && hasSubagents && (
-                <SubagentsPane
-                  subagents={subagents}
-                  selectedId={selectedSubagentId}
-                  parentTitle={session.title}
-                  phone={false}
-                  hideHeader={Boolean(view)}
-                  onSelect={setSelectedSubagentId}
-                  onClose={closeSubagentPane}
-                  onEnsureLoaded={onEnsureSubagentLoaded}
-                  onCancel={onCancelSubagent}
-                  onRespondPermission={onRespondSubagentPermission}
-                />
-              )}
-              {showSide && sideSession?.sideChat && (
-                <SideChatPane
-                  quote={sideSession.sideChat.quote}
-                  contextCount={sideSession.sideChat.contextMessageCount}
-                  messages={sideSession.messages.slice(sideSession.sideChat.contextMessageCount)}
-                  running={sideSession.status === "running"}
-                  pendingPermissions={sideSession.pendingPermissions}
-                  error={sideSession.error}
-                  phone={false}
-                  hideHeader={Boolean(view)}
-                  onSend={(prompt) => onSendSideTurn ? onSendSideTurn(sideSession.sessionId, prompt) : Promise.resolve()}
-                  onCancel={() => onCancelSideTurn ? onCancelSideTurn(sideSession.sessionId) : Promise.resolve()}
-                  onRespondPermission={onRespondSidePermission
-                    ? (permId, decision) => onRespondSidePermission(sideSession.sessionId, permId, decision)
-                    : undefined}
-                  onQuoteAnswer={(answerText) => {
-                    onDraftChange(addReply(draft, {
-                      id: newRequestId(),
-                      quote: answerText,
-                      text: "",
-                      source: "side",
-                    }));
-                  }}
-                  onClose={closeSidePane}
-                />
-              )}
-              {showPr && (
-                <aside className="va-diff-col" aria-label="Pull request review">
-                  <PrReviewPanel
-                    data={prData}
-                    branchFallback={branch}
-                    loading={prLoading}
-                    mobile={isMobileViewport}
-                    onRefresh={() => void refreshPr()}
-                    onQuote={handleQuotePrItem}
+          {toolsOpen && (() => {
+            const renderToolPane = (key: string, hideHeader: boolean) => {
+              if (key === "plan" && session.sessionGoal) {
+                return (
+                  <PlanReviewPane
+                    sessionGoal={session.sessionGoal}
+                    phone={false}
+                    hideHeader={hideHeader}
+                    busy={isSessionBusy}
+                    disabled={isDraft || Boolean(session.archivedAt)}
+                    onApprove={handleApprovePlan}
+                    onRequestChanges={handleRequestPlanChanges}
+                    onClear={handleClearGoal}
+                    onClose={closePlanPane}
                   />
-                </aside>
-              )}
-              {showDiff && (
-                <aside
-                  className="va-diff-col"
-                  aria-label="Workspace diff inspector"
-                >
-                  <DiffViewer
-                    key={`${workspace.id}:${diffScope}`}
-                    diff={diff}
-                    scope={diffScope}
-                    loading={diffLoading}
-                    error={diffError}
-                    onScopeChange={setDiffScope}
-                    onRefresh={() => void refreshDiff()}
+                );
+              }
+              if (key === "subagents" && hasSubagents) {
+                return (
+                  <SubagentsPane
+                    subagents={subagents}
+                    selectedId={selectedSubagentId}
+                    parentTitle={session.title}
+                    phone={false}
+                    hideHeader={hideHeader}
+                    onSelect={setSelectedSubagentId}
+                    onClose={closeSubagentPane}
+                    onEnsureLoaded={onEnsureSubagentLoaded}
+                    onCancel={onCancelSubagent}
+                    onRespondPermission={onRespondSubagentPermission}
                   />
-                </aside>
-              )}
+                );
+              }
+              if (key === "side" && sideSession?.sideChat) {
+                return (
+                  <SideChatPane
+                    quote={sideSession.sideChat.quote}
+                    contextCount={sideSession.sideChat.contextMessageCount}
+                    messages={sideSession.messages.slice(sideSession.sideChat.contextMessageCount)}
+                    running={sideSession.status === "running"}
+                    pendingPermissions={sideSession.pendingPermissions}
+                    error={sideSession.error}
+                    phone={false}
+                    hideHeader={hideHeader}
+                    onSend={(prompt) => onSendSideTurn ? onSendSideTurn(sideSession.sessionId, prompt) : Promise.resolve()}
+                    onCancel={() => onCancelSideTurn ? onCancelSideTurn(sideSession.sessionId) : Promise.resolve()}
+                    onRespondPermission={onRespondSidePermission
+                      ? (permId, decision) => onRespondSidePermission(sideSession.sessionId, permId, decision)
+                      : undefined}
+                    onQuoteAnswer={(answerText) => {
+                      onDraftChange(addReply(draft, {
+                        id: newRequestId(),
+                        quote: answerText,
+                        text: "",
+                        source: "side",
+                      }));
+                    }}
+                    onClose={closeSidePane}
+                  />
+                );
+              }
+              if (key === "pr") {
+                return (
+                  <aside className="va-diff-col" aria-label="Pull request review">
+                    <PrReviewPanel
+                      data={prData}
+                      branchFallback={branch}
+                      loading={prLoading}
+                      mobile={isMobileViewport}
+                      onRefresh={() => void refreshPr()}
+                      onQuote={handleQuotePrItem}
+                    />
+                  </aside>
+                );
+              }
+              if (key === "diff") {
+                return (
+                  <aside className="va-diff-col" aria-label="Workspace diff inspector">
+                    <DiffViewer
+                      key={`${workspace.id}:${diffScope}`}
+                      diff={diff}
+                      scope={diffScope}
+                      loading={diffLoading}
+                      error={diffError}
+                      onScopeChange={setDiffScope}
+                      onRefresh={() => void refreshDiff()}
+                    />
+                  </aside>
+                );
+              }
+              if (key === "terminal") {
+                return (
+                  <section className="va-term-dock" aria-label="Chat terminal">
+                    <PtyTerminal
+                      workspaceId={workspace.id}
+                      cwd={workspace.cwd}
+                      key={activeTerminal?.id}
+                      tabs={activeTerminal && (
+                        <TerminalTabs terminals={here} active={activeTerminal}
+                          creating={termCreating}
+                          onAdd={() => void handleCreateTerminal(80, 24)}
+                          onClose={id => void handleKillTerminal(id)}
+                          onSelect={selected => change({ selected })} />
+                      )}
+                      terminal={activeTerminal}
+                      wsClient={wsClient}
+                      wsConnected={wsConnected && connectionReady}
+                      creating={termCreating}
+                      error={termError}
+                      subscribeTerminalEvents={subscribeTerminalEvents}
+                      onCreateTerminal={(c, r) => void handleCreateTerminal(c, r)}
+                      onRestartTerminal={(c, r) => void handleRestartTerminal(c, r)}
+                      onKillTerminal={(id) => void handleKillTerminal(id)}
+                      onHide={isMobileViewport ? undefined : () => toggleTool("terminal", true)}
+                    />
+                  </section>
+                );
+              }
+              return null;
+            };
 
-              {(showDiff || showPr) && showTerminal && (
-                <Divider value={layout.split} resize={split => change({ split })} />
-              )}
-              {showTerminal && (
-                <section className="va-term-dock" aria-label="Chat terminal">
-                  <PtyTerminal
-                    workspaceId={workspace.id}
-                    cwd={workspace.cwd}
-                    key={activeTerminal?.id}
-                    tabs={activeTerminal && (
-                      <TerminalTabs terminals={here} active={activeTerminal}
-                        creating={termCreating}
-                        onAdd={() => void handleCreateTerminal(80, 24)}
-                        onClose={id => void handleKillTerminal(id)}
-                        onSelect={selected => change({ selected })} />
-                    )}
-                    terminal={activeTerminal}
-                    wsClient={wsClient}
-                    wsConnected={wsConnected && connectionReady}
-                    creating={termCreating}
-                    error={termError}
-                    subscribeTerminalEvents={subscribeTerminalEvents}
-                    onCreateTerminal={(c, r) => void handleCreateTerminal(c, r)}
-                    onRestartTerminal={(c, r) => void handleRestartTerminal(c, r)}
-                    onKillTerminal={(id) => void handleKillTerminal(id)}
-                    onHide={isMobileViewport ? undefined : () => toggleTool("terminal", true)}
+            if (isSideSplit && splitPrimary && splitSecondary) {
+              return (
+                <div
+                  ref={toolsRef}
+                  className="va-tools split-x"
+                  style={{ "--split-ratio": layout.splitRatio + "%" } as React.CSSProperties}
+                >
+                  <div className="va-split-pane" data-pane="primary">
+                    <FileTabs
+                      files={layout.files}
+                      tools={tools}
+                      view={splitPrimary}
+                      diffCount={diffCount}
+                      prNumber={prNumber}
+                      subagentCount={subagents.length}
+                      find={activeHtmlKey === splitPrimary ? find : null}
+                      paneRole="primary"
+                      onView={(next) => change((prev) => setPrimaryView(prev, tools, next))}
+                      onClose={closePanelFile}
+                      onClosePanel={closePanel}
+                      onCloseSplit={() => change((prev) => closeSplitPane(prev, "primary", tools))}
+                      onDropTab={(key) => change((prev) => setPrimaryView(prev, tools, key))}
+                    />
+                    <div className="reply-panes" ref={setFileSlot} />
+                    {renderToolPane(splitPrimary, true)}
+                  </div>
+                  <Divider
+                    vertical
+                    fromLeft
+                    label="Resize split panes"
+                    value={layout.splitRatio}
+                    resize={(splitRatio) => change({ splitRatio })}
+                    collapse={(edge) => change((prev) => closeSplitPane(prev, edge === "start" ? "primary" : "secondary", tools))}
                   />
-                </section>
-              )}
-            </div>
-          )}
+                  <div className="va-split-pane" data-pane="secondary">
+                    <FileTabs
+                      files={layout.files}
+                      tools={tools}
+                      view={splitSecondary}
+                      diffCount={diffCount}
+                      prNumber={prNumber}
+                      subagentCount={subagents.length}
+                      find={activeHtmlKey === splitSecondary ? find : null}
+                      paneRole="secondary"
+                      onView={(next) => change((prev) => setSecondaryView(prev, tools, next))}
+                      onClose={closePanelFile}
+                      onClosePanel={closePanel}
+                      onCloseSplit={() => change((prev) => closeSplitPane(prev, "secondary", tools))}
+                      onDropTab={(key) => change((prev) => setSecondaryView(prev, tools, key))}
+                    />
+                    <div className="reply-panes" ref={setSplitFileSlot} />
+                    {renderToolPane(splitSecondary, true)}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                ref={toolsRef}
+                className={`va-tools${view ? " tabbed" : (showDiff || showPr) && showTerminal ? " split" : ""}${splitDropHover ? " is-drop-target" : ""}`}
+                style={{ "--diff-height": layout.split + "%" } as React.CSSProperties}
+                onDragOver={(event) => {
+                  if (!canSplitDesktop || !event.dataTransfer.types.includes(WORKBENCH_TAB_DRAG_MIME)) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "move";
+                  if (!splitDropHover) setSplitDropHover(true);
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSplitDropHover(false);
+                }}
+                onDrop={(event) => {
+                  if (!canSplitDesktop) return;
+                  const key = event.dataTransfer.getData(WORKBENCH_TAB_DRAG_MIME);
+                  setSplitDropHover(false);
+                  if (key) {
+                    event.preventDefault();
+                    handleDropToSplit(key);
+                  }
+                }}
+              >
+                {view && (
+                  <FileTabs
+                    files={layout.files}
+                    tools={tools}
+                    view={view}
+                    diffCount={diffCount}
+                    prNumber={prNumber}
+                    subagentCount={subagents.length}
+                    find={isPage ? find : null}
+                    paneRole="single"
+                    canSplit={canSplitDesktop}
+                    onView={(next) => change({ view: next })}
+                    onClose={closePanelFile}
+                    onClosePanel={closePanel}
+                    onToggleSplit={() => handleToggleSplit()}
+                    onDropTab={(key) => handleDropToSplit(key)}
+                  />
+                )}
+                {view && <div className="reply-panes" ref={setFileSlot} />}
+                {showPlan && renderToolPane("plan", Boolean(view))}
+                {showSubagents && renderToolPane("subagents", Boolean(view))}
+                {showSide && renderToolPane("side", Boolean(view))}
+                {showPr && renderToolPane("pr", Boolean(view))}
+                {showDiff && renderToolPane("diff", Boolean(view))}
+
+                {(showDiff || showPr) && showTerminal && (
+                  <Divider value={layout.split} resize={split => change({ split })} />
+                )}
+                {showTerminal && renderToolPane("terminal", Boolean(view))}
+              </div>
+            );
+          })()}
         </div>
       </div>
       {isMobileViewport && phonePlanOpen && session.sessionGoal && (
