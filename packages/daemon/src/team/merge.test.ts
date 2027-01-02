@@ -16,7 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { TeamEventSchema, TeamResponseSchema, type Actor, type TeamRequest } from "@gomsoon/protocol";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetTeamRequests, ownerDesk } from "./commands.js";
 import { endedChanges, heldChange, heldRuns, publicationQueue, resolveHeld } from "./conflicts.js";
 import { openEnded, openHeld, type Download } from "./download.js";
@@ -58,7 +58,13 @@ vi.mock("node:fs/promises", async (original) => {
   };
   const open = async (...args: Parameters<typeof real.open>) => {
     await spelled(args[0]);
-    return real.open(...args);
+    const handle = await real.open(...args);
+    const realSync = handle.sync.bind(handle);
+    // Skip physical fsync on throwaway temp dirs while preserving closed-fd errors.
+    handle.sync = async () => {
+      if (handle.fd < 0) await realSync();
+    };
+    return handle;
   };
   const lstat = async (...args: Parameters<typeof real.lstat>) => {
     await spelled(args[0]);
@@ -182,6 +188,28 @@ async function admit(device: string, name: string) {
 }
 
 let home: string;
+let templateRepo: string;
+
+beforeAll(async () => {
+  vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  try {
+    templateRepo = await realpath(await mkdtemp(join(tmpdir(), "team-merge-template-")));
+    await write(templateRepo, {
+      "src/app.ts": five(), "src/other.ts": "other\n", "notes.txt": "notes\n", "logo.bin": binary(1),
+      ".gitignore": "*.log\n", ".env": "SECRET=1\n",
+    });
+    git(templateRepo, "init", "-q");
+    git(templateRepo, "add", "--", "src", "notes.txt", "logo.bin", ".gitignore");
+    git(templateRepo, "commit", "-q", "-m", "start");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+afterAll(async () => {
+  if (templateRepo) await rm(templateRepo, { recursive: true, force: true });
+});
 
 beforeEach(async () => {
   vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -189,13 +217,7 @@ beforeEach(async () => {
   vi.stubEnv("XDG_CONFIG_HOME", await folder("config"));
   home = await folder("home");
   repo = await folder("repo");
-  await write(repo, {
-    "src/app.ts": five(), "src/other.ts": "other\n", "notes.txt": "notes\n", "logo.bin": binary(1),
-    ".gitignore": "*.log\n", ".env": "SECRET=1\n",
-  });
-  git(repo, "init", "-q");
-  git(repo, "add", "--", "src", "notes.txt", "logo.bin", ".gitignore");
-  git(repo, "commit", "-q", "-m", "start");
+  await cp(templateRepo, repo, { recursive: true });
   await open(home);
   const preview = await sharing!.preview("ws-1");
   share = await sharing!.startShare("ws-1", preview.preview);

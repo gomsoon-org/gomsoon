@@ -5,10 +5,10 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import {
   parsePairingUri,
@@ -120,6 +120,31 @@ async function put(path: string, text: string): Promise<void> {
   await writeFile(path, text);
 }
 
+let templateRepo: string;
+
+beforeAll(async () => {
+  vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  try {
+    templateRepo = await realpath(await mkdtemp(join(tmpdir(), "gomsoon-share-template-")));
+    await put(join(templateRepo, "README.md"), "# Example\n");
+    await put(join(templateRepo, "src", "app.ts"), "export const a = 1;\n");
+    await put(join(templateRepo, ".gitignore"), "ignored.txt\n.env\n");
+    await put(join(templateRepo, "gomsoon.json"), JSON.stringify({ worktree: { setup: "touch ready" } }));
+    git(templateRepo, "init", "-b", "main");
+    git(templateRepo, "add", "-A");
+    git(templateRepo, "commit", "-m", "start");
+    await put(join(templateRepo, ".env"), "SECRET=1\n");
+    await put(join(templateRepo, "ignored.txt"), "later\n");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+afterAll(async () => {
+  if (templateRepo) await rm(templateRepo, { recursive: true, force: true });
+});
+
 /** A repository to share and an unrelated folder that stays private. */
 async function sandbox() {
   vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -128,17 +153,10 @@ async function sandbox() {
   roots.push(root);
   const repo = join(root, "repo");
   const other = join(root, "other");
-  await put(join(root, "bin", "fake-claude.mjs"), FAKE_CLAUDE);
-  execFileSync("chmod", ["755", join(root, "bin", "fake-claude.mjs")]);
-  await put(join(repo, "README.md"), "# Example\n");
-  await put(join(repo, "src", "app.ts"), "export const a = 1;\n");
-  await put(join(repo, ".gitignore"), "ignored.txt\n.env\n");
-  await put(join(repo, "gomsoon.json"), JSON.stringify({ worktree: { setup: "touch ready" } }));
-  git(repo, "init", "-b", "main");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-m", "start");
-  await put(join(repo, ".env"), "SECRET=1\n");
-  await put(join(repo, "ignored.txt"), "later\n");
+  const cli = join(root, "bin", "fake-claude.mjs");
+  await put(cli, FAKE_CLAUDE);
+  await chmod(cli, 0o755);
+  await cp(templateRepo, repo, { recursive: true });
   await put(join(other, "secret.txt"), "PRIVATE-FILE\n");
   return { root, repo, other };
 }
