@@ -10,6 +10,7 @@ import { withCopilot } from "./providers/copilot.js";
 import { withFx } from "./providers/fx.js";
 import { withOpenCode } from "./providers/opencode.js";
 import { CustomAgents } from "./providers/custom.js";
+import type { CustomAgentSecretStore } from "./providers/custom-secrets.js";
 import { handoffCommand, handoffs, HandoffError } from "./chat/handoff.js";
 import { ChatFrameWriter, SearchRequestSchema } from "@gomsoon/protocol";
 import { UsageService } from "./usage/service.js";
@@ -283,6 +284,7 @@ export interface DaemonOptions {
   config?: Partial<DaemonConfig>;
   providerAdapters?: ProviderRegistryOptions["adapters"];
   providerRegistrations?: ProviderRegistryOptions["registrations"];
+  customAgentSecretStore?: CustomAgentSecretStore;
   baseEnv?: NodeJS.ProcessEnv;
   scannerRoots?: ScannerRoots;
   accountRoots?: Partial<AccountRoots>;
@@ -960,7 +962,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     broadcastRemote(message);
   };
 
-  const customAgents = new CustomAgents(homeDir);
+  const customAgents = new CustomAgents(homeDir, options.customAgentSecretStore);
   const identityDirectory = join(homeDir, "provider-identities");
   const providerRegistry = new ProviderRegistry(() => config, {
     async *agyCatalogFallback() {

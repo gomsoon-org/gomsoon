@@ -10,6 +10,7 @@ import { workLabel, type conversation } from "./conversation";
 import { ForkMenu } from "./ForkMenu";
 import { InterruptedNotice } from "./InterruptedNotice";
 import { MarkdownContent } from "./MarkdownContent";
+import { SecretRevealProvider } from "./MaskedText";
 import { MessageCopy } from "./MessageCopy";
 import { ReplyFiles } from "./ReplyFiles";
 import { ToolActivity } from "./ToolActivity";
@@ -98,7 +99,7 @@ export const TimelineMessage = memo(function TimelineMessage({
       msg.role === "user" ? <div className="ws-user-text">{msg.text}</div> :
       <MarkdownContent text={msg.text} cwd={cwd} />}
   </>);
-  return (
+  const body = (
     <Fragment>
       {movedFrom && movedTo && (
         <p className="ws-moved">
@@ -165,4 +166,5 @@ export const TimelineMessage = memo(function TimelineMessage({
       ))}
     </Fragment>
   );
+  return msg.role === "assistant" ? <SecretRevealProvider>{body}</SecretRevealProvider> : body;
 }, sameProps);

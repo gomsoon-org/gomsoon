@@ -33,6 +33,7 @@ import {
   type TransportMessage,
 } from "@gomsoon/relay";
 import { startDaemon, type RunningDaemon } from "../index.js";
+import { createMemorySecretStore } from "../providers/custom-secrets.js";
 import {
   daemonKeyFingerprint,
   loadOrCreateDaemonKeyPair,
@@ -928,6 +929,7 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
       homeDir: join(root, "home"), baseEnv: { PATH: bin, HOME: root },
       config: { host: "127.0.0.1", port: 0, relayUrl: `ws://${relay.host}:${relay.port}/relay` },
       autoDiscoverDefaultAccounts: false,
+      customAgentSecretStore: createMemorySecretStore(),
     });
     const offer = parsePairingUri(daemon.createPairingOffer().uri);
     await waitUntil(() => daemon!.getRelayStatus().status === "connected");
@@ -1169,6 +1171,7 @@ describe("daemon E2EE relay, pairing, permissions, and reconnect", () => {
       homeDir: join(root, "home"),
       config: { host: "127.0.0.1", port: 0, relayUrl: `ws://${relay.host}:${relay.port}/relay` },
       autoDiscoverDefaultAccounts: false,
+      customAgentSecretStore: createMemorySecretStore(),
     });
     const offer = parsePairingUri(daemon.createPairingOffer().uri);
     await waitUntil(() => daemon!.getRelayStatus().status === "connected");

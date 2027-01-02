@@ -4,6 +4,7 @@ import { useBackHandler } from "../lib/back-stack";
 import { ArrowLeftIcon } from "../settings/icons";
 import { workLabel } from "./conversation";
 import { MarkdownContent } from "./MarkdownContent";
+import { MaskedText } from "./MaskedText";
 import { ToolActivity } from "./ToolActivity";
 import "./subagents-pane.css";
 
@@ -183,7 +184,11 @@ export function SubagentsPane({
               <strong>Permission needed</strong>
               <span className="gm-mono">{perm.toolName}</span>
             </div>
-            {perm.summary && <p className="subagents-perm-desc">{perm.summary}</p>}
+            {perm.summary && (
+              <p className="subagents-perm-desc">
+                <MaskedText text={perm.summary} idPrefix={`sub-perm-${perm.id}`} />
+              </p>
+            )}
             {onRespondPermission && (
               <div className="subagents-perm-actions">
                 <button

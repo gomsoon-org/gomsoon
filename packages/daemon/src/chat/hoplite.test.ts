@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonConfigSchema } from "@gomsoon/protocol";
 import { CustomAgents } from "../providers/custom.js";
+import { createMemorySecretStore } from "../providers/custom-secrets.js";
 import { ProviderRegistry } from "../providers/registry.js";
 import { ChatRuntimeManager } from "./chat-runtime.js";
 import { installHoplite, type HopliteFixtureConfig } from "./hoplite-fixture.js";
@@ -32,7 +33,7 @@ async function start(
   const cli = await installHoplite(homeDir, config);
   const baseEnv = { ...cli.env, ...extraEnv };
   const getConfig = () => DaemonConfigSchema.parse({});
-  const agents = new CustomAgents(homeDir);
+  const agents = new CustomAgents(homeDir, createMemorySecretStore());
   const providerRegistry = new ProviderRegistry(getConfig, {
     baseEnv, identityDirectory: join(homeDir, "identity"),
   });

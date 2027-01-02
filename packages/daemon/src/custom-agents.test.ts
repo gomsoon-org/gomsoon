@@ -3,12 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect, vi } from "vitest";
 import { startDaemon } from "./index.js";
+import { createMemorySecretStore } from "./providers/custom-secrets.js";
 import { registeredFixture } from "./chat/registered-fixture.js";
 
 it("keeps custom commands local, stops disabled agents and preserves history across restart", async () => {
   const homeDir = await mkdtemp(join(tmpdir(), "agent-test-"));
+  const customAgentSecretStore = createMemorySecretStore();
   const start = () =>
-    startDaemon({ homeDir, config: { host: "127.0.0.1", port: 0 }, autoDiscoverDefaultAccounts: false });
+    startDaemon({
+      homeDir,
+      config: { host: "127.0.0.1", port: 0 },
+      autoDiscoverDefaultAccounts: false,
+      customAgentSecretStore,
+    });
   let daemon = await start();
   const call = (path: string, body?: object, origin?: string) =>
     fetch(`http://127.0.0.1:${daemon.port}/api/${path}`, {
