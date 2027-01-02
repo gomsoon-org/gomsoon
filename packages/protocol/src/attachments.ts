@@ -39,6 +39,15 @@ export const AttachmentChunkRequestSchema = z.object({
 });
 export type AttachmentChunkRequest = z.infer<typeof AttachmentChunkRequestSchema>;
 
+export const AttachmentChunkResponseSchema = z.object({
+  offset: z.number().int().nonnegative(),
+  size: z.number().int().nonnegative(),
+  mimeType: z.string().max(127),
+  data: base64(ATTACHMENT_CHUNK_BYTES),
+  done: z.boolean(),
+});
+export type AttachmentChunkResponse = z.infer<typeof AttachmentChunkResponseSchema>;
+
 export const AttachmentStatusSchema = z.object({
   attachment: ChatAttachmentSchema,
   /** Bytes the daemon holds; an interrupted upload continues from here. */

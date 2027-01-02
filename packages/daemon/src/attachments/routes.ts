@@ -22,7 +22,7 @@ function invalid(message: string): RouteResult {
   return { status: 400, body: { error: "invalid_attachment_request", message } };
 }
 
-/** Upload routes, shared by local HTTP and paired devices. */
+/** Attachment routes, shared by local HTTP and paired devices. */
 export async function handleAttachmentApi(
   method: string,
   url: URL,
@@ -49,6 +49,16 @@ export async function handleAttachmentApi(
       if (!parsed.success) return invalid(parsed.error.issues[0]?.message ?? "Invalid chunk");
       const { offset, data } = parsed.data;
       return { status: 200, body: await store.append(sessionId, id, offset, data) };
+    }
+    if (method === "GET" && action === "/chunk") {
+      const rawOffset = url.searchParams.get("offset");
+      let offset = 0;
+      if (rawOffset !== null && rawOffset !== "") {
+        if (!/^\d+$/.test(rawOffset)) return invalid("Invalid chunk offset");
+        offset = Number(rawOffset);
+        if (!Number.isSafeInteger(offset)) return invalid("Invalid chunk offset");
+      }
+      return { status: 200, body: await store.readChunk(sessionId, id, offset) };
     }
     if (method === "GET" && action === "/preview") {
       return { status: 200, body: { preview: await store.preview(sessionId, id) } };

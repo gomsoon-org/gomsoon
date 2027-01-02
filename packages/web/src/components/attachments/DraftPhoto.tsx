@@ -2,15 +2,19 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useBackHandler } from "../../lib/back-stack";
 
+export type PhotoSource = File | ((signal: AbortSignal) => Promise<Blob>);
+
 export function DraftPhoto({
-  file,
+  source,
   name,
   position,
+  backLabel = "Back to draft",
   children,
 }: {
-  file: File;
+  source: PhotoSource;
   name: string;
   position: number;
+  backLabel?: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -27,17 +31,34 @@ export function DraftPhoto({
       </button>
       {open &&
         createPortal(
-          <PhotoViewer file={file} name={name} close={() => setOpen(false)} />,
+          <PhotoViewer
+            source={source}
+            name={name}
+            backLabel={backLabel}
+            close={() => setOpen(false)}
+          />,
           document.body
         )}
     </>
   );
 }
 
-function PhotoViewer({ file, name, close }: { file: File; name: string; close: () => void }) {
+function PhotoViewer({
+  source,
+  name,
+  backLabel,
+  close,
+}: {
+  source: PhotoSource;
+  name: string;
+  backLabel: string;
+  close: () => void;
+}) {
+  const isFile = source instanceof File;
   const dialog = useRef<HTMLDialogElement>(null);
   const image = useRef<HTMLImageElement>(null);
-  const [failed, setFailed] = useState(false);
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">(isFile ? "ready" : "loading");
+  const [attempt, setAttempt] = useState(0);
   const [aspect, setAspect] = useState(1);
   const [zoom, setZoom] = useState(1);
   const drag = useRef<{ id: number; x: number; y: number; left: number; top: number } | null>(null);
@@ -46,14 +67,43 @@ function PhotoViewer({ file, name, close }: { file: File; name: string; close: (
 
   useLayoutEffect(() => {
     const modal = dialog.current!;
-    const url = URL.createObjectURL(file);
-    image.current!.src = url;
     modal.showModal();
     return () => {
       modal.close();
-      URL.revokeObjectURL(url);
     };
-  }, [file]);
+  }, []);
+
+  const file = isFile ? source : undefined;
+  const loaderRef = useRef(isFile ? undefined : source);
+  loaderRef.current = isFile ? undefined : source;
+
+  useLayoutEffect(() => {
+    let url: string | null = null;
+    if (file) {
+      url = URL.createObjectURL(file);
+      image.current!.src = url;
+      setStatus("ready");
+      return () => {
+        if (url) URL.revokeObjectURL(url);
+      };
+    }
+    const controller = new AbortController();
+    setStatus("loading");
+    void loaderRef.current!(controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        url = URL.createObjectURL(blob);
+        if (image.current) image.current.src = url;
+        setStatus("ready");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setStatus("failed");
+      });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [file, attempt]);
 
   // Preserve the centre of the visible area when stepping through zoom levels.
   const stage = useRef<HTMLDivElement>(null);
@@ -74,6 +124,8 @@ function PhotoViewer({ file, name, close }: { file: File; name: string; close: (
     area.scrollTop = centerY + offset.current.y * zoom;
   }, [zoom]);
 
+  const notReady = status !== "ready";
+
   return (
     <dialog
       ref={dialog}
@@ -83,14 +135,14 @@ function PhotoViewer({ file, name, close }: { file: File; name: string; close: (
       onKeyDown={(event) => event.stopPropagation()}
     >
       <header>
-        <button type="button" aria-label="Back to draft" onClick={close}>
+        <button type="button" aria-label={backLabel} onClick={close}>
           ←
         </button>
         <strong>{name}</strong>
         <button
           type="button"
           aria-label="Zoom out"
-          disabled={failed || zoom === 1}
+          disabled={notReady || zoom === 1}
           onClick={() => changeZoom(zoom - 1)}
         >
           −
@@ -99,13 +151,31 @@ function PhotoViewer({ file, name, close }: { file: File; name: string; close: (
         <button
           type="button"
           aria-label="Zoom in"
-          disabled={failed || zoom === 5}
+          disabled={notReady || zoom === 5}
           onClick={() => changeZoom(zoom + 1)}
         >
           +
         </button>
       </header>
-      {failed && <p role="alert">Unable to open this image.</p>}
+      {status === "loading" && (
+        <div className="att-viewer-status" role="status">
+          Loading image…
+        </div>
+      )}
+      {status === "failed" && (
+        <div className="att-viewer-error" role="alert">
+          <p>Unable to open this image.</p>
+          {!isFile && (
+            <button
+              type="button"
+              className="att-viewer-retry"
+              onClick={() => setAttempt((n) => n + 1)}
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
       <div
         ref={stage}
         className="att-stage"
@@ -135,7 +205,7 @@ function PhotoViewer({ file, name, close }: { file: File; name: string; close: (
           const start = drag.current;
           if (start?.id !== event.pointerId) return;
           drag.current = null;
-          if (failed || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 6) return;
+          if (notReady || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 6) return;
           if (lastTap.current && event.timeStamp - lastTap.current < 350) {
             changeZoom(zoom === 1 ? 2 : 1);
             lastTap.current = 0;
@@ -145,14 +215,14 @@ function PhotoViewer({ file, name, close }: { file: File; name: string; close: (
         <img
           ref={image}
           alt={name}
-          hidden={failed}
+          hidden={notReady}
           draggable={false}
           onLoad={(e) => setAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
           style={{
             width: `max(100%, min(${100 * zoom}cqw, ${100 * zoom * aspect}cqh))`,
             height: `max(100%, min(${100 * zoom}cqh, ${(100 * zoom) / aspect}cqw))`,
           }}
-          onError={() => setFailed(true)}
+          onError={() => setStatus("failed")}
         />
       </div>
     </dialog>

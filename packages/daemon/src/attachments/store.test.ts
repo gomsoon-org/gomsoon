@@ -186,4 +186,44 @@ describe("AttachmentStore", () => {
     await expect(stat(join(home, "attachments", "chat-1", orphan))).rejects.toThrow(/ENOENT/);
     await expect(stat(join(home, "attachments", "chat-gone"))).rejects.toThrow(/ENOENT/);
   });
+
+  it("reads a finished attachment in chunks and sniffs its image type", async () => {
+    const { store } = await newStore();
+    const big = Buffer.concat([PNG, Buffer.alloc(120 * 1024, 0x61)]);
+    await create(store, { name: "large.png", mimeType: "application/octet-stream", size: big.length });
+    const chunkSize = 96 * 1024;
+    for (let offset = 0; offset < big.length; offset += chunkSize) {
+      await store.append("chat-1", ID, offset, b64(big.subarray(offset, offset + chunkSize)));
+    }
+
+    const first = await store.readChunk("chat-1", ID, 0);
+    expect(first.offset).toBe(0);
+    expect(first.size).toBe(big.length);
+    expect(first.mimeType).toBe("image/png");
+    expect(first.done).toBe(false);
+    const firstBytes = Buffer.from(first.data, "base64");
+    expect(firstBytes.length).toBe(chunkSize);
+
+    const second = await store.readChunk("chat-1", ID, firstBytes.length);
+    expect(second.offset).toBe(firstBytes.length);
+    expect(second.size).toBe(big.length);
+    expect(second.done).toBe(true);
+    const assembled = Buffer.concat([firstBytes, Buffer.from(second.data, "base64")]);
+    expect(assembled).toEqual(big);
+  });
+
+  it("refuses chunk reads for unfinished, missing, cross-session, or out-of-range requests", async () => {
+    const { store } = await newStore();
+    await create(store);
+    await expect(store.readChunk("chat-1", ID, 0)).rejects.toMatchObject({ statusCode: 409 });
+    await store.append("chat-1", ID, 0, b64(PNG.subarray(0, 5)));
+    await expect(store.readChunk("chat-1", ID, 0)).rejects.toMatchObject({ statusCode: 409 });
+
+    await store.append("chat-1", ID, 5, b64(PNG.subarray(5)));
+    await expect(store.readChunk("chat-1", ID, -1)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(store.readChunk("chat-1", ID, PNG.length + 1)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(store.readChunk("chat-2", ID, 0)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(store.readChunk("chat-1", OTHER, 0)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(store.readChunk("../evil", ID, 0)).rejects.toMatchObject({ statusCode: 400 });
+  });
 });

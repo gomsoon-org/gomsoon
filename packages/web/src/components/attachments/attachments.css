@@ -362,3 +362,31 @@
 .att-stage[data-zoomed="true"]:active { cursor: grabbing; }
 .att-stage img { display: block; max-width: none; object-fit: contain; pointer-events: none; }
 .att-stage img[hidden] { display: none; }
+.att-viewer-status,
+.att-viewer-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 12px 16px;
+  font-size: 13.5px;
+  color: var(--gm-ink-soft);
+  border-bottom: 1px solid var(--gm-border);
+}
+.att-viewer-error {
+  color: #fecaca;
+  background: var(--gm-danger-soft);
+}
+.att-viewer-error p { margin: 0; }
+.att-viewer-retry {
+  flex: none;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--gm-accent-ink);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--gm-accent-ink);
+  font: inherit;
+  cursor: pointer;
+}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ChatAttachment } from "@gomsoon/protocol";
+import { loadAttachmentBlob } from "../../attachments/download";
 import { cachedPreview, loadPreview } from "../../attachments/previews";
 import { AttachmentList, VISIBLE_ROWS } from "./AttachmentList";
 
@@ -29,7 +30,13 @@ export function SentAttachments({
 
   return (
     <AttachmentList
-      rows={attachments.map((a) => ({ ...a, preview: cachedPreview(a.id) }))}
+      rows={attachments.map((a) => ({
+        ...a,
+        preview: cachedPreview(a.id),
+        loadImage: a.mimeType.startsWith("image/")
+          ? (signal) => loadAttachmentBlob(sessionId, a.id, { signal })
+          : undefined,
+      }))}
       showAll={showAll}
       onShowAllChange={setShowAll}
     />

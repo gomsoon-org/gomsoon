@@ -20,6 +20,7 @@ export interface AttachmentRow {
   name: string;
   size: number;
   image?: File | undefined;
+  loadImage?: ((signal: AbortSignal) => Promise<Blob>) | undefined;
   preview?: string | null;
   /** Shown in place of the size, and keeps the row visible while the list is short. */
   state?: { label: ReactNode; failed?: boolean };
@@ -54,8 +55,13 @@ export function AttachmentList({
         );
         return (
           <li key={row.id} className="att-row">
-            {row.image ? (
-              <DraftPhoto file={row.image} name={row.name} position={index + 1}>
+            {row.image || row.loadImage ? (
+              <DraftPhoto
+                source={row.image ?? row.loadImage!}
+                name={row.name}
+                position={index + 1}
+                backLabel={row.image ? "Back to draft" : "Back to chat"}
+              >
                 {label}
               </DraftPhoto>
             ) : (
