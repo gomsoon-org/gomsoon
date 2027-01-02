@@ -110,6 +110,31 @@ test("review covers the exact tag, every file in this folder, setup and images",
   assert.equal((await run(submission("_No response_", "v1.0.0"), deps({root:true}))).entry.path, "");
 });
 
+test("review preserves optional declared permissions and rejects invalid permission lists", async () => {
+  const withPerms = await run(submission(), deps({
+    manifest: {
+      marketplace: {
+        category: "Tools", overview: "Count words.", free: true,
+        permissions: ["Plugin storage", "Read workspace list"],
+      },
+    },
+  }));
+  assert.equal(withPerms.action, "approve");
+  assert.deepEqual(withPerms.entry.permissions, ["Plugin storage", "Read workspace list"]);
+  const nextState = apply(empty(), [withPerms]);
+  assert.deepEqual(nextState.entries[0].permissions, ["Plugin storage", "Read workspace list"]);
+
+  const invalidPerms = await run(submission(), deps({
+    manifest: {
+      marketplace: {
+        category: "Tools", overview: "Count words.", free: true,
+        permissions: ["   "],
+      },
+    },
+  }));
+  assert.equal(invalidPerms.action, "hold");
+});
+
 test("only a verified owner can register a public repository", async () => {
   const org = { ...metadata, owner: { ...owner, id: 999, type: "Organization" } };
   for (const repo of [{ ...metadata, private: true }, { ...metadata, visibility: "internal" },

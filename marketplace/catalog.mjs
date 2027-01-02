@@ -30,11 +30,13 @@ const source = (a, b) => a.repository === b.repository && a.path === b.path;
 const date = value => new Date(value).toISOString() === value;
 
 export function checkEntry(entry) {
-  const { id, commit, repository, path, author, version: v, screenshots, build, cover } = entry;
+  const { id, commit, repository, path, author, version: v, screenshots, build, cover, permissions } = entry;
   check(pluginId(id) && hex(commit) && repoName(repository) && (path === "" || relative(path)));
   check(author === repository.split("/")[0] && version(v) && date(entry.publishedAt) && date(entry.updatedAt));
   check(english(entry.name, 128) && english(entry.description, 512) && english(entry.category, 64) &&
     english(entry.overview, 12000));
+  check(permissions === undefined || (Array.isArray(permissions) && permissions.length <= 20 &&
+    permissions.every(p => english(p, 128))));
   check(Array.isArray(screenshots) && screenshots.length <= 10);
   const prefix = `https://raw.githubusercontent.com/${repository}/${commit}/${path ? path + "/" : ""}`;
   for (const url of cover === undefined ? screenshots : [...screenshots, cover]) {

@@ -1,4 +1,73 @@
 {
-  "entries": [],
+  "entries": [
+    {
+      "id": "workspace-notes",
+      "repository": "gomsoon-org/plugins",
+      "path": "plugins/workspace-notes",
+      "commit": "3f06d1751abf74c86f83158a35de45ce2e45e2a7",
+      "name": "Workspace Scratchpad",
+      "description": "Keep persistent per-workspace notes in a workbench dock tab and share them with coding agents.",
+      "author": "gomsoon-org",
+      "build": [],
+      "version": "1.0.0",
+      "category": "Productivity",
+      "overview": "Workspace Scratchpad adds a dedicated Scratchpad tab to the right workbench dock (and phone view bar) so you can jot down checklists, context, or reminders per workspace. Notes are persisted locally in plugin storage and can also be read or updated by agents through read/write scratchpad tools.",
+      "permissions": [
+        "Plugin storage",
+        "Read workspace list",
+        "Agent tools (read and write scratchpad)",
+        "Workbench dock tab and screen UI"
+      ],
+      "screenshots": [],
+      "publishedAt": "2027-01-02T13:50:00.000Z",
+      "updatedAt": "2027-01-02T13:50:00.000Z"
+    },
+    {
+      "id": "git-status",
+      "repository": "gomsoon-org/plugins",
+      "path": "plugins/git-status",
+      "commit": "3f06d1751abf74c86f83158a35de45ce2e45e2a7",
+      "name": "Git & Worktree Status",
+      "description": "Display live Git branch, dirty file counts, and worktree summaries in the sidebar and chat overlay.",
+      "author": "gomsoon-org",
+      "build": [],
+      "version": "1.0.0",
+      "category": "Developer Tools",
+      "overview": "Git & Worktree Status renders a compact branch and change-count badge on each workspace row in the sidebar, plus a collapsible Git summary overlay in the chat pane. It automatically refreshes after agent turns and exposes a read-only git_workspace_summary tool.",
+      "permissions": [
+        "Read workspace list",
+        "Run read-only git status commands",
+        "Agent tool (git_workspace_summary)",
+        "Sidebar status badge and chat overlay UI"
+      ],
+      "screenshots": [],
+      "publishedAt": "2027-01-02T13:50:00.000Z",
+      "updatedAt": "2027-01-02T13:50:00.000Z"
+    },
+    {
+      "id": "command-snippets",
+      "repository": "gomsoon-org/plugins",
+      "path": "plugins/command-snippets",
+      "commit": "3a1870b5d123d5142a9be9e12c293a8ef1b42432",
+      "name": "Command Snippets",
+      "description": "Save and run reusable local command snippets per workspace, attach outputs to chat, and view isolated run cards.",
+      "author": "gomsoon-org",
+      "build": [],
+      "version": "1.0.0",
+      "category": "Workflow",
+      "overview": "Command Snippets adds a Snippets tab in the right workbench where you can save and run frequently used local commands in the active workspace. It also registers a composer attachment source to share recent run outputs in chat, a beforeToolDisplay hook, and an isolated custom tool card renderer for snippet executions.",
+      "permissions": [
+        "Run local commands",
+        "Read workspace list",
+        "Plugin storage",
+        "Agent tool (run_command_snippet)",
+        "Tool display hook (beforeToolDisplay)",
+        "Workbench tab, composer attachment, and tool card UI"
+      ],
+      "screenshots": [],
+      "publishedAt": "2027-01-02T13:50:00.000Z",
+      "updatedAt": "2027-01-02T13:50:00.000Z"
+    }
+  ],
   "blocked": []
 }
