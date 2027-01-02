@@ -4,7 +4,7 @@ import { ScheduleError, type ScheduleService } from "./service.js";
 type Response = { status: number; body: unknown };
 type ReadBody = (options?: { allowEmpty?: boolean }) => Promise<unknown>;
 
-const ITEM = /^\/api\/schedules\/([^/]+)(?:\/(pause|resume|run))?$/;
+const ITEM = /^\/api\/schedules\/([^/]+)(?:\/(pause|resume|run|cancel))?$/;
 
 export async function handleScheduleApi(
   service: ScheduleService,
@@ -31,6 +31,7 @@ export async function handleScheduleApi(
       if (method !== "POST") return null;
       if (action === "pause") return ok({ schedule: await service.pause(id) });
       if (action === "resume") return ok({ schedule: await service.resume(id) });
+      if (action === "cancel") return ok({ schedule: await service.cancel(id) });
       return ok({ schedule: await service.runOnce(id) });
     }
     if (method === "GET") return ok({ schedule: service.get(id) });

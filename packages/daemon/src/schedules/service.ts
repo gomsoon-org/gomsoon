@@ -14,6 +14,8 @@ import {
   localDate,
   nextRunAfter,
   parseCron,
+  parseDurationMs,
+  resolveOneShotAt,
   type Schedule,
   SCHEDULE_LIST_PROMPT_CHARS,
   supportedMode,
@@ -231,9 +233,34 @@ export class ScheduleService {
   create(request: unknown): Promise<Schedule> {
     return this.mutate(async () => {
       const input = parse(CreateScheduleRequestSchema, request);
-      const now = this.now().toISOString();
+      const { at, after, cron, ...rest } = input;
+      const nowDate = this.now();
+      const now = nowDate.toISOString();
+      const isOnce = cron === undefined;
+      let runAt: string | null = null;
+      if (isOnce) {
+        try {
+          validateTimeZone(input.timeZone);
+          const target =
+            at !== undefined
+              ? resolveOneShotAt(at, input.timeZone)
+              : new Date(nowDate.getTime() + parseDurationMs(after!));
+          if (target.getTime() <= nowDate.getTime()) {
+            throw new ScheduleError("One-shot schedule time must be in the future");
+          }
+          runAt = target.toISOString();
+        } catch (error) {
+          if (error instanceof ScheduleError) throw error;
+          throw new ScheduleError((error as Error).message);
+        }
+      }
       const schedule: Schedule = {
-        ...input,
+        ...rest,
+        kind: isOnce ? "once" : "cron",
+        cron: isOnce ? null : cron,
+        runAt,
+        maxRuns: isOnce ? 1 : rest.maxRuns,
+        endDate: isOnce ? null : rest.endDate,
         name: input.name || null,
         providerSource: this.options.providerSource?.(input.provider),
         mode: supportedMode(
@@ -265,12 +292,59 @@ export class ScheduleService {
   update(id: string, request: unknown, allow?: AllowMode): Promise<Schedule> {
     return this.mutate(async () => {
       const input = parse(UpdateScheduleRequestSchema, request);
+      const { at, after, cron, ...rest } = input;
       const current = this.unfinished(id);
+      const nowDate = this.now();
       const schedule: Schedule = {
         ...structuredClone(current),
-        ...input,
-        updatedAt: this.now().toISOString(),
+        ...rest,
+        updatedAt: nowDate.toISOString(),
       };
+      const setsOnce = at !== undefined || after !== undefined;
+      const setsCron = cron !== undefined;
+      if (setsOnce) {
+        try {
+          validateTimeZone(schedule.timeZone);
+          const target =
+            at !== undefined
+              ? resolveOneShotAt(at, schedule.timeZone)
+              : new Date(nowDate.getTime() + parseDurationMs(after!));
+          if (target.getTime() <= nowDate.getTime()) {
+            throw new ScheduleError("One-shot schedule time must be in the future");
+          }
+          const targetMaxRuns = current.kind === "cron" ? schedule.runCount + 1 : (current.maxRuns ?? 1);
+          schedule.kind = "once";
+          schedule.cron = null;
+          schedule.runAt = target.toISOString();
+          schedule.maxRuns = targetMaxRuns;
+          schedule.endDate = null;
+        } catch (error) {
+          if (error instanceof ScheduleError) throw error;
+          throw new ScheduleError((error as Error).message);
+        }
+      } else if (setsCron) {
+        schedule.kind = "cron";
+        schedule.cron = cron;
+        schedule.runAt = null;
+        if (current.kind === "once" && input.maxRuns === undefined) {
+          schedule.maxRuns = null;
+        }
+      }
+      if (schedule.kind === "once") {
+        const expectedMax = schedule.maxRuns ?? 1;
+        if (
+          input.maxRuns !== undefined &&
+          input.maxRuns !== null &&
+          input.maxRuns !== expectedMax
+        ) {
+          throw new ScheduleError("One-shot schedules always run once");
+        }
+        if (input.endDate !== undefined && input.endDate !== null) {
+          throw new ScheduleError("One-shot schedules do not take an end date");
+        }
+        schedule.maxRuns = expectedMax;
+        schedule.endDate = null;
+      }
       schedule.name = schedule.name || null;
       if (schedule.provider !== current.provider) {
         schedule.providerSource = this.options.providerSource?.(schedule.provider);
@@ -284,21 +358,23 @@ export class ScheduleService {
       schedule.mode = supportedMode(schedule.provider, schedule.mode);
       allow?.(schedule.mode);
       this.checkTiming(schedule);
-      const limited = input.maxRuns && input.maxRuns !== current.maxRuns;
-      if (limited && schedule.runCount >= input.maxRuns!) {
+      const limited = schedule.maxRuns !== null && schedule.maxRuns !== current.maxRuns;
+      if ((limited || setsOnce) && schedule.maxRuns !== null && schedule.runCount >= schedule.maxRuns) {
         throw new ScheduleError(`This schedule already ran ${schedule.runCount} times`);
       }
-      const retimed = (["cron", "timeZone", "endDate", "maxRuns"] as const).some(
+      const retimed = (["kind", "cron", "runAt", "timeZone", "endDate", "maxRuns"] as const).some(
         (key) => schedule[key] !== current[key],
       );
       // A time that is due, or waiting behind the run going now, stays unless the new settings rule
       // it out. The scheduler may not have looked since it came due.
       const waiting =
         current.runPending ||
-        (current.nextRunAt !== null && Date.parse(current.nextRunAt) <= this.now().getTime());
+        (current.nextRunAt !== null && Date.parse(current.nextRunAt) <= nowDate.getTime());
       const stillOwed =
         waiting &&
+        schedule.kind === current.kind &&
         schedule.cron === current.cron &&
+        schedule.runAt === current.runAt &&
         schedule.timeZone === current.timeZone &&
         allows(schedule, current.nextRunAt!);
       if (stillOwed && isRunning(current)) schedule.runPending = true;
@@ -317,6 +393,16 @@ export class ScheduleService {
     return this.mutate(async () => {
       const schedule = this.unfinished(id);
       schedule.status = "paused";
+      schedule.nextRunAt = null;
+      schedule.runPending = false;
+      return this.saveEdit(schedule);
+    });
+  }
+
+  cancel(id: string): Promise<Schedule> {
+    return this.mutate(async () => {
+      const schedule = this.unfinished(id);
+      schedule.status = "canceled";
       schedule.nextRunAt = null;
       schedule.runPending = false;
       return this.saveEdit(schedule);
@@ -382,8 +468,8 @@ export class ScheduleService {
   /** A copy of a schedule that can still change its state. */
   private unfinished(id: string): Schedule {
     const schedule = this.find(id);
-    if (schedule.status === "completed") {
-      throw new ScheduleError("This schedule is already completed", 409);
+    if (schedule.status === "completed" || schedule.status === "canceled") {
+      throw new ScheduleError(`This schedule is already ${schedule.status}`, 409);
     }
     return structuredClone(schedule);
   }
@@ -430,7 +516,14 @@ export class ScheduleService {
   private checkTiming(schedule: Schedule): void {
     try {
       validateTimeZone(schedule.timeZone);
-      parseCron(schedule.cron);
+      if (schedule.kind === "once") {
+        if (!schedule.runAt || Number.isNaN(Date.parse(schedule.runAt))) {
+          throw new Error("A one-shot schedule needs a valid target time");
+        }
+      } else {
+        if (!schedule.cron) throw new Error("A recurring schedule needs a cron expression");
+        parseCron(schedule.cron);
+      }
     } catch (error) {
       throw new ScheduleError((error as Error).message);
     }
@@ -439,13 +532,19 @@ export class ScheduleService {
   /** The next scheduled time, or null when the limit or end date leaves none. */
   private nextSlot(schedule: Schedule): string | null {
     if (schedule.maxRuns !== null && schedule.runCount >= schedule.maxRuns) return null;
+    if (schedule.kind === "once") {
+      if (!schedule.runAt) return null;
+      const target = Date.parse(schedule.runAt);
+      if (Number.isNaN(target) || target <= this.now().getTime()) return null;
+      return schedule.runAt;
+    }
     // Never a time that already ran, even if the clock was set back since.
     const latest = schedule.runs.reduce(
       (time, run) =>
         run.trigger === "schedule" ? Math.max(time, Date.parse(run.scheduledFor)) : time,
       this.now().getTime(),
     );
-    const next = nextRunAfter(parseCron(schedule.cron), schedule.timeZone, new Date(latest));
+    const next = nextRunAfter(parseCron(schedule.cron!), schedule.timeZone, new Date(latest));
     if (!next) return null;
     if (schedule.endDate && localDate(next, schedule.timeZone) > schedule.endDate) return null;
     return next.toISOString();
@@ -578,7 +677,7 @@ function isRunning(schedule: Schedule): boolean {
 
 /** A schedule ends once its last run has: the limit is used up, or no time is left. */
 function completeIfDone(schedule: Schedule): void {
-  if (schedule.status === "completed" || isRunning(schedule)) return;
+  if (schedule.status === "completed" || schedule.status === "canceled" || isRunning(schedule)) return;
   const usedUp = schedule.maxRuns !== null && schedule.runCount >= schedule.maxRuns;
   if (usedUp || (schedule.status === "active" && !schedule.nextRunAt)) {
     schedule.status = "completed";

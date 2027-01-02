@@ -32,7 +32,9 @@ const text = (description: string, values?: readonly string[]): JsonSchema => ({
 const FIELDS: Record<string, JsonSchema> = {
   name: text("Short name"),
   prompt: text("What each run is asked to do. The run does not see this conversation"),
-  cron: text("Five fields: minute hour day-of-month month day-of-week, for example 0 9 * * 1-5"),
+  cron: text("Five fields: minute hour day-of-month month day-of-week, for example 0 9 * * 1-5. Exclusive with at/after"),
+  at: text("One-shot target ISO timestamp (with offset like 2027-01-05T15:30:00+11:00 or local time 2027-01-05T15:30 in timeZone). Exclusive with cron/after"),
+  after: text("One-shot relative duration such as 30m, 2h, 1h30m, or 2d. Exclusive with cron/at"),
   timeZone: text("IANA time zone, for example Europe/Paris. Defaults to this computer's"),
   provider: text("Provider ID from list_providers. Defaults to yours"),
   model: text("Model ID. Leave out for the provider's default"),
@@ -99,7 +101,7 @@ export function scheduleTools({
   /** The request fields the arguments name. `""` and `0` clear an optional one. */
   const fields = (args: Record<string, unknown>) => {
     const out: Record<string, unknown> = {};
-    for (const key of ["prompt", "cron", "timeZone", "provider", "mode", "archiveOnFinish"]) {
+    for (const key of ["prompt", "cron", "at", "after", "timeZone", "provider", "mode", "archiveOnFinish"]) {
       if (args[key] !== undefined) out[key] = args[key];
     }
     for (const key of ["name", "model", "endDate"]) {
@@ -162,8 +164,8 @@ export function scheduleTools({
     {
       name: "create_schedule",
       description:
-        "Save a prompt that starts a new agent chat on a cron schedule. See list_providers for models and efforts.",
-      inputSchema: object(FIELDS, ["prompt", "cron"]),
+        "Save a prompt that starts a new agent chat once (at or after) or on a recurring cron schedule. Pass exactly one of cron, at, or after. See list_providers for models and efforts.",
+      inputSchema: object(FIELDS, ["prompt"]),
       check: (args, context) => {
         checkCeiling((args["mode"] as PermissionMode | undefined) ?? context.mode, context);
         fields(args);
@@ -171,8 +173,14 @@ export function scheduleTools({
       preview: (args, context) => {
         const provider = String(args["provider"] ?? caller(context).provider);
         const mode = savedMode(provider, args["mode"] ?? context.mode);
+        const when =
+          args["at"] !== undefined
+            ? `once at "${String(args["at"])}"`
+            : args["after"] !== undefined
+              ? `once after "${String(args["after"])}"`
+              : `at "${String(args["cron"])}"`;
         return {
-          summary: `Schedule a ${provider} agent in ${mode} mode at "${String(args["cron"])}"`,
+          summary: `Schedule a ${provider} agent in ${mode} mode ${when}`,
           command: clip(String(args["prompt"]), MAX_TEXT_CHARS),
           cwd: args["workspaceId"] ? folderOf(args["workspaceId"]) : caller(context).cwd,
         };
@@ -247,6 +255,14 @@ export function scheduleTools({
         ),
     },
     {
+      name: "cancel_schedule",
+      description: "Cancel an active or paused schedule and keep it in the ended list.",
+      inputSchema: object(ID, ["scheduleId"]),
+      check: (args) => void found(args),
+      preview: about("Cancel"),
+      handler: (args) => call(() => service.cancel(String(args["scheduleId"]))),
+    },
+    {
       name: "delete_schedule",
       description: "Delete a schedule and its run history. The chats it made are kept.",
       inputSchema: object(ID, ["scheduleId"]),
@@ -269,10 +285,10 @@ const label = (schedule: Schedule) =>
 
 /** Without the prompt and the history, which `get_schedule` gives. Fields are named one by one. */
 function view(schedule: Schedule | ScheduleSummary) {
-  const { id, name, cwd, provider, model, reasoningEffort, mode, cron, timeZone } = schedule;
+  const { id, kind, name, cwd, provider, model, reasoningEffort, mode, cron, runAt, timeZone } = schedule;
   const { status, nextRunAt, runCount, maxRuns, endDate, archiveOnFinish } = schedule;
   return {
-    ...{ id, name, cwd, provider, model, effort: reasoningEffort, mode, cron, timeZone },
+    ...{ id, kind, name, cwd, provider, model, effort: reasoningEffort, mode, cron, runAt, timeZone },
     ...{ status, nextRunAt, runCount, maxRuns, endDate, archiveOnFinish },
     lastRun: "runs" in schedule ? (schedule.runs.at(-1) ?? null) : schedule.lastRun,
     ...("running" in schedule ? { running: schedule.running } : {}),

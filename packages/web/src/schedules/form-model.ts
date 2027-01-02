@@ -16,6 +16,10 @@ import { catalogProviders, modelOptions } from "../lib/providers";
 export interface ScheduleFormState {
   name: string;
   prompt: string;
+  kind: "cron" | "once";
+  oneShotMode: "after" | "at";
+  after: string;
+  at: string;
   cron: string;
   timeZone: string;
   cwd: string;
@@ -43,6 +47,28 @@ export function timeZoneChoices(current: string): string[] {
   return [...new Set([...known, "UTC", current])].sort();
 }
 
+function toLocalDateTimeInput(iso: string, timeZone: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  try {
+    const parts: Record<string, string> = {};
+    for (const part of new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).formatToParts(date)) {
+      if (part.type !== "literal") parts[part.type] = part.value;
+    }
+    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+  } catch {
+    return "";
+  }
+}
+
 export function initialForm(
   schedule: Schedule | null,
   workspaces: readonly WorkspaceRecord[],
@@ -50,10 +76,15 @@ export function initialForm(
   timeZone = localTimeZone(),
 ): ScheduleFormState {
   if (schedule) {
+    const isOnce = schedule.kind === "once";
     return {
       name: schedule.name ?? "",
       prompt: schedule.prompt,
-      cron: schedule.cron,
+      kind: isOnce ? "once" : "cron",
+      oneShotMode: "at",
+      after: "30m",
+      at: isOnce && schedule.runAt ? toLocalDateTimeInput(schedule.runAt, schedule.timeZone) : "",
+      cron: schedule.cron ?? "0 9 * * *",
       timeZone: schedule.timeZone,
       cwd: schedule.cwd,
       provider: schedule.provider,
@@ -61,7 +92,7 @@ export function initialForm(
       reasoningEffort: schedule.reasoningEffort ?? "",
       mode: schedule.mode,
       endDate: schedule.endDate ?? "",
-      maxRuns: schedule.maxRuns === null ? "" : String(schedule.maxRuns),
+      maxRuns: isOnce ? "" : schedule.maxRuns === null ? "" : String(schedule.maxRuns),
       archiveOnFinish: schedule.archiveOnFinish,
     };
   }
@@ -69,9 +100,14 @@ export function initialForm(
     catalogs.some((c) => c.provider === id && c.enabled && c.available),
   );
   const provider = usable ?? "claude";
+  const defaultAt = toLocalDateTimeInput(new Date(Date.now() + 3_600_000).toISOString(), timeZone);
   return {
     name: "",
     prompt: "",
+    kind: "cron",
+    oneShotMode: "after",
+    after: "30m",
+    at: defaultAt,
     cron: "0 9 * * *",
     timeZone,
     cwd: workspaces[0]?.cwd ?? "",
@@ -89,19 +125,32 @@ export function initialForm(
 }
 
 export function toRequest(form: ScheduleFormState): CreateScheduleRequest {
-  return {
+  const base = {
     name: form.name.trim() || null,
     prompt: form.prompt.trim(),
-    cron: form.cron.trim(),
     timeZone: form.timeZone,
     cwd: form.cwd,
     provider: form.provider,
     model: form.model || null,
     reasoningEffort: form.reasoningEffort || null,
     mode: form.mode,
+    archiveOnFinish: form.archiveOnFinish,
+  };
+  if (form.kind === "once") {
+    return {
+      ...base,
+      ...(form.oneShotMode === "after"
+        ? { after: form.after.trim() }
+        : { at: form.at.trim() }),
+      maxRuns: 1,
+      endDate: null,
+    };
+  }
+  return {
+    ...base,
+    cron: form.cron.trim(),
     endDate: form.endDate || null,
     maxRuns: form.maxRuns ? Number(form.maxRuns) : null,
-    archiveOnFinish: form.archiveOnFinish,
   };
 }
 
@@ -117,13 +166,36 @@ export function toUpdate(
   const before = toRequest(start);
   const after = toRequest(form);
   if (ACCESS_RANK[form.mode] > ACCESS_RANK[start.mode]) return after;
-  const changed = new Set(
-    (Object.keys(after) as (keyof typeof after)[]).filter((key) => after[key] !== before[key]),
-  );
+  const keys = new Set([
+    ...(Object.keys(before) as (keyof CreateScheduleRequest)[]),
+    ...(Object.keys(after) as (keyof CreateScheduleRequest)[]),
+  ]);
+  const changed = new Set<keyof UpdateScheduleRequest>();
+  for (const key of keys) {
+    if (key === "cron" || key === "at" || key === "after") continue;
+    if (after[key] !== before[key]) changed.add(key);
+  }
+  const timingChanged =
+    start.kind !== form.kind ||
+    (form.kind === "cron"
+      ? form.cron.trim() !== start.cron.trim()
+      : form.oneShotMode !== start.oneShotMode ||
+        (form.oneShotMode === "after"
+          ? form.after.trim() !== start.after.trim()
+          : form.at.trim() !== start.at.trim() || form.timeZone !== start.timeZone));
+  if (timingChanged) {
+    if (form.kind === "cron") changed.add("cron");
+    else if (form.oneShotMode === "after") changed.add("after");
+    else changed.add("at");
+  }
   // A model and an effort belong to their provider, so the three travel together.
   const picked = ["provider", "model", "reasoningEffort"] as const;
   if (picked.some((key) => changed.has(key))) for (const key of picked) changed.add(key);
-  return Object.fromEntries([...changed].map((key) => [key, after[key]]));
+  const update: UpdateScheduleRequest = {};
+  for (const key of changed) {
+    (update as Record<keyof UpdateScheduleRequest, unknown>)[key] = after[key];
+  }
+  return update;
 }
 
 /** What choosing an entry of the model list changes. */

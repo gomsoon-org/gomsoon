@@ -13,6 +13,7 @@ import { MarkdownContent } from "./MarkdownContent";
 import { SecretRevealProvider } from "./MaskedText";
 import { MessageCopy } from "./MessageCopy";
 import { ReplyFiles } from "./ReplyFiles";
+import { InlineScheduleCards } from "../schedules/InlineScheduleCard";
 import { ToolActivity } from "./ToolActivity";
 
 type Notices = NonNullable<ReturnType<ReturnType<typeof groupSwitchesByMessage>["get"]>>;
@@ -90,6 +91,9 @@ export const TimelineMessage = memo(function TimelineMessage({
         interrupted={msg.interrupted}
         hostError={msg.hostError}
       />
+    )}
+    {msg.role === "assistant" && msg.toolCalls.length > 0 && (
+      <InlineScheduleCards calls={msg.toolCalls} />
     )}
     {reply ? reply.visible.map(part => part.question ? (
       <section key={part.id} className="ws-question" data-pending-question={waits.includes(part.id) ? "" : undefined} tabIndex={-1}>

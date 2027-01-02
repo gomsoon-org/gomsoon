@@ -172,7 +172,8 @@
   color: var(--gm-accent-ink);
 }
 
-.sch-badge.failed {
+.sch-badge.failed,
+.sch-badge.canceled {
   background: var(--gm-danger-soft);
   /* The plain danger red is too dim to read at this size. */
   color: #fca5a5;
@@ -477,4 +478,70 @@ dialog.gm-dialog.sch-dialog {
   .sch-screen .sch-check {
     min-height: 44px;
   }
+}
+
+.sch-kind-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  background: var(--gm-surface-deep);
+  border: 1px solid var(--gm-border);
+  border-radius: 9px;
+}
+
+.sch-kind-toggle button {
+  border: 0;
+  background: transparent;
+  color: var(--gm-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.sch-kind-toggle button.active {
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+}
+
+.sch-oneshot-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 13px;
+  color: var(--gm-ink-soft);
+}
+
+.sch-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.sch-after-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.sch-after-chip {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--gm-border-strong);
+  background: var(--gm-elevated);
+  color: var(--gm-ink-soft);
+  cursor: pointer;
+}
+
+.sch-after-chip.active {
+  background: var(--gm-accent-soft);
+  border-color: var(--gm-accent);
+  color: var(--gm-accent-ink);
 }
