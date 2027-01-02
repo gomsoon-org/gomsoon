@@ -1,0 +1,34 @@
+name: macOS Nightly Tests
+
+on:
+  schedule:
+    - cron: "0 17 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-nightly
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-macos:
+    timeout-minutes: 45
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install, build, typecheck, and run full test suite on macOS
+        run: |
+          test "$(uname -m)" = arm64
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm typecheck
+          pnpm test
