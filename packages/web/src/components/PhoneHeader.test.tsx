@@ -104,3 +104,12 @@ it("offers Subagents in the More menu when subagents exist and flags alerts", ()
   act(() => button("Subagents")!.click());
   expect(onOpenSubagents).toHaveBeenCalledOnce();
 });
+
+it("offers Pull Request in the More menu and shows the PR heading when open", () => {
+  render({ showPr: true, prNumber: 346, prFailingCount: 1 });
+  expect(button("Pull Request")!.textContent).toContain("#346 · 1 failed");
+  act(() => button("Pull Request")!.click());
+  expect(onView).toHaveBeenCalledWith("pr");
+  render({ showPr: true, prNumber: 346, view: "pr" });
+  expect(host.querySelector("h1")!.textContent).toBe("PR #346");
+});
