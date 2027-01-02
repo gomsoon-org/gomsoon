@@ -16,35 +16,45 @@ interface RemoteTarget {
 
 export class RemoteSync {
   private readonly inFlight = new Map<string, Promise<boolean>>();
+  private readonly active = new Set<Promise<boolean>>();
   private readonly lastAttemptAt = new Map<string, number>();
+  private readonly abort = new AbortController();
   private closed = false;
 
-  close(): void {
+  async close(): Promise<void> {
     this.closed = true;
+    this.abort.abort();
+    const pending = [...this.active, ...this.inFlight.values()];
     this.inFlight.clear();
+    await Promise.allSettled(pending);
   }
 
   /**
    * Fetches only the remote base branch into its remote-tracking ref (never touching local branches).
    * Always returns false instead of throwing when offline, unauthenticated, or timed out.
    */
-  async refresh(
+  refresh(
     cwd: string,
     commonDir: string,
     baseRef: string | null | undefined,
     mode: RemoteSyncMode,
   ): Promise<boolean> {
-    if (this.closed) return false;
-    try {
-      const targets = await resolveRemoteTargets(cwd, baseRef);
-      for (const target of targets) {
-        if (this.closed) return false;
-        if (await this.fetchTarget(cwd, commonDir, target, mode)) return true;
+    if (this.closed) return Promise.resolve(false);
+    const task = (async () => {
+      try {
+        const targets = await resolveRemoteTargets(cwd, baseRef, this.abort.signal);
+        for (const target of targets) {
+          if (this.closed || this.abort.signal.aborted) return false;
+          if (await this.fetchTarget(cwd, commonDir, target, mode)) return true;
+        }
+        return false;
+      } catch {
+        return false;
       }
-      return false;
-    } catch {
-      return false;
-    }
+    })();
+    this.active.add(task);
+    void task.finally(() => this.active.delete(task));
+    return task;
   }
 
   private async fetchTarget(
@@ -53,6 +63,7 @@ export class RemoteSync {
     target: RemoteTarget,
     mode: RemoteSyncMode,
   ): Promise<boolean> {
+    if (this.closed || this.abort.signal.aborted) return false;
     const key = `${commonDir}\0${target.remote}\0${target.branch}`;
     const existing = this.inFlight.get(key);
     if (existing) {
@@ -64,7 +75,7 @@ export class RemoteSync {
     if (last !== undefined && Date.now() - last < cooldownMs) return false;
 
     const timeoutMs = mode === "archive" ? ARCHIVE_FETCH_TIMEOUT_MS : BACKGROUND_FETCH_TIMEOUT_MS;
-    const job = fetchRemoteBranch(cwd, target, timeoutMs)
+    const job = fetchRemoteBranch(cwd, target, timeoutMs, this.abort.signal)
       .catch(() => false)
       .finally(() => {
         this.lastAttemptAt.set(key, Date.now());
@@ -79,11 +90,14 @@ export class RemoteSync {
 async function resolveRemoteTargets(
   cwd: string,
   baseRef: string | null | undefined,
+  signal: AbortSignal,
 ): Promise<RemoteTarget[]> {
+  if (signal.aborted) return [];
   const remotesRes = await runGit(cwd, ["remote"], undefined, undefined, {
     timeoutMs: ARCHIVE_FETCH_TIMEOUT_MS,
+    signal,
   });
-  if (remotesRes.exitCode !== 0) return [];
+  if (remotesRes.exitCode !== 0 || signal.aborted) return [];
   const remotes = new Set(remotesRes.stdout.split("\n").map((s) => s.trim()).filter(Boolean));
   if (remotes.size === 0) return [];
 
@@ -106,6 +120,7 @@ async function resolveRemoteTargets(
   };
 
   add(parse(baseRef));
+  if (signal.aborted) return [];
   try {
     add(parse(await defaultBase(cwd)));
   } catch {
@@ -118,7 +133,9 @@ async function fetchRemoteBranch(
   cwd: string,
   { remote, branch }: RemoteTarget,
   timeoutMs: number,
+  signal: AbortSignal,
 ): Promise<boolean> {
+  if (signal.aborted) return false;
   const refspec = `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`;
   const result = await runGit(
     cwd,
@@ -139,7 +156,7 @@ async function fetchRemoteBranch(
       GCM_INTERACTIVE: "never",
       SSH_ASKPASS_REQUIRE: "never",
     },
-    { timeoutMs },
+    { timeoutMs, signal },
   );
   return result.exitCode === 0;
 }

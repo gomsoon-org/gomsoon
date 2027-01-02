@@ -60,8 +60,11 @@ export function runGit(
   args: string[],
   maxBuffer = 16 * 1024 * 1024,
   extraEnv?: Record<string, string>,
-  options: { timeoutMs?: number; input?: string } = {},
+  options: { timeoutMs?: number; input?: string; signal?: AbortSignal } = {},
 ): Promise<GitExecResult> {
+  if (options.signal?.aborted) {
+    return Promise.resolve({ exitCode: -1, stdout: "", stderr: "aborted", maxBufferExceeded: false });
+  }
   return new Promise((resolvePromise) => {
     const child = execFile(
       "git",
@@ -72,6 +75,7 @@ export function runGit(
         maxBuffer,
         encoding: "utf8",
         env: gitEnv(extraEnv),
+        signal: options.signal,
       },
       (error, stdout, stderr) => {
         if (!error) {

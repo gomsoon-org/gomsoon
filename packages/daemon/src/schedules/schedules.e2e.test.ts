@@ -1,5 +1,5 @@
 /** A real daemon with a fake Claude CLI, running schedules through the chat runtime. */
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -460,8 +460,12 @@ describe("schedules in a running daemon", () => {
     const h = await start({ scheduleTiming: { now: () => new Date(now) } });
     const { id } = await h.create();
     const folder = join(h.home, "schedules");
-    await rename(folder, `${folder}-kept`);
-    await writeFile(folder, "");
+    const kept = `${folder}-kept`;
+    const blocked = `${folder}-blocked`;
+    const restoreLink = `${folder}-restore`;
+    await rename(folder, kept);
+    await writeFile(blocked, "");
+    await symlink(blocked, folder);
     await h.restart();
 
     const body = { error: "schedules_unreadable", message: "Unable to load schedules" };
@@ -470,8 +474,9 @@ describe("schedules in a running daemon", () => {
     expect(await h.api("GET", `/api/schedules/${id}`)).toMatchObject(unread);
     expect(await h.api("POST", "/api/schedules", {})).toMatchObject(unread);
 
-    await rm(folder);
-    await rename(`${folder}-kept`, folder);
+    // Atomically swap the symlink target so a concurrent scheduler tick never sees ENOENT.
+    await symlink(kept, restoreLink);
+    await rename(restoreLink, folder);
     await waitFor(async () => (await h.api("GET", "/api/schedules")).status === 200, "the list");
     now = Date.parse("2026-12-24T09:00:00Z");
     expect(await h.ended(id)).toMatchObject({ trigger: "schedule", status: "succeeded" });

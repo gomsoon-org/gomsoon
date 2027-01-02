@@ -124,6 +124,7 @@ export class WorktreeService {
   private readonly setups = new Set<RunningSetup>();
   private closed = false;
   private readonly naming = new Map<string, AbortController>();
+  private readonly namingTasks = new Set<Promise<void>>();
   private readonly remoteSync = new RemoteSync();
   private readonly busySessions = new Set<string>();
   private readonly watcher: NodeJS.Timeout;
@@ -150,13 +151,13 @@ export class WorktreeService {
     return () => { this.branchListeners.delete(listener); };
   }
 
-  close(): void {
+  async close(): Promise<void> {
     this.closed = true;
     clearInterval(this.watcher);
     this.branchListeners.clear();
     for (const job of this.naming.values()) job.abort();
-    this.remoteSync.close();
     this.busySessions.clear();
+    await Promise.allSettled([this.remoteSync.close(), ...this.namingTasks]);
   }
 
   /** Refreshes the remote base ref when a worktree chat finishes a turn, avoiding periodic polling. */
@@ -383,7 +384,7 @@ export class WorktreeService {
       if (!current || current.archivedAt) return;
       const job = new AbortController();
       this.naming.set(workspaceId, job);
-      void renamePlaceholder(tree, original, () => generate(job.signal), job.signal)
+      const task = renamePlaceholder(tree, original, () => generate(job.signal), job.signal)
         .then(async (name) => {
           if (!name || job.signal.aborted) return;
           // A workspace the user has already renamed keeps that label.
@@ -392,7 +393,11 @@ export class WorktreeService {
           }
         })
         .catch(() => console.warn("Could not update the workspace label after a branch rename"))
-        .finally(() => this.naming.delete(workspaceId));
+        .finally(() => {
+          this.naming.delete(workspaceId);
+          this.namingTasks.delete(task);
+        });
+      this.namingTasks.add(task);
     };
   }
 
