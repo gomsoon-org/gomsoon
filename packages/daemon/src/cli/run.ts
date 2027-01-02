@@ -1,10 +1,7 @@
 /** The `gomsoon` command: a thin client of the daemon on this computer. */
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join, resolve, isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type {
-  ChatSessionState,
   PluginList,
   PluginLogEntry,
   PluginSummary,
@@ -13,75 +10,66 @@ import type {
   Schedule,
   ScheduleSummary,
 } from "@gomsoon/protocol";
+import { CHAT_LINES, runChatCli } from "./chat.js";
+import {
+  call,
+  CliError,
+  emitError,
+  emitUsage,
+  EXIT_ERROR,
+  EXIT_OK,
+  EXIT_TIMEOUT,
+  EXIT_USAGE,
+  hasGroupHelp,
+  isHelpFlag,
+  oneLine,
+  type CliIo,
+} from "./client.js";
 import { runPluginDev } from "./plugin-dev.js";
+import { runWorktreeCli, WORKTREE_LINES } from "./worktree.js";
 
-export interface CliIo {
-  env: NodeJS.ProcessEnv;
-  out: (line: string) => void;
-  error: (line: string) => void;
-  stdin?: () => Promise<string>;
-  signal?: AbortSignal;
-}
+export { EXIT_ERROR, EXIT_OK, EXIT_TIMEOUT, EXIT_USAGE, type CliIo };
+
+const PROVIDER_LINES = ["  gomsoon provider models [<provider>] [--json]"];
+const SCHEDULE_LINES = [
+  "  gomsoon schedule list [--json]",
+  "  gomsoon schedule run-once <id> [--json]",
+];
+const PLUGIN_LINES = [
+  "  gomsoon plugin list [--json]",
+  "  gomsoon plugin install <owner/repository | folder> [--json]",
+  "  gomsoon plugin enable|disable|reload|remove|logs <id> [--json]",
+  "  gomsoon plugin dev <id>",
+  "  gomsoon plugin update <id> [--apply <commit>] [--json]",
+];
+
+const PROVIDER_USAGE = ["Usage:", ...PROVIDER_LINES].join("\n");
+const SCHEDULE_USAGE = ["Usage:", ...SCHEDULE_LINES].join("\n");
+const PLUGIN_USAGE = ["Usage:", ...PLUGIN_LINES].join("\n");
 
 const USAGE = [
   "Usage:",
-  "  gomsoon chat list [--json]",
-  "  gomsoon chat inspect <id> [--json]",
-  "  gomsoon chat run --workspace <id> --provider <provider> [--model <id>] [--effort <level>] [--mode <mode>] [--title <title>] [--prompt-stdin | <prompt>] [--json]",
-  "  gomsoon chat archive <id> [--if-revision <n>] [--json]",
-  "  gomsoon chat rename <id> <title> [--json]",
-  "  gomsoon provider models [<provider>] [--json]",
-  "  gomsoon schedule list",
-  "  gomsoon schedule run-once <id>",
-  "  gomsoon plugin list",
-  "  gomsoon plugin install <owner/repository | folder>",
-  "  gomsoon plugin enable|disable|reload|remove|logs <id>",
-  "  gomsoon plugin dev <id>",
-  "  gomsoon plugin update <id> [--apply <commit>]",
+  ...CHAT_LINES,
+  ...WORKTREE_LINES,
+  ...PROVIDER_LINES,
+  ...SCHEDULE_LINES,
+  ...PLUGIN_LINES,
+  "",
+  "Exit codes: 0 ok, 1 error, 2 usage, 124 timeout",
 ].join("\n");
-const STILL_WORKING = "Gomsoon is still working on this. Run `gomsoon plugin list` in a while.";
-const NOT_RUNNING = "Gomsoon is not running. Open the app and try again.";
 
-class CliError extends Error {}
-
-/** Returns the exit code: 0 done, 1 failed, 2 wrong usage. */
+/** Returns the exit code: 0 done, 1 failed, 2 wrong usage, 124 timed out. */
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
+  if (argv.length === 1 && (isHelpFlag(argv[0]) || argv[0] === "help")) {
+    io.out(USAGE);
+    return EXIT_OK;
+  }
   if (argv[0] === "chat") return runChatCli(argv.slice(1), io);
+  if (argv[0] === "worktree") return runWorktreeCli(argv.slice(1), io);
   if (argv[0] === "provider") return runProviderCli(argv.slice(1), io);
   if (argv[0] === "plugin") return runPluginCli(argv.slice(1), io);
-  const [group, command, id, ...rest] = argv;
-  const listing = command === "list" && id === undefined;
-  const starting = command === "run-once" && id !== undefined && rest.length === 0;
-  if (group !== "schedule" || (!listing && !starting)) {
-    io.error(USAGE);
-    return 2;
-  }
-  try {
-    if (listing) {
-      const { schedules } = await call<{ schedules: ScheduleSummary[] }>(io, "/api/schedules");
-      if (!schedules.length) io.out("No schedules.");
-      for (const schedule of schedules) {
-        const { id, status, cron, runAt, timeZone, lastRun } = schedule;
-        const timing = cron ?? (runAt ? `once:${runAt}` : "once");
-        const last = lastRun
-          ? `  (last run ${lastRun.status}${lastRun.error ? `: ${oneLine(lastRun.error)}` : ""})`
-          : "";
-        const fields = [id, status, timing, timeZone, title(schedule)].map(oneLine);
-        io.out(fields.join("  ") + last);
-      }
-      return 0;
-    }
-    const { schedule } = await call<{ schedule: Schedule }>(
-      io,
-      `/api/schedules/${encodeURIComponent(id!)}/run`,
-      "POST",
-    );
-    io.out(`Started "${title(schedule)}" (run ${schedule.runs.at(-1)!.id}).`);
-    return 0;
-  } catch (error) {
-    io.error(oneLine(error instanceof CliError ? error.message : String(error)));
-    return 1;
-  }
+  if (argv[0] === "schedule") return runScheduleCli(argv.slice(1), io);
+  return emitUsage(io, USAGE, argv);
 }
 
 function parseJsonArgs(argv: string[]): { json: boolean; positional: string[] } | null {
@@ -95,167 +83,17 @@ function parseJsonArgs(argv: string[]): { json: boolean; positional: string[] } 
   return { json, positional };
 }
 
-function chatLine(session: ChatSessionState): string {
-  return [session.sessionId, session.status, session.provider, session.title].map(oneLine).join("  ");
-}
-
 function modelLine(provider: string, model: { id: string; label: string }): string {
   return [provider, model.id, model.label].map(oneLine).join("  ");
 }
 
-const CHAT_RUN_VALUE_FLAGS: Record<string, string> = {
-  "--workspace": "workspaceId",
-  "--provider": "provider",
-  "--model": "model",
-  "--effort": "reasoningEffort",
-  "--mode": "mode",
-  "--title": "title",
-};
-
-async function runChatCreate(rest: string[], io: CliIo, usage: () => number): Promise<number> {
-  const createBody: Record<string, unknown> = {};
-  let promptStdin = false;
-  let json = false;
-  const positional: string[] = [];
-  for (let i = 0; i < rest.length; i += 1) {
-    const arg = rest[i]!;
-    if (arg === "--json") {
-      json = true;
-    } else if (arg === "--prompt-stdin") {
-      promptStdin = true;
-    } else if (arg in CHAT_RUN_VALUE_FLAGS) {
-      const value = rest[i + 1];
-      if (value === undefined) return usage();
-      i += 1;
-      createBody[CHAT_RUN_VALUE_FLAGS[arg]!] = value;
-    } else if (arg === "--") {
-      positional.push(...rest.slice(i + 1));
-      break;
-    } else if (arg.startsWith("-")) {
-      return usage();
-    } else {
-      positional.push(arg);
-    }
-  }
-  if (!createBody["workspaceId"] || !createBody["provider"]) return usage();
-  if (promptStdin && positional.length > 0) return usage();
-  let prompt: string;
-  if (promptStdin) {
-    if (!io.stdin) return usage();
-    prompt = (await io.stdin()).trim();
-  } else {
-    if (positional.length !== 1) return usage();
-    prompt = positional[0]!.trim();
-  }
-  if (!prompt) return usage();
-
-  const created = await call<{ session: ChatSessionState }>(
-    io,
-    "/api/chat/sessions",
-    "POST",
-    createBody,
-  );
-  const started = await call<{ session: ChatSessionState; turnId: string }>(
-    io,
-    `/api/chat/sessions/${encodeURIComponent(created.session.sessionId)}/turns`,
-    "POST",
-    { prompt },
-  );
-  if (json) {
-    io.out(
-      JSON.stringify({
-        sessionId: started.session.sessionId,
-        turnId: started.turnId,
-        session: started.session,
-      }),
-    );
-  } else {
-    io.out([started.session.sessionId, started.turnId, started.session.title].map(oneLine).join("  "));
-  }
-  return 0;
-}
-
-async function runChatCli(argv: string[], io: CliIo): Promise<number> {
-  const [command, ...rest] = argv;
-  const usage = () => {
-    io.error(USAGE);
-    return 2;
-  };
-  try {
-    if (command === "run") return await runChatCreate(rest, io, usage);
-    let archivePath = "archive";
-    if (command === "archive" && rest.includes("--if-revision")) {
-      const [, revision] = rest.splice(rest.indexOf("--if-revision"), 2);
-      if (!revision || !/^\d+$/.test(revision) || !Number.isSafeInteger(Number(revision))) return usage();
-      archivePath = `archive-if-idle?revision=${revision}`;
-    }
-    const parsed = parseJsonArgs(rest);
-    if (!parsed) return usage();
-
-    if (command === "list") {
-      if (parsed.positional.length !== 0) return usage();
-      const { sessions } = await call<{ sessions: ChatSessionState[] }>(io, "/api/chat/sessions");
-      if (parsed.json) {
-        io.out(JSON.stringify(sessions));
-      } else if (!sessions.length) {
-        io.out("No chats.");
-      } else {
-        for (const s of sessions) io.out(chatLine(s));
-      }
-      return 0;
-    }
-
-    if (command === "inspect") {
-      if (parsed.positional.length !== 1) return usage();
-      const { session } = await call<{ session: ChatSessionState }>(
-        io,
-        `/api/chat/sessions/${encodeURIComponent(parsed.positional[0]!)}`,
-      );
-      io.out(parsed.json ? JSON.stringify(session) : chatLine(session));
-      return 0;
-    }
-
-    if (command === "archive") {
-      if (parsed.positional.length !== 1) return usage();
-      const { session } = await call<{ session: ChatSessionState }>(
-        io,
-        `/api/chat/sessions/${encodeURIComponent(parsed.positional[0]!)}/${archivePath}`,
-        "POST",
-      );
-      io.out(parsed.json ? JSON.stringify(session) : `Archived ${oneLine(session.sessionId)}`);
-      return 0;
-    }
-
-    if (command === "rename") {
-      if (parsed.positional.length !== 2) return usage();
-      const [id, nextTitle] = parsed.positional as [string, string];
-      const result = await call<{ renamed: boolean; session: ChatSessionState }>(
-        io,
-        `/api/chat/sessions/${encodeURIComponent(id)}/title`,
-        "POST",
-        { title: nextTitle },
-      );
-      io.out(
-        parsed.json
-          ? JSON.stringify(result)
-          : [result.session.sessionId, result.session.title].map(oneLine).join("  "),
-      );
-      return 0;
-    }
-
-    return usage();
-  } catch (error) {
-    io.error(oneLine(error instanceof CliError ? error.message : String(error)));
-    return 1;
-  }
-}
-
 async function runProviderCli(argv: string[], io: CliIo): Promise<number> {
   const [command, ...rest] = argv;
-  const usage = () => {
-    io.error(USAGE);
-    return 2;
-  };
+  if (hasGroupHelp(command, rest)) {
+    io.out(PROVIDER_USAGE);
+    return EXIT_OK;
+  }
+  const usage = () => emitUsage(io, PROVIDER_USAGE, rest);
   if (command !== "models") return usage();
   const parsed = parseJsonArgs(rest);
   if (!parsed || parsed.positional.length > 1) return usage();
@@ -264,10 +102,10 @@ async function runProviderCli(argv: string[], io: CliIo): Promise<number> {
     const target = parsed.positional[0];
     if (target) {
       const found = providers.find((entry) => entry.provider === target);
-      if (!found) throw new CliError(`Provider not found: ${target}`);
+      if (!found) throw new CliError(`Provider not found: ${target}`, { code: "provider_not_found" });
       if (parsed.json) io.out(JSON.stringify(found.models));
       else for (const model of found.models) io.out(modelLine(found.provider, model));
-      return 0;
+      return EXIT_OK;
     }
     if (parsed.json) {
       io.out(JSON.stringify(providers));
@@ -276,50 +114,122 @@ async function runProviderCli(argv: string[], io: CliIo): Promise<number> {
         for (const model of entry.models) io.out(modelLine(entry.provider, model));
       }
     }
-    return 0;
+    return EXIT_OK;
   } catch (error) {
-    io.error(oneLine(error instanceof CliError ? error.message : String(error)));
-    return 1;
+    return emitError(io, error, parsed.json);
+  }
+}
+
+async function runScheduleCli(argv: string[], io: CliIo): Promise<number> {
+  const [command, ...rest] = argv;
+  if (hasGroupHelp(command, rest)) {
+    io.out(SCHEDULE_USAGE);
+    return EXIT_OK;
+  }
+  const usage = () => emitUsage(io, SCHEDULE_USAGE, rest);
+  const parsed = parseJsonArgs(rest);
+  if (!parsed) return usage();
+  const listing = command === "list" && parsed.positional.length === 0;
+  const starting = command === "run-once" && parsed.positional.length === 1;
+  if (!listing && !starting) return usage();
+  try {
+    if (listing) {
+      const { schedules } = await call<{ schedules: ScheduleSummary[] }>(io, "/api/schedules");
+      if (parsed.json) {
+        io.out(JSON.stringify(schedules));
+        return EXIT_OK;
+      }
+      if (!schedules.length) io.out("No schedules.");
+      for (const schedule of schedules) {
+        const { id, status, cron, runAt, timeZone, lastRun } = schedule;
+        const timing = cron ?? (runAt ? `once:${runAt}` : "once");
+        const last = lastRun
+          ? `  (last run ${lastRun.status}${lastRun.error ? `: ${oneLine(lastRun.error)}` : ""})`
+          : "";
+        const fields = [id, status, timing, timeZone, title(schedule)].map(oneLine);
+        io.out(fields.join("  ") + last);
+      }
+      return EXIT_OK;
+    }
+    const { schedule } = await call<{ schedule: Schedule }>(
+      io,
+      `/api/schedules/${encodeURIComponent(parsed.positional[0]!)}/run`,
+      "POST",
+    );
+    if (parsed.json) {
+      io.out(JSON.stringify(schedule));
+    } else {
+      io.out(`Started "${title(schedule)}" (run ${schedule.runs.at(-1)!.id}).`);
+    }
+    return EXIT_OK;
+  } catch (error) {
+    return emitError(io, error, parsed.json);
   }
 }
 
 async function runPluginCli(argv: string[], io: CliIo): Promise<number> {
-  const [command, target, ...rest] = argv;
+  const [command, ...rawRest] = argv;
+  if (hasGroupHelp(command, rawRest)) {
+    io.out(PLUGIN_USAGE);
+    return EXIT_OK;
+  }
+  const usage = () => emitUsage(io, PLUGIN_USAGE, rawRest);
+  let json = false;
+  let applyCommit: string | undefined;
+  const positional: string[] = [];
+  for (let i = 0; i < rawRest.length; i += 1) {
+    const arg = rawRest[i]!;
+    if (arg === "--json" && command !== "dev") {
+      json = true;
+    } else if (arg === "--apply" && command === "update") {
+      const value = rawRest[i + 1];
+      if (!value) return usage();
+      i += 1;
+      applyCommit = value;
+    } else if (arg.startsWith("-")) {
+      return usage();
+    } else {
+      positional.push(arg);
+    }
+  }
+  const target = positional[0];
+  if (command === "list" ? positional.length !== 0 : positional.length !== 1) return usage();
   const path = (suffix = "") => `/api/plugins/${encodeURIComponent(target!)}${suffix}`;
-  const usage = () => {
-    io.error(USAGE);
-    return 2;
-  };
-  if (command === "list" ? target !== undefined : target === undefined) return usage();
-  const applying = command === "update" && rest[0] === "--apply" && rest.length === 2;
-  if (rest.length && !applying) return usage();
   try {
     switch (command) {
       case "list": {
         const list = await call<PluginList>(io, "/api/plugins");
+        if (json) {
+          io.out(JSON.stringify(list));
+          return EXIT_OK;
+        }
         io.out(`Plugins are ${list.enabled ? "on" : "off"}.`);
         for (const plugin of list.plugins) io.out(pluginLine(plugin));
         if (!list.plugins.length) io.out("No plugins installed.");
         if (!list.agentTools && list.plugins.some((plugin) => plugin.tools.length)) {
           io.out("Agent tools are off in Gomsoon's settings, so agents do not get these tools.");
         }
-        return 0;
+        return EXIT_OK;
       }
       case "install": {
         const { plugin } = await call<{ plugin: PluginSummary }>(io, "/api/plugins", "POST", {
           source: installSource(target!),
         });
+        if (json) {
+          io.out(JSON.stringify(plugin));
+          return plugin.status === "failed" ? EXIT_ERROR : EXIT_OK;
+        }
         const from = plugin.source.kind === "folder" ? plugin.source.path : `github.com/${plugin.source.repository}`;
         io.out(`Installed ${pluginLine(plugin)}  from ${oneLine(from)}`);
         if (plugin.status === "off") io.out("Plugins are off. Turn them on in Gomsoon's settings.");
-        return plugin.status === "failed" ? 1 : 0;
+        return plugin.status === "failed" ? EXIT_ERROR : EXIT_OK;
       }
       case "enable":
       case "disable":
       case "reload": {
         const { plugin } = await call<{ plugin: PluginSummary }>(io, path(`/${command}`), "POST");
-        io.out(pluginLine(plugin));
-        return plugin.status === "failed" ? 1 : 0;
+        io.out(json ? JSON.stringify(plugin) : pluginLine(plugin));
+        return plugin.status === "failed" ? EXIT_ERROR : EXIT_OK;
       }
       case "dev":
         return await runPluginDev({
@@ -329,39 +239,47 @@ async function runPluginCli(argv: string[], io: CliIo): Promise<number> {
         });
       case "remove":
         await call(io, path(), "DELETE");
-        io.out(`Removed ${oneLine(target!)}.`);
-        return 0;
+        io.out(json ? JSON.stringify({ removed: true, id: target! }) : `Removed ${oneLine(target!)}.`);
+        return EXIT_OK;
       case "logs": {
         const { entries } = await call<{ entries: PluginLogEntry[] }>(io, path("/logs"));
-        for (const entry of entries) io.out(`${entry.at} ${entry.stream} ${oneLine(entry.text)}`);
-        return 0;
+        if (json) {
+          io.out(JSON.stringify(entries));
+        } else {
+          for (const entry of entries) io.out(`${entry.at} ${entry.stream} ${oneLine(entry.text)}`);
+        }
+        return EXIT_OK;
       }
       case "update": {
-        if (applying) {
+        if (applyCommit) {
           const { plugin } = await call<{ plugin: PluginSummary }>(io, path("/update"), "POST", {
-            commit: rest[1],
+            commit: applyCommit,
           });
-          io.out(`Updated ${pluginLine(plugin)}`);
-          return plugin.status === "failed" ? 1 : 0;
+          io.out(json ? JSON.stringify(plugin) : `Updated ${pluginLine(plugin)}`);
+          return plugin.status === "failed" ? EXIT_ERROR : EXIT_OK;
         }
-        const { current, latest } = await call<PluginUpdateCheck>(io, path("/update-check"), "POST");
+        const check = await call<PluginUpdateCheck>(io, path("/update-check"), "POST");
+        if (json) {
+          io.out(JSON.stringify(check));
+          return EXIT_OK;
+        }
+        const { current, latest } = check;
         const describe = (commit: PluginUpdateCheck["current"]) =>
           `${commit.commit.slice(0, 12)} ${oneLine(commit.subject).slice(0, 60)} (${commit.committedAt})`;
         io.out(`Installed: ${describe(current)}`);
         if (!latest) {
           io.out("This is the latest commit.");
-          return 0;
+          return EXIT_OK;
         }
         io.out(`Latest:    ${describe(latest)}`);
         io.out(`To install it: gomsoon plugin update ${oneLine(target!)} --apply ${latest.commit}`);
-        return 0;
+        return EXIT_OK;
       }
       default:
         return usage();
     }
   } catch (error) {
-    io.error(oneLine(error instanceof CliError ? error.message : String(error)));
-    return 1;
+    return emitError(io, error, json);
   }
 }
 
@@ -390,39 +308,6 @@ function pluginLine(plugin: PluginSummary): string {
   return [plugin.id, status, plugin.name, tools].map(oneLine).filter(Boolean).join("  ");
 }
 
-/** Keeps a schedule on one line, whatever its name or error holds. */
-function oneLine(text: string): string {
-  return text.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim();
-}
-
 function title(schedule: { name: string | null; prompt: string }): string {
   return oneLine(schedule.name ?? schedule.prompt.split("\n", 1)[0]!).slice(0, 60);
-}
-
-async function call<T>(io: CliIo, path: string, method = "GET", body?: unknown): Promise<T> {
-  const response = await fetch(`http://127.0.0.1:${await port(io.env)}${path}`, {
-    method,
-    ...(body === undefined
-      ? {}
-      : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
-  }).catch((error: unknown) => {
-    // A long build outlasts how long fetch waits for an answer; the daemon carries on with it.
-    const cause = (error as { cause?: { code?: string } }).cause?.code;
-    throw new CliError(cause === "UND_ERR_HEADERS_TIMEOUT" ? STILL_WORKING : NOT_RUNNING);
-  });
-  const answer = (await response.json().catch(() => ({}))) as { message?: string };
-  if (!response.ok) throw new CliError(answer.message ?? `The daemon answered ${response.status}`);
-  return answer as T;
-}
-
-/** The daemon writes the port it got next to its other files. */
-async function port(env: NodeJS.ProcessEnv): Promise<number> {
-  if (env["GOMSOON_PORT"]) return Number(env["GOMSOON_PORT"]);
-  const home = env["GOMSOON_HOME"] || join(homedir(), ".gomsoon");
-  try {
-    const saved = JSON.parse(await readFile(join(home, "daemon.json"), "utf8")) as { port: number };
-    return saved.port;
-  } catch {
-    throw new CliError(NOT_RUNNING);
-  }
 }
