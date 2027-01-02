@@ -64,6 +64,7 @@ import type {
   WorktreeOptions,
   WorktreeSetup,
   WsClientMessage,
+  AttachmentChunkResponse,
   AttachmentStatus,
 } from "@gomsoon/protocol";
 import { UsageSnapshotSchema, DeleteChatResultSchema, StoredFollowUpSettingsSchema, OlderChatMessagesSchema } from "@gomsoon/protocol";
@@ -506,6 +507,7 @@ export async function updateChatSettings(
 
 /** A chunk is about 128 KB on the wire, which a slow phone connection needs a while to send. */
 const UPLOAD_TIMEOUT_MS = 90_000;
+const DOWNLOAD_TIMEOUT_MS = 30_000;
 
 function attachmentsPath(sessionId: string, id?: string): string {
   const base = `/api/chat/sessions/${encodeURIComponent(sessionId)}/attachments`;
@@ -536,6 +538,19 @@ export async function fetchAttachmentPreview(sessionId: string, id: string): Pro
     `${attachmentsPath(sessionId, id)}/preview`,
   );
   return res.preview;
+}
+
+export function fetchAttachmentChunk(
+  sessionId: string,
+  id: string,
+  offset: number,
+  signal?: AbortSignal,
+): Promise<AttachmentChunkResponse> {
+  return requestJson<AttachmentChunkResponse>(
+    `${attachmentsPath(sessionId, id)}/chunk?offset=${offset}`,
+    signal ? { signal } : undefined,
+    DOWNLOAD_TIMEOUT_MS,
+  );
 }
 
 export async function sendChatTurn(

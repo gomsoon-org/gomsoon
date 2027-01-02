@@ -1670,6 +1670,18 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     expect(await readFile(join(root, "home", "attachments", sessionId, uploadId, "scan.pdf"))).toEqual(
       file,
     );
+    const downloaded: Buffer[] = [];
+    for (let offset = 0; ; ) {
+      const part = await rpc("GET", `${chat}/attachments/${uploadId}/chunk?offset=${offset}`);
+      expect(part.status).toBe(200);
+      const body = part.body as { data: string; done: boolean; size: number };
+      expect(body.size).toBe(file.length);
+      const chunk = Buffer.from(body.data, "base64");
+      downloaded.push(chunk);
+      offset += chunk.length;
+      if (body.done) break;
+    }
+    expect(Buffer.concat(downloaded)).toEqual(file);
 
     const turn = {
       prompt: "Run it",

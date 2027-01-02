@@ -1,11 +1,12 @@
 import { appendFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
+  AttachmentChunkResponse,
   AttachmentStatus,
   ChatAttachment,
   CreateAttachmentRequest,
 } from "@gomsoon/protocol";
-import { AttachmentIdSchema } from "@gomsoon/protocol";
+import { ATTACHMENT_CHUNK_BYTES, AttachmentIdSchema } from "@gomsoon/protocol";
 import { isEnoentError, writePrivateJsonAtomic } from "../relay/private-files.js";
 
 export type NativeImageType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
@@ -204,6 +205,46 @@ export class AttachmentStore {
       if (isEnoentError(err)) return null;
       throw err;
     }
+  }
+
+  async readChunk(sessionId: string, id: string, offset: number): Promise<AttachmentChunkResponse> {
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      throw new AttachmentError(400, "Invalid chunk offset");
+    }
+    const dir = this.itemDir(sessionId, id);
+    const meta = await this.requireMeta(dir);
+    const { attachment } = meta;
+    const path = join(dir, attachment.name);
+    const size = await sizeOf(path);
+    if (size === null) {
+      if (!meta.sent) {
+        throw new AttachmentError(409, `Upload not finished: ${attachment.name}`);
+      }
+      throw new AttachmentError(404, "Attachment not found");
+    }
+    if (offset > size) {
+      throw new AttachmentError(400, "Chunk offset past end of file");
+    }
+    const length = Math.min(ATTACHMENT_CHUNK_BYTES, size - offset);
+    const buf = Buffer.alloc(length);
+    let bytesRead = 0;
+    if (length > 0) {
+      const handle = await open(path, "r");
+      try {
+        ({ bytesRead } = await handle.read(buf, 0, length, offset));
+      } finally {
+        await handle.close();
+      }
+    }
+    const slice = buf.subarray(0, bytesRead);
+    const mimeType = offset === 0 ? (sniffImageType(slice) ?? attachment.mimeType) : attachment.mimeType;
+    return {
+      offset,
+      size,
+      mimeType,
+      data: slice.toString("base64"),
+      done: offset + bytesRead >= size,
+    };
   }
 
   async resolve(sessionId: string, ids: readonly string[]): Promise<StoredAttachment[]> {
