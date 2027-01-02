@@ -1,5 +1,5 @@
 /** Where plugins appear in the app. */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AttachmentChoice, AttachmentSource } from "@gomsoon/plugin-sdk/app";
 import { actOnPlugin } from "../../api.js";
 import { MenuIcon } from "../../sidebar/SidebarIcons.js";
@@ -8,8 +8,8 @@ import { sourceText } from "../format.js";
 import "../plugins.css";
 import { pluginRuntime, usePlugins } from "./instance.js";
 import { choicesFrom, createAnswerGuard } from "./runtime.js";
+import { IsolatedPluginFrame, type SurfaceInvoker } from "./sandbox-host.js";
 import { usePressGuard } from "./press.js";
-import { Surface } from "./Surface.js";
 import { ui } from "./ui.js";
 import "./app.css";
 
@@ -60,9 +60,17 @@ export function PluginScreen(
     onShowSidebar?: (() => void) | undefined;
   },
 ) {
-  const { loaded, catalog, blocked, errors } = usePlugins();
+  const { loaded, catalog, blocked, errors, epoch } = usePlugins();
   const [turn, setTurn] = useState(0);
   const [reloadError, setReloadError] = useState<string | null>(null);
+  const registerInvoker = useCallback(
+    (invoker: SurfaceInvoker | null) => pluginRuntime.registerScreenInvoker(props.pluginId, props.screenId, invoker),
+    [props.pluginId, props.screenId],
+  );
+  const subscribeEvents = useCallback(
+    (listener: (name: string, payload: unknown) => void) => pluginRuntime.subscribePluginEvents(props.pluginId, listener),
+    [props.pluginId],
+  );
   // The daemon's half failed, so it is the daemon that has to start it again.
   const tryAgain = async () => {
     setReloadError(null);
@@ -89,25 +97,30 @@ export function PluginScreen(
 
   let body;
   if (plugin && screen) {
-    const Content = screen.component;
     body = (
-      <Surface
+      <IsolatedPluginFrame
         key={`${key}/${plugin.hash}/${turn}`}
-        plugin={name}
-        fallback={(error, retry) => (
+        pluginId={plugin.id}
+        pluginName={name}
+        code={plugin.code}
+        surface={{ kind: "screen", id: screen.id }}
+        epoch={epoch}
+        request={(reqName, input) => pluginRuntime.request(plugin.id, reqName, input)}
+        onAction={(action) => pluginRuntime.handleAction(plugin.id, action)}
+        subscribeEvents={subscribeEvents}
+        onRegisterInvoker={registerInvoker}
+        fallback={(error, reload) => (
           <Notice error title={`${name} could not show this screen`}>
             <p className="pl-failure">{error}</p>
             <ui.Stack row>
-              <Button variant="primary" onPress={retry}>
-                Try again
+              <Button variant="primary" onPress={reload}>
+                Reload
               </Button>
               {settings}
             </ui.Stack>
           </Notice>
         )}
-      >
-        <Content />
-      </Surface>
+      />
     );
   } else if (!summary) {
     body = (
@@ -188,24 +201,65 @@ export function PluginScreen(
 
 /** What plugins show at the end of a chat. */
 export function PluginCards({ agentId, onGrow }: { agentId: string; onGrow: () => void }) {
-  const { loaded } = usePlugins();
+  const { loaded, epoch } = usePlugins();
   const box = useRef<HTMLDivElement>(null);
+  const [pointerGuarded, setPointerGuarded] = useState(false);
+  const guardTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shieldCards = useCallback(() => {
+    setPointerGuarded(true);
+    if (guardTimer.current !== null) clearTimeout(guardTimer.current);
+    guardTimer.current = setTimeout(() => {
+      guardTimer.current = null;
+      setPointerGuarded(false);
+    }, 500);
+  }, []);
+  useEffect(() => {
+    const onHostClick = (event: MouseEvent) => {
+      if (event.detail === 0) return;
+      shieldCards();
+    };
+    window.addEventListener("click", onHostClick, true);
+    return () => {
+      window.removeEventListener("click", onHostClick, true);
+      if (guardTimer.current !== null) clearTimeout(guardTimer.current);
+    };
+  }, [shieldCards]);
   // A card grows after the chat is drawn. Only the cards are watched: what the reader opens higher
   // up must not pull them down to the end.
   useEffect(() => {
     if (!box.current) return;
-    const observer = new ResizeObserver(onGrow);
+    const observer = new ResizeObserver(() => {
+      shieldCards();
+      onGrow();
+    });
     observer.observe(box.current);
     return () => observer.disconnect();
-  }, [onGrow]);
+  }, [onGrow, shieldCards]);
   usePressGuard(box);
   return (
-    <div className="pl-cards" ref={box} aria-live="polite">
+    <div
+      className="pl-cards"
+      ref={box}
+      aria-live="polite"
+      style={pointerGuarded ? { pointerEvents: "none" } : undefined}
+    >
       {loaded.flatMap((plugin) =>
-        plugin.cards.map((Card, index) => (
-          <Surface key={`${plugin.id}/${plugin.hash}/${index}/${agentId}`} plugin={plugin.name}>
-            <Card agentId={agentId} />
-          </Surface>
+        Array.from({ length: plugin.cardsCount }, (_, index) => (
+          <IsolatedPluginFrame
+            key={`${plugin.id}/${plugin.hash}/${index}/${agentId}`}
+            pluginId={plugin.id}
+            pluginName={plugin.name}
+            code={plugin.code}
+            surface={{ kind: "card", index, agentId }}
+            epoch={epoch}
+            request={(reqName, input) => pluginRuntime.request(plugin.id, reqName, input)}
+            onAction={(action) => pluginRuntime.handleAction(plugin.id, action)}
+            subscribeEvents={(listener) => pluginRuntime.subscribePluginEvents(plugin.id, listener)}
+            onResize={() => {
+              shieldCards();
+              onGrow();
+            }}
+          />
         )),
       )}
     </div>
@@ -213,14 +267,22 @@ export function PluginCards({ agentId, onGrow }: { agentId: string; onGrow: () =
 }
 
 export function PluginControls({ agentId }: { agentId: string }) {
-  const { loaded } = usePlugins();
+  const { loaded, epoch } = usePlugins();
   return (
     <div className="pl-controls">
       {loaded.flatMap((plugin) =>
-        plugin.controls.map((Control, index) => (
-          <Surface key={`${plugin.id}/${plugin.hash}/${index}/${agentId}`} plugin={plugin.name}>
-            <Control agentId={agentId} />
-          </Surface>
+        Array.from({ length: plugin.controlsCount }, (_, index) => (
+          <IsolatedPluginFrame
+            key={`${plugin.id}/${plugin.hash}/${index}/${agentId}`}
+            pluginId={plugin.id}
+            pluginName={plugin.name}
+            code={plugin.code}
+            surface={{ kind: "control", index, agentId }}
+            epoch={epoch}
+            request={(reqName, input) => pluginRuntime.request(plugin.id, reqName, input)}
+            onAction={(action) => pluginRuntime.handleAction(plugin.id, action)}
+            subscribeEvents={(listener) => pluginRuntime.subscribePluginEvents(plugin.id, listener)}
+          />
         )),
       )}
     </div>
@@ -358,8 +420,8 @@ export function PluginConsent() {
         </h2>
         {plugin && <p className="pl-text muted small">From {sourceText(plugin)}</p>}
         <p id="pl-consent-text" className="pl-text">
-          The plugin adds to Gomsoon's screens. Its code runs inside the app on this device and can do what the app can,
-          including reading your chats and using the connection to your Mac. Allow only plugins you trust.
+          The plugin adds UI panels to Gomsoon inside a sandboxed frame and communicates with its daemon
+          process through an allowlisted RPC bridge. Allow only plugins you trust.
         </p>
         <div className="plg-actions">
           <button type="button" className="ws-btn" onClick={() => answer(false)}>
@@ -389,7 +451,7 @@ export function PluginToasts() {
 
 /** A plugin's own settings, inside Settings → Plugins. */
 export function PluginSettingsScreen({ pluginId, onBack }: { pluginId: string; onBack: () => void }) {
-  const { loaded } = usePlugins();
+  const { loaded, epoch } = usePlugins();
   const plugin = loaded.find((entry) => entry.id === pluginId);
   if (!plugin) return null;
   return (
@@ -399,10 +461,18 @@ export function PluginSettingsScreen({ pluginId, onBack }: { pluginId: string; o
         ← All plugins
       </button>
       <h2 className="pl-heading">{plugin.name} settings</h2>
-      {plugin.settings.map((View, index) => (
-        <Surface key={`${plugin.hash}/${index}`} plugin={plugin.name}>
-          <View />
-        </Surface>
+      {Array.from({ length: plugin.settingsCount }, (_, index) => (
+        <IsolatedPluginFrame
+          key={`${plugin.hash}/${index}`}
+          pluginId={plugin.id}
+          pluginName={plugin.name}
+          code={plugin.code}
+          surface={{ kind: "settings", index }}
+          epoch={epoch}
+          request={(reqName, input) => pluginRuntime.request(plugin.id, reqName, input)}
+          onAction={(action) => pluginRuntime.handleAction(plugin.id, action)}
+          subscribeEvents={(listener) => pluginRuntime.subscribePluginEvents(plugin.id, listener)}
+        />
       ))}
     </div>
   );

@@ -284,6 +284,34 @@
   display: contents;
 }
 
+.pl-frame-wrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.pl-frame-wrap.control {
+  display: inline-flex;
+  width: auto;
+}
+
+.pl-frame-wrap.collapsed {
+  overflow: hidden;
+}
+
+.pl-frame-wrap.screen {
+  flex: 1;
+  min-height: 0;
+}
+
+.pl-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+
 .pl-toasts {
   position: fixed;
   right: 16px;

@@ -91,7 +91,7 @@ export function PluginsSettings({
   const [openId, setOpenId] = useState<string | null>(null);
   const [settingsId, setSettingsId] = useState<string | null>(null);
   const { loaded } = usePlugins();
-  const configurable = new Set(loaded.filter((plugin) => plugin.settings.length > 0).map((plugin) => plugin.id));
+  const configurable = new Set(loaded.filter((plugin) => plugin.settingsCount > 0).map((plugin) => plugin.id));
   const [adding, setAdding] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const latest = useRef(0);

@@ -1,0 +1,227 @@
+/* Base styles for isolated plugin UI frames. Theme tokens come from host synchronization. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--gm-ink);
+  font-family: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+#plugin-root {
+  min-width: 0;
+  min-height: 0;
+}
+
+body.gm-surface-screen,
+body.gm-surface-screen #plugin-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  height: 100vh;
+}
+
+body.gm-surface-screen #plugin-root:has(> .pl-split) {
+  gap: 0;
+}
+
+body.gm-surface-card #plugin-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+body.gm-surface-control #plugin-root {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+}
+
+/* Host-synced narrow/wide responsive rules (overrides iframe-width media queries). */
+:root:not([data-narrow="true"]) .pl-stack.column > .pl-btn {
+  align-self: flex-start;
+}
+
+:root[data-narrow="true"] .pl-split {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:root[data-narrow="true"] .pl-split-list {
+  border-right: 0;
+}
+
+:root[data-narrow="true"] .pl-split-detail,
+:root[data-narrow="true"] .pl-split.open .pl-split-list {
+  display: none;
+}
+
+:root[data-narrow="true"] .pl-split.open .pl-split-detail {
+  display: flex;
+  padding: 12px;
+}
+
+:root[data-narrow="true"] .pl-split .pl-back {
+  display: inline-flex;
+  min-height: 44px;
+}
+
+:root[data-narrow="true"] .ws-btn.pl-btn,
+:root[data-narrow="true"] .pl-chip,
+:root[data-narrow="true"] .gm-input,
+:root[data-narrow="true"] .pl-failure .ws-btn {
+  min-height: 44px;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--gm-accent);
+  outline-offset: 2px;
+}
+
+.gm-mono {
+  font-family: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+}
+
+.ws-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 8px;
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ws-btn.primary {
+  border-color: var(--gm-accent);
+  background: var(--gm-accent);
+  color: #052119;
+}
+
+.ws-btn.danger {
+  border-color: var(--gm-danger);
+  background: var(--gm-danger-soft);
+  color: var(--gm-danger);
+}
+
+.gm-input {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--gm-border-strong);
+  border-radius: 8px;
+  background: var(--gm-surface);
+  color: var(--gm-ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.gm-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 22px;
+  cursor: pointer;
+}
+
+.gm-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.gm-switch-track {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--gm-border-strong);
+  transition: background-color 140ms ease;
+}
+
+.gm-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 140ms ease;
+}
+
+.gm-switch input:checked + .gm-switch-track {
+  background: var(--gm-accent);
+}
+
+.gm-switch input:checked + .gm-switch-track::after {
+  transform: translateX(16px);
+}
+
+.ws-inline-code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--gm-elevated);
+  font-size: 12.5px;
+}
+
+.pl-markdown pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--gm-border);
+  border-radius: 8px;
+  background: var(--gm-surface-deep);
+  overflow-x: auto;
+}
+
+.pl-markdown a {
+  color: var(--gm-blue);
+  text-decoration: underline;
+}
+
+.pl-markdown blockquote {
+  margin: 8px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--gm-border-strong);
+  color: var(--gm-muted);
+}
+
+/* Light-theme readable chip/failure text overrides */
+:root[data-theme="light"] .pl-chip[aria-pressed="true"] {
+  color: var(--gm-accent-ink);
+}
+
+:root[data-theme="light"] .pl-notice.error .pl-notice-title,
+:root[data-theme="light"] .pl-failure {
+  color: var(--gm-danger);
+}

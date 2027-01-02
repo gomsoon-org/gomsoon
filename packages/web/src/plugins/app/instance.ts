@@ -4,8 +4,7 @@ import { fetchPluginAppSlice, fetchPlugins, getActiveRemoteHost, requestPlugin }
 import { sharedRemoteClient } from "../../remote-client.js";
 import { createCatalogReader } from "./catalog.js";
 import { CONSENT_KEY, createPluginRuntime } from "./runtime.js";
-import { ui } from "./ui.js";
-import { createUseRequest } from "./useRequest.js";
+import { createIframeControllerRunner } from "./sandbox-host.js";
 
 const memory = new Map<string, string>();
 const storage =
@@ -22,12 +21,7 @@ export const pluginRuntime = createPluginRuntime({
     sharedRemoteClient.isRemoteMode() ? (getActiveRemoteHost()?.daemonPublicKey ?? "remote") : "local",
   readSlice: fetchPluginAppSlice,
   request: requestPlugin,
-  ui,
-  useRequest: createUseRequest({
-    request: requestPlugin,
-    subscribe: (listener) => pluginRuntime.subscribe(listener),
-    epoch: () => pluginRuntime.snapshot().epoch,
-  }),
+  createController: createIframeControllerRunner(),
   openUrl: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 });
 

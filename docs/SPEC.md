@@ -232,7 +232,7 @@ A plugin is a program the user adds to the daemon from a folder or a GitHub repo
 - Paired devices manage plugins like the Mac does. Agents manage them with the `gomsoon plugin` command.
 - A plugin that fails, hangs or exits does not stop the daemon; Settings shows its error.
 - A plugin can add screens with a sidebar row, a settings screen, cards in a chat, controls and attachment sources in the message box, and commands with shortcuts.
-- Its code in the app runs only after the user allows it on that device. It runs inside the app, not in a sandbox.
+- Its UI code runs only after the user allows it on that device, inside a sandboxed iframe communicating over an allowlisted RPC bridge.
 - Turning a plugin off, removing or updating it changes every connected device without a reload. An open screen says what happened.
 - A card is shown in the chat that asked. Of two answers, the first one counts.
 - Shortcuts are per device. Gomsoon's own come first, then the plugin installed earlier, and the user can change any of them under Settings → Keyboard shortcuts.
