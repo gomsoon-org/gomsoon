@@ -10,7 +10,7 @@
  * taken back from the phones that already show it.
  */
 import { randomUUID } from "node:crypto";
-import type { Schedule, ScheduleRun } from "@gomsoon/protocol";
+import { maskSecrets, type Schedule, type ScheduleRun } from "@gomsoon/protocol";
 import { clip, oneLine } from "../agent-tools/notifications.js";
 import type { ChatRuntimeEvent } from "../chat/chat-runtime.js";
 import { type Phones, type Seen } from "./phones.js";
@@ -68,10 +68,12 @@ const shorten = (text: string, max: number) => {
 /** The words of a reply, without the markdown around them. */
 const preview = (markdown: string) =>
   shorten(
-    markdown
-      .replace(/```[^\n]*/g, "")
-      .replace(/^ {0,3}#{1,6} +/gm, "")
-      .replace(/\*\*|`/g, ""),
+    maskSecrets(
+      markdown
+        .replace(/```[^\n]*/g, "")
+        .replace(/^ {0,3}#{1,6} +/gm, "")
+        .replace(/\*\*|`/g, ""),
+    ),
     MAX_PREVIEW_CHARS,
   );
 
@@ -340,7 +342,12 @@ export class NotificationCenter {
     if (this.turnedOff(content.kind)) {
       return { sent: false, reason: "Notifications are turned off" };
     }
-    const notification = { ...content, id: randomUUID() };
+    const notification = {
+      ...content,
+      title: maskSecrets(content.title),
+      body: maskSecrets(content.body),
+      id: randomUUID(),
+    };
     const { phones } = this.options;
     const sendToPhones = Boolean(phones && this.phonesWant(notification.kind, atMac));
     const onMac = await this.showOnMac(notification);

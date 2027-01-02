@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ChatMessage, PermissionDecision, PermissionRequest } from "@gomsoon/protocol";
 import { useBackHandler } from "../lib/back-stack";
 import { MarkdownContent } from "./MarkdownContent";
+import { MaskedText } from "./MaskedText";
 import "./side-chat.css";
 
 export interface SideChatPaneProps {
@@ -167,7 +168,11 @@ export function SideChatPane({
         {pendingPermissions.map((perm) => (
           <div key={perm.id} className="side-perm-card" role="group" aria-label="Approval required">
             <div className="side-perm-title">Approval required: {perm.toolName}</div>
-            {perm.summary && <p className="side-perm-summary">{perm.summary}</p>}
+            {perm.summary && (
+              <p className="side-perm-summary">
+                <MaskedText text={perm.summary} idPrefix={`side-perm-${perm.id}`} />
+              </p>
+            )}
             <div className="side-perm-actions">
               <button
                 type="button"

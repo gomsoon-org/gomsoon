@@ -1,6 +1,8 @@
 import { ReplyFile, useReplySource } from "./ReplyFiles";
 import { WebLink } from "./LinkMenu";
+import { MaskedText, useSecretReveal } from "./MaskedText";
 import { createContext, memo, useContext, useState } from "react";
+import { maskSecrets } from "@gomsoon/protocol";
 import { parseCodeSpanTokens, parseInlineTokens, parseMarkdownBlocks, type InlineToken } from "../lib/markdown";
 
 /** False around text from other people, whose paths are not files on this computer. */
@@ -44,7 +46,9 @@ function renderLinkToken(
     );
   }
   return (
-    <WebLink key={idx} href={tok.href}>{tok.label}</WebLink>
+    <WebLink key={idx} href={tok.href}>
+      <MaskedText text={tok.label} idPrefix={`link-${idx}`} />
+    </WebLink>
   );
 }
 
@@ -53,11 +57,13 @@ function InlineTokens({
   localLinks,
   cwd,
   source,
+  idPrefix,
 }: {
   tokens: InlineToken[];
   localLinks: boolean;
   cwd?: string;
   source: ReturnType<typeof useReplySource>;
+  idPrefix: string;
 }) {
   return (
     <>
@@ -71,7 +77,7 @@ function InlineTokens({
                   part.kind === "local" || part.kind === "link"
                     ? renderLinkToken(part, partIdx, localLinks, source, true)
                     : part.kind === "text"
-                      ? part.value
+                      ? <MaskedText key={partIdx} text={part.value} idPrefix={`${idPrefix}-c${idx}-${partIdx}`} />
                       : null,
                 )}
               </code>
@@ -84,9 +90,9 @@ function InlineTokens({
             return (
               <Tag key={idx}>
                 {inner.length === 1 && inner[0]!.kind === "text" ? (
-                  inner[0]!.value
+                  <MaskedText text={inner[0]!.value} idPrefix={`${idPrefix}-e${idx}`} />
                 ) : (
-                  <InlineTokens tokens={inner} localLinks={localLinks} cwd={cwd} source={source} />
+                  <InlineTokens tokens={inner} localLinks={localLinks} cwd={cwd} source={source} idPrefix={`${idPrefix}-e${idx}`} />
                 )}
               </Tag>
             );
@@ -95,24 +101,26 @@ function InlineTokens({
           case "link":
             return renderLinkToken(tok, idx, localLinks, source);
           default:
-            return <span key={idx}>{tok.value}</span>;
+            return <span key={idx}><MaskedText text={tok.value} idPrefix={`${idPrefix}-t${idx}`} /></span>;
         }
       })}
     </>
   );
 }
 
-function InlineText({ text, localLinks, cwd }: { text: string; localLinks: boolean; cwd?: string }) {
+function InlineText({ text, localLinks, cwd, idPrefix }: { text: string; localLinks: boolean; cwd?: string; idPrefix: string }) {
   const source = useReplySource();
   const tokens = parseInlineTokens(text, cwd ? { cwd } : undefined);
-  return <InlineTokens tokens={tokens} localLinks={localLinks} cwd={cwd} source={source} />;
+  return <InlineTokens tokens={tokens} localLinks={localLinks} cwd={cwd} source={source} idPrefix={idPrefix} />;
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+function CodeBlock({ language, code, idPrefix }: { language: string; code: string; idPrefix: string }) {
   const [copied, setCopied] = useState(false);
+  const reveal = useSecretReveal();
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(code).catch(() => undefined);
+    const toCopy = reveal ? reveal.maskForCopy(code, idPrefix) : maskSecrets(code, { idPrefix });
+    void navigator.clipboard?.writeText(toCopy).catch(() => undefined);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   };
@@ -126,7 +134,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
         </button>
       </div>
       <pre className="ws-code-pre gm-mono">
-        <code>{code}</code>
+        <code><MaskedText text={code} idPrefix={idPrefix} /></code>
       </pre>
     </div>
   );
@@ -153,16 +161,16 @@ export const MarkdownContent = memo(function MarkdownContent({
             const Tag = `h${Math.min(block.level + 1, 6)}` as "h2" | "h3" | "h4" | "h5";
             return (
               <Tag key={idx} className={`ws-md-h ws-md-h${block.level}`}>
-                <InlineText localLinks={localLinks} cwd={cwd} text={block.text} />
+                <InlineText localLinks={localLinks} cwd={cwd} text={block.text} idPrefix={`md-h${idx}`} />
               </Tag>
             );
           }
           case "code":
-            return <CodeBlock key={idx} language={block.language} code={block.code} />;
+            return <CodeBlock key={idx} language={block.language} code={block.code} idPrefix={`md-code${idx}`} />;
           case "blockquote":
             return (
               <blockquote key={idx} className="ws-md-quote">
-                <InlineText localLinks={localLinks} cwd={cwd} text={block.text} />
+                <InlineText localLinks={localLinks} cwd={cwd} text={block.text} idPrefix={`md-q${idx}`} />
               </blockquote>
             );
           case "list": {
@@ -171,7 +179,7 @@ export const MarkdownContent = memo(function MarkdownContent({
               <ListTag key={idx} className="ws-md-list">
                 {block.items.map((item, itemIdx) => (
                   <li key={itemIdx}>
-                    <InlineText localLinks={localLinks} cwd={cwd} text={item} />
+                    <InlineText localLinks={localLinks} cwd={cwd} text={item} idPrefix={`md-l${idx}-${itemIdx}`} />
                   </li>
                 ))}
               </ListTag>
@@ -185,7 +193,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                     <tr>
                       {block.headers.map((h, hIdx) => (
                         <th key={hIdx}>
-                          <InlineText localLinks={localLinks} cwd={cwd} text={h} />
+                          <InlineText localLinks={localLinks} cwd={cwd} text={h} idPrefix={`md-th${idx}-${hIdx}`} />
                         </th>
                       ))}
                     </tr>
@@ -195,7 +203,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                       <tr key={rIdx}>
                         {row.map((cell, cIdx) => (
                           <td key={cIdx}>
-                            <InlineText localLinks={localLinks} cwd={cwd} text={cell} />
+                            <InlineText localLinks={localLinks} cwd={cwd} text={cell} idPrefix={`md-td${idx}-${rIdx}-${cIdx}`} />
                           </td>
                         ))}
                       </tr>
@@ -207,7 +215,7 @@ export const MarkdownContent = memo(function MarkdownContent({
           default:
             return (
               <p key={idx} className="ws-md-p">
-                <InlineText localLinks={localLinks} cwd={cwd} text={block.text} />
+                <InlineText localLinks={localLinks} cwd={cwd} text={block.text} idPrefix={`md-p${idx}`} />
               </p>
             );
         }

@@ -4,6 +4,7 @@ import { useNow } from "../lib/use-now";
 import { extractToolSubagentId } from "../sidebar/subagents";
 import { formatElapsed, inferToolKind } from "./conversation";
 import { MarkdownContent } from "./MarkdownContent";
+import { MaskedText } from "./MaskedText";
 import { SubagentOpenContext } from "./SubagentsPane";
 
 const KIND_BADGE: Record<ChatToolKind, string | null> = {
@@ -86,7 +87,7 @@ function ToolDetails({
         ) : (
           <strong className="gm-mono">{call.name}</strong>
         )}
-        {target && <span className="gm-mono ws-tool-target">{target}</span>}
+        {target && <span className="gm-mono ws-tool-target"><MaskedText text={target} idPrefix={`tool-sum-${call.id}`} /></span>}
       </span>
       <span className="gm-mono ws-tool-status">
         {call.status}
@@ -122,13 +123,13 @@ function ToolDetails({
         {call.input && (
           <div>
             <div className="ws-tool-section-label">Input</div>
-            <pre>{call.input}</pre>
+            <pre><MaskedText text={call.input} idPrefix={`tool-in-${call.id}`} /></pre>
           </div>
         )}
         {call.output && (
           <div>
             <div className="ws-tool-section-label">Output</div>
-            <pre>{call.output}</pre>
+            <pre><MaskedText text={call.output} idPrefix={`tool-out-${call.id}`} /></pre>
           </div>
         )}
       </div>
@@ -183,7 +184,7 @@ function ThoughtPill({
       <div className="ws-thought-body">
         {thoughts.map((t) => (
           <p key={t.id} className="ws-thought-text">
-            {t.text}
+            <MaskedText text={t.text} idPrefix={`thought-${t.id}`} />
           </p>
         ))}
       </div>
@@ -204,7 +205,7 @@ function PlanList({ plan }: { plan: ChatPlan }) {
             {PLAN_ICON[entry.status]}
           </span>
           <span className="sr-only">{PLAN_STATUS_LABEL[entry.status]}: </span>
-          <span>{entry.content}</span>
+          <span><MaskedText text={entry.content} idPrefix={`plan-${idx}`} /></span>
         </li>
       ))}
     </ul>

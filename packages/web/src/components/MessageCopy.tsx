@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
+import { maskSecrets } from "@gomsoon/protocol";
+import { useSecretReveal } from "./MaskedText";
 
 export function MessageCopy({ text, user }: { text: string; user: boolean }) {
   const [status, setStatus] = useState<"idle" | "pending" | "copied" | "failed">("idle");
+  const reveal = useSecretReveal();
   useEffect(() => {
     if (status !== "copied" && status !== "failed") return;
     const timer = setTimeout(() => setStatus("idle"), 2000);
@@ -12,7 +15,8 @@ export function MessageCopy({ text, user }: { text: string; user: boolean }) {
     if (status === "pending") return;
     setStatus("pending");
     try {
-      await navigator.clipboard.writeText(text);
+      const payload = user ? text : reveal ? reveal.maskForCopy(text) : maskSecrets(text);
+      await navigator.clipboard.writeText(payload);
       setStatus("copied");
     } catch {
       setStatus("failed");

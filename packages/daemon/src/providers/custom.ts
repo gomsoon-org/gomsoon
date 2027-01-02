@@ -5,6 +5,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { AGENT_CATALOG, type CatalogStatus, isSensitiveEnvEntry } from "@gomsoon/protocol";
+import {
+  isKeychainRef,
+  keychainAccountFor,
+  MacOsKeychainSecretStore,
+  type CustomAgentSecretStore,
+  type KeychainRef,
+} from "./custom-secrets.js";
 import { isOmp, launchArgs, OMP_ID, OMP_INSTALL, OMP_SETUP, withOmpBins } from "./omp.js";
 import { commands } from "./catalog-commands.js";
 import { z } from "zod";
@@ -37,7 +44,11 @@ const key = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
   .refine((k) => !Object.hasOwn(Object.prototype, k));
-const agentSchema = z.strictObject({
+const keychainRefSchema = z.strictObject({
+  $keychain: z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/),
+});
+const storedEnvValue = z.union([value, keychainRefSchema]);
+const storedAgentSchema = z.strictObject({
   id: z.string().regex(/^acp-[a-f0-9-]{36}$/),
   catalogId: z.string().optional(),
   commandVersion: z.string().uuid(),
@@ -53,8 +64,11 @@ const agentSchema = z.strictObject({
     .min(1)
     .refine((s) => isAbsolute(s) || !/[\\/]/.test(s)),
   args: z.array(value).max(256),
-  env: z.record(key, value),
+  env: z.record(key, storedEnvValue),
   enabled: z.boolean(),
+});
+const agentSchema = storedAgentSchema.extend({
+  env: z.record(key, value),
 });
 const catalogChange = z.strictObject({ id: z.string(), enabled: z.boolean().optional() });
 const change = agentSchema
@@ -63,6 +77,7 @@ const change = agentSchema
   .extend({
     env: z.record(key, value.nullable()),
   });
+type StoredAgent = z.infer<typeof storedAgentSchema>;
 type Agent = z.infer<typeof agentSchema>;
 
 const isHoplite = (agent: Pick<Agent, "executable" | "args">) => isHopliteCommand(agent.executable, agent.args);
@@ -98,20 +113,105 @@ function agentEnvironment(agent: Agent, base = process.env) {
 
 export class CustomAgents {
   private readonly file: string;
+  private readonly secretStore: CustomAgentSecretStore;
   private agents: Agent[];
+  /** On-disk representations, preserving Keychain references (and any unmigrated plain values). */
+  private stored: StoredAgent[];
+  /** Keys whose Keychain entries could not be read at startup (e.g. locked Keychain). */
+  private unresolvedRefs = new Map<string, Map<string, KeychainRef>>();
 
-  constructor(home: string) {
+  constructor(home: string, secretStore: CustomAgentSecretStore = new MacOsKeychainSecretStore()) {
     this.file = join(home, "custom-agents.json");
+    this.secretStore = secretStore;
+    let parsed: StoredAgent[];
     try {
-      this.agents = agentSchema.array().parse(JSON.parse(readFileSync(this.file, "utf8")));
+      parsed = storedAgentSchema.array().parse(JSON.parse(readFileSync(this.file, "utf8")));
       // A retired entry remains manageable locally with its original identity and launch settings.
-      for (const agent of this.agents) {
+      for (const agent of parsed) {
         if (agent.catalogId && !AGENT_CATALOG.some((entry) => entry.id === agent.catalogId))
           delete agent.catalogId;
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Cannot read custom agents");
       this.agents = [];
+      this.stored = [];
+      return;
+    }
+
+    const resolvedAgents: Agent[] = [];
+    const nextStored: StoredAgent[] = [];
+    let migrated = false;
+
+    for (const entry of parsed) {
+      const resolvedEnv: Record<string, string> = {};
+      const storedEnv: Record<string, string | KeychainRef> = {};
+      const agentUnresolved = new Map<string, KeychainRef>();
+
+      for (const [envKey, rawVal] of Object.entries(entry.env)) {
+        if (isKeychainRef(rawVal)) {
+          storedEnv[envKey] = rawVal;
+          try {
+            const secret = this.secretStore.get(rawVal.$keychain);
+            if (secret !== null) {
+              resolvedEnv[envKey] = secret;
+            } else {
+              agentUnresolved.set(envKey, rawVal);
+              console.warn(`[gomsoon] Keychain entry missing for custom agent ${entry.id} (${envKey})`);
+            }
+          } catch {
+            agentUnresolved.set(envKey, rawVal);
+            console.warn(
+              `[gomsoon] Keychain locked or unavailable while reading ${entry.id} (${envKey}); unlock Keychain and restart`,
+            );
+          }
+        } else if (!entry.catalogId && isSensitiveEnvEntry(envKey, rawVal)) {
+          // Automatic, non-destructive migration of plain-text secrets into macOS Keychain.
+          resolvedEnv[envKey] = rawVal;
+          if (this.secretStore.available) {
+            const account = keychainAccountFor(entry.id, envKey);
+            try {
+              this.secretStore.set(account, rawVal);
+              storedEnv[envKey] = { $keychain: account };
+              migrated = true;
+            } catch {
+              storedEnv[envKey] = rawVal;
+              console.warn(
+                `[gomsoon] could not migrate secret ${envKey} for custom agent ${entry.id} into Keychain; keeping existing value until next start`,
+              );
+            }
+          } else {
+            storedEnv[envKey] = rawVal;
+          }
+        } else {
+          resolvedEnv[envKey] = rawVal;
+          storedEnv[envKey] = rawVal;
+        }
+      }
+
+      if (agentUnresolved.size > 0) this.unresolvedRefs.set(entry.id, agentUnresolved);
+      resolvedAgents.push({ ...entry, env: resolvedEnv });
+      nextStored.push({ ...entry, env: storedEnv });
+    }
+
+    this.agents = resolvedAgents;
+    this.stored = nextStored;
+
+    if (migrated) {
+      try {
+        this.writeStoredAtomic(nextStored);
+      } catch {
+        console.warn("[gomsoon] could not persist migrated custom-agents.json; will retry on next start");
+      }
+    }
+  }
+
+  private writeStoredAtomic(storedAgents: StoredAgent[]) {
+    const temp = this.file + "." + randomUUID();
+    try {
+      writeFileSync(temp, JSON.stringify(storedAgents), { flag: "wx", mode: 0o600 });
+      renameSync(temp, this.file);
+    } finally {
+      rmSync(temp, { force: true });
     }
   }
 
@@ -122,10 +222,14 @@ export class CustomAgents {
   list() {
     return this.agents
       .filter((a) => !a.catalogId)
-      .map(({ commandVersion: _version, ...agent }) => ({
-        ...agent,
-        env: Object.fromEntries(Object.keys(agent.env).map((k) => [k, null])),
-      }));
+      .map(({ commandVersion: _version, ...agent }) => {
+        const storedAgent = this.stored.find((s) => s.id === agent.id);
+        const keys = storedAgent ? Object.keys(storedAgent.env) : Object.keys(agent.env);
+        return {
+          ...agent,
+          env: Object.fromEntries(keys.map((k) => [k, null])),
+        };
+      });
   }
 
   runsPi() {
@@ -257,7 +361,33 @@ export class CustomAgents {
     if (fields.enabled && registry.has(OPENCODE_ID) && isHostOpenCode({ ...fields, env })) {
       return { status: 409, message: "OpenCode is already integrated on this host." } as const;
     }
-    const resolved = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v ?? old?.env[k]]));
+    const resolved: Record<string, string | undefined> = {};
+    for (const [k, v] of Object.entries(env)) {
+      if (v !== null) {
+        resolved[k] = v;
+      } else if (old && Object.hasOwn(old.env, k)) {
+        resolved[k] = old.env[k];
+      } else if (old) {
+        const ref = this.unresolvedRefs.get(old.id)?.get(k);
+        if (ref) {
+          try {
+            const secret = this.secretStore.get(ref.$keychain);
+            if (secret === null) {
+              return {
+                status: 503,
+                message: "Could not read existing secret from macOS Keychain. Re-enter its value or unlock Keychain.",
+              } as const;
+            }
+            resolved[k] = secret;
+          } catch {
+            return {
+              status: 503,
+              message: "macOS Keychain is locked or unavailable. Unlock your Keychain and try again.",
+            } as const;
+          }
+        }
+      }
+    }
     const command = { ...fields, env: resolved as Record<string, string> };
     if (isOmp(command) && !(old && isOmp(old)) &&
         (registry.has(OMP_ID) || this.agents.some(isOmp))) {
@@ -286,19 +416,87 @@ export class CustomAgents {
   }
 
   private publish(agent: Agent, old: Agent | undefined, registry: ProviderRegistry) {
+    const oldStored = old ? this.stored.find((s) => s.id === old.id) : undefined;
+    const storedEnv: Record<string, string | KeychainRef> = {};
+    const writtenNewAccounts: string[] = [];
+    const previousSecrets = new Map<string, string>();
+    const accountsToDelete: string[] = [];
+
+    const rollbackKeychainWrites = () => {
+      for (const account of writtenNewAccounts) {
+        this.secretStore.delete(account);
+      }
+      for (const [account, prevValue] of previousSecrets) {
+        try {
+          this.secretStore.set(account, prevValue);
+        } catch {
+          console.warn(`[gomsoon] could not restore previous Keychain entry for ${account}`);
+        }
+      }
+    };
+
+    if (!agent.catalogId) {
+      for (const [envKey, envVal] of Object.entries(agent.env)) {
+        if (isSensitiveEnvEntry(envKey, envVal)) {
+          if (!this.secretStore.available) {
+            rollbackKeychainWrites();
+            return {
+              status: 503,
+              message: "macOS Keychain is unavailable. Unlock your Keychain and try again.",
+            } as const;
+          }
+          const account = keychainAccountFor(agent.id, envKey);
+          const hadPreviousRef = oldStored && isKeychainRef(oldStored.env[envKey]);
+          if (hadPreviousRef && old && Object.hasOwn(old.env, envKey)) {
+            previousSecrets.set(account, old.env[envKey]!);
+          }
+          try {
+            this.secretStore.set(account, envVal);
+            if (!hadPreviousRef) writtenNewAccounts.push(account);
+            storedEnv[envKey] = { $keychain: account };
+          } catch {
+            rollbackKeychainWrites();
+            return {
+              status: 503,
+              message: "Could not save secret to macOS Keychain. Unlock your Keychain and try again.",
+            } as const;
+          }
+        } else {
+          storedEnv[envKey] = envVal;
+        }
+      }
+      if (oldStored) {
+        for (const [oldKey, oldVal] of Object.entries(oldStored.env)) {
+          if (!isKeychainRef(oldVal)) continue;
+          const nextVal = storedEnv[oldKey];
+          if (!isKeychainRef(nextVal) || nextVal.$keychain !== oldVal.$keychain) {
+            accountsToDelete.push(oldVal.$keychain);
+          }
+        }
+      }
+    } else {
+      Object.assign(storedEnv, agent.env);
+    }
+
+    const nextStoredAgent: StoredAgent = { ...agent, env: storedEnv };
     const agents = old ? this.agents.map((a) => (a === old ? agent : a)) : [...this.agents, agent];
-    const registration = registry.prepareCustom(new CustomAdapter(agent), !!old);
-    const temp = this.file + "." + randomUUID();
+    const storedAgents = oldStored
+      ? this.stored.map((s) => (s === oldStored ? nextStoredAgent : s))
+      : [...this.stored, nextStoredAgent];
+
+    let registration: ReturnType<ProviderRegistry["prepareCustom"]> | undefined;
     try {
-      writeFileSync(temp, JSON.stringify(agents), { flag: "wx", mode: 0o600 });
-      renameSync(temp, this.file);
+      registration = registry.prepareCustom(new CustomAdapter(agent), !!old);
+      this.writeStoredAtomic(storedAgents);
     } catch (error) {
-      registration.rollback();
+      registration?.rollback();
+      rollbackKeychainWrites();
       throw error;
-    } finally {
-      rmSync(temp, { force: true });
     }
     this.agents = agents;
+    this.stored = storedAgents;
+    this.unresolvedRefs.delete(agent.id);
+    for (const account of accountsToDelete) this.secretStore.delete(account);
     registration.publish();
     return { status: 200, agent } as const;
   }

@@ -773,4 +773,44 @@ describe("a paired phone", () => {
     await pass(0);
     expect(phone.map((n) => n.title)).toEqual(["Fix the parser"]);
   });
+
+  it("masks secrets in desktop and phone notification previews without mutating chat history", async () => {
+    const fakeKey = ["sk", "proj", "AbCdEf1234567890GhIjKlMnOpQr"].join("-");
+    const fakeToken = ["ghp", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("_");
+    const { center, chats, mac, phone } = withPhone({
+      preferences: { finished: true, permission: true, agentMessages: true },
+      here: false,
+      phoneWants: ["finished", "permission", "agent_message"],
+    });
+    const rawReply = `Loaded OPENAI_API_KEY=${fakeKey} and Bearer ${fakeToken}`;
+    chats.get("chat-1")!.messages = [{ role: "assistant", text: rawReply }];
+    center.onChatEvent(finished("chat-1"));
+    await pass(0);
+
+    expect(mac).toHaveLength(1);
+    expect(phone).toHaveLength(1);
+    for (const delivered of [mac[0]!.notification, phone[0]!]) {
+      expect(delivered.body).not.toContain(fakeKey);
+      expect(delivered.body).not.toContain(fakeToken);
+      expect(delivered.body).toContain("[REDACTED]");
+    }
+    // Raw message text remains untouched.
+    expect(chats.get("chat-1")!.messages![0]!.text).toBe(rawReply);
+
+    chats.get("chat-2")!.pendingPermissions = [
+      { id: "perm-sec", command: `curl -H "Authorization: Bearer ${fakeToken}" https://api.example.com` },
+    ];
+    center.onChatEvent(asked("chat-2", "perm-sec"));
+    await pass(0);
+    expect(mac[1]!.notification.body).not.toContain(fakeToken);
+    expect(phone[1]!.body).not.toContain(fakeToken);
+    expect(mac[1]!.notification.body).toContain("Bearer [REDACTED]");
+
+    await center.notifyFromAgent("chat-1", {
+      title: `Key ${fakeKey}`,
+      body: `GITHUB_TOKEN=${fakeToken}`,
+    });
+    expect(mac[2]!.notification.title).not.toContain(fakeKey);
+    expect(mac[2]!.notification.body).not.toContain(fakeToken);
+  });
 });

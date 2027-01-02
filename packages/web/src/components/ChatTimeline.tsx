@@ -7,6 +7,7 @@ import { newRequestId } from "../failed-sends";
 import { ContextMeter, ContextRing } from "./ContextMeter";
 import { PromptInput } from "./PromptInput";
 import { LocalLinksContext } from "./MarkdownContent";
+import { MaskedText } from "./MaskedText";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ForkConfirm, type OnForked } from "./ForkConfirm";
 import { ForkDivider } from "./ForkDivider";
@@ -148,10 +149,17 @@ function PermissionCard({
           </span>
         )}
       </div>
-      <div className="ws-perm-summary">{confirmation?.message ?? permission.summary}</div>
+      <div className="ws-perm-summary">
+        <MaskedText text={confirmation?.message ?? permission.summary} idPrefix={`perm-sum-${permission.id}`} />
+      </div>
       {(confirmation || permission.command) && (
         <pre className="ws-perm-cmd gm-mono">
-          <code>{confirmation?.question ?? permission.command}</code>
+          <code>
+            <MaskedText
+              text={confirmation?.question ?? permission.command ?? ""}
+              idPrefix={`perm-cmd-${permission.id}`}
+            />
+          </code>
         </pre>
       )}
       {showFullInput && (
@@ -160,7 +168,9 @@ function PermissionCard({
             Full parameters
           </summary>
           <pre className="ws-perm-cmd gm-mono" style={{ borderRadius: 0, border: "none" }}>
-            <code>{permission.input}</code>
+            <code>
+              <MaskedText text={permission.input ?? ""} idPrefix={`perm-in-${permission.id}`} />
+            </code>
           </pre>
         </details>
       )}
