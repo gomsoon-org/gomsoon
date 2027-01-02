@@ -65,6 +65,20 @@ it("continues undo after a failed restore and allows retry", async () => {
   } finally { h.service.close(); }
 });
 
+it("rejects an idle tree archive if a child starts running after preview", async () => {
+  const h = setup();
+  delete h.rows.get("child")!.activeTurnId;
+  try {
+    const { body } = await h.service.handle("/api/archive/tree-preview", { sessionId: "root" });
+    const tree = (body as { tree: { chats: number; running: number; token: string } }).tree;
+    expect(tree.running).toBe(0);
+    h.rows.get("child")!.activeTurnId = "late-turn";
+    const result = await h.service.handle("/api/archive/tree", { sessionId: "root", token: tree.token });
+    expect(result.status).toBe(409);
+    for (const row of h.rows.values()) expect(row.archivedAt).toBeFalsy();
+  } finally { h.service.close(); }
+});
+
 it("accepts a confirmed task finishing while the dialog is open", async () => {
   const h = setup();
   try {

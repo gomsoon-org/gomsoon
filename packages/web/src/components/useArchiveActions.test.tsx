@@ -137,18 +137,56 @@ it("does not replace a question that is being answered", async () => {
   expect(node.textContent).toContain("“Chat b” is still running");
 });
 
-it("keeps a parent listed until its children are confirmed, then hides them all", async () => {
+it("archives an idle parent with subagents immediately without asking and restores all on Undo", async () => {
+  api.previewArchiveTree.mockResolvedValue({ tree: { chats: 4, running: 0, token: "t-idle" } });
+  const done = later<{ undo: string }>();
+  api.archiveTree.mockReturnValue(done.promise);
+  await start("a", true);
+  expect(node.querySelector("dialog")).toBeNull();
+  expect(api.archiveTree).toHaveBeenCalledWith("a", "t-idle");
+  expect(leaving()).toEqual(["a", "b", "c"]);
+  await act(async () => done.resolve({ undo: "u-idle" }));
+  expect(leaving()).toEqual([]);
+  expect(node.textContent).toContain("Chat archived · Chat a");
+  expect(node.textContent).not.toContain("4 chats archived");
+  await act(async () => button("Undo").click());
+  expect(api.undoArchiveTree).toHaveBeenCalledWith("u-idle");
+});
+
+it("restores the chat and shows an error if activity changes during an idle tree archive", async () => {
+  api.previewArchiveTree.mockResolvedValue({ tree: { chats: 3, running: 0, token: "t-race" } });
+  api.archiveTree.mockRejectedValue(conflict("The chats changed. Review them again before archiving."));
+  await start("a", true);
+  expect(leaving()).toEqual([]);
+  expect(node.querySelector("dialog")).toBeNull();
+  expect(node.querySelector('[role="alert"]')?.textContent).toContain("The chats changed.");
+  expect(node.querySelector('[role="status"]')).toBeNull();
+});
+
+it("keeps a parent listed until its running children are confirmed, then hides them all", async () => {
   api.previewArchiveTree.mockResolvedValue({ tree: { chats: 3, running: 1, token: "t" } });
   const done = later<{ undo: string }>();
   api.archiveTree.mockReturnValue(done.promise);
   await start("a", false);
   expect(leaving()).toEqual([]);
-  await act(async () => button("Stop and archive all").click());
+  expect(node.querySelector("dialog")!.textContent).toContain("Stop and archive?");
+  await act(async () => button("Stop and archive").click());
   expect(leaving()).toEqual(["a", "b", "c"]);
   expect(node.querySelector("dialog")).toBeNull();
   await act(async () => done.resolve({ undo: "u" }));
   expect(leaving()).toEqual([]);
-  expect(node.textContent).toContain("3 chats archived");
+  expect(node.textContent).toContain("Chat archived · Chat a");
+  expect(node.textContent).not.toContain("3 chats archived");
+});
+
+it("ignores an idle tree preview that resolves after the Mac changes", async () => {
+  const preview = later<{ tree: { chats: number; running: number; token: string } }>();
+  api.previewArchiveTree.mockReturnValueOnce(preview.promise);
+  await start("a", true);
+  act(() => actions.reset());
+  await act(async () => preview.resolve({ tree: { chats: 3, running: 0, token: "stale" } }));
+  expect(api.archiveTree).not.toHaveBeenCalled();
+  expect(leaving()).toEqual([]);
 });
 
 it("forgets what was leaving when the Mac changes", async () => {
@@ -191,7 +229,7 @@ it("expires each row separately and keeps a group token when another row is dism
     await start("old");
     act(() => { vi.advanceTimersByTime(4000); });
     await act(async () => actions.leave(["a", "b"], async () =>
-      ({ id: "a", group: { token: "pair", chats: 2 } })));
+      ({ id: "a", group: { token: "pair" } })));
     await start("other");
     act(() => { vi.advanceTimersByTime(6000); });
     expect(notices()).toHaveLength(2);
