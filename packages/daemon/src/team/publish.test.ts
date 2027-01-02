@@ -19,7 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { TeamEventSchema, type Actor, type TeamRequest } from "@gomsoon/protocol";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { publicationQueue } from "./conflicts.js";
 import { approveInvite, createInvite, enroll } from "./enrollment.js";
 import { reading } from "./files.js";
@@ -83,10 +83,11 @@ vi.mock("node:fs/promises", async (original) => {
     },
     open: async (...args: Parameters<typeof real.open>) => {
       const handle = await real.open(...args);
-      const sync = handle.sync.bind(handle);
+      const realSync = handle.sync.bind(handle);
+      // Skip physical fsync on throwaway temp dirs while keeping disk.syncing hooks and closed-fd errors.
       handle.sync = async () => {
         disk.syncing?.(String(args[0]));
-        await sync();
+        if (handle.fd < 0) await realSync();
       };
       return handle;
     },
@@ -202,6 +203,31 @@ async function reopen(options?: { deaf?: boolean }) {
   await open(options);
 }
 
+let templateRoot: string;
+let templateRepo: string;
+let templateSecond: string;
+
+beforeAll(async () => {
+  vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  try {
+    templateRoot = await realpath(await mkdtemp(join(tmpdir(), "team-publish-template-")));
+    templateRepo = join(templateRoot, "repo");
+    templateSecond = join(templateRoot, "second");
+    await write(templateRepo, { "src/app.ts": five(), "notes.txt": "notes\n", ".env": "SECRET=1\n" });
+    git(templateRepo, "init", "-q");
+    git(templateRepo, "add", "--", "src", "notes.txt");
+    git(templateRepo, "commit", "-q", "-m", "start");
+    git(templateRepo, "worktree", "add", "-q", "-b", "second", templateSecond);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+afterAll(async () => {
+  if (templateRoot) await rm(templateRoot, { recursive: true, force: true });
+});
+
 beforeEach(async () => {
   vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
@@ -209,11 +235,10 @@ beforeEach(async () => {
   home = await folder("home");
   repo = await folder("repo");
   second = join(await folder("trees"), "second");
-  await write(repo, { "src/app.ts": five(), "notes.txt": "notes\n", ".env": "SECRET=1\n" });
-  git(repo, "init", "-q");
-  git(repo, "add", "--", "src", "notes.txt");
-  git(repo, "commit", "-q", "-m", "start");
-  git(repo, "worktree", "add", "-q", "-b", "second", second);
+  await cp(templateRepo, repo, { recursive: true });
+  await cp(templateSecond, second, { recursive: true });
+  await writeFile(join(second, ".git"), `gitdir: ${join(repo, ".git", "worktrees", "second")}\n`);
+  await writeFile(join(repo, ".git", "worktrees", "second", "gitdir"), `${join(second, ".git")}\n`);
   await shareProject();
 });
 

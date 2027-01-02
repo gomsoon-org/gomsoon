@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { CreateScheduleRequest, Schedule, ScheduleRun } from "@gomsoon/protocol";
+import { ScheduleSchema, type CreateScheduleRequest, type Schedule, type ScheduleRun } from "@gomsoon/protocol";
 import { ScheduleService, type RunOutcome, type ScheduleRunner } from "./service.js";
 import { createScheduleStore, type ScheduleStore } from "./store.js";
 
@@ -68,13 +68,33 @@ export interface Harness {
   dispose(): Promise<void>;
 }
 
-export async function createHarness(start = "2026-12-24T00:00:00Z"): Promise<Harness> {
-  const dir = await mkdtemp(path.join(tmpdir(), "gomsoon-schedules-"));
+function createMemoryScheduleStore(): ScheduleStore {
+  const records = new Map<string, string>();
+  return {
+    async load() {
+      return [...records.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([, raw]) => ScheduleSchema.parse(JSON.parse(raw)));
+    },
+    async save(schedule) {
+      records.set(schedule.id, JSON.stringify(schedule));
+    },
+    async remove(id) {
+      records.delete(id);
+    },
+  };
+}
+
+export async function createHarness(
+  start = "2026-12-24T00:00:00Z",
+  options: { memory?: boolean } = {},
+): Promise<Harness> {
+  const dir = options.memory ? "" : await mkdtemp(path.join(tmpdir(), "gomsoon-schedules-"));
   const runner = new FakeRunner();
   const finished: ScheduleRun[] = [];
   let clock = Date.parse(start);
   const services: ScheduleService[] = [];
-  const files = createScheduleStore(dir);
+  const files = options.memory ? createMemoryScheduleStore() : createScheduleStore(dir);
   const store: ScheduleStore = {
     ...files,
     save: async (schedule) => {
@@ -132,7 +152,7 @@ export async function createHarness(start = "2026-12-24T00:00:00Z"): Promise<Har
     },
     dispose: async () => {
       for (const service of services) await service.close();
-      await rm(dir, { recursive: true, force: true });
+      if (dir) await rm(dir, { recursive: true, force: true });
     },
   };
   harness.service = await boot();

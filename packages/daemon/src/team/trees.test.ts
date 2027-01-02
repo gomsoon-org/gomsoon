@@ -11,7 +11,7 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Actor, ChatSessionState, TeamEvent, TeamRequest } from "@gomsoon/protocol";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionImportService } from "../sessions/session-importer.js";
 import { RemovingFolders } from "../worktrees/removing.js";
 import { WorktreeService, type WorktreeServiceDeps } from "../worktrees/service.js";
@@ -32,6 +32,21 @@ import { accept } from "./turns.js";
 
 /** Run right before a surveyed file is opened to be read. */
 const beforeRead = vi.hoisted(() => ({ run: undefined as ((path: string) => void) | undefined }));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    open: async (...args: Parameters<typeof real.open>) => {
+      const handle = await real.open(...args);
+      const realSync = handle.sync.bind(handle);
+      // Skip physical fsync on throwaway temp dirs while preserving closed-fd errors.
+      handle.sync = async () => {
+        if (handle.fd < 0) await realSync();
+      };
+      return handle;
+    },
+  };
+});
 vi.mock("./files.js", async (original) => {
   const real = await original<typeof import("./files.js")>();
   return {
@@ -259,6 +274,31 @@ async function begin(actor: Actor, tree: string, change: (work: string) => Promi
   return { run, finish: async () => { finish(); await ended(); return run; } };
 }
 
+let templateRepo: string;
+
+beforeAll(async () => {
+  vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  try {
+    templateRepo = await realpath(await mkdtemp(join(tmpdir(), "team-trees-template-")));
+    await write(templateRepo, {
+      "src/app.ts": "export const a = 1;\n",
+      "README.md": "# Example\n",
+      ".gitignore": "*.local\n.env\n",
+    });
+    git(templateRepo, "init", "-q", "-b", "main");
+    git(templateRepo, "add", "-A");
+    git(templateRepo, "commit", "-q", "-m", "start");
+    await write(templateRepo, { "private.local": "PRIVATE\n", ".env": "SECRET=1\n" });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+afterAll(async () => {
+  if (templateRepo) await rm(templateRepo, { recursive: true, force: true });
+});
+
 beforeEach(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "team-trees-")));
   vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -267,14 +307,7 @@ beforeEach(async () => {
   home = join(root, "home");
   repo = join(root, "repo");
   await mkdir(home, { mode: 0o700 });
-  await write(repo, {
-    "src/app.ts": "export const a = 1;\n",
-    "README.md": "# Example\n",
-    ".gitignore": "*.local\n.env\n",
-  });
-  git(repo, "init", "-q", "-b", "main");
-  commitAll("start");
-  await write(repo, { "private.local": "PRIVATE\n", ".env": "SECRET=1\n" });
+  await cp(templateRepo, repo, { recursive: true });
   await boot();
 });
 

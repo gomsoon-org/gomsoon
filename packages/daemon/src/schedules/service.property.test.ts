@@ -20,15 +20,18 @@ function random(seed: number): () => number {
 const CRONS = ["*/20 * * * *", "0 * * * *", "30 2 * * *", "15,45 1-3 * * *"];
 const ZONES = ["UTC", "Australia/Melbourne", "America/New_York"];
 
-// 700 histories take about 17 s on a laptop and more than a minute on slower CI runners.
+// 700 histories run full JSON+schema round-trips in memory, with a deterministic 35-seed sample on real disk.
 it("keeps its rules through random histories", { timeout: 300_000 }, async () => {
-  const totals = { scheduled: 0, manual: 0, crashed: 0 };
+  const totals = { scheduled: 0, manual: 0, crashed: 0, diskSeeds: 0 };
   for (let seed = 1; seed <= 700; seed += 1) {
     const next = random(seed * 2_654_435_761);
     const pick = <T>(items: T[]): T => items[Math.floor(next() * items.length)]!;
+    const useDisk = seed % 20 === 0;
+    if (useDisk) totals.diskSeeds += 1;
     // Around the two Melbourne changes and the New York spring change.
     const harness = await createHarness(
       pick(["2026-10-03T12:00:00Z", "2027-04-03T12:00:00Z", "2027-03-14T03:00:00Z"]),
+      { memory: !useDisk },
     );
     const trail: string[] = [];
     try {
@@ -96,8 +99,14 @@ it("keeps its rules through random histories", { timeout: 300_000 }, async () =>
           totals.crashed += 1;
           await harness.restart();
         }
-        // Let started runs get as far as they can without ending the held ones.
-        for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+        // Let started runs advance without ending held ones; vary microtask turns on memory seeds
+        // so crashes and actions still interleave across claim, chat creation, prompt and finish.
+        if (useDisk) {
+          for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+        } else {
+          const turns = Math.floor(next() * 21);
+          for (let i = 0; i < turns; i += 1) await Promise.resolve();
+        }
 
         const after: Schedule = harness.service.get(id);
         const note = `seed ${seed}: ${trail.slice(-8).join(" ")}`;
@@ -145,4 +154,5 @@ it("keeps its rules through random histories", { timeout: 300_000 }, async () =>
   expect(totals.scheduled).toBeGreaterThan(300);
   expect(totals.manual).toBeGreaterThan(100);
   expect(totals.crashed).toBeGreaterThan(300);
+  expect(totals.diskSeeds).toBe(35);
 });

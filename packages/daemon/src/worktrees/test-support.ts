@@ -1,6 +1,6 @@
 /** Real repositories in temporary folders for the worktree tests. */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -18,6 +18,7 @@ export function useTestGitConfig(): () => void {
   const previous = Object.fromEntries(Object.keys(TEST_ENV).map((key) => [key, process.env[key]]));
   Object.assign(process.env, TEST_ENV);
   return () => {
+    clearSandboxTemplates();
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -67,19 +68,66 @@ export interface Sandbox {
   remove(): void;
 }
 
-export function makeSandbox(options: { remote?: boolean } = {}): Sandbox {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "gomsoon-worktrees-")));
+interface SandboxTemplate {
+  dir: string;
+  remote: string;
+}
+
+const sandboxTemplates = new Map<boolean, SandboxTemplate>();
+let cleanupRegistered = false;
+
+function clearSandboxTemplates(): void {
+  for (const entry of sandboxTemplates.values()) {
+    rmSync(entry.dir, { recursive: true, force: true });
+  }
+  sandboxTemplates.clear();
+}
+
+function getSandboxTemplate(withRemote: boolean): SandboxTemplate {
+  const cached = sandboxTemplates.get(withRemote);
+  if (cached) return cached;
+
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "gomsoon-worktrees-template-")));
   const repo = join(dir, "shop");
   const remote = join(dir, "shop.git");
+  const env = { ...process.env, ...TEST_ENV };
+  const runGit = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
   mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  commit(repo, ".gitignore", "node_modules/\n.env\n");
-  commit(repo, "cart.ts", "export const total = 0;\n");
-  if (options.remote !== false) {
-    git(dir, "init", "-q", "--bare", "-b", "main", remote);
-    git(repo, "remote", "add", "origin", remote);
-    git(repo, "push", "-qu", "origin", "main");
-    git(repo, "remote", "set-head", "origin", "main");
+  runGit(repo, "init", "-q", "-b", "main");
+  write(repo, ".gitignore", "node_modules/\n.env\n");
+  runGit(repo, "add", "-f", "--", ".gitignore");
+  runGit(repo, "commit", "-qm", "add .gitignore");
+  write(repo, "cart.ts", "export const total = 0;\n");
+  runGit(repo, "add", "-f", "--", "cart.ts");
+  runGit(repo, "commit", "-qm", "add cart.ts");
+  if (withRemote) {
+    runGit(dir, "init", "-q", "--bare", "-b", "main", remote);
+    runGit(repo, "remote", "add", "origin", remote);
+    runGit(repo, "push", "-qu", "origin", "main");
+    runGit(repo, "remote", "set-head", "origin", "main");
+  }
+
+  const template = { dir, remote };
+  sandboxTemplates.set(withRemote, template);
+  if (!cleanupRegistered) {
+    cleanupRegistered = true;
+    process.once("exit", clearSandboxTemplates);
+  }
+  return template;
+}
+
+export function makeSandbox(options: { remote?: boolean } = {}): Sandbox {
+  const withRemote = options.remote !== false;
+  const template = getSandboxTemplate(withRemote);
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "gomsoon-worktrees-")));
+  cpSync(template.dir, dir, { recursive: true });
+  const repo = join(dir, "shop");
+  const remote = join(dir, "shop.git");
+  if (withRemote) {
+    const configPath = join(repo, ".git", "config");
+    writeFileSync(configPath, readFileSync(configPath, "utf8").replaceAll(template.remote, remote));
   }
   return {
     dir,
