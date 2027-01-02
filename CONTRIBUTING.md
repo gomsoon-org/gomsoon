@@ -2,12 +2,35 @@
 
 ## Setup
 
+Requires Node.js 22.23.4+ and pnpm 12 (`corepack enable` or standalone pnpm).
+
 ```bash
 pnpm install
 pnpm build
 pnpm typecheck
 pnpm test
 ```
+
+### Git worktrees
+
+The root `gomsoon.json` configures Gomsoon's worktree setup runner to install
+dependencies and build the shared workspace libraries (`@gomsoon/protocol`,
+`@gomsoon/relay`, and `@gomsoon/plugin-sdk`) in new worktrees:
+
+```bash
+pnpm install --frozen-lockfile --prefer-offline
+pnpm --filter @gomsoon/protocol --filter @gomsoon/relay --filter @gomsoon/plugin-sdk build
+```
+
+- **Prerequisites:** Node.js 22.23.4+ and pnpm 12 on `PATH`. `--prefer-offline`
+  reuses packages already in the local pnpm store and falls back to the network
+  for any missing packages, so an initial install or network access is needed on
+  a cold machine.
+- **Tracked files:** `--frozen-lockfile` ensures `pnpm-lock.yaml` and other
+  tracked files are never modified.
+- **Approval:** Gomsoon prompts once to approve this command list before running
+  it in a new worktree. Run `pnpm build` when you also need built outputs for
+  the remaining packages (`@gomsoon/web`, `@gomsoon/desktop`, `@gomsoon/website`).
 
 ## Workflow
 
