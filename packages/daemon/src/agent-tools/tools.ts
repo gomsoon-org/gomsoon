@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import {
   PermissionModeSchema,
+  UpdateSessionGoalRequestSchema,
   accessModesFor,
   ChatSessionProviderSchema,
   supportedMode,
@@ -758,6 +759,65 @@ export function builtInTools(deps: AgentToolDeps): AgentToolDefinition[] {
       handler: async (args, context) => ({
         renamed: await chat.setSessionTitle(context.callerSessionId, String(args["title"]), args["ticket"] === true),
       }),
+    },
+    {
+      name: "set_session_goal",
+      description:
+        "Set or update this chat's persistent goal summary, structured plan document, and checklist steps. Call automatically when starting or updating multi-turn or multi-step work so the user can track progress and approve or revise the plan across turns and provider switches.",
+      inputSchema: object({
+        goal: text("Concise 1-line summary of the session goal"),
+        planDocument: text("Optional detailed Markdown plan document for review"),
+        steps: {
+          type: "array",
+          description: "Ordered checklist steps that persist across turns",
+          items: {
+            type: "object",
+            properties: {
+              content: { type: "string", description: "Short description of the step" },
+              status: {
+                type: "string",
+                enum: ["pending", "in_progress", "completed", "failed", "skipped"],
+                description: "Current step status",
+              },
+            },
+            required: ["content"],
+          },
+        },
+      }),
+      check: (args) => {
+        const parsed = UpdateSessionGoalRequestSchema.safeParse(args);
+        if (!parsed.success) {
+          throw new AgentToolError(parsed.error.issues[0]?.message ?? "Invalid session goal");
+        }
+        if (
+          parsed.data.goal === undefined &&
+          parsed.data.planDocument === undefined &&
+          parsed.data.steps === undefined
+        ) {
+          throw new AgentToolError("Provide at least one of 'goal', 'planDocument', or 'steps'");
+        }
+      },
+      preview: (args) => ({
+        summary: args["goal"]
+          ? `Update session goal: ${oneLine(String(args["goal"]))}`
+          : "Update session plan",
+      }),
+      handler: async (args, context) => {
+        const parsed = UpdateSessionGoalRequestSchema.parse(args);
+        const updated = await chat.updateSessionGoal(context.callerSessionId, parsed, "agent");
+        return { updated: true, sessionGoal: updated.sessionGoal ?? null };
+      },
+    },
+    {
+      name: "clear_session_goal",
+      description:
+        "Clear this chat's persistent goal and plan once the task is complete or no longer relevant.",
+      inputSchema: object({}),
+      preview: () => ({ summary: "Clear session goal and plan" }),
+      handler: async (_args, context) => {
+        await chat.updateSessionGoal(context.callerSessionId, { clear: true }, "agent");
+        return { cleared: true };
+      },
     },
     {
       name: "rename_workspace",

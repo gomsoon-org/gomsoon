@@ -138,18 +138,40 @@ describe("moving a chat to another provider", () => {
   it("hands over the conversation with what tools returned, once, without the secrets", async () => {
     const { runtime, turn, prompts } = await setup();
     const { sessionId } = await runtime.createSession({ workspaceId: "ws-1", provider: "claude", model: "opus", reasoningEffort: "high" });
+    await runtime.updateSessionGoal(
+      sessionId,
+      {
+        goal: "Ship webhook retry guard",
+        steps: [
+          { content: "Inspect schema", status: "completed" },
+          { content: "Add retry guard", status: "in_progress" },
+        ],
+      },
+      "agent",
+    );
     await turn(sessionId, { prompt: "read my notes" });
 
     const seen = { provider: "claude", mode: "review" } as const;
     const moved = await turn(sessionId, { prompt: "and now?", provider: "codex", mode: "edits", seen });
     expect(moved).toMatchObject({ status: "idle", provider: "codex", mode: "edits", nativeId: "codex-1" });
+    expect(moved.sessionGoal?.goal).toBe("Ship webhook retry guard");
+    expect(moved.sessionGoal?.steps).toHaveLength(2);
     // The other provider's model and effort do not come along.
     expect(moved).toMatchObject({ model: "gpt-x", reasoningEffort: "low" });
     expect(moved.pendingProviderHandoff).toBeUndefined();
     expect(moved.messages.map((m) => m.provider)).toEqual([undefined, "claude", undefined, "codex"]);
 
     const handoff = (await prompts()).at(-1)!.prompt!;
-    for (const part of ["read my notes", "claude answer", "cat notes.txt", "PINEAPPLE", "and now?"]) {
+    for (const part of [
+      "[Session goal & plan]",
+      "Goal: Ship webhook retry guard",
+      "Plan checklist (1/2 completed):",
+      "read my notes",
+      "claude answer",
+      "cat notes.txt",
+      "PINEAPPLE",
+      "and now?",
+    ]) {
       expect(handoff).toContain(part);
     }
     expect(handoff).not.toContain(SECRET);

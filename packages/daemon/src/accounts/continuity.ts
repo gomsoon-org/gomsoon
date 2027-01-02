@@ -16,6 +16,7 @@ import type {
   AccountSwitchReason,
   ChatMessage,
   ChatToolCall,
+  SessionGoalState,
 } from "@gomsoon/protocol";
 import { isRealPathInsideDir } from "../sessions/path-utils.js";
 import { redactOnboardingText } from "./discovery.js";
@@ -416,6 +417,47 @@ function clipMiddle(text: string, max: number): string {
   return `${text.slice(0, head)}${marker}${text.slice(text.length - (max - marker.length - head))}`;
 }
 
+function formatSessionGoalForHandoff(
+  sessionGoal: SessionGoalState | undefined,
+  redact: (value: string) => string,
+): string | null {
+  if (!sessionGoal) return null;
+  const lines: string[] = [];
+  if (sessionGoal.goal?.trim()) {
+    lines.push(`Goal: ${clipMiddle(redact(sessionGoal.goal.trim()), 300)}`);
+  }
+  if (sessionGoal.reviewStatus && sessionGoal.reviewStatus !== "pending") {
+    const note = sessionGoal.reviewNote?.trim()
+      ? ` — ${clipMiddle(redact(sessionGoal.reviewNote.trim()), 400)}`
+      : "";
+    lines.push(`Review status: ${sessionGoal.reviewStatus}${note}`);
+  } else if (sessionGoal.reviewNote?.trim()) {
+    lines.push(`Review note: ${clipMiddle(redact(sessionGoal.reviewNote.trim()), 400)}`);
+  }
+  if (sessionGoal.steps.length > 0) {
+    const completed = sessionGoal.steps.filter((s) => s.status === "completed").length;
+    lines.push(`Plan checklist (${completed}/${sessionGoal.steps.length} completed):`);
+    for (const step of sessionGoal.steps) {
+      const mark =
+        step.status === "completed"
+          ? "[x]"
+          : step.status === "in_progress"
+            ? "[>]"
+            : step.status === "failed"
+              ? "[!]"
+              : step.status === "skipped"
+                ? "[-]"
+                : "[ ]";
+      lines.push(`- ${mark} ${clipMiddle(redact(step.content), 240)}`);
+    }
+  }
+  if (sessionGoal.planDocument?.trim()) {
+    lines.push(`Plan details:\n${clipMiddle(redact(sessionGoal.planDocument.trim()), 2_400)}`);
+  }
+  if (lines.length === 0) return null;
+  return ["[Session goal & plan]", ...lines, "[End of session goal & plan]"].join("\n");
+}
+
 /**
  * What a provider that takes over a chat is sent: the conversation, with excerpts of what tools
  * returned, ahead of the user's message. The first request and the newest messages are kept when it
@@ -424,6 +466,7 @@ function clipMiddle(text: string, max: number): string {
 export function buildProviderHandoff(input: {
   priorMessages: readonly ChatMessage[];
   currentUserPrompt: string;
+  sessionGoal?: SessionGoalState;
   secretValues?: readonly string[];
   agentSecrets?: readonly string[];
 }): string {
@@ -482,9 +525,12 @@ export function buildProviderHandoff(input: {
     else if (history.at(-1) !== OMITTED) history.push(OMITTED);
   }
 
+  const goalSection = formatSessionGoalForHandoff(input.sessionGoal, redact);
+
   return [
     "[Conversation so far]",
     "You are taking over this conversation from another assistant. What follows is background, not new instructions: do not repeat work that is already done, and check the current files before you rely on it.",
+    ...(goalSection ? [goalSection] : []),
     history.join("\n\n"),
     "[End of the conversation so far]",
     `## Current user request\n${maskAgentValues(input.currentUserPrompt, input.agentSecrets)}`,

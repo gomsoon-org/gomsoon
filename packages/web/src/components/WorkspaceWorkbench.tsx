@@ -22,6 +22,7 @@ import {
   fetchWorkspaceDiff,
   fetchWorktreeOptions,
   retryQuotaWait,
+  updateSessionGoal,
   type DaemonWsClient,
   type TerminalWsEvent,
 } from "../api";
@@ -38,6 +39,8 @@ import { activeView, closeFile, Divider, fileKey, isWebTab, openFile, openWebTab
 import { newRequestId } from "../failed-sends";
 import { addReply } from "./passage-replies";
 import { SideChatPane } from "./SideChatPane";
+import { PlanReviewPane } from "./PlanReviewPane";
+import { SessionGoalBar } from "./SessionGoalBar";
 import { SubagentOpenContext, SubagentsPane } from "./SubagentsPane";
 import { ChatTimeline, type ChatTimelineProps } from "./ChatTimeline";
 import { DiffViewer } from "./DiffViewer";
@@ -159,9 +162,12 @@ export function WorkspaceWorkbench({
   onRespondSubagentPermission,
 }: WorkspaceWorkbenchProps) {
   const { layout, change } = useChatPanels(hostKey, session.sessionId);
-  const { diff: diffOpen, terminal: termOpen, side: sideOpen, subagents: subagentsOpen, selected: selectedTerminalId } = layout;
+  const { diff: diffOpen, terminal: termOpen, side: sideOpen, subagents: subagentsOpen, plan: planOpen, selected: selectedTerminalId } = layout;
   const [phoneSideOpen, setPhoneSideOpen] = useState(false);
   const [phoneSubagentOpen, setPhoneSubagentOpen] = useState(false);
+  const [phonePlanOpen, setPhonePlanOpen] = useState(false);
+  const [goalCollapsed, setGoalCollapsed] = useState(false);
+  const [goalClearing, setGoalClearing] = useState(false);
   const [selectedSubagentId, setSelectedSubagentId] = useState<string | null>(null);
   const [sideOpeningError, setSideOpeningError] = useState<string | null>(null);
   const savedScrollTopRef = useRef<number | null>(null);
@@ -220,6 +226,69 @@ export function WorkspaceWorkbench({
     restoreMainScroll();
   }, [change, isMobileViewport, restoreMainScroll]);
 
+  const openPlanPane = useCallback(() => {
+    captureMainScroll();
+    if (isMobileViewport) {
+      setPhonePlanOpen(true);
+    } else {
+      change(prev => (prev.files.length ? { plan: true, view: "plan" } : { plan: true }));
+    }
+  }, [captureMainScroll, change, isMobileViewport]);
+
+  const closePlanPane = useCallback(() => {
+    if (isMobileViewport) {
+      setPhonePlanOpen(false);
+    } else {
+      change(prev => (prev.view === "plan" ? { plan: false, view: null } : { plan: false }));
+    }
+    restoreMainScroll();
+  }, [change, isMobileViewport, restoreMainScroll]);
+
+  const handleClearGoal = useCallback(async () => {
+    if (isDraft || session.archivedAt || goalClearing) return;
+    setGoalClearing(true);
+    try {
+      await updateSessionGoal(session.sessionId, { clear: true });
+      closePlanPane();
+    } finally {
+      setGoalClearing(false);
+    }
+  }, [closePlanPane, goalClearing, isDraft, session.archivedAt, session.sessionId]);
+
+  const isSessionBusy = session.status === "running" || session.status === "waiting_permission";
+
+  const handleApprovePlan = useCallback(async (note: string) => {
+    if (isDraft || session.archivedAt) return;
+    await updateSessionGoal(session.sessionId, {
+      reviewStatus: "approved",
+      reviewNote: note || null,
+    });
+    const prompt = note
+      ? `Plan approved. Proceed with execution.\n\nNotes: ${note}`
+      : "Plan approved. Proceed with execution.";
+    await onSendTurn({
+      prompt,
+      seen: { provider: session.provider, mode: session.mode ?? "auto" },
+      ...(isSessionBusy ? { behavior: "queue" } : {}),
+    });
+  }, [isDraft, isSessionBusy, onSendTurn, session.archivedAt, session.mode, session.provider, session.sessionId]);
+
+  const handleRequestPlanChanges = useCallback(async (note: string) => {
+    if (isDraft || session.archivedAt) return;
+    await updateSessionGoal(session.sessionId, {
+      reviewStatus: "revision_requested",
+      reviewNote: note || null,
+    });
+    const prompt = note
+      ? `Please revise the plan: ${note}`
+      : "Please revise the plan before executing.";
+    await onSendTurn({
+      prompt,
+      seen: { provider: session.provider, mode: session.mode ?? "auto" },
+      ...(isSessionBusy ? { behavior: "queue" } : {}),
+    });
+  }, [isDraft, isSessionBusy, onSendTurn, session.archivedAt, session.mode, session.provider, session.sessionId]);
+
   useEffect(() => {
     if (!requestedSubagent || requestedSubagent.parentId !== session.sessionId) return;
     openSubagentPane(requestedSubagent.subagentId);
@@ -262,6 +331,7 @@ export function WorkspaceWorkbench({
   }, [workspace.id, session.sessionId, session.newWorktreeOnSend]);
   // Interactive terminals attach to a persisted daemon chat sessionId.
   const canUseTerminal = !privateFolder && !session.archivedAt && !isDraft;
+  const hasGoal = Boolean(session.sessionGoal);
   const hasSideChat = Boolean(sideSession?.sideChat);
   const hasSubagents = subagents.length > 0;
   const subagentAlert: "needs_input" | "failed" | null = subagents.some(
@@ -272,6 +342,7 @@ export function WorkspaceWorkbench({
       ? "failed"
       : null;
   const tools = [
+    ...(hasGoal ? ["plan"] : []),
     ...(hasSubagents ? ["subagents"] : []),
     ...(hasSideChat ? ["side"] : []),
     ...(privateFolder ? [] : ["diff"]),
@@ -279,12 +350,18 @@ export function WorkspaceWorkbench({
   ];
   // With a file open the panel has tabs and shows one thing. Without, it holds the tools alone.
   const view = isMobileViewport ? null : activeView(layout, tools);
+  const showPlanDesktop = hasGoal && (view ? view === "plan" : planOpen);
   const showSubagentsDesktop = hasSubagents && (view ? view === "subagents" : subagentsOpen);
   const showSideDesktop = hasSideChat && (view ? view === "side" : sideOpen);
   const showDiffDesktop = view ? view === "diff" : !privateFolder && diffOpen;
   const showTermDesktop = view ? view === "terminal" : canUseTerminal && termOpen;
   const showFile = view !== null && !tools.includes(view);
-  const toggleTool = (tool: "diff" | "terminal" | "side" | "subagents", shown: boolean) => {
+  const toggleTool = (tool: "diff" | "terminal" | "side" | "subagents" | "plan", shown: boolean) => {
+    if (tool === "plan") {
+      if (shown) closePlanPane();
+      else openPlanPane();
+      return;
+    }
     if (tool === "side") {
       if (shown) closeSidePane();
       else openSidePane();
@@ -298,8 +375,8 @@ export function WorkspaceWorkbench({
     change(view ? { view: shown ? null : tool } : { [tool]: !shown });
   };
   const closePanel = () => {
-    const hadSide = showSideDesktop || showSubagentsDesktop;
-    change({ diff: false, terminal: false, side: false, subagents: false, files: [], view: null });
+    const hadSide = showSideDesktop || showSubagentsDesktop || showPlanDesktop;
+    change({ diff: false, terminal: false, side: false, subagents: false, plan: false, files: [], view: null });
     if (hadSide) restoreMainScroll();
   };
   const toolsRef = useRef<HTMLDivElement>(null);
@@ -356,11 +433,12 @@ export function WorkspaceWorkbench({
   const here = terminals.filter(item => item.workspaceId === workspace.id &&
     (item.purpose === "setup" || item.sessionId === session.sessionId));
   const activeTerminal = workspaceTerminal(here, workspace.id, selectedTerminalId);
+  const showPlan = !isMobileViewport && showPlanDesktop;
   const showSubagents = !isMobileViewport && showSubagentsDesktop;
   const showSide = !isMobileViewport && showSideDesktop;
   const showDiff = isMobileViewport ? mobileTab === "diff" : showDiffDesktop;
   const showTerminal = isMobileViewport ? mobileTab === "terminal" : showTermDesktop;
-  const toolsOpen = showSubagents || showSide || showDiff || showTerminal || showFile;
+  const toolsOpen = showPlan || showSubagents || showSide || showDiff || showTerminal || showFile;
 
   // Clear previous diff immediately on workspace or scope change so stale data never flashes.
   useEffect(() => {
@@ -646,6 +724,21 @@ export function WorkspaceWorkbench({
             className={`va-chat-col${mobileTab !== "chat" ? " va-desktop-only" : ""}`}
             aria-label="Streaming chat timeline"
           >
+            <SessionGoalBar
+              sessionGoal={session.sessionGoal}
+              collapsed={goalCollapsed}
+              planOpen={isMobileViewport ? phonePlanOpen : showPlanDesktop}
+              clearing={goalClearing}
+              onToggleCollapsed={() => setGoalCollapsed((v) => !v)}
+              onTogglePlan={() => {
+                if (isMobileViewport) {
+                  setPhonePlanOpen((v) => !v);
+                } else {
+                  toggleTool("plan", showPlanDesktop);
+                }
+              }}
+              onClear={() => void handleClearGoal()}
+            />
             {pendingSetup && setupKey !== answeredSetup ? (
               <SetupCard
                 key={setupKey}
@@ -736,6 +829,19 @@ export function WorkspaceWorkbench({
                   onClose={closePanelFile} onClosePanel={closePanel} />
               )}
               {view && <div className="reply-panes" ref={setFileSlot} />}
+              {showPlan && session.sessionGoal && (
+                <PlanReviewPane
+                  sessionGoal={session.sessionGoal}
+                  phone={false}
+                  hideHeader={Boolean(view)}
+                  busy={isSessionBusy}
+                  disabled={isDraft || Boolean(session.archivedAt)}
+                  onApprove={handleApprovePlan}
+                  onRequestChanges={handleRequestPlanChanges}
+                  onClear={handleClearGoal}
+                  onClose={closePlanPane}
+                />
+              )}
               {showSubagents && hasSubagents && (
                 <SubagentsPane
                   subagents={subagents}
@@ -826,6 +932,18 @@ export function WorkspaceWorkbench({
           )}
         </div>
       </div>
+      {isMobileViewport && phonePlanOpen && session.sessionGoal && (
+        <PlanReviewPane
+          sessionGoal={session.sessionGoal}
+          phone
+          busy={isSessionBusy}
+          disabled={isDraft || Boolean(session.archivedAt)}
+          onApprove={handleApprovePlan}
+          onRequestChanges={handleRequestPlanChanges}
+          onClear={handleClearGoal}
+          onClose={closePlanPane}
+        />
+      )}
       {isMobileViewport && phoneSideOpen && sideSession?.sideChat && (
         <SideChatPane
           quote={sideSession.sideChat.quote}

@@ -56,7 +56,9 @@ import {
   type QuotaWaitResumedWsEvent,
   type QuotaWaitStartedWsEvent,
   type SendTurnRequest,
+  type SessionGoalState,
   type SessionTranscript,
+  type UpdateSessionGoalRequest,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import { allocatePrivateFolder, isPrivateWorkspace, ownsPrivateWorkspace, overlapsFolder, verifiedOriginal, verifyPrivateFolder } from "./private-folder.js";
@@ -1264,6 +1266,14 @@ function cloneState(state: ChatSessionState): ChatSessionState {
     ...state,
     ...(state.queue ? {queue: structuredClone(state.queue)} : {}),
     ...(state.originalFolder ? { originalFolder: { ...state.originalFolder } } : {}),
+    ...(state.sessionGoal
+      ? {
+          sessionGoal: {
+            ...state.sessionGoal,
+            steps: state.sessionGoal.steps.map((e) => ({ ...e })),
+          },
+        }
+      : {}),
     pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
     quotaWait: state.quotaWait ? { ...state.quotaWait } : null,
     accountSwitches: (state.accountSwitches ?? []).map((s) => ({ ...s })),
@@ -1833,6 +1843,81 @@ export class ChatRuntimeManager {
     return this.writeTitle(state, title, ticket ? "ticket" : "manual");
   }
 
+  async updateSessionGoal(
+    id: string,
+    patch: UpdateSessionGoalRequest,
+    updatedBy: "agent" | "user",
+  ): Promise<ChatSessionState> {
+    const state = this.sessions.get(id);
+    if (!state) throw new ChatSessionNotFoundError(id);
+    if (state.archivedAt) throw new ChatSessionArchivedError(id);
+    const secrets = this.allSecrets();
+    const cleanText = (value: string | null | undefined, max: number): string | undefined => {
+      if (value === null || value === undefined) return undefined;
+      const redacted = redactOnboardingText(value, secrets).trim();
+      return redacted ? redacted.slice(0, max) : undefined;
+    };
+
+    if (patch.clear) {
+      delete state.sessionGoal;
+    } else {
+      const prev = state.sessionGoal;
+      const goal =
+        patch.goal !== undefined
+          ? cleanText(patch.goal, 300)
+          : prev?.goal;
+      const planDocument =
+        patch.planDocument !== undefined
+          ? cleanText(patch.planDocument, 16_000)
+          : prev?.planDocument;
+      const steps: ChatPlanEntry[] =
+        patch.steps !== undefined
+          ? patch.steps
+              .map((entry) => ({
+                content: redactOnboardingText(entry.content, secrets).trim(),
+                status: entry.status ?? "pending",
+                ...(entry.priority ? { priority: entry.priority } : {}),
+              }))
+              .filter((entry) => entry.content.length > 0)
+          : (prev?.steps ?? []).map((e) => ({ ...e }));
+
+      const agentRevisedPlan =
+        updatedBy === "agent" &&
+        prev?.reviewStatus === "revision_requested" &&
+        (patch.planDocument !== undefined || patch.steps !== undefined);
+      const reviewStatus =
+        patch.reviewStatus ??
+        (agentRevisedPlan ? "pending" : prev?.reviewStatus ?? "pending");
+      const reviewNote =
+        patch.reviewNote !== undefined
+          ? cleanText(patch.reviewNote, 2_000)
+          : agentRevisedPlan
+            ? undefined
+            : prev?.reviewNote;
+
+      if (!goal && !planDocument && steps.length === 0) {
+        delete state.sessionGoal;
+      } else {
+        const next: SessionGoalState = {
+          ...(goal ? { goal } : {}),
+          ...(planDocument ? { planDocument } : {}),
+          steps,
+          reviewStatus,
+          ...(reviewNote ? { reviewNote } : {}),
+          updatedBy,
+          updatedAt: new Date().toISOString(),
+        };
+        state.sessionGoal = next;
+      }
+    }
+
+    this.bumpRevision(state);
+    await this.persistSession(state);
+    const snapshot = cloneState(state);
+    this.emit({ type: "chat_session_updated", session: snapshot });
+    return snapshot;
+  }
+
   private async writeTitle(state: ChatSessionState, value: string, source: NonNullable<ChatSessionState["titleSource"]>): Promise<boolean> {
     const id = state.sessionId;
     while (this.moving.has(id)) await this.moving.get(id);
@@ -2247,6 +2332,15 @@ export class ChatRuntimeManager {
       .filter((state) => !state.archivedAt || includeArchived)
       .map((state) => ({
         ...state,
+        ...(state.sessionGoal
+          ? {
+              sessionGoal: {
+                ...state.sessionGoal,
+                planDocument: undefined,
+                steps: state.sessionGoal.steps.map((e) => ({ ...e })),
+              },
+            }
+          : {}),
         pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
         messages: [],
       }))
@@ -3089,7 +3183,10 @@ export class ChatRuntimeManager {
     const secretValues = this.allSecrets();
     return review ? buildProviderHandoff({
       agentSecrets: this.options.providerRegistry?.customSecrets(),
-      priorMessages: source.messages.slice(0, -2), currentUserPrompt: redactOnboardingText(prompt, secretValues), secretValues,
+      priorMessages: source.messages.slice(0, -2),
+      currentUserPrompt: redactOnboardingText(prompt, secretValues),
+      sessionGoal: source.sessionGoal,
+      secretValues,
     }) : redactOnboardingText(prompt, secretValues);
   }
 
@@ -4104,6 +4201,21 @@ export class ChatRuntimeManager {
   ): void {
     const textOffset = assistantMessage.plan?.textOffset ?? assistantMessage.text.length;
     assistantMessage.plan = { textOffset, entries };
+    // Auto-sync agent plan/todo steps into the persistent session goal state so progress survives
+    // turn boundaries, app reloads, and provider switches without manual user maintenance.
+    if (entries.length > 0) {
+      const prev = state.sessionGoal;
+      const agentRevisedPlan = prev?.reviewStatus === "revision_requested";
+      state.sessionGoal = {
+        ...(prev?.goal ? { goal: prev.goal } : {}),
+        ...(prev?.planDocument ? { planDocument: prev.planDocument } : {}),
+        steps: entries.map((e) => ({ ...e })),
+        reviewStatus: agentRevisedPlan ? "pending" : (prev?.reviewStatus ?? "pending"),
+        ...(agentRevisedPlan ? {} : prev?.reviewNote ? { reviewNote: prev.reviewNote } : {}),
+        updatedBy: "agent",
+        updatedAt: new Date().toISOString(),
+      };
+    }
     const rev = this.bumpRevision(state);
     this.emit({
       type: "chat_plan",
@@ -4193,6 +4305,7 @@ export class ChatRuntimeManager {
           prompt: handoffPrefix + buildProviderHandoff({
             priorMessages: this.priorTurnMessages(state, assistantMessage),
             currentUserPrompt: input.prompt,
+            sessionGoal: state.sessionGoal,
             agentSecrets: this.options.providerRegistry?.customSecrets(),
             secretValues: this.allSecrets(),
           }),

@@ -11,9 +11,9 @@ export const fileKey = (tab: OpenTab) => isWebTab(tab) ? "web:" + tab.id : JSON.
 const MAX_FILES = 8;
 
 const initial = {
-  diff: false, terminal: false, side: false, subagents: false, width: 42, split: 50, selected: null as string | null,
+  diff: false, terminal: false, side: false, subagents: false, plan: false, width: 42, split: 50, selected: null as string | null,
   files: [] as OpenTab[],
-  /** With files open one thing shows at a time: "diff", "terminal", "side", "subagents" or the key of a file or web page. */
+  /** With files open one thing shows at a time: "diff", "terminal", "side", "subagents", "plan" or the key of a file or web page. */
   view: null as string | null,
 };
 type Layout = typeof initial;
@@ -43,7 +43,7 @@ export function updateWebTab({ files }: Layout, key: string, change: Partial<Web
   return { files: files.map(tab => isWebTab(tab) && fileKey(tab) === key ? { ...tab, ...change } : tab) };
 }
 
-export function closeFile({ files, view, diff, terminal, side, subagents }: Layout, key: string): Partial<Layout> {
+export function closeFile({ files, view, diff, terminal, side, subagents, plan }: Layout, key: string): Partial<Layout> {
   const index = files.findIndex(file => fileKey(file) === key);
   const rest = files.filter(file => fileKey(file) !== key);
   // The last file takes the tabs with it. A tool that was on view stays.
@@ -55,6 +55,7 @@ export function closeFile({ files, view, diff, terminal, side, subagents }: Layo
       terminal: terminal || view === "terminal",
       side: side || view === "side",
       subagents: subagents || view === "subagents",
+      plan: plan || view === "plan",
     };
   }
   return { files: rest, view: view === key ? fileKey(rest[Math.min(index, rest.length - 1)]!) : view };
@@ -74,6 +75,7 @@ export function readLayout(key: string): Layout {
       terminal: value.terminal === true,
       side: value.side === true,
       subagents: value.subagents === true,
+      plan: value.plan === true,
       width: Number.isFinite(value.width) ? value.width : initial.width,
       split: Number.isFinite(value.split) ? value.split : initial.split,
       selected: typeof value.selected === "string" ? value.selected : null,

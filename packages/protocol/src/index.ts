@@ -905,6 +905,41 @@ export const ChatPlanSchema = z.object({
 });
 export type ChatPlan = z.infer<typeof ChatPlanSchema>;
 
+export const SessionPlanReviewStatusSchema = z.enum([
+  "pending",
+  "approved",
+  "revision_requested",
+]);
+export type SessionPlanReviewStatus = z.infer<typeof SessionPlanReviewStatusSchema>;
+
+export const SessionGoalStateSchema = z.object({
+  /** Short summary shown in the compact collapsible goal bar. */
+  goal: z.string().min(1).max(300).optional(),
+  /** Optional structured plan document shown in the Plan Review drawer. */
+  planDocument: z.string().max(16_000).optional(),
+  /** Persistent checklist steps that survive turn boundaries, reloads, and provider switches. */
+  steps: z.array(ChatPlanEntrySchema).default([]),
+  /** Review status of the current plan. */
+  reviewStatus: SessionPlanReviewStatusSchema.default("pending"),
+  /** Optional note recorded with the latest revision request or approval. */
+  reviewNote: z.string().max(2_000).optional(),
+  /** Whether the agent or user last updated the session goal/plan. */
+  updatedBy: z.enum(["agent", "user"]).default("agent"),
+  updatedAt: z.string().datetime(),
+});
+export type SessionGoalState = z.infer<typeof SessionGoalStateSchema>;
+
+export const UpdateSessionGoalRequestSchema = z.object({
+  /** When true, clears the entire session goal and plan. */
+  clear: z.boolean().optional(),
+  goal: z.string().max(300).nullable().optional(),
+  planDocument: z.string().max(16_000).nullable().optional(),
+  steps: z.array(ChatPlanEntrySchema).optional(),
+  reviewStatus: SessionPlanReviewStatusSchema.optional(),
+  reviewNote: z.string().max(2_000).nullable().optional(),
+});
+export type UpdateSessionGoalRequest = z.infer<typeof UpdateSessionGoalRequestSchema>;
+
 export const RewindChatRequestSchema = z.union([
   z.object({ messageId: z.string().min(1), revision: z.number().int().nonnegative() }).strict(),
   z.object({ undoToken: z.string().uuid(), revision: z.number().int().nonnegative() }).strict(),
@@ -1160,6 +1195,8 @@ export const ChatSessionStateSchema = z.object({
   nativeAccountId: AccountIdSchema.nullable().optional(),
   title: z.string().min(1),
   titleSource: z.enum(["prompt", "generated", "manual", "ticket", "provider"]).optional(),
+  /** Optional persistent session-level goal summary and cross-turn plan document. */
+  sessionGoal: SessionGoalStateSchema.optional(),
   cwd: z.string(),
   model: z.string().min(1).optional(),
   mode: PermissionModeSchema.default("auto"),

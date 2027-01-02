@@ -71,6 +71,7 @@ import {
   ForkRequestSchema, ForkMessageSchema,
   OpenSideChatRequestSchema,
   RewindChatRequestSchema,
+  UpdateSessionGoalRequestSchema,
   CancelTurnRequestSchema,
   CreateChatSessionRequestSchema,
   CreateTerminalRequestSchema,
@@ -1391,6 +1392,41 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       } catch (err) {
         if (err instanceof ChatSessionNotFoundError) {
           return { status: 404, body: { error: "chat_session_not_found" } };
+        }
+        throw err;
+      }
+    }
+
+    const goalMatch = /^\/api\/chat\/sessions\/([^/]+)\/goal$/.exec(pathname);
+    if (method === "PUT" && goalMatch) {
+      const sessionId = safeDecodePathParam(goalMatch[1]!);
+      const parsed = UpdateSessionGoalRequestSchema.safeParse(await readBody());
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_session_goal",
+            message: parsed.error.issues[0]?.message ?? "Invalid session goal",
+          },
+        };
+      }
+      const existing = await chatRuntime.getSession(sessionId);
+      if (!existing) {
+        return { status: 404, body: { error: "chat_session_not_found" } };
+      }
+      refuseSharedChat(sessionId);
+      if (chatRuntime.isArchived(sessionId)) {
+        return { status: 409, body: { error: "chat_session_archived", message: "Chat session is archived" } };
+      }
+      try {
+        const updated = await chatRuntime.updateSessionGoal(sessionId, parsed.data, "user");
+        return { status: 200, body: { session: viewSession(updated) } };
+      } catch (err) {
+        if (err instanceof ChatSessionNotFoundError) {
+          return { status: 404, body: { error: "chat_session_not_found" } };
+        }
+        if (err instanceof ChatSessionArchivedError) {
+          return { status: 409, body: { error: "chat_session_archived", message: "Chat session is archived" } };
         }
         throw err;
       }

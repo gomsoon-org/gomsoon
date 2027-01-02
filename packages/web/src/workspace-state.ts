@@ -416,9 +416,32 @@ export function applyChatWsEvent(
     const messages = sess.messages.map((m) =>
       m.id === event.messageId ? { ...m, plan: event.plan } : m,
     );
+    const nextGoal = event.plan.entries.length
+      ? {
+          ...(sess.sessionGoal?.goal ? { goal: sess.sessionGoal.goal } : {}),
+          ...(sess.sessionGoal?.planDocument ? { planDocument: sess.sessionGoal.planDocument } : {}),
+          steps: event.plan.entries.map((entry) => ({ ...entry })),
+          reviewStatus:
+            sess.sessionGoal?.reviewStatus === "revision_requested"
+              ? ("pending" as const)
+              : (sess.sessionGoal?.reviewStatus ?? ("pending" as const)),
+          ...(sess.sessionGoal?.reviewStatus === "revision_requested"
+            ? {}
+            : sess.sessionGoal?.reviewNote
+              ? { reviewNote: sess.sessionGoal.reviewNote }
+              : {}),
+          updatedBy: "agent" as const,
+          updatedAt: new Date().toISOString(),
+        }
+      : sess.sessionGoal;
     return {
       ...prev,
-      [sess.sessionId]: { ...sess, revision: nextRevision, messages },
+      [sess.sessionId]: {
+        ...sess,
+        revision: nextRevision,
+        messages,
+        ...(nextGoal ? { sessionGoal: nextGoal } : {}),
+      },
     };
   }
 

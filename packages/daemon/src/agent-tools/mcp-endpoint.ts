@@ -13,6 +13,7 @@ const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05
 const INSTRUCTIONS = [
   "Tools from Gomsoon, the app running this chat, for working with other agents.",
   "After reading an assigned issue, call set_session_title with ticket=true and the issue ID followed by its exact title.",
+  "For multi-turn or multi-step work, call set_session_goal automatically to keep the session goal and plan up to date, and call clear_session_goal once the task is finished or no longer relevant.",
   "After create_agent or send_agent_message, end your turn: you get a new message when that agent",
   "finishes, fails, or needs permission. Do not poll while you wait.",
 ].join(" ");
