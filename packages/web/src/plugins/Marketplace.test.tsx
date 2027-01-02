@@ -24,6 +24,7 @@ const entries = Array.from({ length: 12 }, (_, i) => ({
   publishedAt: new Date(2026, 0, i + 1).toISOString(),
   updatedAt: new Date(2026, 1, 12 - i).toISOString(),
   overview: "Review a status report.",
+  permissions: i === 0 ? ["Plugin storage", "Run local commands"] : undefined,
   counts: { week: 12 - i, month: i * 10, all: i === 5 ? 500 : 100, previousWeek: 0 },
 }));
 const target = window as Window & { __gomsoonMarketPlugin?: string };
@@ -123,6 +124,15 @@ it("shows four image picks, expands to eight and ranks by the selected request p
   expect(calls).not.toHaveBeenCalled();
 });
 
+it("shows declared permissions on the plugin detail page", async () => {
+  await open();
+  await change("Search plugins", "tool-0");
+  await click("View Tool 0");
+  expect(container.textContent).toContain("Declared permissions");
+  expect(container.textContent).toContain("Plugin storage");
+  expect(container.textContent).toContain("Run local commands");
+});
+
 it("only confirms an approved entry on the paired Mac, then offers an independent update switch", async () => {
   const host = { deviceId: "studio", hostName: "Studio Mac" } as StoredRemoteHost;
   vi.spyOn(sharedRemoteClient, "getStoredHost").mockReturnValue(host);
@@ -134,6 +144,9 @@ it("only confirms an approved entry on the paired Mac, then offers an independen
   expect(target.__gomsoonMarketPlugin).toBeUndefined();
   const modal = container.querySelector("dialog")!;
   expect(modal.textContent).toContain("Install Tool 0 on Studio Mac?");
+  expect(modal.textContent).toContain("Declared permissions");
+  expect(modal.textContent).toContain("Plugin storage");
+  expect(modal.textContent).toContain("Run local commands");
   expect(modal.textContent).toContain("npm ci");
   expect(modal.textContent).toContain("file name.js");
   expect(modal.textContent).toContain("network");

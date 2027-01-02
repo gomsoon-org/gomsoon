@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "re
 import {
   MAX_SCHEDULE_PROMPT_CHARS,
   type ProviderCatalogSnapshot,
+  type SandboxMode,
   type Schedule,
   type WorkspaceRecord,
 } from "@gomsoon/protocol";
@@ -389,6 +390,45 @@ export function ScheduleFormDialog(props: ScheduleFormDialogProps) {
                 {modeText(form.provider, form.mode).detail}
                 {(form.mode === "ask" || form.mode === "edits") &&
                   ". A run waits until you answer its questions"}
+              </small>
+            </label>
+          </div>
+
+          <label className={`sch-autoreview-box${form.autoReview ? " checked" : ""}`}>
+            <input
+              type="checkbox"
+              checked={form.autoReview}
+              onChange={(e) => change({ autoReview: e.target.checked })}
+            />
+            <span className="sch-autoreview-copy">
+              <strong>Auto-review permission requests</strong>
+              <small>
+                Evaluates request intent only (tool output stripped). Uncertain or failed checks
+                fall back to manual approval.
+              </small>
+            </span>
+          </label>
+
+          <div className="sch-two">
+            <label className="sch-field">
+              <span>OS write sandbox (macOS)</span>
+              <select
+                className="gm-input"
+                value={form.sandboxMode}
+                onChange={(e) => change({ sandboxMode: e.target.value as "" | SandboxMode })}
+              >
+                <option value="">
+                  Inherit workspace (
+                  {workspaces.find((w) => w.cwd === form.cwd)?.sandboxMode === "workspace-write"
+                    ? "Workspace-Write"
+                    : "Off"}
+                  )
+                </option>
+                <option value="off">Off</option>
+                <option value="workspace-write">Workspace-Write</option>
+              </select>
+              <small>
+                Restricts writes to the active worktree and temp dirs. Aborts if sandbox startup fails.
               </small>
             </label>
           </div>

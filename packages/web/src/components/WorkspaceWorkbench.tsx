@@ -5,6 +5,7 @@ import {
   accountOrderScopeId,
   isBuiltinProvider,
   resolveProviderAccountOrder,
+  resolveSandboxMode,
   type ChatSessionState,
   type GitDiffScope,
   type ProviderCatalogSnapshot,
@@ -95,6 +96,8 @@ export interface WorkspaceWorkbenchProps {
   onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision, confirmedForm?: boolean) => Promise<void>;
+  onResumeLoop?: () => Promise<void>;
+  onDismissLoop?: () => Promise<void>;
   accountsStore: AccountsStore;
   isRemoteHost: boolean;
   onOpenAccountSettings: (provider: ProviderId, workspaceKey?: string | null) => void;
@@ -148,6 +151,8 @@ export function WorkspaceWorkbench({
   onChangeSettings,
   onCancelTurn,
   onRespondPermission,
+  onResumeLoop,
+  onDismissLoop,
   accountsStore,
   isRemoteHost,
   onOpenAccountSettings,
@@ -745,12 +750,15 @@ export function WorkspaceWorkbench({
     />
   );
 
+  const sandboxActive = resolveSandboxMode(session.sandboxMode, workspace.sandboxMode) === "workspace-write";
+
   return (
     <div className="ws-root">
       {phone ? <PhoneHeader
         nav={phone}
         title={session.title}
         forked={Boolean(session.forkedFrom)}
+        sandboxActive={sandboxActive}
         place={place}
         hiddenNames={mobileTab === "chat" && !showPluginTab ? hiddenNames : null}
         view={mobileTab}
@@ -817,6 +825,17 @@ export function WorkspaceWorkbench({
             </span>
           )}
           {account}
+          {sandboxActive && (
+            <span
+              className="ws-badge sandbox"
+              title="OS write sandbox active (macOS Seatbelt): writes restricted to active worktree and temp directories"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              </svg>
+              Sandbox: Workspace-Write
+            </span>
+          )}
           {pendingCount > 0 && (
             <span className="ws-badge amber">Needs approval ({pendingCount})</span>
           )}
@@ -997,6 +1016,7 @@ export function WorkspaceWorkbench({
                 <WebPanelContext.Provider value={webPanel}>
                 <SubagentOpenContext.Provider value={hasSubagents ? (id) => openSubagentPane(id) : null}>
                 <ChatTimeline
+                  workspaceSandboxMode={workspace.sandboxMode}
                   usageAccount={(provider) => {
                     const snapshot = accountsStore.getSnapshot();
                     if (isRemoteHost || !snapshot.hydrated || !isBuiltinProvider(provider)) return undefined;
@@ -1033,6 +1053,8 @@ export function WorkspaceWorkbench({
                   onChangeSettings={onChangeSettings}
                   onCancelTurn={onCancelTurn}
                   onRespondPermission={onRespondPermission}
+                  onResumeLoop={onResumeLoop}
+                  onDismissLoop={onDismissLoop}
                   onRetryAccount={(provider, id) =>
                     provider === "antigravity" && !accountsStore.getSnapshot().accounts.providers.antigravity.accounts.some((account) => account.id === id)
                       ? retryQuotaWait(session.sessionId).then(

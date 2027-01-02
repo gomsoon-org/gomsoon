@@ -1,1 +1,38 @@
-[]
+[
+  {
+    "id": "workspace-notes",
+    "repository": "gomsoon-org/plugins",
+    "path": "plugins/workspace-notes",
+    "version": "1.0.0",
+    "prefix": "workspace-notes-v",
+    "commit": "3f06d1751abf74c86f83158a35de45ce2e45e2a7",
+    "ownerId": 372188616,
+    "repositoryId": 1521787875,
+    "issue": 341,
+    "publishedAt": "2027-01-02T13:50:00.000Z"
+  },
+  {
+    "id": "git-status",
+    "repository": "gomsoon-org/plugins",
+    "path": "plugins/git-status",
+    "version": "1.0.0",
+    "prefix": "git-status-v",
+    "commit": "3f06d1751abf74c86f83158a35de45ce2e45e2a7",
+    "ownerId": 372188616,
+    "repositoryId": 1521787875,
+    "issue": 341,
+    "publishedAt": "2027-01-02T13:50:00.000Z"
+  },
+  {
+    "id": "command-snippets",
+    "repository": "gomsoon-org/plugins",
+    "path": "plugins/command-snippets",
+    "version": "1.0.0",
+    "prefix": "command-snippets-v",
+    "commit": "3a1870b5d123d5142a9be9e12c293a8ef1b42432",
+    "ownerId": 372188616,
+    "repositoryId": 1521787875,
+    "issue": 341,
+    "publishedAt": "2027-01-02T13:50:00.000Z"
+  }
+]

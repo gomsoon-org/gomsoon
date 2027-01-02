@@ -81,7 +81,7 @@ function entryFor(row, { manifest, images }, now) {
     ["v", id + "-v"].includes(row.prefix) && marketplace.free === true);
   check(supportedRange(requirements?.gomsoon) && Object.keys(requirements).length === 1);
   const { repository, path, commit, publishedAt } = row;
-  const { category, overview, cover, screenshots = [] } = marketplace;
+  const { category, overview, cover, screenshots = [], permissions } = marketplace;
   const url = file => {
     check(relative(file) && Object.hasOwn(images, file));
     return `https://raw.githubusercontent.com/${repository}/${commit}/${path ? path + "/" : ""}${file}`;
@@ -90,6 +90,7 @@ function entryFor(row, { manifest, images }, now) {
     id, repository, path, commit, name, description, author: repository.split("/")[0], build,
     version: row.version, category, overview, screenshots: screenshots.map(url), publishedAt, updatedAt: now,
     ...(cover === undefined ? {} : { cover: url(cover) }),
+    ...(permissions === undefined ? {} : { permissions }),
   };
   checkEntry(entry);
   return entry;

@@ -80,6 +80,7 @@ function schedule(over: Partial<Schedule> = {}): Schedule {
     model: "haiku",
     reasoningEffort: null,
     mode: "plan",
+    sandboxMode: null,
     cron: "0 9 * * *",
     timeZone: "UTC",
     maxRuns: null,
@@ -316,6 +317,7 @@ describe("the schedule form", () => {
   it("keeps every setting of a schedule it edits", () => {
     const saved = schedule({
       mode: "auto",
+      sandboxMode: "workspace-write",
       reasoningEffort: "low",
       maxRuns: 2,
       endDate: "2026-12-31",
@@ -452,5 +454,14 @@ describe("full access in the schedule form", () => {
     const codex = initialForm(schedule({ provider: "codex", mode: "full" }), workspaces, catalogs);
     expect({ ...codex, ...pickModel(codex, "claude|sonnet", catalogs) }.mode).toBe("review");
     expect({ ...codex, ...pickModel(codex, "codex|gpt", catalogs) }.mode).toBe("full");
+  });
+
+  it("renders opt-in auto-review checkbox and sends autoReview on create and update", () => {
+    const html = form("claude", "ask");
+    expect(html).toContain("Auto-review permission requests");
+    const start = initialForm(schedule({ autoReview: false }), workspaces, catalogs);
+    expect(start.autoReview).toBe(false);
+    expect(toRequest({ ...start, autoReview: true }).autoReview).toBe(true);
+    expect(toUpdate(start, { ...start, autoReview: true })).toEqual({ autoReview: true });
   });
 });

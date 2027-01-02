@@ -50,6 +50,11 @@ function chips(
     model ? `${provider} · ${model}` : provider,
     ...(schedule.reasoningEffort ? [`${schedule.reasoningEffort} effort`] : []),
     mode,
+    ...(schedule.sandboxMode === "workspace-write"
+      ? ["OS sandbox: Workspace-Write"]
+      : schedule.sandboxMode === "off"
+        ? ["OS sandbox: Off"]
+        : []),
     schedule.timeZone,
     ...(limit === null ? [] : [`${schedule.runCount} of ${limit} runs used`]),
     ...(schedule.endDate

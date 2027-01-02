@@ -1,6 +1,7 @@
 /** The schedule tools agents get, next to the built-in ones. */
 import {
   PermissionModeSchema,
+  resolveSandboxMode,
   supportedMode,
   type ChatSessionProvider,
   type PermissionMode,
@@ -169,6 +170,15 @@ export function scheduleTools({
       check: (args, context) => {
         checkCeiling((args["mode"] as PermissionMode | undefined) ?? context.mode, context);
         fields(args);
+        const callerSession = caller(context);
+        const callerWs = workspaces?.getWorkspace?.(callerSession.workspaceId);
+        if (
+          resolveSandboxMode(callerSession.sandboxMode, callerWs?.sandboxMode) === "workspace-write"
+          && args["workspaceId"] !== undefined
+          && String(args["workspaceId"]) !== callerSession.workspaceId
+        ) {
+          throw new AgentToolError("Sandboxed agents can only schedule runs in their own workspace.");
+        }
       },
       preview: (args, context) => {
         const provider = String(args["provider"] ?? caller(context).provider);
@@ -185,16 +195,21 @@ export function scheduleTools({
           cwd: args["workspaceId"] ? folderOf(args["workspaceId"]) : caller(context).cwd,
         };
       },
-      handler: (args, context) =>
-        call(() =>
+      handler: (args, context) => {
+        const callerSession = caller(context);
+        const callerWs = workspaces.getWorkspace(callerSession.workspaceId);
+        const callerSandbox = resolveSandboxMode(callerSession.sandboxMode, callerWs?.sandboxMode);
+        return call(() =>
           service.create({
-            provider: caller(context).provider,
+            provider: callerSession.provider,
             mode: context.mode,
-            cwd: caller(context).cwd,
+            cwd: callerSession.cwd,
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             ...fields(args),
+            ...(callerSandbox === "workspace-write" ? { sandboxMode: "workspace-write" as const } : {}),
           }),
-        ),
+        );
+      },
     },
     {
       name: "update_schedule",
@@ -202,8 +217,19 @@ export function scheduleTools({
         'Change a schedule. Only what you pass changes; send "" or 0 to clear an optional setting.',
       inputSchema: object({ ...ID, ...FIELDS }, ["scheduleId"]),
       check: (args, context) => {
-        checkCeiling((args["mode"] as PermissionMode | undefined) ?? found(args).mode, context);
+        const schedule = found(args);
+        checkCeiling((args["mode"] as PermissionMode | undefined) ?? schedule.mode, context);
         fields(args);
+        const callerSession = caller(context);
+        const callerWs = workspaces?.getWorkspace?.(callerSession.workspaceId);
+        if (resolveSandboxMode(callerSession.sandboxMode, callerWs?.sandboxMode) === "workspace-write") {
+          if (schedule.cwd !== callerSession.cwd) {
+            throw new AgentToolError("Sandboxed agents can only update schedules in their own workspace.");
+          }
+          if (args["workspaceId"] !== undefined && String(args["workspaceId"]) !== callerSession.workspaceId) {
+            throw new AgentToolError("Sandboxed agents can only target their own workspace.");
+          }
+        }
       },
       preview: (args) => {
         const { scheduleId: _, ...changes } = args;
@@ -216,12 +242,21 @@ export function scheduleTools({
           cwd: moved ? folderOf(args["workspaceId"]) : schedule.cwd,
         };
       },
-      handler: (args, context) =>
-        call(() =>
-          service.update(String(args["scheduleId"]), fields(args), (mode) =>
-            checkCeiling(mode, context),
+      handler: (args, context) => {
+        const callerSession = caller(context);
+        const callerWs = workspaces.getWorkspace(callerSession.workspaceId);
+        const callerSandbox = resolveSandboxMode(callerSession.sandboxMode, callerWs?.sandboxMode);
+        const patch = fields(args);
+        return call(() =>
+          service.update(
+            String(args["scheduleId"]),
+            callerSandbox === "workspace-write"
+              ? { ...patch, sandboxMode: "workspace-write" as const }
+              : patch,
+            (mode) => checkCeiling(mode, context),
           ),
-        ),
+        );
+      },
     },
     {
       name: "pause_schedule",
@@ -235,7 +270,18 @@ export function scheduleTools({
       name: "resume_schedule",
       description: "Let a paused schedule run again, from its next time.",
       inputSchema: object(ID, ["scheduleId"]),
-      check: (args, context) => checkCeiling(found(args).mode, context),
+      check: (args, context) => {
+        const schedule = found(args);
+        checkCeiling(schedule.mode, context);
+        const callerSession = caller(context);
+        const callerWs = workspaces?.getWorkspace?.(callerSession.workspaceId);
+        if (resolveSandboxMode(callerSession.sandboxMode, callerWs?.sandboxMode) === "workspace-write") {
+          const targetWs = workspaces?.listWorkspaces?.().find((w) => w.cwd === schedule.cwd);
+          if (resolveSandboxMode(schedule.sandboxMode, targetWs?.sandboxMode) !== "workspace-write") {
+            throw new AgentToolError("Sandboxed agents cannot resume unsandboxed schedules.");
+          }
+        }
+      },
       preview: about("Resume"),
       handler: (args, context) =>
         call(() =>
@@ -247,7 +293,18 @@ export function scheduleTools({
       description:
         "Start a run now, also when the schedule is paused. Returns at once; get_schedule shows the result.",
       inputSchema: object(ID, ["scheduleId"]),
-      check: (args, context) => checkCeiling(found(args).mode, context),
+      check: (args, context) => {
+        const schedule = found(args);
+        checkCeiling(schedule.mode, context);
+        const callerSession = caller(context);
+        const callerWs = workspaces?.getWorkspace?.(callerSession.workspaceId);
+        if (resolveSandboxMode(callerSession.sandboxMode, callerWs?.sandboxMode) === "workspace-write") {
+          const targetWs = workspaces?.listWorkspaces?.().find((w) => w.cwd === schedule.cwd);
+          if (resolveSandboxMode(schedule.sandboxMode, targetWs?.sandboxMode) !== "workspace-write") {
+            throw new AgentToolError("Sandboxed agents cannot run unsandboxed schedules.");
+          }
+        }
+      },
       preview: about("Run"),
       handler: (args, context) =>
         call(() =>

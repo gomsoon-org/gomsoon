@@ -76,6 +76,7 @@ const summary = (overrides: Partial<ScheduleSummary> = {}): ScheduleSummary => (
   maxRuns: 1,
   endDate: null,
   archiveOnFinish: true,
+  autoReview: false,
   status: "active",
   nextRunAt: "2027-01-02T06:30:00.000Z",
   runPending: false,

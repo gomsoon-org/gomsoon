@@ -54,6 +54,8 @@ const REMOTE_MESSAGE_TYPES = new Set([
   "chat_plan",
   "chat_permission_requested",
   "chat_permission_resolved",
+  "chat_loop_paused",
+  "chat_loop_resolved",
   "chat_turn_finished",
   "schedules_updated",
   "plugins_updated",

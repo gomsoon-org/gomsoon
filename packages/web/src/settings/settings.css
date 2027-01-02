@@ -1348,3 +1348,198 @@ dialog.gm-cmdk-dialog[open] {
   color: #fff;
   background: #1b1d21;
 }
+
+/* Safety & Rules */
+.gm-safety-empty {
+  font-size: 12.5px;
+  color: var(--gm-muted);
+  padding: 10px 12px;
+  border: 1px dashed var(--gm-border-strong);
+  border-radius: 9px;
+}
+
+.gm-safety-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gm-safety-rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--gm-border);
+  background: var(--gm-surface-deep);
+}
+
+.gm-safety-rule-row.disabled {
+  opacity: 0.6;
+}
+
+.gm-safety-rule-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gm-safety-rule-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gm-safety-badge {
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.gm-safety-badge.deny {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.14);
+  border-color: rgba(244, 63, 94, 0.4);
+}
+
+.gm-safety-badge.ask {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.gm-safety-badge.allow {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+.gm-safety-rule-pattern {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--gm-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gm-safety-rule-meta {
+  font-size: 11.5px;
+  color: var(--gm-muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.gm-safety-rule-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gm-safety-del-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.gm-safety-add-form {
+  padding: 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--gm-border-strong);
+  background: rgba(255, 255, 255, 0.015);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gm-safety-add-grid {
+  display: grid;
+  grid-template-columns: 92px 112px minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.gm-safety-add-btn {
+  white-space: nowrap;
+}
+
+.gm-safety-review-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.gm-safety-ws-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gm-safety-ws-heading {
+  font-size: 12px;
+  color: var(--gm-muted);
+}
+
+.gm-safety-ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gm-safety-ws-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--gm-border);
+  background: var(--gm-surface-deep);
+}
+
+.gm-safety-ws-path {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  color: var(--gm-ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gm-safety-loop-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.gm-safety-threshold {
+  width: 68px;
+  text-align: center;
+}
+
+@media (max-width: 720px) {
+  .gm-safety-add-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .gm-safety-cmd-input,
+  .gm-safety-path-input,
+  .gm-safety-add-btn {
+    grid-column: 1 / -1;
+  }
+  .gm-safety-review-fields {
+    grid-template-columns: 1fr;
+  }
+  .gm-safety-rule-row {
+    align-items: flex-start;
+  }
+}

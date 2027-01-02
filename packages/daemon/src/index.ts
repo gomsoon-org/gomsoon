@@ -76,6 +76,7 @@ import {
   CreateChatSessionRequestSchema,
   CreateTerminalRequestSchema,
   CreateWorkspaceRequestSchema,
+  UpdateWorkspaceSandboxRequestSchema,
   DaemonClientMessageSchema,
   DaemonConfigPatchSchema,
   DaemonConfigSchema,
@@ -864,6 +865,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       catalogRefreshTimeoutMs: source.catalogRefreshTimeoutMs,
       agentTools: source.agentTools,
       notifications: source.notifications,
+      safety: source.safety,
     });
   };
 
@@ -1294,6 +1296,31 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       }
     }
 
+    const wsSandboxMatch = /^\/api\/workspaces\/([^/]+)\/sandbox$/.exec(pathname);
+    if (method === "PATCH" && wsSandboxMatch) {
+      const workspaceId = safeDecodePathParam(wsSandboxMatch[1]!);
+      const body = await readBody();
+      const parsed = UpdateWorkspaceSandboxRequestSchema.safeParse(body);
+      if (!parsed.success) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_sandbox_request",
+            message: parsed.error.issues[0]?.message ?? "Invalid sandbox mode request",
+          },
+        };
+      }
+      const updated = await sessionImportService.setWorkspaceSandboxMode(
+        workspaceId,
+        parsed.data.sandboxMode,
+      );
+      if (!updated) {
+        return { status: 404, body: { error: "workspace_not_found" } };
+      }
+      const workspace = { ...updated, git: describeGit(updated.cwd) };
+      return { status: 200, body: { workspace } };
+    }
+
     const wsPrMatch = /^\/api\/workspaces\/([^/]+)\/pr$/.exec(pathname);
     if (method === "GET" && wsPrMatch) {
       const workspaceId = safeDecodePathParam(wsPrMatch[1]!);
@@ -1594,6 +1621,30 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     if (method === "POST" && resumeMatch) {
       const accepted = chatRuntime.resumeInterrupted(safeDecodePathParam(resumeMatch[1]!));
       return { status: accepted ? 200 : 409, body: { accepted } };
+    }
+
+    const resumeLoopMatch = /^\/api\/chat\/sessions\/([^/]+)\/resume-loop$/.exec(pathname);
+    if (method === "POST" && resumeLoopMatch) {
+      const sessionId = safeDecodePathParam(resumeLoopMatch[1]!);
+      if (!chatRuntime.peekSession(sessionId)) {
+        return { status: 404, body: { error: "chat_session_not_found" } };
+      }
+      refuseSharedChat(sessionId);
+      const result = await chatRuntime.resumeLoopPause(sessionId);
+      if (!result) return { status: 409, body: { error: "loop_not_paused" } };
+      return { status: 200, body: { session: viewSession(result.session), turnId: result.turnId } };
+    }
+
+    const dismissLoopMatch = /^\/api\/chat\/sessions\/([^/]+)\/dismiss-loop$/.exec(pathname);
+    if (method === "POST" && dismissLoopMatch) {
+      const sessionId = safeDecodePathParam(dismissLoopMatch[1]!);
+      if (!chatRuntime.peekSession(sessionId)) {
+        return { status: 404, body: { error: "chat_session_not_found" } };
+      }
+      refuseSharedChat(sessionId);
+      const session = await chatRuntime.dismissLoopPause(sessionId);
+      if (!session) return { status: 409, body: { error: "loop_not_paused" } };
+      return { status: 200, body: { session: viewSession(session) } };
     }
 
     if (pathname === "/api/chat/follow-up-settings") {
@@ -2696,7 +2747,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     },
   });
 
-  // `server` is declared below; the URL is only asked for while a turn starts.
+  // `server` and `mcpServer` are declared below; the URL is only asked for while a turn starts.
+  let mcpServer: ReturnType<typeof createServer> | undefined;
   const agentTools = new AgentToolsService({
     homeDir,
     getConfig: () => config,
@@ -2706,6 +2758,7 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     sharing,
     serverVersion: "0.1.0",
     getUrl: () => agentToolsUrl(server.address()),
+    getSandboxedUrl: () => agentToolsUrl(mcpServer?.address() ?? null),
   });
 
   // Made after the runtime, which reports to it.
@@ -2770,6 +2823,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     generateNames,
     prepareBranchNaming: (workspaceId) => worktrees!.prepareBranchNaming(workspaceId),
     resolveWorkspace: (workspaceId) => sessionImportService.getWorkspace(workspaceId),
+    getBlockedLocalPorts: () => {
+      const addr = server.address();
+      return addr && typeof addr === "object" ? [addr.port] : [];
+    },
     isRemoving: removing.has,
     sharing,
     hideImport: id => sessionImportService.hideImport(id),
@@ -2959,6 +3016,19 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
       if (patch.agentTools !== undefined) nextDiskConfig["agentTools"] = patch.agentTools;
       if (patch.notifications !== undefined) {
         nextDiskConfig["notifications"] = { ...baseConfig.notifications, ...patch.notifications };
+      }
+      if (patch.safety !== undefined) {
+        nextDiskConfig["safety"] = {
+          permissionRules: patch.safety.permissionRules ?? baseConfig.safety.permissionRules,
+          autoReview: {
+            ...baseConfig.safety.autoReview,
+            ...(patch.safety.autoReview ?? {}),
+          },
+          loopGuard: {
+            ...baseConfig.safety.loopGuard,
+            ...(patch.safety.loopGuard ?? {}),
+          },
+        };
       }
       if (patch.relayUrl === null) {
         delete nextDiskConfig["relayUrl"];
@@ -4331,6 +4401,28 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
     });
   });
 
+  // Dedicated loopback-only MCP server so sandboxed agents can reach authenticated `/mcp`
+  // while Seatbelt blocks outbound connections to the daemon's main HTTP/WS API port.
+  mcpServer = createServer(async (req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (
+      pathname !== "/mcp"
+      || req.headers.origin !== undefined
+      || !isLoopbackAddress(req.socket.remoteAddress)
+    ) {
+      sendJson(req, res, 403, { error: "forbidden" });
+      return;
+    }
+    await agentTools.handleSandboxed(req, res);
+  });
+  await new Promise<void>((resolve, reject) => {
+    mcpServer!.once("error", reject);
+    mcpServer!.listen(0, "127.0.0.1", () => {
+      mcpServer!.off("error", reject);
+      resolve();
+    });
+  });
+
   await syncRelayRuntime();
   await schedules.start().catch((err) => {
     console.error("[gomsoon] the schedules could not be read:", err);
@@ -4476,7 +4568,11 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
           ? new Promise<void>((resolve) => wss?.close(() => resolve()))
           : Promise.resolve();
         const httpClose = new Promise<void>((resolve) => server.close(() => resolve()));
+        const mcpClose = mcpServer
+          ? new Promise<void>((resolve) => mcpServer!.close(() => resolve()))
+          : Promise.resolve();
         server.closeIdleConnections?.();
+        mcpServer?.closeIdleConnections?.();
         ptyManager.disposeAll();
         agentTools.beginClose();
         notifications.close();
@@ -4505,8 +4601,10 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         });
         messageIndex?.close();
         server.closeAllConnections?.();
+        mcpServer?.closeAllConnections?.();
         await Promise.allSettled([
           wsClose,
+          mcpClose,
           Promise.race([
             httpClose,
             new Promise<void>((resolve) => {

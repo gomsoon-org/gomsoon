@@ -30,6 +30,7 @@ export const MarketEntrySchema = z
     category: z.string().min(1).max(64),
     description: z.string().max(512),
     overview: z.string().max(12000),
+    permissions: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
     cover: z.string().max(2048).optional(),
     screenshots: z.array(z.string().max(2048)).max(10),
     build: z.array(z.array(z.string().max(2048)).min(1).max(64)).max(32),

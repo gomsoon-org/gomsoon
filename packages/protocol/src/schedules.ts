@@ -1,4 +1,5 @@
 import { ChatSessionProviderSchema } from "./provider-id.js";
+import { SandboxModeSchema } from "./sandbox.js";
 /** Saved prompts that the daemon runs on a cron schedule. */
 import { z } from "zod";
 
@@ -47,12 +48,15 @@ const commonScheduleFields = {
   reasoningEffort: z.string().trim().min(1).nullable(),
   /** A provider that lacks the mode gets the closest one that allows no more. */
   mode: z.enum(["full", "auto", "review", "edits", "ask", "plan"]),
+  /** Explicit OS write sandbox override; null inherits the workspace default. */
+  sandboxMode: SandboxModeSchema.nullable(),
   /** IANA time zone the cron expression, local `at` time, and end date are read in. */
   timeZone: z.string().trim().min(1).max(64),
   maxRuns: z.number().int().positive().nullable(),
   /** Last local date a scheduled run may fall on. */
   endDate: calendarDate.nullable(),
   archiveOnFinish: z.boolean(),
+  autoReview: z.boolean().default(false),
 };
 
 const timingRequestFields = {
@@ -76,9 +80,11 @@ export const CreateScheduleRequestSchema = z
     reasoningEffort: commonScheduleFields.reasoningEffort.default(null),
     /** Left out takes the one that suits a run nobody watches. */
     mode: commonScheduleFields.mode.optional(),
+    sandboxMode: commonScheduleFields.sandboxMode.default(null),
     maxRuns: commonScheduleFields.maxRuns.default(null),
     endDate: commonScheduleFields.endDate.default(null),
     archiveOnFinish: commonScheduleFields.archiveOnFinish.default(true),
+    autoReview: commonScheduleFields.autoReview.default(false),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -132,6 +138,7 @@ export const ScheduleSchema = z
     id: z.string().regex(/^sch-[a-f0-9]{8,32}$/),
     kind: ScheduleKindSchema.default("cron"),
     ...commonScheduleFields,
+    sandboxMode: commonScheduleFields.sandboxMode.optional(),
     cron: z.string().trim().min(1).max(200).nullable().default(null),
     /** Resolved ISO target time for one-shot schedules; null for recurring cron schedules. */
     runAt: z.string().nullable().default(null),

@@ -6,6 +6,7 @@ import type {
   ChatThought,
   ChatToolCall,
   ImportedSessionRecord,
+  LoopPauseState,
   PermissionDecision,
   PermissionRequest,
   WorkspaceRecord,
@@ -60,6 +61,19 @@ export type ChatWsEvent =
       sessionId: string;
       permissionId: string;
       decision: PermissionDecision;
+      revision?: number;
+    }
+  | {
+      type: "chat_loop_paused";
+      sessionId: string;
+      pause: LoopPauseState;
+      revision?: number;
+    }
+  | {
+      type: "chat_loop_resolved";
+      sessionId: string;
+      pauseId: string;
+      action: "resumed" | "dismissed";
       revision?: number;
     }
   | {
@@ -252,7 +266,7 @@ export interface UnifiedSidebarSession {
 
 const ROW_FIELDS = [
   "sessionId", "workspaceId", "projectId", "parentSessionId", "provider", "title", "cwd", "status",
-  "sidebarOutcome", "pendingPermissions", "createdAt", "updatedAt", "importedAt", "archivedAt", "forkedFrom", "sideChat",
+  "sidebarOutcome", "pendingPermissions", "loopPause", "createdAt", "updatedAt", "importedAt", "archivedAt", "forkedFrom", "sideChat",
 ] as const satisfies readonly (keyof ChatSessionState)[];
 
 export type ListedChat = Pick<ChatSessionState, (typeof ROW_FIELDS)[number]>;
@@ -299,25 +313,47 @@ export function applyChatWsEvent(
   const sess = prev[targetSessionId];
   if (!sess) return prev;
 
-  // Apply permission changes immediately even to an unopened chat. Keep
+  // Apply permission and loop-pause changes immediately even to an unopened chat. Keep
   // its hello revision and queue the event for replay after hydration.
   let visible = sess;
-  if (event.type === "chat_permission_requested" || event.type === "chat_permission_resolved") {
+  if (
+    event.type === "chat_permission_requested" ||
+    event.type === "chat_permission_resolved" ||
+    event.type === "chat_loop_paused" ||
+    event.type === "chat_loop_resolved"
+  ) {
     if (event.revision !== undefined && event.revision < sess.revision) return prev;
-    const pending = sess.pendingPermissions;
     if (event.type === "chat_permission_requested") {
+      const pending = sess.pendingPermissions;
       visible = {
         ...sess,
         status: "waiting_permission",
         pendingPermissions: pending.some(p => p.id === event.permission.id)
           ? pending : [...pending, event.permission],
       };
-    } else {
+    } else if (event.type === "chat_permission_resolved") {
+      const pending = sess.pendingPermissions;
       const remaining = pending.filter(p => p.id !== event.permissionId);
       visible = {
         ...sess,
         pendingPermissions: remaining,
         status: !remaining.length && sess.status === "waiting_permission" ? "running" : sess.status,
+      };
+    } else if (event.type === "chat_loop_paused") {
+      visible = {
+        ...sess,
+        loopPause: event.pause,
+        sidebarOutcome: "needs_input",
+      };
+    } else {
+      const cleared = !sess.loopPause || sess.loopPause.id === event.pauseId;
+      visible = {
+        ...sess,
+        loopPause: cleared ? null : sess.loopPause,
+        sidebarOutcome:
+          cleared && sess.sidebarOutcome === "needs_input" && !sess.pendingPermissions.length
+            ? undefined
+            : sess.sidebarOutcome,
       };
     }
     if (!sess.messagesStale) {

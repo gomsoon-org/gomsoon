@@ -92,13 +92,17 @@ import {
   importAllActiveSessions,
   isNativeMobileRuntime,
   pairWithRemoteOffer,
+  patchDaemonConfig,
   reconnectRemoteHost,
   refreshProviders,
   respondToPermission,
+  resumeLoopPause,
+  dismissLoopPause,
   openSideChat,
   sendChatTurn,
   sendFollowUpAction,
   updateChatSettings,
+  updateWorkspaceSandbox,
   subscribeRemoteHost,
   type DaemonWsClient,
   type RemoteConnectionPhase,
@@ -1691,6 +1695,46 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     [hydratableSessionId],
   );
 
+  const handleResumeLoop = useCallback(async () => {
+    if (!hydratableSessionId) return;
+    const host = hostGenerationRef.current;
+    const { session } = await resumeLoopPause(hydratableSessionId);
+    if (host === hostGenerationRef.current) {
+      setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
+    }
+  }, [hydratableSessionId]);
+
+  const handleDismissLoop = useCallback(async () => {
+    if (!hydratableSessionId) return;
+    const host = hostGenerationRef.current;
+    const session = await dismissLoopPause(hydratableSessionId);
+    if (host === hostGenerationRef.current) {
+      setChatSessionsMap((prev) => mergeNewerSessionSnapshot(prev, session));
+    }
+  }, [hydratableSessionId]);
+
+  const autoReviewWorkspaces = useMemo(
+    () => new Set(liveConfig?.safety.autoReview.enabledWorkspaces ?? []),
+    [liveConfig?.safety.autoReview.enabledWorkspaces],
+  );
+
+  const handleToggleWorkspaceAutoReview = useCallback(
+    (cwd: string) => {
+      const current = liveConfig?.safety.autoReview.enabledWorkspaces ?? [];
+      const enabled = current.includes(cwd);
+      const next = enabled ? current.filter((item) => item !== cwd) : [...current, cwd];
+      void patchDaemonConfig({ safety: { autoReview: { enabledWorkspaces: next } } })
+        .then((cfg) => setLiveConfig(cfg))
+        .catch((err) =>
+          setBanner({
+            kind: "error",
+            text: `Could not update auto-review: ${err instanceof Error ? err.message : String(err)}`,
+          }),
+        );
+    },
+    [liveConfig?.safety.autoReview.enabledWorkspaces],
+  );
+
   const [archiveError, setArchiveError] = useState("");
   const [archivedListFailed, setArchivedListFailed] = useState(false);
   const [archiveLoading, setArchiveLoading] = useState(false);
@@ -2132,6 +2176,18 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
     onRestoreWorkspace: handleRestoreSession,
     onOpenWorkspaceAccountOrder:
       activeRemoteHost === null && !nativeMobile ? handleOpenWorkspaceAccountOrder : undefined,
+    onToggleWorkspaceSandbox: async (workspaceId: string, next: "off" | "workspace-write") => {
+      const host = hostGenerationRef.current;
+      try {
+        const { workspace: updated } = await updateWorkspaceSandbox(workspaceId, next);
+        if (host === hostGenerationRef.current) {
+          setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Failed to update workspace sandbox";
+        if (host === hostGenerationRef.current) setBanner({ kind: "error", text: message });
+      }
+    },
     onOpenActivity: () => {
       team.leaveRoom?.();
       setMobileOpen(false);
@@ -2173,6 +2229,13 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
       places={worktrees.places}
       forkedChats={forkedChats}
       customOrderScopes={customOrderScopes}
+      autoReviewWorkspaces={activeRemoteHost === null && !nativeMobile ? autoReviewWorkspaces : undefined}
+      onToggleWorkspaceAutoReview={
+        activeRemoteHost === null && !nativeMobile ? handleToggleWorkspaceAutoReview : undefined
+      }
+      sandboxWorkspaceIds={new Set(
+        workspaces.filter((ws) => ws.sandboxMode === "workspace-write").map((ws) => ws.id),
+      )}
       searchButton={searchButton}
       activityActive={activeView === "activity"}
       schedulesActive={activeView === "schedules"}
@@ -2277,6 +2340,7 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
           pluginsRevision={pluginsRevision}
           settingsItems={settingsItems}
           sidebarState={sidebarController.sidebarState}
+          workspaces={workspaces}
           liveConfig={liveConfig}
           liveRelayStatus={liveRelayStatus}
           livePairedDevices={livePairedDevices}
@@ -2516,6 +2580,8 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
                 onChangeSettings={handleChangeSettings}
                 onCancelTurn={handleCancelTurn}
                 onRespondPermission={handleRespondPermission}
+                onResumeLoop={handleResumeLoop}
+                onDismissLoop={handleDismissLoop}
                 accountsStore={accountsStore}
                 isRemoteHost={activeRemoteHost !== null}
                 onOpenAccountSettings={handleOpenAccountSettings}

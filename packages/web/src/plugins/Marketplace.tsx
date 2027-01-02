@@ -6,6 +6,8 @@ import {
 import { fetchMarketplace } from "../api";
 import { useBackHandler } from "../lib/back-stack";
 import { MarketInstallDialog } from "./MarketInstallDialog";
+import { PermissionList } from "./PermissionList";
+import { shortCommit } from "./format";
 import "./marketplace.css";
 
 type Period = "week" | "month" | "all";
@@ -81,9 +83,16 @@ function MarketDetail({ entry, action, onBack }: {
       <dl className="market-facts">
         <div><dt>Version</dt><dd>{entry.version}</dd></div>
         <div><dt>Category</dt><dd>{entry.category}</dd></div>
+        <div><dt>Commit</dt><dd><code>{shortCommit(entry.commit)}</code></dd></div>
         <div><dt>Install requests</dt><dd>{count.format(entry.counts.week)} this week</dd></div>
         <div><dt className="gm-sr-only">Repository</dt><dd><a href={repo} {...outside}>GitHub ↗</a></dd></div>
       </dl>
+      {entry.permissions && entry.permissions.length > 0 && (
+        <section className="market-permissions" aria-label="Declared permissions">
+          <h2>Declared permissions</h2>
+          <PermissionList permissions={entry.permissions} />
+        </section>
+      )}
       {entry.overview && (
         <section>
           <h2>How it works</h2>
