@@ -529,6 +529,9 @@ describe("team connections", () => {
       if (when === "while it was away") {
         claiming.stop.abort();
         await expect(claiming.done).rejects.toMatchObject({ name: "AbortError" });
+        await vi.waitFor(() =>
+          expect(net.connections.every((connection) => connection.state === "closed")).toBe(true),
+        );
       }
       // Between the look at the invite and the look at the device: removed, and approved anew on another link.
       meanwhile.run = async () => {

@@ -99,10 +99,11 @@ export class SidebarArchive {
     return run;
   }
 
-  close() {
+  async close(): Promise<void> {
     this.closed = true;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    await this.cleanups.catch(() => undefined);
   }
 
   private chat(id: string) {

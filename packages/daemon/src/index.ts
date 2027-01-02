@@ -4362,8 +4362,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         clearInterval(heartbeatTimer);
         // Before the turns are stopped, so that a share still waiting for them is not started.
         sharing.abandon();
-        sidebarArchive.close();
-        worktrees?.close();
+        const sidebarClosed = sidebarArchive.close();
+        const worktreesClosed = worktrees?.close();
         // Cut remote access first so paired devices cannot start work during teardown.
         for (const channel of authenticatedRemoteChannels.keys()) {
           channel.close(1001, "daemon_shutdown");
@@ -4398,6 +4398,8 @@ async function runDaemon(options: DaemonOptions, homeDir: string): Promise<Runni
         // persist quota_wait_cancelled / cooldowns cleanly before AccountManager rejects writes.
         await Promise.allSettled([
           relayStop,
+          sidebarClosed,
+          worktreesClosed,
           phonesClosed,
           schedulesClosed,
           pluginsClosed,

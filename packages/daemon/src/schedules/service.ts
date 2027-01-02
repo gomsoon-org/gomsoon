@@ -75,6 +75,7 @@ export class ScheduleService {
   private readonly now: () => Date;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly launches = new Set<Promise<void>>();
+  private readonly archives = new Set<Promise<void>>();
   /** Schedules whose latest state is in memory only, because saving it failed. */
   private readonly unsaved = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -167,6 +168,7 @@ export class ScheduleService {
   async close(): Promise<void> {
     this.abandon();
     await this.queue.catch(() => undefined);
+    await Promise.allSettled([...this.archives]);
   }
 
   /** Waits for the runs in progress. For tests. */
@@ -510,9 +512,9 @@ export class ScheduleService {
       error: outcome.error?.slice(0, MAX_ERROR_CHARS) ?? null,
       endedAt: this.now().toISOString(),
     });
-    if (!finished) return;
+    if (!finished || this.closed) return;
     if (sessionId && finished.schedule.archiveOnFinish) await this.archive(sessionId);
-    this.report(finished.schedule, finished.run);
+    if (!this.closed) this.report(finished.schedule, finished.run);
   }
 
   /** Changes one run. Null when the schedule is gone or the service is closed. */
@@ -552,12 +554,16 @@ export class ScheduleService {
     }
   }
 
-  private async archive(sessionId: string): Promise<void> {
-    try {
-      await this.options.runner.archive(sessionId);
-    } catch (error) {
-      console.warn("[gomsoon] could not archive a scheduled chat:", error);
-    }
+  private archive(sessionId: string): Promise<void> {
+    const task = (async () => {
+      try {
+        await this.options.runner.archive(sessionId);
+      } catch (error) {
+        console.warn("[gomsoon] could not archive a scheduled chat:", error);
+      }
+    })().finally(() => this.archives.delete(task));
+    this.archives.add(task);
+    return task;
   }
 }
 

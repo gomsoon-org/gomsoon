@@ -23,6 +23,25 @@ function waitForJson(ws: WebSocket): Promise<Record<string, unknown>> {
   });
 }
 
+function waitForPings(ws: WebSocket, target: number, timeoutMs = 3_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let count = 0;
+    const timer = setTimeout(() => {
+      ws.off("ping", onPing);
+      reject(new Error(`Timed out waiting for ${target} pings (saw ${count})`));
+    }, timeoutMs);
+    const onPing = () => {
+      count += 1;
+      if (count >= target) {
+        clearTimeout(timer);
+        ws.off("ping", onPing);
+        resolve();
+      }
+    };
+    ws.on("ping", onPing);
+  });
+}
+
 describe("@gomsoon/relay", () => {
   let relay: RunningRelay | undefined;
 
@@ -288,7 +307,7 @@ describe("@gomsoon/relay", () => {
       host: "127.0.0.1",
       port: 0,
       maxClientsPerRoute: 2,
-      heartbeatIntervalMs: 80,
+      heartbeatIntervalMs: 120,
     });
     const secret = generateRelayRouteSecret();
     const routeId = deriveRelayRouteId(secret);
@@ -305,11 +324,9 @@ describe("@gomsoon/relay", () => {
     await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(1), 2000);
 
     // Connect silent1 and wait for its first unanswered ping
-    let silent1Pings = 0;
     const silent1 = new WebSocket(`${base}&role=client`, { autoPong: false });
-    silent1.on("ping", () => {
-      silent1Pings += 1;
-    });
+    const silent1FirstPing = waitForPings(silent1, 1);
+    const silent1SecondPing = waitForPings(silent1, 2);
     await waitForOpen(silent1);
     await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(2), 2000);
     const cid1 = String(controlEvents[1]!.connectionId);
@@ -318,14 +335,11 @@ describe("@gomsoon/relay", () => {
       headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
     });
     await waitForOpen(data1);
-    await vi.waitFor(() => expect(silent1Pings).toBe(1), 2000);
+    await silent1FirstPing;
 
     // Connect silent2 and wait for one more heartbeat so silent1 has 2 unanswered pings and silent2 has 1
-    let silent2Pings = 0;
     const silent2 = new WebSocket(`${base}&role=client`, { autoPong: false });
-    silent2.on("ping", () => {
-      silent2Pings += 1;
-    });
+    const silent2FirstPing = waitForPings(silent2, 1);
     await waitForOpen(silent2);
     await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(3), 2000);
     const cid2 = String(controlEvents[2]!.connectionId);
@@ -334,8 +348,7 @@ describe("@gomsoon/relay", () => {
       headers: { Authorization: formatRelayPreimageAuthHeader(secret) },
     });
     await waitForOpen(data2);
-    await vi.waitFor(() => expect(silent1Pings).toBe(2), 2000);
-    await vi.waitFor(() => expect(silent2Pings).toBe(1), 2000);
+    await Promise.all([silent1SecondPing, silent2FirstPing]);
 
     const silent1Closed = new Promise<number>((resolve) => silent1.once("close", (code) => resolve(code)));
     const data1Closed = new Promise<number>((resolve) => data1.once("close", (code) => resolve(code)));
@@ -376,7 +389,7 @@ describe("@gomsoon/relay", () => {
       host: "127.0.0.1",
       port: 0,
       maxClientsPerRoute: 2,
-      heartbeatIntervalMs: 80,
+      heartbeatIntervalMs: 120,
     });
     const secret = generateRelayRouteSecret();
     const routeId = deriveRelayRouteId(secret);
@@ -392,23 +405,16 @@ describe("@gomsoon/relay", () => {
     await waitForOpen(controlWs);
     await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(1), 2000);
 
-    let silent1Pings = 0;
-    let silent2Pings = 0;
     const silent1 = new WebSocket(`${base}&role=client`, { autoPong: false });
-    silent1.on("ping", () => {
-      silent1Pings += 1;
-    });
+    const silent1Ping = waitForPings(silent1, 1);
     const silent2 = new WebSocket(`${base}&role=client`, { autoPong: false });
-    silent2.on("ping", () => {
-      silent2Pings += 1;
-    });
+    const silent2Ping = waitForPings(silent2, 1);
     await Promise.all([waitForOpen(silent1), waitForOpen(silent2)]);
     await vi.waitFor(() => expect(controlEvents.length).toBeGreaterThanOrEqual(3), 2000);
     const cid1 = String(controlEvents[1]!.connectionId);
 
     // Wait for 1 unanswered ping on both
-    await vi.waitFor(() => expect(silent1Pings).toBe(1), 2000);
-    await vi.waitFor(() => expect(silent2Pings).toBe(1), 2000);
+    await Promise.all([silent1Ping, silent2Ping]);
 
     const silent1Closed = new Promise<number>((resolve) => silent1.once("close", (code) => resolve(code)));
     const eventsBefore = controlEvents.length;
@@ -433,7 +439,7 @@ describe("@gomsoon/relay", () => {
       host: "127.0.0.1",
       port: 0,
       maxClientsPerRoute: 1,
-      heartbeatIntervalMs: 80,
+      heartbeatIntervalMs: 200,
       trustProxy: true,
       limits: { dailyBytesPerAddress: 600 },
     });
@@ -452,16 +458,13 @@ describe("@gomsoon/relay", () => {
     await waitForOpen(controlA);
     await syncA;
 
-    let silent1Pings = 0;
     const silent1 = new WebSocket(`${baseA}&role=client`, {
       autoPong: false,
       headers: { "X-Forwarded-For": "198.51.100.1" },
     });
-    silent1.on("ping", () => {
-      silent1Pings += 1;
-    });
+    const silent1Ping = waitForPings(silent1, 1);
     await waitForOpen(silent1);
-    await vi.waitFor(() => expect(silent1Pings).toBe(1), 2000);
+    await silent1Ping;
 
     // Route B: exhaust daily transfer limit of address 198.51.100.2
     const secretB = generateRelayRouteSecret();
@@ -517,7 +520,7 @@ describe("@gomsoon/relay", () => {
       host: "127.0.0.1",
       port: 0,
       maxClientsPerRoute: 1,
-      heartbeatIntervalMs: 60,
+      heartbeatIntervalMs: 150,
     });
     const secret = generateRelayRouteSecret();
     const routeId = deriveRelayRouteId(secret);
@@ -530,23 +533,26 @@ describe("@gomsoon/relay", () => {
     await waitForOpen(controlWs);
     await initSync;
 
-    let pongsSent = 0;
     const liveClient = new WebSocket(`${base}&role=client`);
-    liveClient.on("ping", () => {
-      pongsSent += 1;
-    });
+    const twoPings = waitForPings(liveClient, 2);
     await waitForOpen(liveClient);
-    await vi.waitFor(() => expect(pongsSent).toBeGreaterThanOrEqual(2), 2000);
-    // Give the last autoPong a moment to arrive at the relay before connecting
-    await new Promise((r) => setTimeout(r, 15));
+    await twoPings;
+    // Give the 2nd autoPong a short beat to reach the relay while staying well before the 3rd ping.
+    await new Promise((r) => setTimeout(r, 20));
 
     const extraClient = new WebSocket(`${base}&role=client`);
-    const extraClose = await new Promise<{ code: number; reason: string }>((resolve) =>
-      extraClient.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") })),
-    );
+    const extraClose = await Promise.race([
+      new Promise<{ code: number; reason: string }>((resolve) =>
+        extraClient.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") })),
+      ),
+      new Promise<{ code: number; reason: string }>((resolve) =>
+        liveClient.once("close", (code, reason) => resolve({ code, reason: `evicted:${reason.toString("utf8")}` })),
+      ),
+    ]);
     expect(extraClose).toEqual({ code: 1013, reason: "route_client_limit_reached" });
     expect(liveClient.readyState).toBe(WebSocket.OPEN);
 
+    extraClient.close();
     liveClient.close();
     controlWs.close();
   });
@@ -556,7 +562,7 @@ describe("@gomsoon/relay", () => {
       host: "127.0.0.1",
       port: 0,
       maxClientsPerRoute: 1,
-      heartbeatIntervalMs: 80,
+      heartbeatIntervalMs: 120,
       limits: {
         socket: {
           bytesPerSecond: 1000,
@@ -577,14 +583,11 @@ describe("@gomsoon/relay", () => {
     await waitForOpen(controlWs);
     await initSync;
 
-    let pings = 0;
     const throttled = new WebSocket(`${base}&role=client`, { autoPong: false });
-    throttled.on("ping", () => {
-      pings += 1;
-    });
+    const firstPing = waitForPings(throttled, 1);
     await waitForOpen(throttled);
     // Let 1 unanswered ping accumulate, then exceed socket burstBytes so relay pauses this socket
-    await vi.waitFor(() => expect(pings).toBe(1), 2000);
+    await firstPing;
     throttled.send(Buffer.alloc(400, 0x41));
     throttled.send(Buffer.alloc(400, 0x42));
     throttled.send(Buffer.alloc(400, 0x43));

@@ -504,6 +504,7 @@ function serve(
 
   /** `approved` is the member an invite's approval made, for a guest that came with that invite. */
   const admit = async (approved?: string) => {
+    if (connection.ended) return;
     const actor = await actorFor(share, device!);
     const own = actor && await returnLabelOf(actor);
     // The device may hold another membership by now: a connection takes only the one it asked
@@ -575,6 +576,7 @@ function serve(
 
   const status = async () => {
     const found = await claimStatus(share, claim!.invite, claim!.device, claim!.secret);
+    if (connection.ended) return;
     if (found.state === "approved") return admit(found.member);
     if (found.state === "closed") return refuse();
     patience();
