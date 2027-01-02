@@ -36,6 +36,7 @@ import type {
   PermissionDecision,
   PermissionMode,
   UpdateChatSettingsRequest,
+  UpdateSessionGoalRequest,
   PermissionRequest,
   ProviderAccount,
   ProviderCatalogSnapshot,
@@ -1348,6 +1349,16 @@ export function renameChatSession(id: string, title: string): Promise<ChatSessio
   return requestChat(`/api/chat/sessions/${encodeURIComponent(id)}/title`, {
     method: "POST",
     body: JSON.stringify({ title }),
+  });
+}
+
+export function updateSessionGoal(
+  id: string,
+  body: UpdateSessionGoalRequest,
+): Promise<ChatSessionState> {
+  return requestChat(`/api/chat/sessions/${encodeURIComponent(id)}/goal`, {
+    method: "PUT",
+    body: JSON.stringify(body),
   });
 }
 

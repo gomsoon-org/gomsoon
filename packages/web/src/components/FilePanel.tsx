@@ -35,6 +35,7 @@ export function FileTabs({ files, tools, view, diffCount, subagentCount, find, o
   return (
     <div className="reply-tabs" role="group" aria-label="Side panel" onKeyDown={find?.onKeyDown}>
       <div className="reply-tab-list">
+        {tools.includes("plan") && <span>{tab("plan", "Plan")}</span>}
         {tools.includes("subagents") && <span>{tab("subagents", `Subagents (${subagentCount ?? 0})`)}</span>}
         {tools.includes("side") && <span>{tab("side", "Side chat")}</span>}
         {tools.includes("diff") && <span>{tab("diff", `Diff (${diffCount})`)}</span>}

@@ -1,0 +1,403 @@
+.goal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: color-mix(in srgb, var(--gm-accent) 10%, var(--gm-bg));
+  border-bottom: 1px solid color-mix(in srgb, var(--gm-accent) 32%, var(--gm-border));
+  color: var(--gm-ink);
+  font-size: 12.5px;
+  flex: none;
+  min-width: 0;
+}
+
+.goal-bar.is-collapsed {
+  padding: 4px 14px;
+  gap: 6px;
+}
+
+.goal-bar-icon {
+  color: var(--gm-accent);
+  font-weight: 700;
+  flex: none;
+  line-height: 1;
+}
+
+.goal-bar-label {
+  color: var(--gm-accent-ink);
+  font-weight: 700;
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.goal-bar-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--gm-ink);
+}
+
+.goal-bar-progress {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gm-ink-soft);
+  background: var(--gm-elevated);
+  border: 1px solid var(--gm-border);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.goal-status-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.goal-status-badge.is-pending {
+  background: rgba(96, 165, 250, 0.16);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  color: #93c5fd;
+}
+
+.goal-status-badge.is-approved {
+  background: var(--gm-accent-soft);
+  border: 1px solid rgba(16, 163, 127, 0.38);
+  color: var(--gm-accent-ink);
+}
+
+.goal-status-badge.is-revision_requested {
+  background: var(--gm-amber-soft);
+  border: 1px solid rgba(224, 159, 62, 0.4);
+  color: #fcd34d;
+}
+
+.goal-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.goal-bar-btn {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--gm-border-strong);
+  background: var(--gm-elevated);
+  color: var(--gm-ink-soft);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.goal-bar-btn:hover:not(:disabled) {
+  color: var(--gm-ink);
+  border-color: var(--gm-muted);
+}
+
+.goal-bar-btn.is-active {
+  border-color: var(--gm-accent);
+  color: var(--gm-accent-ink);
+  background: var(--gm-accent-soft);
+}
+
+.goal-bar-btn.is-ghost {
+  background: transparent;
+  border-color: transparent;
+  padding: 3px 6px;
+}
+
+.goal-bar-btn.is-ghost:hover:not(:disabled) {
+  background: var(--gm-elevated);
+  border-color: var(--gm-border);
+}
+
+/* Plan Review Drawer / Mobile Sheet */
+.plan-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--gm-surface);
+  color: var(--gm-ink);
+}
+
+.plan-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  background: rgba(6, 8, 12, 0.72);
+}
+
+.plan-pane-phone {
+  max-height: calc(100dvh - 36px - env(safe-area-inset-top, 0px));
+  height: auto;
+  border-top-left-radius: 16px;
+  border-top-right-radius: 16px;
+  border-top: 1px solid var(--gm-border-strong);
+  overflow: hidden;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.plan-sheet-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--gm-border-strong);
+  margin: 8px auto 2px;
+  flex: none;
+}
+
+.plan-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--gm-border);
+  background: var(--gm-bg);
+  flex: none;
+}
+
+.plan-pane-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.plan-pane-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.plan-pane-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.plan-pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.plan-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--gm-muted);
+  margin-bottom: 6px;
+}
+
+.plan-goal-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--gm-bg);
+  border: 1px solid var(--gm-border);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--gm-ink);
+}
+
+.plan-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.plan-progress-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--gm-elevated);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.plan-progress-fill {
+  height: 100%;
+  background: var(--gm-accent);
+  border-radius: 999px;
+  transition: width 180ms ease;
+}
+
+.plan-step-list {
+  list-style: none;
+  margin: 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--gm-bg);
+  border: 1px solid var(--gm-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plan-step-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--gm-ink-soft);
+}
+
+.plan-step-item.is-completed {
+  color: var(--gm-accent-ink);
+}
+
+.plan-step-item.is-in_progress {
+  background: var(--gm-accent-soft);
+  color: var(--gm-ink);
+  font-weight: 600;
+}
+
+.plan-step-item.is-failed {
+  color: #fca5a5;
+}
+
+.plan-step-item.is-skipped {
+  color: var(--gm-muted);
+  text-decoration: line-through;
+}
+
+.plan-step-icon {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-weight: 700;
+}
+
+.plan-doc-box {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--gm-bg);
+  border: 1px solid var(--gm-border);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+.plan-note-callout {
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--gm-amber-soft);
+  border: 1px solid rgba(224, 159, 62, 0.35);
+  color: #fde68a;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.plan-pane-footer {
+  padding: 12px 14px;
+  border-top: 1px solid var(--gm-border);
+  background: var(--gm-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  flex: none;
+}
+
+.plan-note-input {
+  width: 100%;
+  min-height: 60px;
+  max-height: 140px;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--gm-border-strong);
+  background: var(--gm-surface);
+  color: var(--gm-ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.plan-note-input::placeholder {
+  color: var(--gm-muted);
+}
+
+.plan-error {
+  font-size: 12px;
+  color: #fca5a5;
+}
+
+.plan-footer-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.plan-action-btn {
+  flex: 1;
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid var(--gm-border-strong);
+  background: var(--gm-elevated);
+  color: var(--gm-ink);
+}
+
+.plan-action-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.plan-action-btn.is-approve {
+  background: var(--gm-accent);
+  border-color: var(--gm-accent);
+  color: #052e22;
+}
+
+.plan-action-btn.is-revise {
+  background: var(--gm-amber-soft);
+  border-color: rgba(224, 159, 62, 0.5);
+  color: #fcd34d;
+}
+
+@media (max-width: 640px) {
+  .goal-bar {
+    padding: 6px 10px;
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+
+  .goal-bar-label {
+    display: none;
+  }
+
+  .goal-status-badge {
+    display: none;
+  }
+
+  .goal-bar-btn {
+    padding: 4px 8px;
+    min-height: 28px;
+  }
+}
