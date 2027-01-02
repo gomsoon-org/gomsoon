@@ -38,3 +38,15 @@ it("rejects duplicate IDs, unpinned images and unsafe paths", () => {
     expect(valid({ ...entries[0], path })).toBe(false);
   expect(valid({ ...entries[0], cover: "https://example.org/a" })).toBe(false);
 });
+
+it("accepts optional declared permissions and rejects invalid permission entries", () => {
+  const parse = (row: unknown) => MarketCatalogSchema.safeParse({ entries: [row], blocked: [] });
+  const ok = parse({ ...entries[0], permissions: ["Plugin storage", "Read workspace list"] });
+  expect(ok.success).toBe(true);
+  if (ok.success) {
+    expect(ok.data.entries[0]?.permissions).toEqual(["Plugin storage", "Read workspace list"]);
+  }
+  expect(parse({ ...entries[0], permissions: [""] }).success).toBe(false);
+  expect(parse({ ...entries[0], permissions: ["x".repeat(129)] }).success).toBe(false);
+  expect(parse({ ...entries[0], permissions: Array.from({ length: 21 }, (_, i) => `Perm ${i}`) }).success).toBe(false);
+});

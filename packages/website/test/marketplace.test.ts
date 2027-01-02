@@ -10,6 +10,7 @@ const entries: MarketEntry[] = Array.from({ length: 10 }, (_, i) => ({
   id: `tool-${i}`, name: `Tool ${i}`, description: `Preview ${i}`, author: "example",
   repository: "example/tools", path: "plugins/demo", commit, version: "1.0.0",
   category: i % 2 ? "Git" : "Alerts", overview: "Show <em>notifications</em>.",
+  permissions: i === 0 ? ["Plugin storage", "Read workspace list"] : undefined,
   screenshots: i === 0 ? [media + "preview.png"] : [], build: [],
   publishedAt: new Date(Date.UTC(2026, 0, i + 1)).toISOString(),
   updatedAt: new Date(Date.UTC(2026, 1, 10 - i)).toISOString(),
@@ -80,6 +81,9 @@ test("opens a shared preview with pinned source, report and app links and no ins
   expect(image.compareDocumentPosition(get("#overview")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(get("#overview").textContent).toBe("Show <em>notifications</em>.");
   expect(get("#overview em")).toBeNull();
+  expect(get("#permissions").hidden).toBe(false);
+  expect(get("#permissions").textContent).toContain("Plugin storage");
+  expect(get("#permissions").textContent).toContain("Read workspace list");
   expect(get("#open-app").getAttribute("href")).toBe("gomsoon://plugin/tool-0");
   expect(get<HTMLAnchorElement>("#source").href).toBe(`https://github.com/example/tools/tree/${commit}/plugins/demo`);
   const report = new URL(get<HTMLAnchorElement>("#report").href);

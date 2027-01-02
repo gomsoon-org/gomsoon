@@ -177,6 +177,39 @@
 .market-facts div:last-child { margin-left: auto; }
 .market-facts dt { margin-bottom: 5px; }
 .market-overview { white-space: pre-wrap; }
+.market-permissions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--market-panel);
+  border: 1px solid var(--market-border);
+}
+.market-perm-heading {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--gm-ink);
+}
+.market-perm-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.market-perm-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(96, 223, 189, 0.12);
+  border: 1px solid rgba(96, 223, 189, 0.35);
+  color: #8cebd2;
+}
 .market-install.gm-dialog-card {
   background: var(--market-panel);
   font-size: 14px;

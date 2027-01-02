@@ -3,6 +3,7 @@ import type { MarketEntry, PluginList } from "@gomsoon/protocol";
 import { getActiveRemoteHost, installMarketplacePlugin, isNativeMobileRuntime } from "../api";
 import { ToggleSwitch } from "../settings/ToggleSwitch";
 import { Dialog } from "./Dialog";
+import { PermissionList } from "./PermissionList";
 import { shortCommit } from "./format";
 
 // Keep argument boundaries visible even for whitespace, quotes and control characters.
@@ -61,6 +62,12 @@ export function MarketInstallDialog(props: {
         <div className="plg-wrap">
           {entry.repository}{entry.path && "/" + entry.path} · v{entry.version} · <code>{shortCommit(entry.commit)}</code>
         </div>
+        {entry.permissions && entry.permissions.length > 0 && (
+          <div className="market-permissions">
+            <span className="market-perm-heading">Declared permissions</span>
+            <PermissionList permissions={entry.permissions} />
+          </div>
+        )}
         <p id="market-warning">
           This plugin can access your files, run programs and use the network with your Mac permissions.
           Only install code you trust.

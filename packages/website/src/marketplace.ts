@@ -153,6 +153,9 @@ function detail(entry: MarketEntry) {
   get<HTMLAnchorElement>("#github").href = repo;
   get("#about").hidden = !entry.overview.trim();
   get("#overview").textContent = entry.overview;
+  const permissions = entry.permissions ?? [];
+  get("#permissions").hidden = permissions.length === 0;
+  get("#permission-list").replaceChildren(...permissions.map(perm => element("li", perm)));
   get<HTMLAnchorElement>("#source").href = `${repo}/tree/${entry.commit}${entry.path ? "/" + entry.path : ""}`;
   get<HTMLAnchorElement>("#report").href = report.href;
   get("#detail").hidden = false;
