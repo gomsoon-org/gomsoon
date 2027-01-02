@@ -2022,10 +2022,10 @@ function ConnectedApp({ onDemo }: { onDemo: () => void }) {
   });
 
   function archiveTask(id: string) {
-    const task = unifiedSessions.find(s => s.id === id);
-    // Running tasks and parents are asked about first.
-    const instant = !!task && ["idle", "error"].includes(task.status) &&
-      withDescendants(unifiedSessions, id).length === 1;
+    const familyIds = new Set(withDescendants(unifiedSessions, id));
+    const members = unifiedSessions.filter(s => familyIds.has(s.id));
+    // Running tasks (parent or subagents) are asked about first.
+    const instant = members.length > 0 && members.every(s => ["idle", "error"].includes(s.status));
     void archives.startArchive(id, () => archiveSingleTask(id, instant), instant);
   }
 

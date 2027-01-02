@@ -25,15 +25,17 @@ it("shows the project impact before removing it", () => {
   expect(html).not.toContain("secret-preview");
 });
 
-it("confirms all descendants and only warns about stopping running tasks", () => {
-  const dialog = (running: number) => renderToStaticMarkup(<ArchiveDialog {...props}
-    action={{ kind: "tree", id: "1", name: "Fix bug", preview: { chats: 7, running, token: "secret" } }} />);
-  expect(dialog(0)).toContain("Archive all 7 chats?");
-  expect(dialog(0)).toContain("all 6 subagent chats");
-  expect(dialog(0)).not.toContain("stop");
-  expect(dialog(1)).toContain("1 running task will stop");
-  expect(dialog(1)).toContain("aria-describedby");
-  expect(dialog(1)).toContain("Stop and archive all");
-  expect(dialog(2)).toContain("2 running tasks will stop");
-  expect(dialog(2)).not.toContain("secret");
+it("warns about stopping running tasks across a parent and its subagents", () => {
+  const dialog = (chats: number, running: number) => renderToStaticMarkup(<ArchiveDialog {...props}
+    action={{ kind: "tree", id: "1", name: "Fix bug", preview: { chats, running, token: "secret" } }} />);
+  expect(dialog(2, 1)).toContain("Stop and archive?");
+  expect(dialog(2, 1)).toContain("1 running task");
+  expect(dialog(2, 1)).toContain("its subagent");
+  expect(dialog(2, 1)).toContain("won’t restart the task");
+  expect(dialog(2, 1)).toContain("aria-describedby");
+  expect(dialog(7, 2)).toContain("2 running tasks");
+  expect(dialog(7, 2)).toContain("6 subagents");
+  expect(dialog(7, 2)).toContain("won’t restart the tasks");
+  expect(dialog(7, 2)).toContain(">Stop and archive<");
+  expect(dialog(7, 2)).not.toContain("secret");
 });

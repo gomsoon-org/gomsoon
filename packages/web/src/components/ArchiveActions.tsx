@@ -25,14 +25,14 @@ export function ArchiveDialog({ action, busy, close, confirm }: {
   const preview = project ? action.preview : null;
   return (
     <ModalDialog open role="alertdialog" busy={busy} onClose={close}
-      describedBy={tree ? (tree.running ? `${description} ${description}-stop` : description) : undefined}
-      title={tree ? `Archive all ${tree.chats} chats?` : project ? `Remove “${action.name}”?` : "Stop and archive?"}>
+      describedBy={tree ? description : undefined}
+      title={project ? `Remove “${action.name}”?` : "Stop and archive?"}>
       {tree ? (
-        <>
-          <div id={description}>This will archive “{action.name}” and {tree.chats === 2 ? "its subagent chat" :
-            `all ${tree.chats - 1} subagent chats`}.</div>
-          {tree.running > 0 && <div id={`${description}-stop`}>{count(tree.running, "running task")} will stop. Undo brings the chats back but won’t restart {tree.running === 1 ? "the task" : "the tasks"}.</div>}
-        </>
+        <div id={description}>
+          This will stop {count(tree.running, "running task")} in “{action.name}” and{" "}
+          {tree.chats === 2 ? "its subagent" : `its ${tree.chats - 1} subagents`}, then archive the chat.
+          Undo brings the chat back but won’t restart {tree.running === 1 ? "the task" : "the tasks"}.
+        </div>
       ) : preview ? (
         <>
           <div>
@@ -49,14 +49,14 @@ export function ArchiveDialog({ action, busy, close, confirm }: {
       <div className="gm-dialog-actions gm-archive-actions">
         <button type="button" className="gm-ghost-btn" disabled={busy} onClick={close}>Cancel</button>
         <button type="button" className="gm-ghost-btn gm-delete-submit" disabled={busy} onClick={confirm}>
-          {tree ? (tree.running ? "Stop and archive all" : "Archive all") : project ? "Remove project" : "Stop and archive"}
+          {project ? "Remove project" : "Stop and archive"}
         </button>
       </div>
     </ModalDialog>
   );
 }
 
-type Archived = { id: string; group?: { token: string; chats: number } };
+type Archived = { id: string; group?: { token: string } };
 
 type UndoEntry = Archived & { name: string; until: number };
 
@@ -80,7 +80,7 @@ function UndoRow({ entry, dismiss, restore }: {
 
   return (
     <div className="gm-archive-notice" role="status">
-      <span>{entry.group ? `${entry.group.chats} chats archived` : "Chat archived"} · {entry.name}</span>
+      <span>Chat archived · {entry.name}</span>
       <button type="button" disabled={pending} aria-label={`Undo archive of ${entry.name}`}
         onClick={() => {
           if (Date.now() >= entry.until) return;
@@ -176,12 +176,25 @@ export function useArchiveActions({ reload, title, family }: {
     }
   }
 
-  /** `instant` when nothing suggests that the user has to be asked first. */
+  function archiveFamily(id: string, token: string) {
+    return leave(family(id), async () => {
+      const { undo } = await archiveTree(id, token);
+      return { id, group: { token: undo } };
+    });
+  }
+
+  /** `instant` hides the clicked row before preview returns; server `running` decides whether to ask. */
   function startArchive(id: string, single: () => Promise<void>, instant: boolean) {
     setError("");
+    const current = generation.current;
     return leave(instant ? [id] : [], async () => {
       const { tree } = await previewArchiveTree(id);
-      if (tree) return { kind: "tree", id, name: title(id), preview: tree };
+      if (current !== generation.current) return "handled";
+      if (tree) {
+        if (tree.running > 0) return { kind: "tree", id, name: title(id), preview: tree };
+        await archiveFamily(id, tree.token);
+        return "handled";
+      }
       await single();
       return "handled";
     });
@@ -213,11 +226,7 @@ export function useArchiveActions({ reload, title, family }: {
     setError("");
     asking.current = null;
     if (shown.kind === "chat") return archive(shown.id, true);
-    const { token, chats } = shown.preview;
-    return leave(family(shown.id), async () => {
-      const { undo } = await archiveTree(shown.id, token);
-      return { id: shown.id, group: { token: undo, chats } };
-    });
+    return archiveFamily(shown.id, shown.preview.token);
   }
 
   async function restore(entry: UndoEntry) {
