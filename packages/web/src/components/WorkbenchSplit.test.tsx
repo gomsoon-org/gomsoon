@@ -361,3 +361,128 @@ it("exercises real WorkspaceWorkbench split toggle, non-bubbling tab drop, narro
   await act(async () => root.render(<WorkspaceWorkbench key="wb-1" {...props} isMobileViewport={true} />));
   expect(el.querySelector('.va-tools.split-x')).toBeNull();
 });
+
+it("processes each requestedSubagent nonce once so tab switching and closing persist on desktop and phone", async () => {
+  const makeChild = (id: string, title: string) => ({
+    sessionId: id,
+    workspaceId: "ws-1",
+    projectId: "ws-1",
+    parentSessionId: "sess-sub",
+    provider: "claude" as const,
+    nativeId: null,
+    model: "claude-opus-5-6",
+    mode: "auto" as const,
+    revision: 1,
+    activeTurnId: null,
+    transcriptTruncated: false,
+    title,
+    cwd: "/Users/dev/gomsoon",
+    status: "waiting_permission" as const,
+    sidebarOutcome: "needs_input" as const,
+    createdAt: "2027-01-02T00:00:00.000Z",
+    updatedAt: "2027-01-02T00:00:00.000Z",
+    messages: [],
+    pendingPermissions: [
+      {
+        id: `perm-${id}`,
+        sessionId: id,
+        turnId: "turn-1",
+        status: "pending" as const,
+        toolName: "MCP google_helper",
+        summary: "Fallback",
+        confirmation: { message: `Confirm for ${title}`, question: `Allow ${title}?` },
+        createdAt: "2027-01-02T00:00:01.000Z",
+      },
+    ],
+    error: null,
+  });
+
+  for (const isMobileViewport of [false, true]) {
+    const subA = makeChild("sub-a", "Agent A");
+    const subB = makeChild("sub-b", "Agent B");
+    const onConsume = vi.fn();
+    const baseProps = makeWorkbenchProps({
+      isMobileViewport,
+      session: {
+        ...makeWorkbenchProps().session,
+        sessionId: "sess-sub",
+      },
+      onConsumeRequestedSubagent: onConsume,
+    });
+    const req1 = { parentId: "sess-sub", subagentId: "sub-a", nonce: 1 };
+
+    await act(async () => {
+      root.render(
+        <WorkspaceWorkbench
+          key={`wb-sub-${isMobileViewport}`}
+          {...baseProps}
+          subagents={[subA, subB]}
+          requestedSubagent={req1}
+        />,
+      );
+    });
+    expect(onConsume).toHaveBeenCalledTimes(1);
+    expect(onConsume).toHaveBeenCalledWith(1);
+    expect(el.textContent).toContain("Confirm for Agent A");
+
+    // Switching to Agent B must stick even if the parent re-renders with a new subagents array and the same request.
+    const tabB = [...el.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) =>
+      b.textContent?.includes("Agent B"),
+    )!;
+    expect(tabB).toBeTruthy();
+    await act(async () => {
+      tabB.click();
+    });
+    expect(el.textContent).toContain("Confirm for Agent B");
+
+    await act(async () => {
+      root.render(
+        <WorkspaceWorkbench
+          key={`wb-sub-${isMobileViewport}`}
+          {...baseProps}
+          subagents={[subA, subB]}
+          requestedSubagent={req1}
+        />,
+      );
+    });
+    expect(el.textContent).toContain("Confirm for Agent B");
+    expect(onConsume).toHaveBeenCalledTimes(1);
+
+    // Closing the subagents pane must stay closed across re-renders with fresh subagents arrays.
+    const closeBtn = el.querySelector<HTMLButtonElement>(
+      isMobileViewport ? 'button[aria-label="Back to parent chat"]' : 'button[aria-label="Close subagents"]',
+    )!;
+    expect(closeBtn).toBeTruthy();
+    await act(async () => {
+      closeBtn.click();
+    });
+    expect(el.querySelector(isMobileViewport ? ".subagents-screen-phone" : ".subagents-pane")).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <WorkspaceWorkbench
+          key={`wb-sub-${isMobileViewport}`}
+          {...baseProps}
+          subagents={[subA, subB]}
+          requestedSubagent={req1}
+        />,
+      );
+    });
+    expect(el.querySelector(isMobileViewport ? ".subagents-screen-phone" : ".subagents-pane")).toBeNull();
+
+    // A new notification with a fresh nonce re-opens the requested subagent.
+    await act(async () => {
+      root.render(
+        <WorkspaceWorkbench
+          key={`wb-sub-${isMobileViewport}`}
+          {...baseProps}
+          subagents={[subA, subB]}
+          requestedSubagent={{ parentId: "sess-sub", subagentId: "sub-a", nonce: 2 }}
+        />,
+      );
+    });
+    expect(onConsume).toHaveBeenCalledTimes(2);
+    expect(onConsume).toHaveBeenLastCalledWith(2);
+    expect(el.textContent).toContain("Confirm for Agent A");
+  }
+});

@@ -9,6 +9,8 @@ describe("sanitizeHostStartupEnv", () => {
       GOMSOON_SESSION_ID: "chat-1",
       GOMSOON_WORKSPACE_ID: "ws-1",
       GOMSOON_MCP_TOKEN: "secret-token",
+      GOMSOON_CONFIRM_SOCKET: "/tmp/test-user/.gomsoon/confirm.sock",
+      GOMSOON_CONFIRM_TOKEN: "confirm-secret-token",
       AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
       GEMINI_FORCE_FILE_STORAGE: "true",
       CLAUDE_CONFIG_DIR: "/tmp/test-user/.gomsoon/accounts/claude/claude-9999",
@@ -25,6 +27,8 @@ describe("sanitizeHostStartupEnv", () => {
     expect(env.GOMSOON_SESSION_ID).toBeUndefined();
     expect(env.GOMSOON_WORKSPACE_ID).toBeUndefined();
     expect(env.GOMSOON_MCP_TOKEN).toBeUndefined();
+    expect(env.GOMSOON_CONFIRM_SOCKET).toBeUndefined();
+    expect(env.GOMSOON_CONFIRM_TOKEN).toBeUndefined();
     expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
     expect(env.GEMINI_FORCE_FILE_STORAGE).toBeUndefined();
     expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();

@@ -1659,8 +1659,16 @@ dialog.gm-dialog[open] {
 }
 
 .ws-perm-card[data-confirmation] .ws-perm-head-left { flex-wrap: wrap; }
+.ws-perm-card[data-confirmation] .ws-perm-cmd,
+.side-perm-card[data-confirmation] .side-perm-question,
+.subagents-perm-card[data-confirmation] .subagents-perm-question {
+  max-height: none;
+}
 .ws-perm-card[data-confirmation] .ws-perm-summary,
-.ws-perm-card[data-confirmation] .ws-perm-cmd code {
+.ws-perm-card[data-confirmation] .ws-perm-cmd code,
+.side-perm-card[data-confirmation] .side-perm-question code,
+.subagents-perm-card[data-confirmation] .subagents-perm-desc,
+.subagents-perm-card[data-confirmation] .subagents-perm-question code {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

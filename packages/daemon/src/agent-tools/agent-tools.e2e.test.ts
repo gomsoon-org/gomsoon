@@ -41,16 +41,22 @@ const server = config?.mcpServers?.gomsoon ?? null;
 const token = process.env.GOMSOON_MCP_TOKEN ?? null;
 const sessionId = process.env.GOMSOON_SESSION_ID ?? null;
 const workspaceId = process.env.GOMSOON_WORKSPACE_ID ?? null;
-appendFileSync(process.env.FAKE_LOG, JSON.stringify({ cli: "claude", argv, token, sessionId, workspaceId, url: server?.url ?? null }) + "\\n");
+const confirmToken = process.env.GOMSOON_CONFIRM_TOKEN ?? null;
+appendFileSync(process.env.FAKE_LOG, JSON.stringify({ cli: "claude", argv, token, sessionId, workspaceId, confirmToken, url: server?.url ?? null }) + "\\n");
 const out = (m) => console.log(JSON.stringify(m));
 const reply = (text) => {
   out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
   out({ type: "result", subtype: "success", is_error: false });
 };
-${MCP_CLIENT}readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+${MCP_CLIENT}let canceled = false;
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
-  if (msg.type === "control_response") return reply("permission " + msg.response.response.behavior);
+  if (msg.type === "control_response") {
+    const body = msg.response?.response ?? {};
+    if ("action" in body) return reply(JSON.stringify(body));
+    return reply("permission " + body.behavior);
+  }
   if (msg.type !== "user") return;
   const prompt = msg.message.content;
   if (prompt.startsWith("TOOL ")) {
@@ -59,6 +65,39 @@ ${MCP_CLIENT}readline.createInterface({ input: process.stdin }).on("line", async
     reply(await callMcp(server.url, authorization, name, args));
   } else if (prompt === "NEEDS PERMISSION") {
     out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "rm build" } } });
+  } else if (prompt.startsWith("ELICIT ")) {
+    const kind = prompt.slice(7);
+    const reqId = "elicit-1";
+    out({
+      type: "control_request",
+      request_id: reqId,
+      request: {
+        subtype: "elicitation",
+        mcp_server_name: kind === "OTHER" ? "other_server" : "google_helper",
+        mode: kind === "URL" ? "url" : "form",
+        message: "Update sheet",
+        requested_schema: {
+          type: "object",
+          required: ["approval_choice"],
+          properties: {
+            approval_choice: {
+              type: "string",
+              title: "Allow this change?",
+              enum: ["ALLOW_ONCE", kind === "ALWAYS" ? "ALWAYS" : "DENY_ONCE"],
+              enumNames: ["Allow once", "Deny"],
+            },
+          },
+        },
+      },
+    });
+    if (kind === "CANCEL") {
+      setTimeout(() => {
+        if (canceled) return;
+        canceled = true;
+        out({ type: "control_cancel_request", request_id: reqId });
+        setTimeout(() => reply("canceled"), 60);
+      }, 150);
+    }
   } else if (prompt.startsWith("HOLD ")) {
     const release = prompt.slice(5);
     const timer = setInterval(() => {
@@ -132,9 +171,24 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
 
 const FAKE_AGY = `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
+import { connect } from "node:net";
 import readline from "node:readline";
 const out = (m) => console.log(JSON.stringify({ jsonrpc: "2.0", ...m }));
 const record = (entry) => appendFileSync(process.env.FAKE_LOG, JSON.stringify({ cli: "agy", ...entry }) + "\\n");
+const askConfirmSocket = (payload, dropAfterMs = 0) => new Promise((resolve) => {
+  const sockPath = process.env.GOMSOON_CONFIRM_SOCKET;
+  if (!sockPath) return resolve("no-socket");
+  const s = connect(sockPath);
+  let buf = "";
+  s.setEncoding("utf8");
+  s.once("connect", () => {
+    s.write(JSON.stringify(payload) + "\\n");
+    if (dropAfterMs > 0) setTimeout(() => s.destroy(), dropAfterMs);
+  });
+  s.on("data", (chunk) => { buf += chunk; });
+  s.once("error", () => resolve("error"));
+  s.once("close", () => resolve(buf.trim() || "closed"));
+});
 ${MCP_CLIENT}
 if (process.argv[2] === "models") {
   console.log("gemini-4-neon-high\\tGemini Neon (High)\\ngemini-4-neon-low\\tGemini Neon (Low)");
@@ -175,6 +229,18 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
     if (prompt.startsWith("TOOL ")) {
       const { name, args } = JSON.parse(prompt.slice(5));
       const text = await callMcp(server.url, server.headers[0].value, name, args);
+      out({ method: "session/update", params: { sessionId: "agy-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+    }
+    if (prompt.startsWith("CONFIRM ")) {
+      const mode = prompt.slice(8);
+      const token = mode === "BAD_TOKEN" ? "0".repeat(64) : (process.env.GOMSOON_CONFIRM_TOKEN ?? "");
+      const text = await askConfirmSocket({
+        sessionId: process.env.GOMSOON_SESSION_ID ?? "",
+        token,
+        toolName: "MCP google_helper",
+        message: "Create calendar event",
+        question: "Allow this exact request once?",
+      }, mode === "DROP" ? 150 : 0);
       out({ method: "session/update", params: { sessionId: "agy-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
     }
     return out({ id: msg.id, result: {} });
@@ -783,6 +849,79 @@ describe("built-in agent tools", () => {
     }
     await h.api("POST", path + "/turns", { prompt: "APPROVE google_helper" });
     expect((await idle(h, caller)).messages.at(-1)!.text).toBe("approval accept");
+  });
+
+  it("requires fresh Google Helper consent for Claude even in auto mode and honors cancel", async () => {
+    const h = await start();
+    const caller = await chat(h, "claude", "auto");
+    const path = `/api/chat/sessions/${caller}`;
+    for (const decision of ["allow_once", "deny", "allow_session", "legacy"]) {
+      await h.api("POST", path + "/turns", { prompt: "ELICIT VALID" });
+      const pending = await waitFor(async () => {
+        const state = await session(h, caller);
+        if (state.status === "idle") throw new Error("Claude elicitation answered without user input");
+        return state.pendingPermissions[0];
+      }, "claude user consent");
+      expect(pending).toMatchObject({
+        toolName: "MCP google_helper",
+        confirmation: { message: "Update sheet", question: "Allow this change?" },
+      });
+      await h.api(
+        "POST",
+        path + "/permissions/" + pending.id,
+        decision === "legacy" ? { decision: "allow_once" } : { decision, confirmedForm: true },
+      );
+      const reply = (await idle(h, caller)).messages.at(-1)!.text;
+      expect(JSON.parse(reply)).toEqual(
+        decision === "allow_once"
+          ? { action: "accept", content: { approval_choice: "ALLOW_ONCE" } }
+          : { action: "decline" },
+      );
+    }
+    for (const prompt of ["ELICIT ALWAYS", "ELICIT OTHER", "ELICIT URL"]) {
+      await h.api("POST", path + "/turns", { prompt });
+      expect(JSON.parse((await idle(h, caller)).messages.at(-1)!.text)).toEqual({ action: "decline" });
+    }
+    await h.api("POST", path + "/turns", { prompt: "ELICIT CANCEL" });
+    await waitFor(async () => (await session(h, caller)).pendingPermissions[0], "claude cancelable consent");
+    const afterCancel = await idle(h, caller);
+    expect(afterCancel.messages.at(-1)!.text).toBe("canceled");
+    expect(afterCancel.pendingPermissions).toEqual([]);
+    const claudeLogs = (await h.log()).filter((e) => e.cli === "claude");
+    expect(claudeLogs.every((e) => e.confirmToken === null)).toBe(true);
+  });
+
+  it("relays Antigravity local confirmation socket requests as one-time cards and withdraws on disconnect", async () => {
+    const h = await start();
+    const caller = await chat(h, "antigravity", "auto");
+    const path = `/api/chat/sessions/${caller}`;
+    for (const decision of ["allow_once", "deny", "allow_session", "legacy"]) {
+      await h.api("POST", path + "/turns", { prompt: "CONFIRM OK" });
+      const pending = await waitFor(async () => {
+        const state = await session(h, caller);
+        if (state.status === "idle") throw new Error("Socket confirmation answered without user input");
+        return state.pendingPermissions[0];
+      }, "antigravity socket consent");
+      expect(pending).toMatchObject({
+        toolName: "MCP google_helper",
+        confirmation: { message: "Create calendar event", question: "Allow this exact request once?" },
+      });
+      await h.api(
+        "POST",
+        path + "/permissions/" + pending.id,
+        decision === "legacy" ? { decision: "allow_once" } : { decision, confirmedForm: true },
+      );
+      const reply = (await idle(h, caller)).messages.at(-1)!.text;
+      expect(JSON.parse(reply)).toEqual({ answer: decision === "allow_once" ? "allow" : "deny" });
+    }
+    await h.api("POST", path + "/turns", { prompt: "CONFIRM BAD_TOKEN" });
+    expect((await idle(h, caller)).messages.at(-1)!.text).toBe("closed");
+
+    await h.api("POST", path + "/turns", { prompt: "CONFIRM DROP" });
+    await waitFor(async () => (await session(h, caller)).pendingPermissions[0], "dropped socket consent");
+    const afterDrop = await idle(h, caller);
+    expect(afterDrop.messages.at(-1)!.text).toBe("closed");
+    expect(afterDrop.pendingPermissions).toEqual([]);
   });
 
   it("asks the user before Codex runs a tool of the user's own MCP server", async () => {

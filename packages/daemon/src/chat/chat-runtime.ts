@@ -70,10 +70,16 @@ import {
   codexExecArgs,
   codexThreadConfig,
   readUserClaudeMcpServers,
+  withConfirmEnv,
   withSessionEnv,
   withToolToken,
   type AgentToolsConnection,
 } from "../agent-tools/launch.js";
+import {
+  ConfirmSocketServer,
+  type ConfirmTurnBinding,
+  type ExternalConfirmationRequest,
+} from "./confirm-socket.js";
 import type { ToolCaller } from "../agent-tools/registry.js";
 import { legacyPrompt, migrateTitles } from "./title-migration.js";
 import { fileStamp, readSummaryCache, removeSummaryCache, writeSummaryCache } from "./archive-cache.js";
@@ -1546,21 +1552,32 @@ function parseChatFile(raw: string, sessionId: string) {
   return { session, rewindHistory: data.rewindHistory as unknown };
 }
 
+const GOOGLE_HELPER_CONFIRM_SUMMARY =
+  "Google Helper requires one-time confirmation in an updated client.";
+
+const helperApprovalSchema = z.object({
+  type: z.literal("object"),
+  required: z.tuple([z.literal("approval_choice")]),
+  properties: z.strictObject({
+    approval_choice: z.object({
+      type: z.literal("string"),
+      title: z.string().regex(/\S/),
+      enum: z.tuple([z.literal("ALLOW_ONCE"), z.literal("DENY_ONCE")]),
+      enumNames: z.tuple([z.literal("Allow once"), z.literal("Deny")]).optional(),
+    }),
+  }),
+});
+
 const helperForm = z.object({
   mode: z.literal("form"),
   message: z.string().regex(/\S/),
-  requestedSchema: z.object({
-    type: z.literal("object"),
-    required: z.tuple([z.literal("approval_choice")]),
-    properties: z.strictObject({
-      approval_choice: z.object({
-        type: z.literal("string"),
-        title: z.string().regex(/\S/),
-        enum: z.tuple([z.literal("ALLOW_ONCE"), z.literal("DENY_ONCE")]),
-        enumNames: z.tuple([z.literal("Allow once"), z.literal("Deny")]).optional(),
-      }),
-    }),
-  }),
+  requestedSchema: helperApprovalSchema,
+});
+
+const claudeHelperForm = z.object({
+  mode: z.literal("form"),
+  message: z.string().regex(/\S/),
+  requested_schema: helperApprovalSchema,
 });
 
 export class ChatRuntimeManager {
@@ -1592,6 +1609,8 @@ export class ChatRuntimeManager {
   private migration?: Promise<void>;
   private readonly titleJobs = new Map<string, AbortController>();
   private disposed = false;
+  private confirmSocket?: ConfirmSocketServer;
+  private confirmSocketStart?: Promise<ConfirmSocketServer | null>;
   /** Stops asked for, per chat, so a message still on its way can tell that one arrived. */
   private readonly stopRequests = new Map<string, number>();
 
@@ -4151,6 +4170,85 @@ export class ChatRuntimeManager {
       ]);
     }
     await Promise.allSettled([...this.sessionWriteQueues.values()]);
+    if (this.confirmSocketStart) {
+      await this.confirmSocketStart.catch(() => undefined);
+    }
+    await this.confirmSocket?.close().catch(() => undefined);
+    this.confirmSocket = undefined;
+  }
+
+  private ensureConfirmSocket(): Promise<ConfirmSocketServer | null> {
+    if (this.disposed || !this.options.homeDir) return Promise.resolve(null);
+    if (this.confirmSocket) return Promise.resolve(this.confirmSocket);
+    if (!this.confirmSocketStart) {
+      const server = new ConfirmSocketServer({
+        homeDir: this.options.homeDir,
+        requestConfirmation: (req, signal) => this.requestExternalConfirmation(req, signal),
+      });
+      this.confirmSocketStart = server
+        .start()
+        .then(() => {
+          if (this.disposed) {
+            void server.close().catch(() => undefined);
+            return null;
+          }
+          this.confirmSocket = server;
+          return server;
+        })
+        .catch((err) => {
+          console.warn("Could not start local confirmation socket:", err);
+          this.confirmSocketStart = undefined;
+          return null;
+        });
+    }
+    return this.confirmSocketStart;
+  }
+
+  private async requestGoogleHelperConfirmation(
+    state: ChatSessionState,
+    turnId: string,
+    message: string,
+    question: string,
+    signal: AbortSignal,
+  ): Promise<"allow_once" | "deny"> {
+    const decision = await this.requestPermissionFromUser(
+      state,
+      turnId,
+      "ask",
+      {
+        toolName: "MCP google_helper",
+        summary: GOOGLE_HELPER_CONFIRM_SUMMARY,
+        confirmation: { message, question },
+      },
+      signal,
+    );
+    return decision === "allow_once" ? "allow_once" : "deny";
+  }
+
+  private async requestExternalConfirmation(
+    req: ExternalConfirmationRequest,
+    signal: AbortSignal,
+  ): Promise<"allow_once" | "deny"> {
+    if (this.disposed || signal.aborted) return "deny";
+    const state = this.sessions.get(req.sessionId);
+    const active = this.activeTurns.get(req.sessionId);
+    if (
+      !state ||
+      !active ||
+      active.turnId !== req.turnId ||
+      active.cancelled ||
+      (this.options.sharing?.shared(state.cwd) &&
+        !(active.localOwner && this.options.sharing.allowsOwnerChat?.(state.cwd)))
+    ) {
+      return "deny";
+    }
+    return this.requestGoogleHelperConfirmation(
+      state,
+      req.turnId,
+      req.message,
+      req.question,
+      signal,
+    );
   }
 
   private async requestPermissionFromUser(
@@ -5410,14 +5508,20 @@ export class ChatRuntimeManager {
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
-      env: withSessionEnv(withToolToken(env, run.agentTools), state),
+      env: withConfirmEnv(withSessionEnv(withToolToken(env, run.agentTools), state), null),
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
     });
     registerTrackedChildGroup(child);
     run.child = child;
+    const confirmations = new Map<string, AbortController>();
+    const abortConfirmations = () => {
+      for (const controller of confirmations.values()) controller.abort();
+      confirmations.clear();
+    };
     run.cancelHook = () => {
+      abortConfirmations();
       writeNdjson(child, {
         type: "control_request",
         request_id: `cancel-${randomUUID()}`,
@@ -5517,6 +5621,7 @@ export class ChatRuntimeManager {
       if (sawInit && nativeInitPassed && !inputClosed && !run.cancelled) run.steer = steer;
     };
     const closeInput = () => {
+      abortConfirmations();
       inputClosed = true;
       clearTimeout(followUpTimer);
       if (run.steer === steer) run.steer = undefined;
@@ -5562,6 +5667,16 @@ export class ChatRuntimeManager {
         if (settled) return;
         settled = true;
         reject(err);
+      };
+      const scheduleFollowUpTimeout = () => {
+        clearTimeout(followUpTimer);
+        followUpTimer = setTimeout(() => {
+          if (confirmations.size > 0 && awaitingFollowUp && !run.cancelled && !inputClosed && !settled) {
+            scheduleFollowUpTimeout();
+            return;
+          }
+          closeInput();
+        }, CLAUDE_STEER_PICKUP_MS);
       };
 
       const appendWithStepBreak = (chunk: string) => {
@@ -5934,6 +6049,12 @@ export class ChatRuntimeManager {
             return;
           }
 
+          if (type === "control_cancel_request") {
+            const reqId = typeof msg["request_id"] === "string" ? msg["request_id"] : "";
+            if (reqId) confirmations.get(reqId)?.abort();
+            return;
+          }
+
           if (type === "control_request" && isRecord(msg["request"])) {
             const reqId = typeof msg["request_id"] === "string" ? msg["request_id"] : "";
             const req = msg["request"];
@@ -5969,6 +6090,45 @@ export class ChatRuntimeManager {
                         },
                   },
                 });
+              });
+            } else if (req["subtype"] === "elicitation" && reqId) {
+              const replyElicitation = (response: Record<string, unknown>) =>
+                writeNdjson(child, {
+                  type: "control_response",
+                  response: { subtype: "success", request_id: reqId, response },
+                });
+              const form = claudeHelperForm.safeParse(req);
+              if (
+                req["mcp_server_name"] !== "google_helper" ||
+                !form.success ||
+                settled ||
+                run.cancelled ||
+                inputClosed
+              ) {
+                replyElicitation({ action: "decline" });
+                return;
+              }
+              if (confirmations.has(reqId)) return;
+              const controller = new AbortController();
+              confirmations.set(reqId, controller);
+              void this.requestGoogleHelperConfirmation(
+                state,
+                run.turnId,
+                form.data.message,
+                form.data.requested_schema.properties.approval_choice.title,
+                controller.signal,
+              ).then((decision) => {
+                confirmations.delete(reqId);
+                if (!controller.signal.aborted && !run.cancelled && !settled) {
+                  replyElicitation(
+                    decision === "allow_once"
+                      ? { action: "accept", content: { approval_choice: "ALLOW_ONCE" } }
+                      : { action: "decline" },
+                  );
+                }
+                if (awaitingFollowUp && confirmations.size === 0 && !run.cancelled && !inputClosed && !settled) {
+                  scheduleFollowUpTimeout();
+                }
               });
             }
             return;
@@ -6011,10 +6171,10 @@ export class ChatRuntimeManager {
               // permission, so stdin stays open for it.
               awaitingFollowUp = true;
               sawToolSinceLastText = true;
-              clearTimeout(followUpTimer);
-              followUpTimer = setTimeout(closeInput, CLAUDE_STEER_PICKUP_MS);
+              scheduleFollowUpTimeout();
               return;
             }
+            abortConfirmations();
             if (!abandoned && contextAvailable && !inputClosed && child.stdin.writable) {
               // Query the same live process before closing it. Older builds may not answer.
               run.steer = undefined;
@@ -6030,6 +6190,7 @@ export class ChatRuntimeManager {
               return;
             }
             closeInput();
+            abortConfirmations();
             // Claude would still run a message queued behind a stopped or failed turn.
             if (unread.size > 0) void terminateProcessGroup(child, 200);
           }
@@ -6112,6 +6273,7 @@ export class ChatRuntimeManager {
         message: { role: "user", content },
       });
     }).finally(async () => {
+      abortConfirmations();
       flushActiveThinkingBlocks();
       inputClosed = true;
       clearTimeout(followUpTimer);
@@ -6166,7 +6328,7 @@ export class ChatRuntimeManager {
 
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
-      env: withSessionEnv(withToolToken(env, run.agentTools), state),
+      env: withConfirmEnv(withSessionEnv(withToolToken(env, run.agentTools), state), null),
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -6450,14 +6612,13 @@ export class ChatRuntimeManager {
               if (confirmations.has(id)) return;
               const controller = new AbortController();
               confirmations.set(id, controller);
-              void this.requestPermissionFromUser(state, run.turnId, "ask", {
-                toolName: "MCP google_helper",
-                summary: "Google Helper requires one-time confirmation in an updated client.",
-                confirmation: {
-                  message: form.data.message,
-                  question: form.data.requestedSchema.properties.approval_choice.title,
-                },
-              }, controller.signal).then((decision) => {
+              void this.requestGoogleHelperConfirmation(
+                state,
+                run.turnId,
+                form.data.message,
+                form.data.requestedSchema.properties.approval_choice.title,
+                controller.signal,
+              ).then((decision) => {
                 confirmations.delete(id);
                 if (controller.signal.aborted || run.cancelled || turnOver) return;
                 writeNdjson(child, {
@@ -6913,7 +7074,7 @@ export class ChatRuntimeManager {
     if (this.disposed || run.cancelled) return;
     const child = spawn(binaryPath, args, {
       cwd: this.launchDirectory(state),
-      env: withSessionEnv(withToolToken(env, run.agentTools), state),
+      env: withConfirmEnv(withSessionEnv(withToolToken(env, run.agentTools), state), null),
       shell: false,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
@@ -7213,7 +7374,7 @@ export class ChatRuntimeManager {
         const images = pi && run.attachments?.images.length
           ? await imageBlocks(run.attachments.images)
           : undefined;
-        const turn = runNative({ ...launch, env: withSessionEnv(withToolToken(launch.env, null), state) }, {
+        const turn = runNative({ ...launch, env: withConfirmEnv(withSessionEnv(withToolToken(launch.env, null), state), null) }, {
           ...(images ? { images } : {}),
           compact: run.compact ? () => { run.compacted = true; } : undefined,
           usage: (used, size) => {
@@ -7280,13 +7441,29 @@ export class ChatRuntimeManager {
     // Other agents keep their ID in protocol errors. A catalog entry's ID says nothing to a person.
     const errorName = hoplite || omp ? label : provider;
 
-    const child = spawn(binaryPath, args, {
-      cwd: this.launchDirectory(state),
-      env: { ...withSessionEnv(withToolToken(env, null), state), ...(hoplite ? {} : { NO_BROWSER: "true" }) },
-      shell: false,
-      detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    let confirmSlot: ConfirmTurnBinding | null = null;
+    if (provider === "antigravity") {
+      const confirmServer = await this.ensureConfirmSocket();
+      if (this.disposed || run.cancelled) return;
+      confirmSlot = confirmServer?.bindTurn(state.sessionId, run.turnId) ?? null;
+    }
+
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(binaryPath, args, {
+        cwd: this.launchDirectory(state),
+        env: {
+          ...withConfirmEnv(withSessionEnv(withToolToken(env, null), state), confirmSlot),
+          ...(hoplite ? {} : { NO_BROWSER: "true" }),
+        },
+        shell: false,
+        detached: process.platform !== "win32",
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (spawnErr) {
+      confirmSlot?.close();
+      throw spawnErr;
+    }
     registerTrackedChildGroup(child);
     run.child = child;
 
@@ -7542,6 +7719,7 @@ export class ChatRuntimeManager {
     const threadLink = () => (thread.url ? `: ${thread.url}` : ".");
     // Gemini has no concurrent prompt contract. Antigravity supports one below.
     run.cancelHook = () => {
+      confirmSlot?.close();
       if (remoteStop) return remoteStop;
       if (acpSessionId) {
         writeNdjson(child, {
@@ -8300,6 +8478,7 @@ export class ChatRuntimeManager {
       const refused = execOpts.quotaGate?.take();
       if (refused) throw new AgyQuotaError(refused);
     } finally {
+      confirmSlot?.close();
       finishAcpThought();
       run.steer = undefined;
       await terminateProcessGroup(child, 300);
