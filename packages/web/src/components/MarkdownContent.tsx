@@ -4,6 +4,7 @@ import { MaskedText, useSecretReveal } from "./MaskedText";
 import { createContext, memo, useContext, useState } from "react";
 import { maskSecrets } from "@gomsoon/protocol";
 import { parseCodeSpanTokens, parseInlineTokens, parseMarkdownBlocks, type InlineToken } from "../lib/markdown";
+import { isPreviewableFilePath } from "../lib/file-preview";
 
 /** False around text from other people, whose paths are not files on this computer. */
 export const LocalLinksContext = createContext(true);
@@ -17,7 +18,7 @@ function renderLinkToken(
 ) {
   if (tok.kind === "local") {
     const desktop = (globalThis as { gomsoonDesktop?: { localLinks?: boolean } }).gomsoonDesktop?.localLinks;
-    if (source && localLinks && (!desktop || source.remote || /\.html?$/i.test(tok.path))) {
+    if (source && localLinks && (!desktop || source.remote || isPreviewableFilePath(tok.path))) {
       return (
         <ReplyFile
           key={JSON.stringify([source.remote, source.sessionId, source.messageId, tok.path, idx])}
@@ -158,13 +159,30 @@ export const MarkdownContent = memo(function MarkdownContent({
       {blocks.map((block, idx) => {
         switch (block.kind) {
           case "heading": {
-            const Tag = `h${Math.min(block.level + 1, 6)}` as "h2" | "h3" | "h4" | "h5";
+            const Tag = `h${Math.min(block.level + 1, 6)}` as "h2" | "h3" | "h4" | "h5" | "h6";
             return (
               <Tag key={idx} className={`ws-md-h ws-md-h${block.level}`}>
                 <InlineText localLinks={localLinks} cwd={cwd} text={block.text} idPrefix={`md-h${idx}`} />
               </Tag>
             );
           }
+          case "hr":
+            return <hr key={idx} className="ws-md-hr" />;
+          case "task-list":
+            return (
+              <ul key={idx} className="ws-md-task-list">
+                {block.items.map((item, itemIdx) => (
+                  <li key={itemIdx} className={item.checked ? "checked" : undefined}>
+                    <label>
+                      <input type="checkbox" checked={item.checked} disabled />
+                      <span>
+                        <InlineText localLinks={localLinks} cwd={cwd} text={item.text} idPrefix={`md-tl${idx}-${itemIdx}`} />
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            );
           case "code":
             return <CodeBlock key={idx} language={block.language} code={block.code} idPrefix={`md-code${idx}`} />;
           case "blockquote":
@@ -192,7 +210,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                   <thead>
                     <tr>
                       {block.headers.map((h, hIdx) => (
-                        <th key={hIdx}>
+                        <th key={hIdx} style={block.alignments?.[hIdx] ? { textAlign: block.alignments[hIdx] } : undefined}>
                           <InlineText localLinks={localLinks} cwd={cwd} text={h} idPrefix={`md-th${idx}-${hIdx}`} />
                         </th>
                       ))}
@@ -202,7 +220,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                     {block.rows.map((row, rIdx) => (
                       <tr key={rIdx}>
                         {row.map((cell, cIdx) => (
-                          <td key={cIdx}>
+                          <td key={cIdx} style={block.alignments?.[cIdx] ? { textAlign: block.alignments[cIdx] } : undefined}>
                             <InlineText localLinks={localLinks} cwd={cwd} text={cell} idPrefix={`md-td${idx}-${rIdx}-${cIdx}`} />
                           </td>
                         ))}

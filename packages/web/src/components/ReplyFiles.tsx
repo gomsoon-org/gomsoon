@@ -3,9 +3,11 @@ import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { createPortal } from "react-dom";
 import { AnswerSheet } from "./AnswerSheet";
 import { ReplyPage } from "./ReplyPage";
+import { RichTextPreview } from "./RichTextPreview";
 import type { OpenFile } from "./ChatPanels";
 import { copyText, ICONS, LinkMenu, OUTSIDE_HINT, type Point } from "./LinkMenu";
 import type { PromptDraft } from "./prompt-choices";
+import { detectPreviewKind, isHtmlFilePath, isPreviewableFilePath } from "../lib/file-preview";
 import { usePageFind, type FindRequest } from "../lib/page-find";
 import { parseReport, parseSheet, type Sheet, type Values } from "../lib/sheet";
 import { changeSheet, sheetValues } from "../lib/sheet-draft";
@@ -136,7 +138,12 @@ function DocumentBody({ file, url, name, ...rest }: BodyProps) {
     if (text === undefined) return <p role="status">Loading…</p>;
     return <HtmlBody file={file} name={name} html={text} {...rest}/>;
   }
-  if (file.type === "text/plain") return <pre>{text}</pre>;
+  const richKind = detectPreviewKind(rest.path, file.type);
+  if (richKind && file.type.startsWith("text/")) {
+    if (text === undefined) return <p role="status">Loading…</p>;
+    return <RichTextPreview text={text} byteSize={file.size} kind={richKind} name={name} />;
+  }
+  if (file.type.startsWith("text/")) return <pre>{text}</pre>;
   if (file.type === "application/pdf") return <Pdf file={file} />;
   if (broken) return <p role="alert">Image unavailable.</p>;
   return <div className="reply-full-image"><img src={url} onError={() => setBroken(true)} alt={name} /></div>;
@@ -146,7 +153,8 @@ function DocumentBody({ file, url, name, ...rest }: BodyProps) {
 export function ReplyPane({ source, path, find }: { source: Source; path: string; find: FindRequest | null }) {
   const { loaded, failed, retry } = useFile(source, path, true);
   if (failed) return <p role="alert">Unable to open this file.{" "}
-    <button type="button" className="ws-btn" onClick={retry}>Try again</button></p>;
+    <button type="button" className="ws-btn" onClick={retry}>Try again</button>
+    {!source.remote && localLinks() && <>{" "}<button type="button" className="ws-btn" data-local-path={path}>Open externally</button></>}</p>;
   if (!loaded) return <p role="status">Loading…</p>;
   return <DocumentBody source={source} path={path} name={fileName(path)} file={loaded.file} url={loaded.url} find={find}/>;
 }
@@ -209,8 +217,9 @@ export function ReplyFile({ source, path, label, image }: {
   const button = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const name = path.split("/").pop() || label;
-  const html = /\.html?$/i.test(path);
-  const external = !source.remote && html && localLinks();
+  const html = isHtmlFilePath(path);
+  const previewable = isPreviewableFilePath(path);
+  const external = !source.remote && previewable && localLinks();
   const photo = image && /\.(png|jpe?g|webp|gif|avif|bmp|svg)$/i.test(name);
   const panel = photo ? null : openPanel;
   useBackHandler(open, () => setOpen(false));

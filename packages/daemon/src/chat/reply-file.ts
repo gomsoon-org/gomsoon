@@ -13,10 +13,12 @@ const request = z.object({
 
 const types = new Map(Object.entries({
   html: "text/html", htm: "text/html", pdf: "application/pdf",
+  md: "text/markdown", markdown: "text/markdown",
+  csv: "text/csv", tsv: "text/tab-separated-values",
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
   webp: "image/webp", avif: "image/avif", bmp: "image/bmp", svg: "image/svg+xml",
 }));
-const text = new Set("txt md markdown csv tsv json jsonl xml yaml yml toml log css js jsx ts tsx mjs cjs py rb rs go java kt swift sh sql vue svelte c h cpp hpp cs php dart lua r scala diff patch ini tex rst".split(" "));
+const text = new Set("txt json jsonl xml yaml yml toml log css js jsx ts tsx mjs cjs py rb rs go java kt swift sh sql vue svelte c h cpp hpp cs php dart lua r scala diff patch ini tex rst".split(" "));
 
 function linked(source: string, path: string, cwd?: string): boolean {
   const options = cwd ? { cwd } : undefined;
