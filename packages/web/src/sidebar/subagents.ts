@@ -37,7 +37,7 @@ export function collectSubagentTree<
 
 /**
  * Computes the sidebar status for a top-level chat, escalating descendant
- * attention states in priority order: needs_input > failed > own status.
+ * states in priority order: needs_input > failed > own waiting > active > own status.
  */
 export function escalateSidebarStatus(
   session: Pick<UnifiedSidebarSession, "status" | "sidebarOutcome" | "pendingPermissionCount">,
@@ -46,12 +46,16 @@ export function escalateSidebarStatus(
   const own = sidebarStatus(session);
   if (own === "needs_input") return "needs_input";
   let childFailed = false;
+  let childActive = false;
   for (const child of descendants) {
     const status = sidebarStatus(child);
     if (status === "needs_input") return "needs_input";
     if (status === "failed") childFailed = true;
+    if (status === "active") childActive = true;
   }
   if (own === "failed" || childFailed) return "failed";
+  if (own === "waiting") return "waiting";
+  if (childActive) return "active";
   return own;
 }
 

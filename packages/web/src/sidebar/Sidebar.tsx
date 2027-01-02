@@ -41,7 +41,7 @@ import { UpdateCard } from "../components/UpdateCard";
 
 const SESSION_LABELS = {
   active: "Running",
-  waiting: "Waiting",
+  waiting: "Quota wait",
   needs_input: "Needs you",
   done: "Done",
   failed: "Failed",
