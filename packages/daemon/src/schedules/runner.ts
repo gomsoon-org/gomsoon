@@ -92,7 +92,7 @@ export class ChatScheduleRunner implements ScheduleRunner {
         model: schedule.model ?? undefined,
         reasoningEffort: schedule.reasoningEffort ?? undefined,
         clientRequestId: `schedule-${runId}`,
-      });
+      }, { autoReview: schedule.autoReview });
       return await new Promise<RunOutcome>((resolve) => {
         this.pending.set(sessionId, { resolve, idle: 0 });
         this.timer ??= setInterval(() => this.look(), this.options.pollMs ?? 500);
@@ -108,9 +108,10 @@ export class ChatScheduleRunner implements ScheduleRunner {
   }
 
   async archive(sessionId: string): Promise<void> {
-    // Someone is using the chat again, so it stays.
+    // Someone is using the chat again, or the loop guard paused it for one-click resume, so it stays.
     if (this.options.chat.isBusy(sessionId)) return;
-    if (!this.options.chat.peekSession(sessionId)) return;
+    const session = this.options.chat.peekSession(sessionId);
+    if (!session || session.loopPause) return;
     await this.options.archive(sessionId);
   }
 
@@ -141,6 +142,12 @@ export class ChatScheduleRunner implements ScheduleRunner {
     const failed = (error: string): RunOutcome => ({ status: "failed", error });
     if (turn?.status === "completed") return { status: "succeeded", error: null };
     if (archived) return failed("The chat was archived before the run finished");
+    const session = this.options.chat.peekSession(sessionId);
+    if (session?.loopPause) {
+      return failed(
+        `Paused by loop guard after ${session.loopPause.consecutiveFailures} identical failures of ${session.loopPause.toolName}`,
+      );
+    }
     if (turn?.status === "cancelled") return failed("The run was stopped");
     return failed(
       turn?.error ?? this.options.chat.peekSession(sessionId)?.error ?? "The agent did not answer",

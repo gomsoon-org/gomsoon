@@ -18,6 +18,7 @@ import {
   type RedactedDaemonConfig,
   type RelayStatusSnapshot,
   type SidebarState,
+  type WorkspaceRecord,
 } from "@gomsoon/protocol";
 import {
   deleteAgentProfile,
@@ -49,6 +50,7 @@ import { PhoneNotificationSettings } from "../notifications/PhoneNotificationSet
 import { thisPhone } from "../notifications/this-phone";
 import { useNotificationSound } from "../notifications/sound";
 import { PluginsSettings } from "../plugins/PluginsSettings";
+import { SafetySettings } from "./SafetySettings";
 import { MessageSettings } from "./MessageSettings";
 import { ShortcutsSettings } from "../shortcuts/ShortcutsSettings";
 import { ToggleSwitch } from "./ToggleSwitch";
@@ -80,6 +82,7 @@ interface SettingsScreenProps {
   pluginsRevision: number;
   settingsItems: readonly SettingsSearchItem[];
   sidebarState: SidebarState;
+  workspaces?: readonly WorkspaceRecord[];
   liveConfig: RedactedDaemonConfig | null;
   liveRelayStatus: RelayStatusSnapshot | null;
   livePairedDevices: PairedDevice[] | null;
@@ -153,6 +156,7 @@ function profileToDraft(profile: AgentProfile): ProfileEditorDraft {
 export function SettingsScreen({
   settingsItems,
   sidebarState,
+  workspaces = [],
   liveConfig,
   liveRelayStatus,
   livePairedDevices,
@@ -1906,6 +1910,25 @@ export function SettingsScreen({
                 </div>
               </div>
             )}
+
+            {/* ===================== SAFETY & RULES ===================== */}
+            {section === "safety" &&
+              (remoteHost !== null || nativeMobile ? (
+                <p className="gm-setting-desc">
+                  Host permission rules, auto-review, and loop guard settings are managed on your
+                  Mac.
+                </p>
+              ) : (
+                <SafetySettings
+                  rowClass={rowClass}
+                  workspaces={workspaces}
+                  liveSafety={liveConfig?.safety ?? configBaseline?.safety ?? null}
+                  onConfigSynced={(cfg) => {
+                    setConfigBaseline(cfg);
+                    onConfigSynced(cfg);
+                  }}
+                />
+              ))}
 
             {/* ===================== DAEMON CONFIG ===================== */}
             {section === "daemon" && (

@@ -42,6 +42,7 @@ import {
   type MoveChatSessionRequest,
   type DaemonConfig,
   type ImportedSessionRecord,
+  type LoopPauseState,
   type PermissionDecision,
   type PermissionMode,
   accessModesFor,
@@ -78,6 +79,16 @@ import type { ToolCaller } from "../agent-tools/registry.js";
 import { legacyPrompt, migrateTitles } from "./title-migration.js";
 import { fileStamp, readSummaryCache, removeSummaryCache, writeSummaryCache } from "./archive-cache.js";
 import { cleanTitle, taskText, type generateNames, type NamingLaunch, type StartBranchNaming } from "./branch-name.js";
+import {
+  evaluateHostPermissionRules,
+  hasRestrictiveHostRules,
+} from "../safety/permission-rules.js";
+import {
+  invokeBuiltInReviewerCli,
+  reviewPermissionRequest,
+  type AutoReviewInvoker,
+} from "../safety/auto-reviewer.js";
+import { LoopGuardTracker } from "../safety/loop-guard.js";
 import { nestedRepositories } from "../worktrees/inspect.js";
 import { describeGit } from "../worktrees/describe.js";
 import {
@@ -209,7 +220,7 @@ function classifyToolKind(name: string, rawKind?: string): ChatToolKind {
   if (rk === "edit" || rk === "delete" || rk === "move") return "edit";
   if (rk === "search" || rk === "fetch") return "search";
   const n = name.trim().toLowerCase();
-  if (/^(commandexecution|command_execution|bash|shell|exec_command|run_command|terminal)$/i.test(n)) {
+  if (/^(command|commandexecution|command_execution|bash|shell|exec_command|run_command|terminal)$/i.test(n)) {
     return "command";
   }
   if (/^(read|read_file|view_file|view_file_outline|view_code_item|read_resource|list_dir|find_by_name|ls)$/i.test(n)) {
@@ -311,6 +322,19 @@ export type ChatRuntimeEvent =
       sessionId: string;
       permissionId: string;
       decision: PermissionDecision;
+      revision: number;
+    }
+  | {
+      type: "chat_loop_paused";
+      sessionId: string;
+      pause: LoopPauseState;
+      revision: number;
+    }
+  | {
+      type: "chat_loop_resolved";
+      sessionId: string;
+      pauseId: string;
+      action: "resumed" | "dismissed";
       revision: number;
     }
   | {
@@ -476,6 +500,8 @@ export interface ChatRuntimeOptions {
   modelsWithout?: ProviderRegistry["modelsWithout"];
   createChatWorktree?: (workspaceId: string) => Promise<WorkspaceRecord>;
   generateNames?: typeof generateNames;
+  /** Optional custom invoker for provider-agnostic permission auto-review (used in tests). */
+  autoReviewInvoker?: AutoReviewInvoker;
   prepareBranchNaming?: (workspaceId: string) => Promise<StartBranchNaming | null>;
   resolveWorkspace: (workspaceId: string) => WorkspaceRecord | null;
   /** Whether a folder is being removed, so that nothing new may start in it. */
@@ -590,6 +616,10 @@ interface ActiveTurnRun {
   /** Bound to the first launch, never to a quota retry or a different account. */
   onFirstLaunch?: (launch: NamingLaunch) => void;
   turnId: string;
+  /** Set for scheduled runs or explicit callers opting into permission auto-review for this turn. */
+  autoReview?: boolean;
+  /** Set when the loop guard paused this turn so cancellation preserves the loop pause state. */
+  pausedByLoopGuard?: boolean;
   /** Settles once the message is on disk, or was dropped because it could not be saved. */
   saving?: Promise<void>;
   cancelled: boolean;
@@ -1344,6 +1374,7 @@ function cloneState(state: ChatSessionState): ChatSessionState {
         }
       : {}),
     pendingPermissions: state.pendingPermissions.map((p) => ({ ...p })),
+    loopPause: state.loopPause ? { ...state.loopPause } : null,
     quotaWait: state.quotaWait ? { ...state.quotaWait } : null,
     accountSwitches: (state.accountSwitches ?? []).map((s) => ({ ...s })),
     messages: state.messages.map((m) => ({
@@ -1832,6 +1863,125 @@ export class ChatRuntimeManager {
     if (this.disposed || state?.restartRecovery !== "manual" || this.blocksTurns(id)) return false;
     this.enqueueRecovery(state);
     return true;
+  }
+
+  private readonly loopGuards = new Map<string, LoopGuardTracker>();
+
+  private getLoopGuard(sessionId: string): LoopGuardTracker {
+    let tracker = this.loopGuards.get(sessionId);
+    if (!tracker) {
+      tracker = new LoopGuardTracker();
+      this.loopGuards.set(sessionId, tracker);
+    }
+    return tracker;
+  }
+
+  private shouldForceHostPermissionCallback(): boolean {
+    return hasRestrictiveHostRules(this.options.getConfig().safety.permissionRules);
+  }
+
+  private isAutoReviewActive(state: ChatSessionState, run?: ActiveTurnRun): boolean {
+    if (run?.autoReview) return true;
+    const enabledWorkspaces = this.options.getConfig().safety.autoReview.enabledWorkspaces;
+    if (!enabledWorkspaces.length || !state.cwd) return false;
+    const normalizeWs = (p: string): string => {
+      const abs = resolve(p);
+      try {
+        return realpathSync(abs);
+      } catch {
+        return abs;
+      }
+    };
+    const currentCwd = normalizeWs(state.cwd);
+    return enabledWorkspaces.some((ws) => normalizeWs(ws) === currentCwd);
+  }
+
+  private async invokeAutoReviewer(params: {
+    provider: ChatSessionProvider;
+    model?: string;
+    prompt: string;
+    signal: AbortSignal;
+  }): Promise<string> {
+    if (this.options.autoReviewInvoker) {
+      return this.options.autoReviewInvoker(params);
+    }
+    if (!isBuiltinProvider(params.provider)) {
+      throw new Error(`Provider '${params.provider}' does not support headless auto-review`);
+    }
+    const launch = await this.resolveBinaryForProvider(params.provider);
+    return invokeBuiltInReviewerCli(
+      params.provider,
+      { ...launch, ...(params.model ? { model: params.model } : {}) },
+      params.prompt,
+      params.signal,
+      this.options.getConfig().safety.autoReview.timeoutMs,
+    );
+  }
+
+  /**
+   * Resets the loop-guard failure counter, clears the pause state, and immediately sends a resume
+   * prompt so the chat continues from where it stopped. Returns null if no pause is active or the
+   * chat is already busy.
+   */
+  async resumeLoopPause(
+    sessionId: string,
+  ): Promise<{ session: ChatSessionState; turnId: string } | null> {
+    const activeBeforeLock = this.activeTurns.get(sessionId);
+    if (activeBeforeLock?.pausedByLoopGuard) {
+      await activeBeforeLock.promise.catch(() => undefined);
+    }
+    return this.serial(sessionId, async () => {
+      const active = this.activeTurns.get(sessionId);
+      if (active?.pausedByLoopGuard) {
+        await active.promise.catch(() => undefined);
+      }
+      const state = this.sessions.get(sessionId);
+      if (
+        this.disposed ||
+        !state?.loopPause ||
+        this.isBusy(sessionId) ||
+        this.blocksTurns(sessionId)
+      ) {
+        return null;
+      }
+      const pause = state.loopPause;
+      const resumePrompt =
+        `Loop guard paused the previous turn after ${pause.consecutiveFailures} identical failures of ${pause.toolName}. ` +
+        "The user reviewed the situation and asked to resume. Try a different approach or diagnose the failure before repeating the same command.";
+      // Keep state.loopPause intact until startTurn atomically clears it, emits chat_loop_resolved,
+      // and starts the new turn so an error before turn start never loses the pause banner.
+      return this.startTurn(
+        sessionId,
+        { prompt: resumePrompt },
+        {
+          noWiderAccess: true,
+          hookApplied: true,
+          ...(pause.autoReview ? { autoReview: true } : {}),
+        },
+      );
+    });
+  }
+
+  /** Clears the active loop-pause banner and resets the failure counter without starting a turn. */
+  async dismissLoopPause(sessionId: string): Promise<ChatSessionState | null> {
+    return this.serial(sessionId, async () => {
+      const state = this.sessions.get(sessionId);
+      if (this.disposed || !state?.loopPause) return null;
+      const pauseId = state.loopPause.id;
+      state.loopPause = null;
+      this.getLoopGuard(sessionId).reset();
+      const rev = this.bumpRevision(state);
+      await this.persistSession(state);
+      this.emit({
+        type: "chat_loop_resolved",
+        sessionId,
+        pauseId,
+        action: "dismissed",
+        revision: rev,
+      });
+      this.emit({ type: "chat_session_updated", session: cloneState(state) });
+      return cloneState(state);
+    });
   }
 
   private readonly claudePlanNativeId = new Map<string, string>();
@@ -2598,6 +2748,7 @@ export class ChatRuntimeManager {
       }
       await unlink(file + ".reservation").catch(() => undefined);
       this.allowedGrantsBySession.delete(id);
+      this.loopGuards.delete(id);
       this.claudePlanNativeId.delete(id);
       try {
         if (!trash) return "kept";
@@ -3263,7 +3414,7 @@ export class ChatRuntimeManager {
   }
 
   sendTurn(sessionId: string, request: SendTurnRequest,
-    options: { localOwner?: boolean; noWiderAccess?: boolean; recovery?: boolean; hookApplied?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void> } = {},
+    options: { localOwner?: boolean; noWiderAccess?: boolean; recovery?: boolean; hookApplied?: boolean; autoReview?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void> } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     const state = this.sessions.get(sessionId);
     if (!state || options.recovery || (!request.behavior && !(options.noWiderAccess && state.queue?.length))) {
@@ -3495,7 +3646,7 @@ export class ChatRuntimeManager {
     sessionId: string,
     request: SendTurnRequest,
     /** Set for a message that must not widen the chat's access; only a settings change does that. */
-    options: { localOwner?: boolean; noWiderAccess?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void>; recovery?: boolean; hookApplied?: boolean; claimed?: boolean; compact?: boolean } = {},
+    options: { localOwner?: boolean; noWiderAccess?: boolean; onSavedReply?: (text: string, revision: number) => Promise<void>; recovery?: boolean; hookApplied?: boolean; claimed?: boolean; compact?: boolean; autoReview?: boolean } = {},
   ): Promise<{ session: ChatSessionState; turnId: string }> {
     if (this.disposed) {
       throw new Error("Chat runtime is shutting down");
@@ -3741,6 +3892,20 @@ export class ChatRuntimeManager {
     if (!options.recovery) delete state.deliveryUnknown;
     this.recoveryQueue.delete(state);
     delete state.restartRecovery;
+    if (state.loopPause) {
+      const resolvedPauseId = state.loopPause.id;
+      state.loopPause = null;
+      this.getLoopGuard(sessionId).reset();
+      this.emit({
+        type: "chat_loop_resolved",
+        sessionId,
+        pauseId: resolvedPauseId,
+        action: "resumed",
+        revision: state.revision,
+      });
+    } else {
+      this.getLoopGuard(sessionId).reset();
+    }
     this.applySettings(state, { mode, model, reasoningEffort, speed });
     delete state.errorAccountLabel;
     state.status = "running";
@@ -3765,6 +3930,7 @@ export class ChatRuntimeManager {
       turnId,
       localOwner: options.localOwner,
       compact: options.compact,
+      autoReview: options.autoReview,
       contextKey: this.contextKey(state),
       previousReading: state.contextUsage?.id,
       contextLimit: state.contextLimit,
@@ -3901,6 +4067,7 @@ export class ChatRuntimeManager {
       if (run.cancelled && run.cancelReason === "daemon_restart") assistantMessage.interrupted = true;
       if (run.cancelled) {
         if (run.cancelReason === "daemon_restart") state!.sidebarOutcome = "failed";
+        else if (run.pausedByLoopGuard) state!.sidebarOutcome = "needs_input";
       } else if (state!.status === "idle") {
         if (this.options.agentTools?.isAwaiting?.(sessionId)) state!.sidebarOutcome = "waiting";
         else if (asksForReply(assistantMessage.text)) state!.sidebarOutcome = "needs_input";
@@ -4159,6 +4326,7 @@ export class ChatRuntimeManager {
     mode: PermissionMode,
     info: {
       toolName: string;
+      category?: ChatToolKind;
       summary: string;
       command?: string;
       filePath?: string;
@@ -4171,10 +4339,62 @@ export class ChatRuntimeManager {
     /** Aborts when the agent takes its request back. */
     withdrawn?: AbortSignal,
   ): Promise<PermissionDecision> {
-    if (!info.confirmation && (mode === "auto" || mode === "full")) {
+    const effectiveCwd = info.cwd || state.cwd;
+    const toolCategory = info.category ?? classifyToolKind(info.toolName);
+    const safety = this.options.getConfig().safety;
+    const reqId = `perm-${randomUUID()}`;
+    const epochBefore = this.permissionEpoch.get(state.sessionId) ?? 0;
+
+    let forcedAskByHostRule = false;
+    if (!info.confirmation) {
+      const hostMatch = evaluateHostPermissionRules(
+        safety.permissionRules,
+        {
+          toolName: info.toolName,
+          category: toolCategory,
+          command: info.command,
+          filePath: info.filePath,
+          cwd: effectiveCwd,
+          rawInput: info.rawInput,
+        },
+        { homeDir: this.options.homeDir },
+      );
+      if (hostMatch?.effect === "deny") {
+        const label = hostMatch.ruleName ? `"${hostMatch.ruleName}"` : hostMatch.ruleId;
+        const msg = `Denied by host permission rule ${label}`;
+        if (info.denyInfo) info.denyInfo.reason = msg;
+        const streamingReply = state.messages.findLast((m) => m.role === "assistant" && m.streaming);
+        if (streamingReply) {
+          this.upsertToolCall(state, streamingReply, turnId, {
+            id: `perm-denied-${reqId}`,
+            name: info.toolName,
+            kind: toolCategory,
+            status: "error",
+            summary: msg,
+          });
+        }
+        return "deny";
+      }
+      if (hostMatch?.effect === "allow") {
+        return "allow_once";
+      }
+      if (hostMatch?.effect === "ask") {
+        forcedAskByHostRule = true;
+      }
+    }
+
+    if (!info.confirmation && !forcedAskByHostRule && (mode === "auto" || mode === "full")) {
       return "allow_once";
     }
-    const effectiveCwd = info.cwd || state.cwd;
+    if (
+      !info.confirmation &&
+      !forcedAskByHostRule &&
+      mode === "edits" &&
+      toolCategory === "edit" &&
+      this.shouldForceHostPermissionCallback()
+    ) {
+      return "allow_once";
+    }
     const scopeKey = buildPermissionScopeKey({
       toolName: info.toolName,
       command: info.command,
@@ -4184,12 +4404,10 @@ export class ChatRuntimeManager {
       rawInput: info.rawInput,
     });
     const allowed = this.allowedGrantsBySession.get(state.sessionId);
-    if (!info.confirmation && allowed?.has(scopeKey)) {
+    if (!info.confirmation && !forcedAskByHostRule && allowed?.has(scopeKey)) {
       return "allow_once";
     }
 
-    const reqId = `perm-${randomUUID()}`;
-    const epochBefore = this.permissionEpoch.get(state.sessionId) ?? 0;
     let pluginNotes: Array<{ pluginId: string; pluginName: string; note: string }> | undefined;
     if (this.options.pluginHooks) {
       const intercepted = await this.options.pluginHooks.beforePermissionPrompt({
@@ -4219,7 +4437,7 @@ export class ChatRuntimeManager {
       }
       const activeRun = this.activeTurns.get(state.sessionId);
       if (!activeRun || activeRun.turnId !== turnId || activeRun.cancelled) return "deny";
-      if (!info.confirmation && this.allowedGrantsBySession.get(state.sessionId)?.has(scopeKey)) {
+      if (!info.confirmation && !forcedAskByHostRule && this.allowedGrantsBySession.get(state.sessionId)?.has(scopeKey)) {
         return "allow_once";
       }
       if (intercepted.denied) {
@@ -4239,6 +4457,54 @@ export class ChatRuntimeManager {
       }
       if (intercepted.notes.length > 0) {
         pluginNotes = intercepted.notes;
+      }
+    }
+
+    const activeRunForReview = this.activeTurns.get(state.sessionId);
+    if (
+      !info.confirmation &&
+      !forcedAskByHostRule &&
+      activeRunForReview?.turnId === turnId &&
+      !activeRunForReview.cancelled &&
+      this.isAutoReviewActive(state, activeRunForReview)
+    ) {
+      const reviewAbort = new AbortController();
+      const abortReview = () => reviewAbort.abort();
+      withdrawn?.addEventListener("abort", abortReview, { once: true });
+      activeRunForReview.abortController.signal.addEventListener("abort", abortReview, { once: true });
+      try {
+        const reviewResult = await reviewPermissionRequest({
+          config: safety.autoReview,
+          sessionProvider: state.provider,
+          request: {
+            toolName: info.toolName,
+            category: toolCategory,
+            summary: info.summary,
+            command: info.command,
+            filePath: info.filePath,
+            cwd: effectiveCwd,
+            rawInput: info.rawInput,
+          },
+          invoke: (params) => this.invokeAutoReviewer(params),
+          signal: reviewAbort.signal,
+        });
+        if (
+          withdrawn?.aborted ||
+          this.disposed ||
+          this.sessions.get(state.sessionId) !== state ||
+          (this.permissionEpoch.get(state.sessionId) ?? 0) !== epochBefore
+        ) {
+          return "deny";
+        }
+        const postRun = this.activeTurns.get(state.sessionId);
+        if (!postRun || postRun.turnId !== turnId || postRun.cancelled) return "deny";
+        if (reviewResult.decision === "allow") {
+          // Auto-review approvals are strictly one-shot and never persisted as session grants.
+          return "allow_once";
+        }
+      } finally {
+        withdrawn?.removeEventListener("abort", abortReview);
+        activeRunForReview.abortController.signal.removeEventListener("abort", abortReview);
       }
     }
 
@@ -4358,6 +4624,36 @@ export class ChatRuntimeManager {
       toolCall: { ...current },
       revision: rev,
     });
+    if (
+      run?.turnId === turnId &&
+      !run.cancelled &&
+      !state.loopPause &&
+      !current.id.startsWith("perm-denied-")
+    ) {
+      const pause = this.getLoopGuard(state.sessionId).observe(
+        current,
+        this.options.getConfig().safety.loopGuard,
+      );
+      if (pause) {
+        const persistedPause: LoopPauseState = {
+          ...pause,
+          ...(run.autoReview ? { autoReview: true } : {}),
+        };
+        run.pausedByLoopGuard = true;
+        state.loopPause = persistedPause;
+        state.sidebarOutcome = "needs_input";
+        const pauseRev = this.bumpRevision(state);
+        void this.persistSession(state).catch(() => undefined);
+        this.emit({
+          type: "chat_loop_paused",
+          sessionId: state.sessionId,
+          pause: { ...persistedPause },
+          revision: pauseRev,
+        });
+        this.emit({ type: "chat_session_updated", session: cloneState(state) });
+        void this.cancelTurn(state.sessionId, "user_cancel", turnId).catch(() => undefined);
+      }
+    }
     if (this.options.pluginHooks?.hasToolDisplayHooks()) {
       const snapshot = { ...current };
       const statusAtCall = snapshot.status;
@@ -5360,7 +5656,8 @@ export class ChatRuntimeManager {
       // Claude echoes a message sent on stdin once it reads it, which confirms a steer.
       "--replay-user-messages",
     ];
-    const permissionMode = CLAUDE_MODES[input.mode];
+    const forceHostCallback = input.mode !== "plan" && this.shouldForceHostPermissionCallback();
+    const permissionMode = forceHostCallback ? CLAUDE_MODES.ask : CLAUDE_MODES[input.mode];
     args.push("--permission-mode", permissionMode);
     if (permissionMode !== "bypassPermissions") {
       // Restrict setting sources to user so an untrusted repo cannot widen a mode via project hooks/allow rules.
@@ -6417,6 +6714,7 @@ export class ChatRuntimeManager {
 
             void this.requestPermissionFromUser(state, run.turnId, input.mode, {
               toolName,
+              category: isCommand ? "command" : "edit",
               summary,
               command: info.command,
               filePath: info.filePath,
@@ -6697,13 +6995,15 @@ export class ChatRuntimeManager {
       // AskForApproval accepts "untrusted" | "on-request" | { granular: ... } | "never".
       // Use granular mcp_elicitations in auto/full so Google Helper forms still reach Gomsoon.
       // Use "untrusted" in ask mode so untrusted commands/writes prompt instead of silently running in workspace-write.
-      const approvalPolicy: CodexApprovalPolicy =
-        input.mode === "auto" || input.mode === "full"
+      const forceHostCallback = input.mode !== "plan" && this.shouldForceHostPermissionCallback();
+      const approvalPolicy: CodexApprovalPolicy = forceHostCallback
+        ? "untrusted"
+        : input.mode === "auto" || input.mode === "full"
           ? CODEX_ELICITATION_ONLY_APPROVAL
           : input.mode === "ask"
             ? "untrusted"
             : "on-request";
-      const approvalsReviewer = input.mode === "review" ? "auto_review" : "user";
+      const approvalsReviewer = !forceHostCallback && input.mode === "review" ? "auto_review" : "user";
       const sandbox =
         input.mode === "full"
           ? "danger-full-access"
@@ -6866,6 +7166,11 @@ export class ChatRuntimeManager {
     input: TurnInput,
     execOpts: ProviderTurnExecutionOptions,
   ): Promise<void> {
+    if (this.shouldForceHostPermissionCallback()) {
+      throw new Error(
+        "Host permission rules require interactive approval; codex exec fallback cannot enforce deny/ask rules.",
+      );
+    }
     const args = [...prefixArgs];
     if (!args.includes("--json")) {
       args.push("--json");
@@ -7186,7 +7491,8 @@ export class ChatRuntimeManager {
       run.onFirstLaunch?.({ ...launch, model });
       ({ binaryPath, env } = launch);
       const { prefixArgs } = launch;
-      modeId = ACP_MODES[provider][input.mode];
+      const forceHostCallback = input.mode !== "plan" && this.shouldForceHostPermissionCallback();
+      modeId = forceHostCallback ? ACP_MODES[provider].ask : ACP_MODES[provider][input.mode];
       if (provider === "antigravity") {
         args = [...prefixArgs, ...agyAcpArgs(execOpts.accountOverride)];
         if (execOpts.accountOverride?.kind === "isolated") {
@@ -7194,7 +7500,7 @@ export class ChatRuntimeManager {
           env = agyTurnEnv(env, execOpts.accountOverride, host["HOME"]);
         }
         if (run.contextLimit) env = { ...env, AGY_CLI_AUTO_COMPACT_OVERRIDE: String(run.contextLimit) };
-        if (input.mode === "auto") args.push("--dangerously-skip-permissions");
+        if (input.mode === "auto" && !forceHostCallback) args.push("--dangerously-skip-permissions");
       } else {
         const hasAcp = prefixArgs.some((a) => a === "--acp" || a === "--experimental-acp");
         args = hasAcp ? [...prefixArgs] : [...prefixArgs, "--acp"];
@@ -7202,8 +7508,13 @@ export class ChatRuntimeManager {
       }
     } else {
       // A registered adapter supplies the complete ACP command, including any required flags.
+      const effectiveAdapterMode =
+        input.mode !== "plan" && this.shouldForceHostPermissionCallback() ? "ask" : input.mode;
       const launch = this.options.providerRegistry?.buildLaunchSpec(provider, {
-        baseEnv: this.options.baseEnv, model, modeId: input.mode, reasoningEffort: input.reasoningEffort,
+        baseEnv: this.options.baseEnv,
+        model,
+        modeId: effectiveAdapterMode,
+        reasoningEffort: input.reasoningEffort,
       });
       if (!launch || launch.provider !== provider) throw new ChatProviderUnavailableError(provider);
       if (this.disposed || run.cancelled) return;
@@ -7664,10 +7975,17 @@ export class ChatRuntimeManager {
             acpRequestedMcpServer(provider, toolCall) === AGENT_TOOLS_SERVER;
           const withdrawn = new AbortController();
           withdrawals.set(msg["id"], withdrawn);
+          const explicitAcpCategory =
+            known?.kind ??
+            classifyToolKind(
+              clean(toolName),
+              typeof toolCall["kind"] === "string" ? toolCall["kind"] : undefined,
+            );
           const answer: Promise<PermissionDecision> = isOwnTool
             ? Promise.resolve("allow_once")
             : this.requestPermissionFromUser(state, run.turnId, input.mode, {
                 toolName: clean(toolName),
+                category: explicitAcpCategory,
                 summary: clean(knownInfo?.summary || info.summary || `Approve ${toolName}`),
                 command: (knownInfo?.command ?? info.command) && clean((knownInfo?.command ?? info.command)!),
                 filePath: (knownInfo?.filePath ?? info.filePath) && clean((knownInfo?.filePath ?? info.filePath)!),

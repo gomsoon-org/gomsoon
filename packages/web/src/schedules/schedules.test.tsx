@@ -453,4 +453,13 @@ describe("full access in the schedule form", () => {
     expect({ ...codex, ...pickModel(codex, "claude|sonnet", catalogs) }.mode).toBe("review");
     expect({ ...codex, ...pickModel(codex, "codex|gpt", catalogs) }.mode).toBe("full");
   });
+
+  it("renders opt-in auto-review checkbox and sends autoReview on create and update", () => {
+    const html = form("claude", "ask");
+    expect(html).toContain("Auto-review permission requests");
+    const start = initialForm(schedule({ autoReview: false }), workspaces, catalogs);
+    expect(start.autoReview).toBe(false);
+    expect(toRequest({ ...start, autoReview: true }).autoReview).toBe(true);
+    expect(toUpdate(start, { ...start, autoReview: true })).toEqual({ autoReview: true });
+  });
 });

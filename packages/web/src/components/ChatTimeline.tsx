@@ -60,6 +60,7 @@ import { DockedPlanBar } from "./ToolActivity";
 import { QuestionJump } from "./QuestionJump";
 import { OlderMessages } from "./OlderMessages";
 import { announceQuotaWait, QuotaWaitCard, type RetryAccount } from "./QuotaWaitCard";
+import { LoopPauseBanner } from "./LoopPauseBanner";
 import { revealMessage, transcripts } from "./transcript-find";
 import { createBottomScrollController, isAtBottom, type BottomScrollController } from "./scroll-on-send";
 
@@ -106,6 +107,8 @@ export interface ChatTimelineProps {
   onChangeSettings: (change: UpdateChatSettingsRequest) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onRespondPermission: (permissionId: string, decision: PermissionDecision, confirmedForm?: boolean) => Promise<void>;
+  onResumeLoop?: () => Promise<void>;
+  onDismissLoop?: () => Promise<void>;
   onRetryAccount: RetryAccount;
   /** Loads what a paired Mac has before the messages in the session. */
   onRewind?: (request: RewindChatRequest) => Promise<void>;
@@ -265,6 +268,8 @@ export function ChatTimeline({
   onChangeSettings,
   onCancelTurn,
   onRespondPermission,
+  onResumeLoop,
+  onDismissLoop,
   onRetryAccount,
   onRewind,
   onLoadOlder,
@@ -1029,6 +1034,14 @@ export function ChatTimeline({
               />
             ))}
           </div>
+        )}
+
+        {!shared && session.loopPause && onResumeLoop && onDismissLoop && (
+          <LoopPauseBanner
+            pause={session.loopPause}
+            onResume={onResumeLoop}
+            onDismiss={onDismissLoop}
+          />
         )}
 
         {target && (

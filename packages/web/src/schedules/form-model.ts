@@ -31,6 +31,7 @@ export interface ScheduleFormState {
   endDate: string;
   maxRuns: string;
   archiveOnFinish: boolean;
+  autoReview: boolean;
 }
 
 export interface Choice {
@@ -94,6 +95,7 @@ export function initialForm(
       endDate: schedule.endDate ?? "",
       maxRuns: isOnce ? "" : schedule.maxRuns === null ? "" : String(schedule.maxRuns),
       archiveOnFinish: schedule.archiveOnFinish,
+      autoReview: schedule.autoReview ?? false,
     };
   }
   const usable = catalogProviders(catalogs).find((id) =>
@@ -121,6 +123,7 @@ export function initialForm(
     endDate: "",
     maxRuns: "",
     archiveOnFinish: true,
+    autoReview: false,
   };
 }
 
@@ -135,6 +138,7 @@ export function toRequest(form: ScheduleFormState): CreateScheduleRequest {
     reasoningEffort: form.reasoningEffort || null,
     mode: form.mode,
     archiveOnFinish: form.archiveOnFinish,
+    autoReview: form.autoReview,
   };
   if (form.kind === "once") {
     return {

@@ -100,6 +100,8 @@ export const Sidebar = memo(function Sidebar({
   onRestoreWorkspace,
   onOpenWorkspaceAccountOrder,
   customOrderScopes,
+  autoReviewWorkspaces,
+  onToggleWorkspaceAutoReview,
   onOpenActivity, activityActive,
   onOpenSchedules,
   searchButton,
@@ -140,6 +142,9 @@ export const Sidebar = memo(function Sidebar({
   onOpenWorkspaceAccountOrder?: (workspaceKey: string, workspaceName: string) => void;
   /** Scope keys that currently have a custom per-workspace account order. */
   customOrderScopes?: ReadonlySet<string>;
+  /** Workspace paths (cwd) currently opted into host permission auto-review. */
+  autoReviewWorkspaces?: ReadonlySet<string>;
+  onToggleWorkspaceAutoReview?: (cwd: string) => void;
   searchButton?: React.ReactNode;
   activityActive?: boolean;
   onOpenActivity?: () => void;
@@ -533,6 +538,19 @@ export const Sidebar = memo(function Sidebar({
       },
     };
 
+  const autoReviewMenuItem = (cwd: string | undefined) => {
+    if (!onToggleWorkspaceAutoReview || !cwd) return false as const;
+    const enabled = autoReviewWorkspaces?.has(cwd) ?? false;
+    return {
+      label: "Auto-review permissions",
+      badge: { text: enabled ? "ON" : "OFF", active: enabled },
+      onSelect: () => {
+        onToggleWorkspaceAutoReview(cwd);
+        onCloseMobile?.();
+      },
+    };
+  };
+
   const renderAccountOrderButton = (scopeKey: string, name: string) => {
     if (!onOpenWorkspaceAccountOrder) return null;
     const hasCustom = customOrderScopes?.has(scopeKey) ?? false;
@@ -574,7 +592,16 @@ export const Sidebar = memo(function Sidebar({
   const renderMenu = (
     menuKey: string,
     label: string,
-    items: ReadonlyArray<{ label: string; disabled?: boolean; destructive?: boolean; onSelect: () => void } | false>,
+    items: ReadonlyArray<
+      | {
+          label: string;
+          disabled?: boolean;
+          destructive?: boolean;
+          badge?: { text: string; active?: boolean };
+          onSelect: () => void;
+        }
+      | false
+    >,
     extra?: ReactNode,
   ) => {
     const open = openRowMenu === menuKey;
@@ -603,14 +630,25 @@ export const Sidebar = memo(function Sidebar({
                     key={item.label}
                     type="button"
                     role="menuitem"
-                    className={item.destructive ? "sb-menu-item sb-remove-project" : "sb-menu-item"}
+                    className={
+                      item.destructive
+                        ? "sb-menu-item sb-remove-project"
+                        : item.badge
+                          ? `sb-menu-item sb-menu-item-toggle${item.badge.active ? " active" : ""}`
+                          : "sb-menu-item"
+                    }
                     disabled={item.disabled}
                     onClick={() => {
                       item.onSelect();
                       setOpenRowMenu(null);
                     }}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    {item.badge && (
+                      <span className={`sb-menu-badge${item.badge.active ? " on" : ""}`}>
+                        {item.badge.text}
+                      </span>
+                    )}
                   </button>
                 ),
             )}
@@ -711,6 +749,7 @@ export const Sidebar = memo(function Sidebar({
               Boolean(onNewChatInProject) && { label: "New chat", onSelect: () => newChat(home, true) },
               team ? { label: "Team", onSelect: team.manage } : shareItem(home),
               accountOrderMenuItem(scopeKey, name),
+              autoReviewMenuItem(groups[0]!.project.path),
               Boolean(onNewWorktree) && {
                 label: "New worktree",
                 onSelect: () => {
@@ -1102,6 +1141,7 @@ export const Sidebar = memo(function Sidebar({
                             },
                             team ? { label: "Team", onSelect: team.manage } : shareItem(project.id),
                             accountOrderMenuItem(scopeKey, project.name),
+                            autoReviewMenuItem(project.path),
                             {
                               label: "Move project up",
                               disabled: pIndex === 0,
