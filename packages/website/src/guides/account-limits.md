@@ -10,7 +10,7 @@ Suppose your account order is Work, Personal, Studio. When Work reports a recogn
 
 An expired sign-in can also trigger a switch. A temporary connection error can retry on the same account. A failure is not always a quota problem.
 
-## When you see Waiting
+## When you see Quota wait
 
 Check the reset time. With automatic waiting enabled, Gomsoon retries at the earliest eligible reset. If the provider gives no time, the fallback is one hour. Use **Retry now** when offered or **Cancel** to stop waiting. A new message also ends the wait.
 

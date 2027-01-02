@@ -267,7 +267,7 @@ it("renders the same right-hand status in Pinned and Projects", () => {
   const controller = makeController(["w-proj"]);
   const chat = controller.catalog.workspaces[0]!;
   for (const [status, label] of [
-    ["active", "Running"], ["waiting", "Waiting"], ["needs_input", "Needs you"],
+    ["active", "Running"], ["waiting", "Quota wait"], ["needs_input", "Needs you"],
     ["failed", "Failed"], ["done", "Done"], ["idle", "Idle"],
   ] as const) {
     chat.status = status;

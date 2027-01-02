@@ -531,10 +531,14 @@ it("prioritizes live activity over the last sidebar outcome", () => {
     sidebarStatus(mergeSidebarSessions([], [makeSession({ sidebarOutcome: "done", ...overrides })])[0]!);
   expect(status({ status: "idle" })).toBe("done");
   expect(status({ status: "idle", sidebarOutcome: undefined })).toBe("idle");
+  expect(status({ status: "idle", sidebarOutcome: "waiting" })).toBe("active");
   expect(status({ status: "waiting_permission" })).toBe("needs_input");
   expect(status({ status: "waiting_for_quota" })).toBe("waiting");
+  expect(sidebarStatus({ status: "waiting_for_quota", pendingPermissionCount: 1 })).toBe("needs_input");
+  expect(sidebarStatus({ status: "idle", sidebarOutcome: "waiting", pendingPermissionCount: 0, archivedAt: "2027-01-02T00:00:00.000Z" })).toBe("idle");
   expect(status({ status: "running" })).toBe("active");
   expect(status({ status: "error" })).toBe("failed");
+  expect(status({ status: "error", sidebarOutcome: "waiting" })).toBe("failed");
 });
 
 it("shows permissions on an unopened chat without outrunning transcript hydration", () => {

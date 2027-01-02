@@ -274,11 +274,15 @@ export function listedChats(
   return same ? known : chats;
 }
 
-export function sidebarStatus(session: Pick<UnifiedSidebarSession, "status" | "sidebarOutcome" | "pendingPermissionCount">): WorkspaceStatus {
+export function sidebarStatus(
+  session: Pick<UnifiedSidebarSession, "status" | "sidebarOutcome" | "pendingPermissionCount"> & { archivedAt?: string | null },
+): WorkspaceStatus {
   if (session.pendingPermissionCount || session.status === "waiting_permission") return "needs_input";
   if (session.status === "waiting_for_quota") return "waiting";
   if (session.status === "running") return "active";
   if (session.status === "error") return "failed";
+  // Protocol keeps sidebarOutcome "waiting" for background subagents; show it as Running unless archived.
+  if (session.sidebarOutcome === "waiting") return session.archivedAt ? "idle" : "active";
   return session.sidebarOutcome ?? "idle";
 }
 
