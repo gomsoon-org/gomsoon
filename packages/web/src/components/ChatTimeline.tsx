@@ -18,6 +18,7 @@ import type {
   ChatSessionProvider,
   ChatSessionState,
   ProviderCatalogSnapshot,
+  SandboxMode,
   PermissionDecision,
   PermissionRequest,
   UpdateChatSettingsRequest,
@@ -121,6 +122,8 @@ export interface ChatTimelineProps {
   onOpenChat?: (sessionId: string) => void;
   /** Files beside the chat. They answer into this chat's draft, so they render with it. */
   files?: React.ReactNode;
+  /** Workspace default OS write sandbox mode inherited by this chat unless overridden. */
+  workspaceSandboxMode?: SandboxMode;
 }
 
 export function PluginPermissionNotes({
@@ -250,6 +253,7 @@ interface PendingSend {
 
 export function ChatTimeline({
   shared,
+  workspaceSandboxMode,
   usageAccount,
   session,
   isDraft = false,
@@ -600,20 +604,26 @@ export function ChatTimeline({
 
   const pick = (next: ChatSessionProvider, change: UpdateChatSettingsRequest) => {
     if (shared) return shared.onPick(next, change);
+    const carriedSandbox =
+      change.sandboxMode !== undefined
+        ? { sandboxMode: change.sandboxMode }
+        : held && "sandboxMode" in held
+          ? { sandboxMode: held.sandboxMode }
+          : {};
     if (next === session.provider) {
       if (isRunning || waitingForQuota) {
-        setHeld({ ...(held?.provider === next ? held : {}), provider: next, seen, ...change });
+        setHeld({ ...(held?.provider === next ? held : {}), provider: next, seen, ...carriedSandbox, ...change });
       } else {
         setHeld(null);
-        void handleChangeSettings(change);
+        void handleChangeSettings({ ...carriedSandbox, ...change });
       }
       return;
     }
     if (held?.provider === next) {
-      setHeld({ ...held, ...change });
+      setHeld({ ...held, ...carriedSandbox, ...change });
       return;
     }
-    setHeld({ provider: next, seen, ...change, mode: fittingMode(next, change.model, seen.mode) });
+    setHeld({ provider: next, seen, ...carriedSandbox, ...change, mode: fittingMode(next, change.model, seen.mode) });
   };
 
   // Another device changed the chat, so this was picked for something it no longer is.
@@ -683,6 +693,7 @@ export function ChatTimeline({
             ? { workspaceId: session.workspaceId, target: useMain ? "main" : "worktree" }
             : undefined,
           ...(switching ? { provider, modePicked: held.modePicked } : {}),
+          ...(switching && "sandboxMode" in held ? { sandboxMode: held.sandboxMode } : {}),
           seen: switching ? held.seen : seen,
           mode,
           ...turnModel(provider, models, choice),
@@ -1206,11 +1217,21 @@ export function ChatTimeline({
                 leavesRoom={!shared && !held && session.messages.length > 0}
                 // A reply waiting for quota resumes with the permission it started with.
                 modeDisabled={(waitingForQuota && !switching) || (!!shared && (submitting || shared.busy))}
+                sandboxMode={held && "sandboxMode" in held ? (held.sandboxMode ?? null) : (session.sandboxMode ?? null)}
+                workspaceSandboxMode={workspaceSandboxMode}
                 onPick={pick}
                 onPickMode={(next) => {
                   if (switching) setHeld({ ...held, mode: next, modePicked: true });
                   else pick(session.provider, { mode: next });
                 }}
+                onPickSandbox={
+                  shared
+                    ? undefined
+                    : (next) => {
+                        if (switching) setHeld({ ...held, sandboxMode: next });
+                        else pick(session.provider, { sandboxMode: next });
+                      }
+                }
               />
               {!phone && !shared && <PluginControls agentId={session.sessionId} />}
             </div>

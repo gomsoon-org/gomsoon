@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
-import type { ImportedSessionRecord } from "@gomsoon/protocol";
+import { resolveSandboxMode, type ImportedSessionRecord } from "@gomsoon/protocol";
 import type { ChatRuntimeEvent, ChatRuntimeManager } from "../chat/chat-runtime.js";
 import type { AgentToolsConnection } from "./launch.js";
 import { createMcpEndpoint } from "./mcp-endpoint.js";
@@ -20,6 +20,8 @@ export type AgentToolsOptions = Omit<
   homeDir: string;
   /** Loopback address of the endpoint, or null when the daemon cannot be reached that way. */
   getUrl: () => string | null;
+  /** Dedicated MCP-only loopback URL used by sandboxed turns (rejects unsandboxed tokens). */
+  getSandboxedUrl?: () => string | null;
   serverVersion: string;
 };
 
@@ -29,6 +31,7 @@ export class AgentToolsService {
   private chat?: ChatRuntimeManager;
   private notifications?: AgentNotifications;
   private endpoint?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  private sandboxEndpoint?: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
   private closing = false;
   /** Chats the user is archiving right now, which must not be sent anything meanwhile. */
   private readonly archiving = new Set<string>();
@@ -105,6 +108,22 @@ export class AgentToolsService {
       authenticate: (token) => this.authenticate(token),
       serverVersion: this.options.serverVersion,
     });
+    this.sandboxEndpoint = createMcpEndpoint({
+      registry: this.registry,
+      authenticate: (token) => {
+        const caller = this.authenticate(token);
+        if (!caller || !this.isSandboxedSession(caller.callerSessionId)) return null;
+        return caller;
+      },
+      serverVersion: this.options.serverVersion,
+    });
+  }
+
+  private isSandboxedSession(sessionId: string): boolean {
+    const state = this.chat?.peekSession(sessionId);
+    if (!state) return false;
+    const ws = this.options.workspaces.getWorkspace(state.workspaceId);
+    return resolveSandboxMode(state.sandboxMode, ws?.sandboxMode) === "workspace-write";
   }
 
   private enabled(): boolean {
@@ -113,7 +132,8 @@ export class AgentToolsService {
 
   /** A token for one turn. It carries the provider and access mode of that turn. */
   open(context: ToolCaller): AgentToolsConnection | null {
-    const url = this.options.getUrl();
+    const sandboxed = this.isSandboxedSession(context.callerSessionId);
+    const url = (sandboxed ? this.options.getSandboxedUrl?.() : null) ?? this.options.getUrl();
     if (!url || this.closing || !this.enabled()) return null;
     const token = randomBytes(32).toString("base64url");
     const connection: AgentToolsConnection = {
@@ -244,6 +264,14 @@ export class AgentToolsService {
       return;
     }
     await this.endpoint(req, res);
+  }
+
+  async handleSandboxed(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.sandboxEndpoint) {
+      res.writeHead(503).end();
+      return;
+    }
+    await this.sandboxEndpoint(req, res);
   }
 
   onChatEvent(event: ChatRuntimeEvent): void {

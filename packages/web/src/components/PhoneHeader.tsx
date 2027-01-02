@@ -20,6 +20,8 @@ export interface PhoneHeaderProps {
   title: string;
   /** The chat was forked from another. */
   forked?: boolean;
+  /** True when OS write sandboxing (Workspace-Write) is active for this chat. */
+  sandboxActive?: boolean;
   place: string;
   /** The model and permission, while their buttons under the message box have no room for names. */
   hiddenNames: string | null;
@@ -44,7 +46,7 @@ export interface PhoneHeaderProps {
 }
 
 export function PhoneHeader({
-  nav, title, forked, place,hiddenNames, view, onView, pluginTitle = null, diffCount, showPr = false, prNumber = null, prFailingCount = 0, canUseTerminal, pendingCount, account, menuAlert, subagentCount = 0, subagentAlert = null, onOpenSubagents, children,
+  nav, title, forked, sandboxActive = false, place,hiddenNames, view, onView, pluginTitle = null, diffCount, showPr = false, prNumber = null, prFailingCount = 0, canUseTerminal, pendingCount, account, menuAlert, subagentCount = 0, subagentAlert = null, onOpenSubagents, children,
 }: PhoneHeaderProps) {
   const menu = useRef<HTMLDivElement>(null);
   const menuId = `phone-menu-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
@@ -85,7 +87,22 @@ export function PhoneHeader({
         </button>
       )}
       <div className="phone-names">
-        <h1 title={heading}>{inChat && forked && <ForkIcon size={14} />}{heading}</h1>
+        <h1 title={heading}>
+          {inChat && forked && <ForkIcon size={14} />}
+          <span className="phone-heading-text">{heading}</span>
+          {inChat && sandboxActive && (
+            <span
+              className="phone-sandbox-badge"
+              title="OS write sandbox active (Workspace-Write)"
+              aria-label="OS write sandbox active"
+            >
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              </svg>
+              Sandbox
+            </span>
+          )}
+        </h1>
         <p title={detail} role={nav.connected && !waiting ? undefined : "status"}>
           {(nav.connected || nav.connectionLabel || waiting) && <span className={`phone-dot${waiting ? " wait" : nav.connected ? "" : " off"}`} aria-hidden="true" />}
           {nav.connected && !waiting && <span className="sr-only">Live, </span>}

@@ -9,6 +9,11 @@ import { acpUsage, claudeUsage, codexUsage, ContextDefaultSchema, supportsAgyWin
 import { legacyHandoff, nextChatTitle, transferPrefix } from "./handoff.js";
 import { applyRewind, journal, prepareRewind, recoverClaudeAnchors, recoverCodexAnchors, recordAnchor, refreshControls, restoreJournal, type Anchor } from "./rewind.js";
 import { asksForReply } from "./reply-status.js";
+import {
+  SandboxInitError,
+  prepareSandboxedSpawn,
+  type PrepareSandboxedSpawnInput,
+} from "../sandbox/os-sandbox.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
@@ -45,6 +50,8 @@ import {
   type LoopPauseState,
   type PermissionDecision,
   type PermissionMode,
+  type SandboxMode,
+  resolveSandboxMode,
   accessModesFor,
   defaultMode,
   isBuiltinProvider,
@@ -504,6 +511,10 @@ export interface ChatRuntimeOptions {
   autoReviewInvoker?: AutoReviewInvoker;
   prepareBranchNaming?: (workspaceId: string) => Promise<StartBranchNaming | null>;
   resolveWorkspace: (workspaceId: string) => WorkspaceRecord | null;
+  /** Optional overrides for OS write sandbox testing (platform, sandboxExecPath, homeDir). */
+  sandboxOptions?: Pick<PrepareSandboxedSpawnInput, "platform" | "sandboxExecPath" | "homeDir">;
+  /** Localhost TCP ports blocked for sandboxed child processes (e.g. daemon main HTTP/WS API). */
+  getBlockedLocalPorts?: () => readonly number[];
   /** Whether a folder is being removed, so that nothing new may start in it. */
   isRemoving?: (folder: string) => boolean;
   resolveImportedSession?: (sessionId: string) => ImportedSessionRecord | null;
@@ -740,7 +751,14 @@ async function opensSandbox(sandbox: unknown, cwd: string, mode: PermissionMode)
 function resolveSettings(
   state: ChatSessionState,
   request: UpdateChatSettingsRequest & { provider?: ChatSessionProvider },
-): { mode: PermissionMode; model?: string; reasoningEffort?: string; speed?: string } {
+): {
+  mode: PermissionMode;
+  model?: string;
+  reasoningEffort?: string;
+  speed?: string;
+  sandboxMode?: SandboxMode | null;
+} {
+  const sandboxMode = request.sandboxMode === undefined ? state.sandboxMode : request.sandboxMode;
   if (request.provider && request.provider !== state.provider) {
     // Another provider knows neither the model nor the effort. Its mode is never a wider one.
     return {
@@ -748,6 +766,7 @@ function resolveSettings(
       model: request.model ?? undefined,
       speed: request.speed ?? undefined,
       reasoningEffort: request.reasoningEffort ?? undefined,
+      sandboxMode,
     };
   }
   const model = request.model === null ? undefined : (request.model ?? state.model);
@@ -763,6 +782,7 @@ function resolveSettings(
     model,
     speed: request.speed !== undefined ? request.speed ?? undefined : model === state.model ? state.speed : undefined,
     reasoningEffort,
+    sandboxMode,
   };
 }
 
@@ -2342,6 +2362,11 @@ export class ChatRuntimeManager {
     if (settings.speed !== state.speed) delete state.speedNotice;
     state.speed = settings.speed;
     state.reasoningEffort = settings.reasoningEffort;
+    if (settings.sandboxMode === null || settings.sandboxMode === undefined) {
+      delete state.sandboxMode;
+    } else {
+      state.sandboxMode = settings.sandboxMode;
+    }
   }
 
   /**
@@ -3132,9 +3157,12 @@ export class ChatRuntimeManager {
       const workspaceId = await prepare(cwd, preview);
       if ((await this.forkSource(sessionId, messageId)).source !== source || source.cwd !== cwd || source.messages[index] !== point ||
           this.options.resolveWorkspace(workspaceId)?.cwd === cwd) throw new ForkError("Cannot isolate this chat.");
+      const sourceSandbox = this.effectiveSandboxMode(source);
       return this.createSession({
         provider: source.provider, model: source.model, reasoningEffort: source.reasoningEffort,
-        title: source.title.replace(/ · Fork$/, "").slice(0, 153) + " · Fork", mode: source.mode, workspaceId,
+        title: source.title.replace(/ · Fork$/, "").slice(0, 153) + " · Fork", mode: source.mode,
+        sandboxMode: source.sandboxMode ?? (sourceSandbox === "workspace-write" ? "workspace-write" : undefined),
+        workspaceId,
       }, { fork: { messages, files, source, from: { sessionId, messageId, requestId, title: source.title } } });
     });
   }
@@ -3169,6 +3197,7 @@ export class ChatRuntimeManager {
         reasoningEffort: source.reasoningEffort,
         title,
         mode: source.mode,
+        sandboxMode: source.sandboxMode,
         workspaceId: source.projectId === null ? null : source.workspaceId,
       },
       {
@@ -3246,6 +3275,7 @@ export class ChatRuntimeManager {
           : request.model,
       reasoningEffort: request.reasoningEffort,
       mode,
+      ...(request.sandboxMode ? { sandboxMode: request.sandboxMode } : {}),
       status: "idle",
       revision: 1,
       activeTurnId: null,
@@ -3835,7 +3865,7 @@ export class ChatRuntimeManager {
       throw err;
     }
 
-    const { mode, model, reasoningEffort, speed } = resolveSettings(state, request);
+    const { mode, model, reasoningEffort, speed, sandboxMode } = resolveSettings(state, request);
 
     const now = new Date().toISOString();
     // Both IDs derive from the request, so the saved transcript itself marks a request as handled.
@@ -3906,7 +3936,7 @@ export class ChatRuntimeManager {
     } else {
       this.getLoopGuard(sessionId).reset();
     }
-    this.applySettings(state, { mode, model, reasoningEffort, speed });
+    this.applySettings(state, { mode, model, reasoningEffort, speed, sandboxMode });
     delete state.errorAccountLabel;
     state.status = "running";
     delete state.sidebarOutcome;
@@ -4838,6 +4868,57 @@ export class ChatRuntimeManager {
     return state.cwd;
   }
 
+  private effectiveSandboxMode(state: ChatSessionState): SandboxMode {
+    if (state.sandboxMode === "off" || state.sandboxMode === "workspace-write") {
+      return state.sandboxMode;
+    }
+    if (isPrivateWorkspace(state)) return "off";
+    const ws = this.options.resolveWorkspace(state.workspaceId);
+    if (!ws) {
+      throw new SandboxInitError(
+        `Cannot determine OS write sandbox policy: workspace '${state.workspaceId}' is missing. Execution aborted to fail closed.`,
+      );
+    }
+    return resolveSandboxMode(state.sandboxMode, ws.sandboxMode);
+  }
+
+  private spawnProviderProcess(
+    state: ChatSessionState,
+    binaryPath: string,
+    args: readonly string[],
+    env: Record<string, string | undefined>,
+    overrides?: { sandboxMode?: SandboxMode; readOnly?: boolean },
+  ): ChildProcessWithoutNullStreams {
+    const cwd = this.launchDirectory(state);
+    const sandboxMode = overrides?.sandboxMode ?? this.effectiveSandboxMode(state);
+    const prepared = prepareSandboxedSpawn({
+      sandboxMode,
+      workspaceDir: cwd,
+      command: binaryPath,
+      args,
+      env,
+      blockedLocalPorts: this.options.getBlockedLocalPorts?.(),
+      readOnly: overrides?.readOnly,
+      ...this.options.sandboxOptions,
+    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(prepared.command, prepared.args, {
+        cwd,
+        env: prepared.env,
+        shell: false,
+        detached: process.platform !== "win32",
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      prepared.cleanup();
+      throw error;
+    }
+    child.once("close", prepared.cleanup);
+    child.once("error", prepared.cleanup);
+    return child;
+  }
+
   private async executeTurn(
     state: ChatSessionState,
     assistantMessage: ChatMessage,
@@ -4878,6 +4959,11 @@ export class ChatRuntimeManager {
         this.requireProvider(provider, input.mode, state);
         const handle = this.options.providerRegistry?.turnHandler(provider);
         if (handle) {
+          if (this.effectiveSandboxMode(state) === "workspace-write") {
+            throw new SandboxInitError(
+              "OS write sandboxing (Workspace-Write) is not supported for plugin providers yet. Set OS sandbox to Off for this chat to run this plugin provider.",
+            );
+          }
           await handle({
             sessionId: state.sessionId,
             directory: this.launchDirectory(state),
@@ -5705,13 +5791,12 @@ export class ChatRuntimeManager {
     );
 
     if (this.disposed || run.cancelled) return;
-    const child = spawn(binaryPath, args, {
-      cwd: this.launchDirectory(state),
-      env: withSessionEnv(withToolToken(env, run.agentTools), state),
-      shell: false,
-      detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = this.spawnProviderProcess(
+      state,
+      binaryPath,
+      args,
+      withSessionEnv(withToolToken(env, run.agentTools), state),
+    );
     registerTrackedChildGroup(child);
     run.child = child;
     run.cancelHook = () => {
@@ -6461,13 +6546,16 @@ export class ChatRuntimeManager {
       ? [...prefixArgs]
       : [...prefixArgs, "app-server"];
 
-    const child = spawn(binaryPath, args, {
-      cwd: this.launchDirectory(state),
-      env: withSessionEnv(withToolToken(env, run.agentTools), state),
-      shell: false,
-      detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    // Snapshot sandbox policy once before spawn so mid-turn workspace toggles cannot race
+    // between the outer Seatbelt wrapper and Codex's `thread/start` sandbox parameter.
+    const effectiveSandbox = this.effectiveSandboxMode(state);
+    const child = this.spawnProviderProcess(
+      state,
+      binaryPath,
+      args,
+      withSessionEnv(withToolToken(env, run.agentTools), state),
+      { sandboxMode: effectiveSandbox, readOnly: input.mode === "plan" },
+    );
     registerTrackedChildGroup(child);
     run.child = child;
 
@@ -6706,8 +6794,21 @@ export class ChatRuntimeManager {
             const itemId = typeof params["itemId"] === "string" ? params["itemId"] : "";
             const startedItem = itemId ? startedItemsById.get(itemId) : undefined;
             const merged = startedItem ? { ...startedItem, ...params } : params;
-            const info = summarizeInput(merged, { allowProse: false });
             const reason = typeof params["reason"] === "string" ? params["reason"] : "";
+            // Under Workspace-Write OS sandbox, never allow Codex to escalate outside its sandbox.
+            if (
+              effectiveSandbox === "workspace-write"
+              && (
+                params["additionalPermissions"] != null
+                || merged["with_escalated_permissions"] === true
+                || merged["sandbox_permissions"] === "require_escalated"
+                || /escalat|outside.*sandbox/i.test(reason)
+              )
+            ) {
+              writeNdjson(child, { id: msg["id"], result: { decision: "decline" } });
+              return;
+            }
+            const info = summarizeInput(merged, { allowProse: false });
             const summary = reason
               ? `${reason}${info.summary ? ` — ${info.summary}` : ""}`
               : info.summary || `Approve ${toolName}`;
@@ -7003,9 +7104,17 @@ export class ChatRuntimeManager {
           : input.mode === "ask"
             ? "untrusted"
             : "on-request";
-      const approvalsReviewer = !forceHostCallback && input.mode === "review" ? "auto_review" : "user";
+      const approvalsReviewer =
+        !forceHostCallback && effectiveSandbox !== "workspace-write" && input.mode === "review"
+          ? "auto_review"
+          : "user";
+      // When Gomsoon's outer macOS Seatbelt profile wraps Codex, disable Codex's inner
+      // Seatbelt (`danger-full-access`) so macOS does not fail nested `sandbox_apply` (exit 71).
+      // Plan mode is enforced read-only by the outer Seatbelt profile (`readOnly: true`).
+      // Note: outbound network remains open for the Codex API client itself (same as Claude/Gemini/Antigravity),
+      // while daemon loopback API, Unix sockets, signals, and host preferences remain kernel-blocked.
       const sandbox =
-        input.mode === "full"
+        effectiveSandbox === "workspace-write" || input.mode === "full"
           ? "danger-full-access"
           : input.mode === "plan"
             ? "read-only"
@@ -7073,7 +7182,12 @@ export class ChatRuntimeManager {
       if (state.pendingDirectoryChange && isRecord(threadRes) && directoryMismatch(threadRes["cwd"], state.cwd)) {
         throw new Error("Codex opened a different working directory");
       }
-      if (input.mode !== "full" && isRecord(threadRes) && (await opensSandbox(threadRes["sandbox"], state.cwd, input.mode))) {
+      if (
+        effectiveSandbox !== "workspace-write"
+        && input.mode !== "full"
+        && isRecord(threadRes)
+        && (await opensSandbox(threadRes["sandbox"], state.cwd, input.mode))
+      ) {
         throw new Error(
           "Codex did not close its sandbox for this chat, so the message was not sent. Update Codex and try again.",
         );
@@ -7185,7 +7299,17 @@ export class ChatRuntimeManager {
       }
     }
     const asks = input.mode !== "auto" && input.mode !== "full";
-    if (asks && !args.includes("--sandbox") && !args.includes("-s")) {
+    // Snapshot sandbox policy once so CLI flags and spawn always agree.
+    const effectiveSandbox = this.effectiveSandboxMode(state);
+    const outerSandbox = effectiveSandbox === "workspace-write";
+    if (outerSandbox) {
+      // Gomsoon's outer macOS Seatbelt profile wraps the entire `codex exec` process tree
+      // (with `readOnly: true` for non-auto/non-full modes); disable Codex's inner sandbox
+      // so macOS does not fail nested `sandbox_apply` (exit 71).
+      if (!args.includes("--sandbox") && !args.includes("-s")) {
+        args.push("--sandbox", "danger-full-access", "-c", 'approval_policy="never"');
+      }
+    } else if (asks && !args.includes("--sandbox") && !args.includes("-s")) {
       // `codex exec` is non-interactive, so enforce a read-only sandbox in every mode that may ask,
       // and ask for nothing that Codex's own reviewer could allow.
       args.push("--sandbox", "read-only", "-c", 'approval_policy="never"');
@@ -7216,13 +7340,13 @@ export class ChatRuntimeManager {
     args.push(...imageArgs(run.attachments?.images ?? []), "-");
 
     if (this.disposed || run.cancelled) return;
-    const child = spawn(binaryPath, args, {
-      cwd: this.launchDirectory(state),
-      env: withSessionEnv(withToolToken(env, run.agentTools), state),
-      shell: false,
-      detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = this.spawnProviderProcess(
+      state,
+      binaryPath,
+      args,
+      withSessionEnv(withToolToken(env, run.agentTools), state),
+      { sandboxMode: effectiveSandbox, readOnly: asks },
+    );
     registerTrackedChildGroup(child);
     run.child = child;
     run.cancelHook = () => {
@@ -7524,14 +7648,29 @@ export class ChatRuntimeManager {
         const images = pi && run.attachments?.images.length
           ? await imageBlocks(run.attachments.images)
           : undefined;
-        const turn = runNative({ ...launch, env: withSessionEnv(withToolToken(launch.env, null), state) }, {
+        const cwd = this.launchDirectory(state);
+        const prepared = prepareSandboxedSpawn({
+          sandboxMode: this.effectiveSandboxMode(state),
+          workspaceDir: cwd,
+          command: launch.command,
+          args: launch.args,
+          env: withSessionEnv(withToolToken(launch.env, null), state),
+          blockedLocalPorts: this.options.getBlockedLocalPorts?.(),
+          ...this.options.sandboxOptions,
+        });
+        const nativeEnv: Record<string, string> = {};
+        for (const [k, v] of Object.entries(prepared.env)) {
+          if (v !== undefined) nativeEnv[k] = v;
+        }
+        try {
+        const turn = runNative({ ...launch, command: prepared.command, args: prepared.args, env: nativeEnv }, {
           ...(images ? { images } : {}),
           compact: run.compact ? () => { run.compacted = true; } : undefined,
           usage: (used, size) => {
             const usage = acpUsage({ used, size }, false, true);
             if (usage) this.recordUsage(state, run, usage);
           },
-          cwd: this.launchDirectory(state), prompt: input.prompt, nativeId: state.nativeId ?? undefined,
+          cwd, prompt: input.prompt, nativeId: state.nativeId ?? undefined,
           signal: run.abortController.signal, timeoutMs: this.options.getConfig().catalogRefreshTimeoutMs,
           interruptGraceMs: INTERRUPT_GRACE_MS,
           opened: id => this.persistNativeId(state, id),
@@ -7554,6 +7693,9 @@ export class ChatRuntimeManager {
           return await turn;
         } finally {
           run.cancelHook = undefined;
+        }
+        } finally {
+          prepared.cleanup();
         }
       }
       ({ command: binaryPath, args, env } = launch);
@@ -7591,13 +7733,12 @@ export class ChatRuntimeManager {
     // Other agents keep their ID in protocol errors. A catalog entry's ID says nothing to a person.
     const errorName = hoplite || omp ? label : provider;
 
-    const child = spawn(binaryPath, args, {
-      cwd: this.launchDirectory(state),
-      env: { ...withSessionEnv(withToolToken(env, null), state), ...(hoplite ? {} : { NO_BROWSER: "true" }) },
-      shell: false,
-      detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = this.spawnProviderProcess(
+      state,
+      binaryPath,
+      args,
+      { ...withSessionEnv(withToolToken(env, null), state), ...(hoplite ? {} : { NO_BROWSER: "true" }) },
+    );
     registerTrackedChildGroup(child);
     run.child = child;
 

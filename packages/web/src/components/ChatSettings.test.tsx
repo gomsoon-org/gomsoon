@@ -85,6 +85,41 @@ it("applies a permission once and closes without a Done button", async () => {
   expect(panel.open).toBe(false);
 });
 
+it("shows and updates OS write sandbox mode inside the permissions panel", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  Element.prototype.scrollIntoView = () => {};
+  const onPickSandbox = vi.fn();
+  root = createRoot(container);
+  await act(async () => root!.render(
+    <ChatSettings
+      provider="claude"
+      catalogs={[{ ...agent, provider: "claude", accessModes: ["auto", "ask"] }]}
+      choice={{ mode: "auto" }}
+      leavesRoom={false}
+      modeDisabled={false}
+      sandboxMode={null}
+      workspaceSandboxMode="workspace-write"
+      onPick={() => {}}
+      onPickMode={() => {}}
+      onPickSandbox={onPickSandbox}
+    />,
+  ));
+  const modeButton = container.querySelector<HTMLButtonElement>(".ws-pick-mode")!;
+  expect(modeButton.textContent).toContain("Sandbox");
+  await act(async () => modeButton.click());
+  const group = container.querySelector('[aria-label="OS write sandbox"]')!;
+  expect(group).not.toBeNull();
+  const buttons = [...group.querySelectorAll<HTMLButtonElement>("button")];
+  expect(buttons[0]?.getAttribute("aria-pressed")).toBe("true");
+  expect(buttons[0]?.textContent).toContain("Inherit (Workspace-Write)");
+  await act(async () => buttons[1]!.click());
+  expect(onPickSandbox).toHaveBeenCalledWith("off");
+  await act(async () => buttons[2]!.click());
+  expect(onPickSandbox).toHaveBeenCalledWith("workspace-write");
+});
+
 it("offers the model's speeds under effort and resets speed when the next model lacks it", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };

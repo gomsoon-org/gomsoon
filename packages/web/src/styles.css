@@ -505,6 +505,70 @@ dialog.gm-dialog[open] {
   color: #fecaca;
 }
 
+.ws-badge.sandbox {
+  border-color: rgba(96, 165, 250, 0.48);
+  background: rgba(96, 165, 250, 0.14);
+  color: #bfdbfe;
+  font-weight: 600;
+}
+
+.ws-pick-mode.sandbox-on {
+  border-color: rgba(96, 165, 250, 0.52);
+  background: rgba(96, 165, 250, 0.12);
+  color: #dbeafe;
+}
+
+.ws-pick-sandbox {
+  font-size: 11px;
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+.ws-sandbox-section {
+  border-top: 1px solid var(--gm-border);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+
+.ws-sandbox-section h3 {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--gm-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ws-sandbox-segments {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.ws-sandbox-segments button {
+  padding: 6px 6px;
+  font-size: 11.5px;
+  border-radius: 7px;
+  border: 1px solid var(--gm-border-strong);
+  background: var(--gm-surface);
+  color: var(--gm-ink-soft);
+  cursor: pointer;
+}
+
+.ws-sandbox-segments button[aria-pressed="true"] {
+  border-color: rgba(96, 165, 250, 0.62);
+  background: rgba(96, 165, 250, 0.16);
+  color: #dbeafe;
+  font-weight: 650;
+}
+
+.ws-sandbox-hint {
+  margin: 7px 0 0;
+  font-size: 11px;
+  color: var(--gm-muted);
+  line-height: 1.4;
+}
+
 .ws-header-actions {
   display: flex;
   align-items: center;

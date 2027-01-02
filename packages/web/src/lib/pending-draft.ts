@@ -2,6 +2,7 @@ import type {
   ChatSessionProvider,
   ChatSessionState,
   PermissionMode,
+  SandboxMode,
   SendTurnRequest,
   UpdateChatSettingsRequest,
   WorkspaceRecord,
@@ -14,6 +15,7 @@ export interface DraftSettings {
   speed?: string;
   reasoningEffort?: string;
   mode?: PermissionMode;
+  sandboxMode?: SandboxMode | null;
 }
 
 export interface PendingChatDraft extends DraftSettings {
@@ -69,6 +71,7 @@ export function pendingDraftToSession(
     speed: draft.speed,
     reasoningEffort: draft.reasoningEffort,
     mode: draft.mode ?? "auto",
+    ...(draft.sandboxMode !== undefined ? { sandboxMode: draft.sandboxMode } : {}),
     revision: 0,
     transcriptTruncated: false,
     messages: [],
@@ -89,6 +92,7 @@ export function applyDraftSettings(
       ? { reasoningEffort: change.reasoningEffort ?? undefined }
       : {}),
     ...(change.mode !== undefined ? { mode: change.mode } : {}),
+    ...(change.sandboxMode !== undefined ? { sandboxMode: change.sandboxMode } : {}),
   };
 }
 
@@ -160,6 +164,7 @@ export async function sendPendingDraft(
       ? (input.reasoningEffort ?? undefined)
       : draft.reasoningEffort;
   const mode = input.mode ?? draft.mode;
+  const sandboxMode = input.sandboxMode !== undefined ? input.sandboxMode : draft.sandboxMode;
 
   const created = await deps.createSession({
     workspaceId: draft.workspaceId,
@@ -168,6 +173,7 @@ export async function sendPendingDraft(
     model,
     reasoningEffort,
     mode,
+    ...(sandboxMode !== undefined ? { sandboxMode } : {}),
   });
 
   let uploadedAttachmentIds: string[] = [];

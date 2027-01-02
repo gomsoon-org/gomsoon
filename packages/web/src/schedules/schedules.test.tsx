@@ -80,6 +80,7 @@ function schedule(over: Partial<Schedule> = {}): Schedule {
     model: "haiku",
     reasoningEffort: null,
     mode: "plan",
+    sandboxMode: null,
     cron: "0 9 * * *",
     timeZone: "UTC",
     maxRuns: null,
@@ -316,6 +317,7 @@ describe("the schedule form", () => {
   it("keeps every setting of a schedule it edits", () => {
     const saved = schedule({
       mode: "auto",
+      sandboxMode: "workspace-write",
       reasoningEffort: "low",
       maxRuns: 2,
       endDate: "2026-12-31",

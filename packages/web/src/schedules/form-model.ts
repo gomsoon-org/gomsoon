@@ -5,6 +5,7 @@ import {
   type ChatSessionProvider,
   type CreateScheduleRequest,
   type ProviderCatalogSnapshot,
+  type SandboxMode,
   type Schedule,
   type UpdateScheduleRequest,
   type WorkspaceRecord,
@@ -28,6 +29,8 @@ export interface ScheduleFormState {
   model: string;
   reasoningEffort: string;
   mode: Schedule["mode"];
+  /** Empty means inherit the workspace default. */
+  sandboxMode: "" | SandboxMode;
   endDate: string;
   maxRuns: string;
   archiveOnFinish: boolean;
@@ -92,6 +95,7 @@ export function initialForm(
       model: schedule.model ?? "",
       reasoningEffort: schedule.reasoningEffort ?? "",
       mode: schedule.mode,
+      sandboxMode: schedule.sandboxMode ?? "",
       endDate: schedule.endDate ?? "",
       maxRuns: isOnce ? "" : schedule.maxRuns === null ? "" : String(schedule.maxRuns),
       archiveOnFinish: schedule.archiveOnFinish,
@@ -120,6 +124,7 @@ export function initialForm(
       modeChoices(provider, catalogs.find((c) => c.provider === provider)),
       defaultScheduleMode(provider),
     ),
+    sandboxMode: "",
     endDate: "",
     maxRuns: "",
     archiveOnFinish: true,
@@ -137,6 +142,7 @@ export function toRequest(form: ScheduleFormState): CreateScheduleRequest {
     model: form.model || null,
     reasoningEffort: form.reasoningEffort || null,
     mode: form.mode,
+    sandboxMode: form.sandboxMode || null,
     archiveOnFinish: form.archiveOnFinish,
     autoReview: form.autoReview,
   };
