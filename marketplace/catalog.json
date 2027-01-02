@@ -67,6 +67,57 @@
       "screenshots": [],
       "publishedAt": "2027-01-02T13:50:00.000Z",
       "updatedAt": "2027-01-02T13:50:00.000Z"
+    },
+    {
+      "id": "macos-ui-automation",
+      "repository": "gomsoon-org/plugins",
+      "path": "plugins/macos-ui-automation",
+      "commit": "c6a686fe6b0c8dd6cdf67e88a0e72c7b478b0e14",
+      "name": "macOS UI Automation",
+      "description": "Inspect and automate native macOS app UIs locally via built-in Accessibility APIs with explicit opt-in and zero external API cost.",
+      "author": "gomsoon-org",
+      "build": [],
+      "version": "1.0.0",
+      "category": "Automation",
+      "overview": "macOS UI Automation exposes local macOS Accessibility inspection and guarded UI action tools using built-in macOS System Events and Accessibility APIs with zero external services or recurring fees. Read/inspect queries and pointer/keyboard actions are both disabled by default until you explicitly opt in and grant Accessibility permission in macOS System Settings.",
+      "permissions": [
+        "Plugin storage",
+        "Check macOS Accessibility permission",
+        "Inspect macOS app UI via System Events (opt-in)",
+        "Run guarded macOS UI click, menu, and text actions (opt-in)",
+        "Read tools (check_permission, list_apps, inspect_app)",
+        "Guarded write tools (click_element, press_menu, type_text)",
+        "Tool display hook (beforeToolDisplay)",
+        "Plugin settings UI"
+      ],
+      "screenshots": [],
+      "publishedAt": "2027-01-02T15:50:00.000Z",
+      "updatedAt": "2027-01-02T15:50:00.000Z"
+    },
+    {
+      "id": "github-webhook-trigger",
+      "repository": "gomsoon-org/plugins",
+      "path": "plugins/github-webhook-trigger",
+      "commit": "c6a686fe6b0c8dd6cdf67e88a0e72c7b478b0e14",
+      "name": "GitHub Event Trigger",
+      "description": "Trigger local notifications or workspace agent runs from GitHub events via free local gh CLI polling or an optional localhost webhook endpoint.",
+      "author": "gomsoon-org",
+      "build": [],
+      "version": "1.0.0",
+      "category": "Automation",
+      "overview": "GitHub Event Trigger consumes GitHub repository events with zero paid cloud infrastructure. Poll repositories using your local gh CLI or enable an optional 127.0.0.1 webhook listener for an existing self-hosted reverse proxy or free tunnel. Polling, the local webhook server, and automatic workspace agent starts are all disabled by default until you explicitly opt in, with persistent event deduplication and configurable repo, event, action, branch, and label filters.",
+      "permissions": [
+        "Plugin storage",
+        "Read workspace list",
+        "Run local gh CLI read-only API commands (opt-in)",
+        "Listen on localhost 127.0.0.1 webhook port (opt-in)",
+        "Send local notifications and start workspace agents (opt-in)",
+        "Agent tools (status, poll_now, recent_events)",
+        "Plugin settings UI"
+      ],
+      "screenshots": [],
+      "publishedAt": "2027-01-02T15:50:00.000Z",
+      "updatedAt": "2027-01-02T15:50:00.000Z"
     }
   ],
   "blocked": []

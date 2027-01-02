@@ -34,5 +34,29 @@
     "repositoryId": 1521787875,
     "issue": 341,
     "publishedAt": "2027-01-02T13:50:00.000Z"
+  },
+  {
+    "id": "macos-ui-automation",
+    "repository": "gomsoon-org/plugins",
+    "path": "plugins/macos-ui-automation",
+    "version": "1.0.0",
+    "prefix": "macos-ui-automation-v",
+    "commit": "c6a686fe6b0c8dd6cdf67e88a0e72c7b478b0e14",
+    "ownerId": 372188616,
+    "repositoryId": 1521787875,
+    "issue": 352,
+    "publishedAt": "2027-01-02T15:50:00.000Z"
+  },
+  {
+    "id": "github-webhook-trigger",
+    "repository": "gomsoon-org/plugins",
+    "path": "plugins/github-webhook-trigger",
+    "version": "1.0.0",
+    "prefix": "github-webhook-trigger-v",
+    "commit": "c6a686fe6b0c8dd6cdf67e88a0e72c7b478b0e14",
+    "ownerId": 372188616,
+    "repositoryId": 1521787875,
+    "issue": 352,
+    "publishedAt": "2027-01-02T15:50:00.000Z"
   }
 ]
