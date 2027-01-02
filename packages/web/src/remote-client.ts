@@ -946,7 +946,14 @@ export class RemoteRelayClient {
 
     if (response.status < 200 || response.status >= 300) {
       const errBody = response.body as { message?: string; error?: string; commandVersion?: string } | undefined;
-      throw Object.assign(new Error(errBody?.message ?? errBody?.error ?? `Request failed (${response.status})`), { status: response.status, commandVersion: errBody?.error === "command_changed" ? errBody.commandVersion : undefined });
+      throw Object.assign(
+        new Error(errBody?.message ?? errBody?.error ?? `Request failed (${response.status})`),
+        {
+          status: response.status,
+          code: errBody?.error,
+          commandVersion: errBody?.error === "command_changed" ? errBody.commandVersion : undefined,
+        },
+      );
     }
     return response.body as T;
   }

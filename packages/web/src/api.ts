@@ -84,6 +84,7 @@ import type { ChatWsEvent } from "./workspace-state";
 import type { CustomAgent, CustomAgentInput } from "./lib/custom-agents";
 import { rememberProviderNames } from "./lib/provider-labels";
 import type { FollowUpAction, FollowUpSettings } from "./lib/follow-ups";
+import { isOfficeFilePath } from "./lib/file-preview";
 
 export type { RemoteConnectionPhase, StoredRemoteHost } from "./remote-client";
 
@@ -219,15 +220,17 @@ async function sendRequest<T>(path: string, init?: RequestInit, timeoutMs?: numb
   });
   if (!res.ok) {
     let commandVersion: string | undefined;
+    let code: string | undefined;
     let message = `Request failed (${res.status})`;
     try {
       const body = (await res.json()) as { message?: string; error?: string; commandVersion?: string };
       if (body.error === "command_changed") commandVersion = body.commandVersion;
+      code = body.error;
       message = body.message ?? body.error ?? message;
     } catch {
       // ignore non-json error body
     }
-    throw Object.assign(new Error(message), { status: res.status, commandVersion });
+    throw Object.assign(new Error(message), { status: res.status, code, commandVersion });
   }
   return (await res.json()) as T;
 }
@@ -1507,6 +1510,7 @@ export async function fetchReplyFile(sessionId: string, messageId: string, path:
     const chunk = await requestJson<{data: string; mime: string; size: number; version: string}>(
       `/api/chat/sessions/${encodeURIComponent(sessionId)}/reply-file`,
       { method: "POST", body: JSON.stringify({ messageId, path, offset }) },
+      offset === 0 && isOfficeFilePath(path) ? 45_000 : undefined,
     );
     signal.throwIfAborted();
     if (version && version !== chunk.version) throw new Error("File changed");

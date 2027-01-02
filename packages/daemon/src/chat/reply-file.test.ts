@@ -1,9 +1,14 @@
 import { expect, it } from "vitest";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { zipSync, strToU8 } from "fflate";
 import { ATTACHMENT_CHUNK_BYTES } from "@gomsoon/protocol";
 import { readReplyFile } from "./reply-file.js";
+import { OfficePreviewCache } from "./office/cache.js";
+import { OfficePreviewError } from "./office/errors.js";
+import { convertOfficeBuffer } from "./office/render.js";
 
 it("reads only documents linked by this private assistant reply in bounded chunks", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "reply-"));
@@ -94,5 +99,59 @@ it("returns structured text MIME types for markdown, csv, and tsv files", async 
     }
   } finally {
     await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it("converts linked office files to cached HTML and propagates structured errors without affecting other files", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "reply-office-"));
+  const cacheDir = await mkdtemp(join(tmpdir(), "reply-office-cache-"));
+  try {
+    const docx = Buffer.from(
+      zipSync({
+        "[Content_Types].xml": strToU8(
+          `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+        ),
+        "_rels/.rels": strToU8(
+          `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+        ),
+        "word/document.xml": strToU8(
+          `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Reply Office V1</w:t></w:r></w:p></w:body></w:document>`,
+        ),
+      }),
+    );
+    const docxPath = join(cwd, "brief.docx");
+    const txtPath = join(cwd, "plain.txt");
+    await writeFile(docxPath, docx);
+    await writeFile(txtPath, "hello");
+    const messages = [{ id: "m", role: "assistant", text: `[brief](<${docxPath}>) [plain](<${txtPath}>)` }];
+    const hasRealSandbox = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
+    const officeCache = new OfficePreviewCache({
+      cacheDir,
+      ...(hasRealSandbox ? {} : { converter: convertOfficeBuffer }),
+    });
+
+    const first = await readReplyFile({ cwd, messages }, { messageId: "m", path: docxPath, offset: 0 }, { officeCache });
+    expect(first?.mime).toBe("text/html");
+    expect(first?.version).toMatch(/^office:[a-f0-9]{64}$/);
+    const decoded = Buffer.from(first!.data, "base64").toString("utf8");
+    expect(decoded).toContain("Reply Office V1");
+
+    // Unavailable runtime fails with structured OfficePreviewError while plain.txt still works.
+    const brokenCache = new OfficePreviewCache({
+      cacheDir,
+      converter: async () => {
+        throw new OfficePreviewError("office_runtime_unavailable", "Sandbox runtime unavailable");
+      },
+    });
+    const missingDocx = join(cwd, "other.docx");
+    await writeFile(missingDocx, Buffer.from("different"));
+    const messages2 = [{ id: "m", role: "assistant", text: `[other](<${missingDocx}>) [plain](<${txtPath}>)` }];
+    await expect(
+      readReplyFile({ cwd, messages: messages2 }, { messageId: "m", path: missingDocx, offset: 0 }, { officeCache: brokenCache }),
+    ).rejects.toMatchObject({ code: "office_runtime_unavailable", status: 503 });
+    expect((await readReplyFile({ cwd, messages: messages2 }, { messageId: "m", path: txtPath, offset: 0 }, { officeCache: brokenCache }))?.mime).toBe("text/plain");
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+    await rm(cacheDir, { recursive: true, force: true });
   }
 });

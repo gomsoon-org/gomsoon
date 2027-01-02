@@ -4,6 +4,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, normalize, relative, sep } from "node:path";
 import { ATTACHMENT_CHUNK_BYTES, expandHomeLocalPath, LOCAL_LINE_SUFFIX_RE, MAX_ATTACHMENT_BYTES, parseCodeSpanTokens, parseInlineTokens } from "@gomsoon/protocol";
 import { z } from "zod";
+import { OfficePreviewCache } from "./office/cache.js";
+import { isOfficeExtension, OfficePreviewError } from "./office/errors.js";
 
 const request = z.object({
   messageId: z.string(),
@@ -29,8 +31,18 @@ function linked(source: string, path: string, cwd?: string): boolean {
 }
 
 type ReplySession = { cwd: string; messages: readonly {id: string; role: string; text: string}[] };
+export type ReadReplyFileOptions = { officeCache?: OfficePreviewCache };
 
-export async function readReplyFile(session: ReplySession, input: unknown) {
+let fallbackOfficeCache: OfficePreviewCache | null = null;
+function defaultOfficeCache(): OfficePreviewCache {
+  if (!fallbackOfficeCache) {
+    const home = process.env["GOMSOON_HOME"] ?? join(homedir(), ".gomsoon");
+    fallbackOfficeCache = new OfficePreviewCache({ cacheDir: join(home, "cache", "office-preview") });
+  }
+  return fallbackOfficeCache;
+}
+
+export async function readReplyFile(session: ReplySession, input: unknown, options?: ReadReplyFileOptions) {
   const parsed = request.safeParse(input);
   if (!parsed.success) return null;
   const { messageId, path: href, offset } = parsed.data;
@@ -54,7 +66,10 @@ export async function readReplyFile(session: ReplySession, input: unknown) {
     return null;
   }
   const ext = extname(path).slice(1).toLowerCase();
-  const mime = types.get(ext) ?? (text.has(ext) || /^(Dockerfile|Makefile|LICENSE|README)$/.test(basename(path)) ? "text/plain" : null);
+  const officeExt = isOfficeExtension(ext) ? ext : null;
+  const mime = officeExt
+    ? "text/html"
+    : types.get(ext) ?? (text.has(ext) || /^(Dockerfile|Makefile|LICENSE|README)$/.test(basename(path)) ? "text/plain" : null);
   if (!mime || normalize(path) !== path || basename(path).startsWith(".")) return null;
   try {
     // Resolve system aliases such as /tmp on macOS, but never follow a file link.
@@ -70,7 +85,27 @@ export async function readReplyFile(session: ReplySession, input: unknown) {
     const file = await open(join(parent, basename(path)), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = await file.stat();
-      if (!info.isFile() || info.size > MAX_ATTACHMENT_BYTES || offset > info.size) return null;
+      if (!info.isFile() || info.size > MAX_ATTACHMENT_BYTES) return null;
+      if (officeExt) {
+        const rawBuffer = Buffer.alloc(info.size);
+        let filled = 0;
+        while (filled < info.size) {
+          const { bytesRead } = await file.read(rawBuffer, filled, info.size - filled, filled);
+          if (bytesRead <= 0) return null;
+          filled += bytesRead;
+        }
+        const cache = options?.officeCache ?? defaultOfficeCache();
+        const converted = await cache.getOrConvert(rawBuffer, officeExt, basename(path));
+        if (offset > converted.html.byteLength) return null;
+        const slice = converted.html.subarray(offset, Math.min(converted.html.byteLength, offset + ATTACHMENT_CHUNK_BYTES));
+        return {
+          data: slice.toString("base64"),
+          size: converted.html.byteLength,
+          mime: "text/html",
+          version: `office:${converted.cacheKey}`,
+        };
+      }
+      if (offset > info.size) return null;
       const buffer = Buffer.alloc(Math.min(ATTACHMENT_CHUNK_BYTES, info.size - offset));
       const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
       if (bytesRead !== buffer.length) return null;
@@ -78,7 +113,8 @@ export async function readReplyFile(session: ReplySession, input: unknown) {
     } finally {
       await file.close();
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof OfficePreviewError) throw err;
     return null;
   }
 }
